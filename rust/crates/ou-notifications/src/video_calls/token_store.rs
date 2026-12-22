@@ -354,6 +354,32 @@ impl UnifiedVideoCallTokenStore {
         result
     }
 
+    /// Acquires an `AppCredentials` access token directly from unsaved or overlaid `config` and
+    /// `secrets` maps without reading or mutating any database row (`VideoCallConnectionAPI /test`).
+    pub async fn get_app_credentials_access_token(
+        &self,
+        provider: &str,
+        config: &Map<String, Value>,
+        secrets: &Map<String, Value>,
+        now: DateTime<Utc>,
+    ) -> Result<UnifiedVideoCallToken, VideoCallTokenError> {
+        let organizer_user_id = non_empty_str(config, "organizerUserId").map(str::to_owned);
+        let (access_token, api_base_url, google_delegation_hint) = self
+            .fetch_app_credentials_token(provider, config, secrets, now)
+            .await?;
+        Ok(UnifiedVideoCallToken {
+            access_token,
+            api_base_url,
+            provider: provider.to_owned(),
+            auth_method: "AppCredentials".to_owned(),
+            connected_account_id: None,
+            connected_account: None,
+            granted_scope: read_granted_scope(secrets),
+            google_delegation_hint,
+            organizer_user_id,
+        })
+    }
+
     /// Refreshes every idle OAuth `VideoCallConnection` whose tokens have not been refreshed in
     /// `idle_days` (Node `VideoCallOAuthTokenStore.keepAllAlive`).
     ///

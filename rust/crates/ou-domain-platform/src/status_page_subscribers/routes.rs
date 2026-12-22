@@ -212,6 +212,65 @@ pub(crate) async fn subscribe(
     create_from_sign_up(&state, &headers, page, policy, contact, language, body).await
 }
 
+/// Reads `allowSubscribersToChooseResources` and `allowSubscribersToChooseEventTypes` for a
+/// status page from PostgreSQL when backed by PG, or from `StatusPageMasterPageRecord` in memory.
+async fn read_subscriber_choice_flags(
+    state: &PlatformDomainState,
+    status_page_id: &str,
+) -> Result<(bool, bool), PlatformError> {
+    if let (Some(pool), Ok(page_uuid)) = (state.store.pg_pool(), Uuid::parse_str(status_page_id)) {
+        let row: Option<(bool, bool)> = sqlx::query_as(
+            r#"SELECT COALESCE("allowSubscribersToChooseResources", false),
+                      COALESCE("allowSubscribersToChooseEventTypes", false)
+               FROM "StatusPage"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| {
+            PlatformError::Internal(format!(
+                "Failed reading status page subscriber choice settings: {err}"
+            ))
+        })?;
+        return Ok(row.unwrap_or((false, false)));
+    }
+    if let Some(mp) = state
+        .store
+        .get_status_page_master_page(status_page_id, false, false)
+        .await?
+    {
+        return Ok((
+            mp.allow_subscribers_to_choose_resources,
+            mp.allow_subscribers_to_choose_event_types,
+        ));
+    }
+    Ok((false, false))
+}
+
+/// Checks whether a status page is active and open for subscriber operations (`subscribe`,
+/// `manage-subscription`, `get-subscription`, `update-subscription`).
+fn assert_status_page_subscriber_page_open(
+    policy: &StatusPageSubscriberPolicy,
+) -> Result<(), PlatformError> {
+    if policy.is_project_blocked {
+        return Err(PlatformError::BadData(
+            BLOCKED_PROJECT_NO_SUBSCRIBERS_MESSAGE.to_string(),
+        ));
+    }
+    if policy.is_archived {
+        return Err(PlatformError::BadData(
+            ARCHIVED_PAGE_NO_SUBSCRIBERS_MESSAGE.to_string(),
+        ));
+    }
+    if !policy.show_subscriber_page_on_status_page {
+        return Err(PlatformError::BadData(
+            "Subscribes not enabled for this status page.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// The subscription a visitor's sign-up makes (`createFromStatusPageSignUp`), and what it is
 /// sent.
 pub(super) async fn create_from_sign_up(
@@ -234,6 +293,30 @@ pub(super) async fn create_from_sign_up(
                 "Only email addresses from allowed domains ({}) can subscribe to this status page.",
                 policy.allowed_subscriber_email_domains.join(", ")
             )));
+        }
+    }
+
+    // Enforce `allowSubscribersToChooseResources` & `allowSubscribersToChooseEventTypes`
+    // matching Node `StatusPageAPI.ts:5426-5451`.
+    let has_explicit_resources = body
+        .get("statusPageResources")
+        .is_some_and(|v| !v.is_null() && v != &Value::Bool(false) && v != &json!(""));
+    let has_explicit_event_types = body
+        .get("statusPageEventTypes")
+        .is_some_and(|v| !v.is_null() && v != &Value::Bool(false) && v != &json!(""));
+    if has_explicit_resources || has_explicit_event_types {
+        let (allow_resources, allow_event_types) =
+            read_subscriber_choice_flags(state, &page.id).await?;
+        if has_explicit_resources && !allow_resources {
+            return Err(PlatformError::BadData(
+                "Subscribers are not allowed to choose resources for this status page.".to_string(),
+            ));
+        }
+        if has_explicit_event_types && !allow_event_types {
+            return Err(PlatformError::BadData(
+                "Subscribers are not allowed to choose event types for this status page."
+                    .to_string(),
+            ));
         }
     }
 
@@ -606,13 +689,42 @@ pub(crate) async fn manage_subscription(
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| page.name.clone()),
             status_page_url: String::new(),
+            is_archived: page.is_archived,
+            is_project_blocked: page.is_project_blocked,
             is_public_status_page: page.is_public,
             ..StatusPageSubscriberPolicy::default()
         });
 
-    if !policy.show_subscriber_page_on_status_page {
+    assert_status_page_subscriber_page_open(&policy)?;
+
+    // Enforce per-channel enablement flags matching Node `StatusPageAPI.ts:4440-4505`.
+    if email.is_some() && !policy.enable_email_subscribers {
         return Err(PlatformError::BadData(
-            "Subscribes not enabled for this status page.".to_string(),
+            "Email subscribers not enabled for this status page.".to_string(),
+        ));
+    }
+    if phone.is_some() && !policy.enable_sms_subscribers {
+        return Err(PlatformError::BadData(
+            "SMS subscribers are not enabled for this status page.".to_string(),
+        ));
+    }
+    if (slack_ws.is_some() || read_opt_str(body, "slackIncomingWebhookUrl").is_some())
+        && !policy.enable_slack_subscribers
+    {
+        return Err(PlatformError::BadData(
+            "Slack subscribers not enabled for this status page.".to_string(),
+        ));
+    }
+    if (teams_ws.is_some() || read_opt_str(body, "microsoftTeamsIncomingWebhookUrl").is_some())
+        && !policy.enable_microsoft_teams_subscribers
+    {
+        return Err(PlatformError::BadData(
+            "Microsoft Teams subscribers not enabled for this status page.".to_string(),
+        ));
+    }
+    if webhook.is_some() && !policy.enable_webhook_subscribers {
+        return Err(PlatformError::BadData(
+            "Webhook subscribers not enabled for this status page.".to_string(),
         ));
     }
 
@@ -1220,6 +1332,13 @@ pub(crate) async fn get_subscription(
         .ok_or_else(|| {
             PlatformError::BadData("Invalid or expired subscription token.".to_string())
         })?;
+    if let Some(policy) = state
+        .store
+        .get_status_page_subscriber_policy(&sub.record.status_page_id)
+        .await?
+    {
+        assert_status_page_subscriber_page_open(&policy)?;
+    }
     let status_page_resources: Vec<Value> = sub
         .record
         .subscribed_resource_ids
@@ -1236,6 +1355,7 @@ pub(crate) async fn get_subscription(
             "subscriberPhone": sub.subscriber_phone,
             "slackWorkspaceName": sub.slack_workspace_name,
             "microsoftTeamsWorkspaceName": sub.microsoft_teams_workspace_name,
+            "subscriberWebhook": sub.subscriber_webhook,
             "isConfirmed": sub.record.is_confirmed,
             "isSubscriptionConfirmed": sub.record.is_confirmed,
             "isUnsubscribed": sub.record.is_unsubscribed,
@@ -1262,6 +1382,13 @@ pub(crate) async fn update_subscription(
         .ok_or_else(|| {
             PlatformError::BadData("Invalid or expired subscription token.".to_string())
         })?;
+    let policy = state
+        .store
+        .get_status_page_subscriber_policy(&sub.record.status_page_id)
+        .await?;
+    if let Some(ref policy) = policy {
+        assert_status_page_subscriber_page_open(policy)?;
+    }
 
     let mut updated_fields = Map::new();
     let mut recognized_field = false;
@@ -1274,42 +1401,59 @@ pub(crate) async fn update_subscription(
     } else {
         None
     };
+    let wants_resource_change =
+        new_res_ids.is_some() || body.get("isSubscribedToAllResources").is_some();
+    let wants_event_type_change = body.get("statusPageEventTypes").is_some()
+        || body.get("isSubscribedToAllEventTypes").is_some();
+    let (allow_resources, allow_event_types) = if wants_resource_change || wants_event_type_change {
+        read_subscriber_choice_flags(&state, &sub.record.status_page_id).await?
+    } else {
+        (true, true)
+    };
 
     if let Some(ids) = new_res_ids {
-        if !ids.is_empty()
-            && !state
-                .store
-                .validate_status_page_resource_ids(&sub.record.status_page_id, &ids)
-                .await?
-        {
-            return Err(PlatformError::BadData(
-                "One or more selected resources do not belong to this status page.".to_string(),
-            ));
+        if allow_resources {
+            if !ids.is_empty()
+                && !state
+                    .store
+                    .validate_status_page_resource_ids(&sub.record.status_page_id, &ids)
+                    .await?
+            {
+                return Err(PlatformError::BadData(
+                    "One or more selected resources do not belong to this status page.".to_string(),
+                ));
+            }
+            sub.record.subscribed_resource_ids = ids.clone();
+            updated_fields.insert("subscribedResourceIds".to_string(), json!(ids));
         }
-        sub.record.subscribed_resource_ids = ids.clone();
-        updated_fields.insert("subscribedResourceIds".to_string(), json!(ids));
     }
     if let Some(all_res) = body
         .get("isSubscribedToAllResources")
         .and_then(Value::as_bool)
     {
         recognized_field = true;
-        sub.is_subscribed_to_all_resources = all_res;
-        updated_fields.insert("isSubscribedToAllResources".to_string(), json!(all_res));
+        if allow_resources {
+            sub.is_subscribed_to_all_resources = all_res;
+            updated_fields.insert("isSubscribedToAllResources".to_string(), json!(all_res));
+        }
     }
     if let Some(all_ev) = body
         .get("isSubscribedToAllEventTypes")
         .and_then(Value::as_bool)
     {
         recognized_field = true;
-        sub.is_subscribed_to_all_event_types = all_ev;
-        updated_fields.insert("isSubscribedToAllEventTypes".to_string(), json!(all_ev));
+        if allow_event_types {
+            sub.is_subscribed_to_all_event_types = all_ev;
+            updated_fields.insert("isSubscribedToAllEventTypes".to_string(), json!(all_ev));
+        }
     }
     if body.get("statusPageEventTypes").is_some() {
         recognized_field = true;
-        let evs = read_resource_ids(body, "statusPageEventTypes");
-        sub.status_page_event_types = evs.clone();
-        updated_fields.insert("statusPageEventTypes".to_string(), json!(evs));
+        if allow_event_types {
+            let evs = read_resource_ids(body, "statusPageEventTypes");
+            sub.status_page_event_types = evs.clone();
+            updated_fields.insert("statusPageEventTypes".to_string(), json!(evs));
+        }
     }
     // The language the visitor reads the page in now, when the request names one OneUptime
     // writes in: what they read their notifications in from now on (`getLanguageToStore`).
@@ -1317,11 +1461,7 @@ pub(crate) async fn update_subscription(
         recognized_field = true;
     }
     let page_default = if reader_language_of(&headers).is_some() {
-        state
-            .store
-            .get_status_page_subscriber_policy(&sub.record.status_page_id)
-            .await?
-            .and_then(|policy| policy.default_language)
+        policy.and_then(|p| p.default_language)
     } else {
         None
     };

@@ -11,27 +11,41 @@ pub(super) async fn create_meeting_with_loaded_connection(
     request: &VideoCallMeetingRequest,
 ) -> Result<CreatedVideoCall, String> {
     if conn.provider == CUSTOM_LINK_PROVIDER {
-        let join_url = conn
-            .config
-            .get("joinUrl")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        validate_meeting_link(join_url, "Meeting link")?;
-        return Ok(CreatedVideoCall {
-            provider: CUSTOM_LINK_PROVIDER.to_owned(),
-            join_url: ou_model_hooks::js::trim(join_url).to_owned(),
-            external_meeting_id: None,
-            external_calendar_event_id: None,
-            not_recorded: None,
-            connection_name: conn.name.clone(),
-        });
+        return create_custom_link_meeting(conn);
     }
 
-    let client = http_client()?;
     let resolved = token_store
         .get_access_token(pool, connection_id, project_id, Utc::now())
         .await
         .map_err(|err| err.to_meeting_string())?;
+
+    create_meeting_with_resolved_token(endpoints, conn, &resolved, request).await
+}
+
+fn create_custom_link_meeting(conn: &LoadedConnection) -> Result<CreatedVideoCall, String> {
+    let join_url = conn
+        .config
+        .get("joinUrl")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    validate_meeting_link(join_url, "Meeting link")?;
+    Ok(CreatedVideoCall {
+        provider: CUSTOM_LINK_PROVIDER.to_owned(),
+        join_url: ou_model_hooks::js::trim(join_url).to_owned(),
+        external_meeting_id: None,
+        external_calendar_event_id: None,
+        not_recorded: None,
+        connection_name: conn.name.clone(),
+    })
+}
+
+async fn create_meeting_with_resolved_token(
+    endpoints: &VideoCallProviderEndpoints,
+    conn: &LoadedConnection,
+    resolved: &UnifiedVideoCallToken,
+    request: &VideoCallMeetingRequest,
+) -> Result<CreatedVideoCall, String> {
+    let client = http_client()?;
 
     match conn.provider.as_str() {
         "Zoom" => {
@@ -252,6 +266,150 @@ pub(super) async fn create_meeting_with_loaded_connection(
 
 pub(super) fn previous_encryption_secret_from_env(env: &EnvSource) -> Option<String> {
     env.previous_encryption_secret()
+}
+
+/// Ephemeral (unsaved or edit-overlaid) `VideoCallConnection` settings tested without
+/// writing health status columns to the database (`VideoCallConnectionAPI /test`).
+#[derive(Debug, Clone)]
+pub struct EphemeralVideoCallConnection {
+    /// Canonical provider name (`Zoom`, `GoogleMeet`, `MicrosoftTeams`, `CustomLink`).
+    pub provider: String,
+    /// Optional connection display name.
+    pub name: Option<String>,
+    /// Whether this connection uses OAuth sign-in tokens rather than AppCredentials.
+    pub is_oauth: bool,
+    /// Optional OAuth account label for error messages.
+    pub connected_account: Option<String>,
+    /// Merged non-secret configuration object.
+    pub config: Map<String, Value>,
+    /// Merged secret credentials object (used only for `AppCredentials`).
+    pub secrets: Map<String, Value>,
+}
+
+/// Starts a test meeting for unsaved `{ provider, config, secrets }` settings or an existing
+/// connection with edit-form overlays, without mutating `lastCallStartedAt` / `lastError`.
+pub async fn create_meeting_for_ephemeral_settings(
+    endpoints: &VideoCallProviderEndpoints,
+    token_store: &UnifiedVideoCallTokenStore,
+    conn: &EphemeralVideoCallConnection,
+    oauth_connection: Option<(&PgPool, Uuid, Option<Uuid>)>,
+    request: &VideoCallMeetingRequest,
+) -> Result<CreatedVideoCall, String> {
+    let loaded = LoadedConnection {
+        provider: conn.provider.clone(),
+        name: conn.name.clone(),
+        is_oauth: conn.is_oauth,
+        connected_account: conn.connected_account.clone(),
+        config: conn.config.clone(),
+    };
+    if loaded.provider == CUSTOM_LINK_PROVIDER {
+        return create_custom_link_meeting(&loaded);
+    }
+    let resolved = if loaded.is_oauth {
+        let (pool, connection_id, project_id) = oauth_connection.ok_or_else(|| {
+            "An OAuth video call connection requires a saved sign-in to test.".to_owned()
+        })?;
+        token_store
+            .get_access_token(pool, connection_id, project_id, Utc::now())
+            .await
+            .map_err(|err| err.to_meeting_string())?
+    } else {
+        token_store
+            .get_app_credentials_access_token(
+                &loaded.provider,
+                &loaded.config,
+                &conn.secrets,
+                Utc::now(),
+            )
+            .await
+            .map_err(|err| err.to_meeting_string())?
+    };
+    create_meeting_with_resolved_token(endpoints, &loaded, &resolved, request).await
+}
+
+/// Starts a meeting for a saved `VideoCallConnection` using an already-constructed
+/// [`UnifiedVideoCallTokenStore`] and PostgreSQL pool, recording `lastCallStartedAt` or
+/// `lastError` on the connection row (`VideoCallConnectionAPI /test` without overlays).
+pub async fn create_meeting_for_saved_connection(
+    pool: &PgPool,
+    endpoints: &VideoCallProviderEndpoints,
+    token_store: &UnifiedVideoCallTokenStore,
+    connection_id: Uuid,
+    project_id: Option<Uuid>,
+    request: &VideoCallMeetingRequest,
+) -> Result<CreatedVideoCall, String> {
+    let row = sqlx::query(
+        r#"SELECT "projectId", "name", "provider", "authMethod", "connectedAccount", "config"
+           FROM "VideoCallConnection"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(connection_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| err.to_string())?
+    .ok_or_else(|| {
+        "The video call connection no longer exists. Pick another one, or connect a provider again in Project Settings > Workspace > Video Calls.".to_owned()
+    })?;
+    if let Some(expected_project) = project_id {
+        let row_project: Option<Uuid> = row.try_get("projectId").ok();
+        if row_project != Some(expected_project) {
+            return Err(
+                "The video call connection no longer exists. Pick another one, or connect a provider again in Project Settings > Workspace > Video Calls.".to_owned(),
+            );
+        }
+    }
+    let provider = row
+        .try_get::<Option<String>, _>("provider")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Video call connection has no provider.".to_owned())?;
+    let auth_method = row
+        .try_get::<Option<String>, _>("authMethod")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "AppCredentials".to_owned());
+    let name = row
+        .try_get::<Option<String>, _>("name")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let connected_account = row
+        .try_get::<Option<String>, _>("connectedAccount")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let config_val: Option<Value> = row.try_get("config").ok().flatten();
+    let loaded = LoadedConnection {
+        provider,
+        name,
+        is_oauth: auth_method.eq_ignore_ascii_case("OAuth"),
+        connected_account,
+        config: parse_json_obj(config_val.as_ref()),
+    };
+    match create_meeting_with_loaded_connection(
+        pool,
+        endpoints,
+        token_store,
+        connection_id,
+        project_id,
+        &loaded,
+        request,
+    )
+    .await
+    {
+        Ok(created) => {
+            mark_call_started(pool, connection_id).await;
+            Ok(created)
+        }
+        Err(err) => {
+            record_call_error(pool, connection_id, &err).await;
+            Err(err)
+        }
+    }
 }
 
 /// Starts a call through the saved `VideoCallConnection` (`VideoCallConnectionService.startMeeting`):

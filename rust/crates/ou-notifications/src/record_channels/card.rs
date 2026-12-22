@@ -2,10 +2,9 @@
 //! its buttons (Node's `*WorkspaceMessages.get*CreateMessageBlocks` and
 //! `WorkspaceRecordAnnouncementCard`).
 //!
-//! Only buttons this server answers are drawn: Node's cards also had a menu (Change Severity,
-//! Change State, Assign Role, Page Someone, Execute On-Call Policy, Edit Custom Fields), which
-//! nothing here opens yet. In Mattermost and Matrix nothing answers a press, so a card there has
-//! its link alone.
+//! Only buttons this server answers are drawn across Slack, Microsoft Teams, Mattermost, and
+//! Matrix: Acknowledge/Resolve/Mark as Ongoing/Mark as Completed, Add Note (for incidents and
+//! alerts), and the dashboard View link.
 
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceType};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -207,7 +206,7 @@ fn buttons_of(event_type: WorkspaceEventType) -> Buttons {
 /// A record's buttons in a workspace: what moves it on first, as the next thing to press, and
 /// nothing that is done already.
 fn buttons(
-    workspace: WorkspaceType,
+    _workspace: WorkspaceType,
     record: &WorkspaceRecord,
     state: &CardState,
     base_url: &str,
@@ -221,25 +220,14 @@ fn buttons(
         is_primary,
     };
     let mut buttons = Vec::new();
-    if matches!(
-        workspace,
-        WorkspaceType::Slack | WorkspaceType::MicrosoftTeams
-    ) {
-        if let Some(start) = of.start.filter(|_| !state.is_over && !state.is_under_way) {
-            buttons.push(button(start, true));
-        }
-        if let Some(finish) = of.finish.filter(|_| !state.is_over) {
-            buttons.push(button(finish, state.is_under_way));
-        }
+    if let Some(start) = of.start.filter(|_| !state.is_over && !state.is_under_way) {
+        buttons.push(button(start, true));
     }
-    // Add Note opens the note dialog in Slack and the note card in Microsoft Teams.
-    if matches!(
-        workspace,
-        WorkspaceType::Slack | WorkspaceType::MicrosoftTeams
-    ) {
-        if let Some(add_note) = of.add_note {
-            buttons.push(button(("📄 Add Note", add_note), false));
-        }
+    if let Some(finish) = of.finish.filter(|_| !state.is_over) {
+        buttons.push(button(finish, state.is_under_way));
+    }
+    if let Some(add_note) = of.add_note {
+        buttons.push(button(("📄 Add Note", add_note), false));
     }
     let mut view = button(of.view, false);
     view.url = Some(dashboard_link(base_url, record));
@@ -353,14 +341,24 @@ mod tests {
             ),
             ["📄 Add Note", "🔗 View Alert"]
         );
-        // Nothing answers a press in Mattermost or Matrix.
+        // Mattermost and Matrix cards keep interactive actions (Mattermost posts signed
+        // integration buttons; Matrix renders links and supports Appservice commands).
         assert_eq!(
             titles(
                 WorkspaceType::Mattermost,
                 WorkspaceEventType::Incident,
                 &new
             ),
-            ["🔗 View Incident"]
+            [
+                "*👀 Acknowledge Incident",
+                "✅ Resolve Incident",
+                "📄 Add Note",
+                "🔗 View Incident"
+            ]
+        );
+        assert_eq!(
+            titles(WorkspaceType::Matrix, WorkspaceEventType::Alert, &under_way),
+            ["*✅ Resolve Alert", "📄 Add Note", "🔗 View Alert"]
         );
         assert_eq!(
             titles(WorkspaceType::Slack, WorkspaceEventType::Monitor, &new),

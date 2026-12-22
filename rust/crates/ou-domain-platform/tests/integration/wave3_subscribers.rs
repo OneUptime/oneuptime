@@ -706,6 +706,15 @@ async fn subscriber_envelopes_languages_urls_and_empty_update_refusal() -> TestR
         show_subscriber_page_on_status_page: true,
         ..StatusPageSubscriberPolicy::default()
     });
+    store.seed_status_page_master_page(StatusPageMasterPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Nordic Cloud".to_string(),
+        is_public_status_page: true,
+        allow_subscribers_to_choose_resources: true,
+        allow_subscribers_to_choose_event_types: true,
+        ..StatusPageMasterPageRecord::default()
+    });
 
     // 1. `{ "data": { ... } }` envelope + OneUptime typed Email + Node 18-language code ("da").
     let sub_resp = send_json(
@@ -1525,5 +1534,190 @@ async fn r2_t3_11_update_subscription_preserves_unsubscribed_at_and_never_resurr
 
     pool.close().await;
     drop(db);
+    Ok(())
+}
+
+/// Regression tests for `#16571` (`R3-T3-11`):
+/// 1. `get_subscription` includes `subscriberWebhook`.
+/// 2. `subscribe` enforces `allowSubscribersToChooseResources` & `allowSubscribersToChooseEventTypes`.
+/// 3. `get_subscription` & `update_subscription` refuse blocked-project, archived, and
+///    `showSubscriberPageOnStatusPage = false` status pages.
+/// 4. `manage_subscription` enforces per-channel `enable*Subscribers` toggles.
+#[tokio::test]
+async fn subscriber_routes_enforce_webhook_field_choice_flags_page_gates_and_channel_toggles(
+) -> TestResult {
+    let project_id = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4().to_string();
+    let res_id = Uuid::new_v4().to_string();
+    let (platform, store) = common::platform_parts();
+    let router = common::router(Arc::new(platform));
+
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Gated Status".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    store.seed_status_page_content(
+        &page_id,
+        StatusPageContent {
+            resources: vec![json!({ "_id": res_id, "displayName": "API" })],
+            ..StatusPageContent::default()
+        },
+    );
+    store.seed_status_page_master_page(StatusPageMasterPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Gated Status".to_string(),
+        is_public_status_page: true,
+        allow_subscribers_to_choose_resources: false,
+        allow_subscribers_to_choose_event_types: false,
+        ..StatusPageMasterPageRecord::default()
+    });
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id: project_id.clone(),
+        page_title: "Gated Status".to_string(),
+        show_subscriber_page_on_status_page: true,
+        enable_email_subscribers: true,
+        enable_sms_subscribers: false,
+        enable_slack_subscribers: false,
+        enable_microsoft_teams_subscribers: false,
+        enable_webhook_subscribers: false,
+        ..StatusPageSubscriberPolicy::default()
+    });
+
+    // 1. Choosing resources or event types when disallowed is refused on subscribe.
+    let res_refused = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({
+            "subscriberEmail": "choice@acme.test",
+            "statusPageResources": [{ "_id": res_id }]
+        }),
+    )
+    .await?;
+    assert_eq!(res_refused.status, StatusCode::BAD_REQUEST);
+    let ev_refused = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({
+            "subscriberEmail": "choice@acme.test",
+            "statusPageEventTypes": ["Incident"]
+        }),
+    )
+    .await?;
+    assert_eq!(ev_refused.status, StatusCode::BAD_REQUEST);
+
+    // 2. manage-subscription refuses disabled channels (SMS, Slack, Teams, Webhook) while allowing Email.
+    for payload in [
+        json!({ "subscriberPhone": "+14155550100" }),
+        json!({ "slackWorkspaceName": "AcmeSlack" }),
+        json!({ "microsoftTeamsWorkspaceName": "AcmeTeams" }),
+        json!({ "subscriberWebhook": "https://hooks.example.test/status" }),
+    ] {
+        let resp = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/status-page/manage-subscription/{page_id}"),
+            &[],
+            &payload,
+        )
+        .await?;
+        assert_eq!(
+            resp.status,
+            StatusCode::BAD_REQUEST,
+            "disabled channel must be refused on manage-subscription for {payload}"
+        );
+    }
+    let email_ok = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/manage-subscription/{page_id}"),
+        &[],
+        &json!({ "subscriberEmail": "choice@acme.test" }),
+    )
+    .await?;
+    assert_eq!(email_ok.status, StatusCode::OK);
+
+    // 3. Seed a webhook subscriber and verify `get_subscription` includes `subscriberWebhook`.
+    let sub_id = Uuid::new_v4().to_string();
+    let token = "b".repeat(64);
+    let mut sub = StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+        id: sub_id.clone(),
+        status_page_id: page_id.clone(),
+        project_id: project_id.clone(),
+        subscriber_email: None,
+        unsubscribe_token: token.clone(),
+        is_confirmed: true,
+        is_unsubscribed: false,
+        subscribed_resource_ids: Vec::new(),
+    });
+    sub.subscriber_webhook = Some("https://hooks.acme.test/status".to_string());
+    store.upsert_subscriber_full(sub).await?;
+
+    let get_ok = send(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/get-subscription/{page_id}/{sub_id}/{token}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(get_ok.status, StatusCode::OK);
+    assert_eq!(
+        get_ok.json()?["subscriberWebhook"],
+        json!("https://hooks.acme.test/status")
+    );
+
+    // 4. `get_subscription` & `update_subscription` refuse blocked-project, archived, and
+    //    `showSubscriberPageOnStatusPage = false` status pages.
+    for (blocked, archived, show_sub) in [
+        (true, false, true),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+            status_page_id: page_id.clone(),
+            project_id: project_id.clone(),
+            page_title: "Gated Status".to_string(),
+            is_project_blocked: blocked,
+            is_archived: archived,
+            show_subscriber_page_on_status_page: show_sub,
+            ..StatusPageSubscriberPolicy::default()
+        });
+        let g = send(
+            &router,
+            Method::POST,
+            &format!("/api/status-page/get-subscription/{page_id}/{sub_id}/{token}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(
+            g.status,
+            StatusCode::BAD_REQUEST,
+            "get_subscription must fail for blocked={blocked} archived={archived} show={show_sub}"
+        );
+        let u = send_json(
+            &router,
+            Method::PUT,
+            &format!("/api/status-page/update-subscription/{page_id}/{sub_id}/{token}"),
+            &[],
+            &json!({ "isUnsubscribed": true }),
+        )
+        .await?;
+        assert_eq!(
+            u.status,
+            StatusCode::BAD_REQUEST,
+            "update_subscription must fail for blocked={blocked} archived={archived} show={show_sub}"
+        );
+    }
+
     Ok(())
 }

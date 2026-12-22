@@ -229,8 +229,8 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .route("/microsoft-teams/channels", get(teams_list_channels))
         .route("/microsoft-teams/channels/test", post(teams_test_channel))
         .route("/microsoft-teams/chats", get(teams_list_chats))
-        .route("/microsoft-teams/chats/refresh", post(teams_list_chats))
-        .route("/microsoft-teams/chats/test", post(teams_test_channel))
+        .route("/microsoft-teams/chats/refresh", post(teams_refresh_chats))
+        .route("/microsoft-teams/chats/test", post(teams_test_chat))
         // -- MatrixAPI (test, connect, sign-in, appservice, #14449 F1) --
         .route("/matrix/test", post(matrix_test_connection))
         .route("/matrix/connect", post(matrix_connect))

@@ -20,7 +20,8 @@ pub(super) use slack_teams::{
     slack_set_default_workspace, slack_sign_in_url, slack_test_channel, slack_user_auth_callback,
     teams_admin_consent_callback, teams_admin_consent_url, teams_app_manifest,
     teams_connector_config, teams_list_channels, teams_list_chats, teams_list_teams,
-    teams_refresh_teams, teams_sign_in_url, teams_test_channel, teams_user_auth_callback,
+    teams_refresh_chats, teams_refresh_teams, teams_sign_in_url, teams_test_channel,
+    teams_test_chat, teams_user_auth_callback,
 };
 pub(super) use video_call::{video_call_connection_test, video_call_zoom_transcript_reconnect};
 

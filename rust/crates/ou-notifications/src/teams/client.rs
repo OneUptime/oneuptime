@@ -1190,6 +1190,73 @@ impl MicrosoftTeamsClient {
         })
     }
 
+    /// Reads the display topic of a Microsoft Teams chat via Microsoft Graph
+    /// (`GET /v1.0/chats/{chatId}?$select=id,topic,chatType`).
+    /// Returns `Ok(Some(topic))` when named, `Ok(None)` when unnamed, or
+    /// `Err(TeamsError::Api { status_code: 401 | 403, .. })` when permission is denied.
+    pub async fn get_chat_topic(
+        &self,
+        graph_token: &str,
+        chat_id: &str,
+    ) -> Result<Option<String>, TeamsError> {
+        let graph = self.graph_origin();
+        let url = format!(
+            "{graph}/v1.0/chats/{}?$select=id,topic,chatType",
+            encode_uri_segment(chat_id)
+        );
+        let parsed = self.graph_get(graph_token, &url).await?;
+        Ok(parsed
+            .get("topic")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned))
+    }
+
+    /// Lists Microsoft Teams teams in the connected tenant via Microsoft Graph
+    /// (`GET /v1.0/groups?$filter=resourceProvisioningOptions/Any(x:x eq 'Team')&$select=id,displayName`).
+    pub async fn list_teams(&self, graph_token: &str) -> Result<Vec<(String, String)>, TeamsError> {
+        let graph = self.graph_origin();
+        let mut url = format!(
+            "{graph}/v1.0/groups?$filter=resourceProvisioningOptions/Any(x:x%20eq%20'Team')&$select=id,displayName"
+        );
+        let mut teams: Vec<(String, String)> = Vec::new();
+        for _ in 0..50 {
+            let page = self.graph_get(graph_token, &url).await?;
+            if let Some(arr) = page.get("value").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(id) = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let name = item
+                            .get("displayName")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(id);
+                        teams.push((id.to_owned(), name.to_owned()));
+                    }
+                }
+            }
+            let next = page.get("@odata.nextLink").and_then(Value::as_str);
+            match next {
+                Some(next_url) if !next_url.trim().is_empty() => {
+                    if self.enforce_microsoft_hosts {
+                        let validated = validate_graph_next_link(next_url, self.cloud)?;
+                        url = validated.to_string();
+                    } else {
+                        url = next_url.to_owned();
+                    }
+                }
+                _ => break,
+            }
+        }
+        Ok(teams)
+    }
+
     /// What was said in a channel since `oldest`, oldest first: its latest `limit` messages at
     /// most (`MicrosoftTeamsUtil.getChannelMessages`). A page that fails keeps what was read
     /// before it.

@@ -110,7 +110,10 @@ pub use stores::{
 pub use twilio_callbacks::{
     TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
 };
-pub use workspace_common::CHAT_AI_NOT_AVAILABLE;
+pub use workspace_common::{
+    add_chat_record_note, assert_may_add_chat_record_note, execute_chat_record_move,
+    is_chat_record_move_action, CHAT_AI_NOT_AVAILABLE,
+};
 
 use callback_gateway_handlers::{
     handle_call_amd_callback, handle_call_and_sms_gateway_send, handle_call_and_sms_gateway_test,
@@ -966,10 +969,16 @@ fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<Notifica
             slack_auth,
             require_slack_authorization,
         ));
-    let open = Router::new().route(
-        "/api/microsoft-bot/messages",
-        post(teams_handlers::handle_microsoft_bot_messages),
-    );
+    let open = Router::new()
+        .route(
+            "/api/microsoft-bot/messages",
+            get(teams_handlers::handle_microsoft_bot_messages_get)
+                .post(teams_handlers::handle_microsoft_bot_messages),
+        )
+        .route(
+            "/api/microsoft-bot/test",
+            get(teams_handlers::handle_microsoft_bot_test),
+        );
     let internal = Router::new()
         .route("/api/slack/send", post(handle_slack_send))
         .route("/api/microsoft-teams/send", post(handle_teams_send))

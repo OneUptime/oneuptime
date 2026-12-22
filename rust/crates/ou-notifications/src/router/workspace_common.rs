@@ -27,7 +27,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::chat_members::{
-    connected_projects, create_as_member, member_for_record, member_in_project,
+    assert_may_create, connected_projects, create_as_member, member_for_record, member_in_project,
     member_in_workspace, read_as_member, ChatMember, ChatRecordKind, ChatRefusal, ChatWorkspace,
     TRY_AGAIN_MESSAGE,
 };
@@ -481,6 +481,8 @@ pub(super) async fn press_remediation_approval(
     let workspace_type = match workspace {
         ChatWorkspace::Slack(_) | ChatWorkspace::SlackRequest(_) => WorkspaceType::Slack,
         ChatWorkspace::MicrosoftTeams(_) => WorkspaceType::MicrosoftTeams,
+        ChatWorkspace::Mattermost(_) => WorkspaceType::Mattermost,
+        ChatWorkspace::Matrix(_) => WorkspaceType::Matrix,
     };
 
     match presses
@@ -608,6 +610,122 @@ pub(super) async fn apply_record_move(
         mv.subject,
         state_name.unwrap_or_default()
     ))
+}
+
+/// Whether `action_id` is a supported chat record state transition (`Acknowledge*`, `Resolve*`,
+/// `MarkAsOngoing`, `MarkAsComplete`).
+pub fn is_chat_record_move_action(action_id: &str) -> bool {
+    record_move(action_id).is_some()
+}
+
+/// Executes a supported chat record state transition (`Acknowledge*`, `Resolve*`, `MarkAsOngoing`,
+/// `MarkAsComplete`) as `member` through `PgService` (enforcing caller RBAC, labels, and hooks).
+pub async fn execute_chat_record_move(
+    pool: &PgPool,
+    service: &PgService,
+    member: &ChatMember,
+    action_id: &str,
+    record_id: Uuid,
+) -> Result<String, ChatRefusal> {
+    let Some(mv) = record_move(action_id) else {
+        return Err(ChatRefusal::Said(format!(
+            "Unsupported action `{action_id}`."
+        )));
+    };
+    apply_record_move(pool, service, member, mv, record_id).await
+}
+
+fn note_table_and_action(
+    kind: ChatRecordKind,
+    is_public: bool,
+) -> Option<(&'static str, &'static str)> {
+    Some(match (kind, is_public) {
+        (ChatRecordKind::Incident, true) => {
+            ("IncidentPublicNote", "add a public note to this incident")
+        }
+        (ChatRecordKind::Incident, false) => (
+            "IncidentInternalNote",
+            "add a private note to this incident",
+        ),
+        (ChatRecordKind::IncidentEpisode, true) => (
+            "IncidentEpisodePublicNote",
+            "add a public note to this incident episode",
+        ),
+        (ChatRecordKind::IncidentEpisode, false) => (
+            "IncidentEpisodeInternalNote",
+            "add a private note to this incident episode",
+        ),
+        (ChatRecordKind::Alert, _) => ("AlertInternalNote", "add a private note to this alert"),
+        (ChatRecordKind::AlertEpisode, _) => (
+            "AlertEpisodeInternalNote",
+            "add a private note to this alert episode",
+        ),
+        (ChatRecordKind::ScheduledMaintenance, true) => (
+            "ScheduledMaintenancePublicNote",
+            "add a public note to this scheduled maintenance event",
+        ),
+        (ChatRecordKind::ScheduledMaintenance, false) => (
+            "ScheduledMaintenanceInternalNote",
+            "add a private note to this scheduled maintenance event",
+        ),
+        (ChatRecordKind::SecurityCase, _) => return None,
+    })
+}
+
+/// Checks whether `member` can read `record_id` and create a public/private note on it (used
+/// before opening a chat note dialog).
+pub async fn assert_may_add_chat_record_note(
+    pool: &PgPool,
+    service: &PgService,
+    member: &ChatMember,
+    kind: ChatRecordKind,
+    record_id: Uuid,
+    is_public: bool,
+) -> Result<(), ChatRefusal> {
+    let Some((table, action)) = note_table_and_action(kind, is_public) else {
+        return Err(ChatRefusal::Said(
+            "Adding notes to this record from chat is not supported.".to_owned(),
+        ));
+    };
+    read_as_member(service, pool, member, kind, record_id, &[], action).await?;
+    let mut data = Map::new();
+    data.insert(kind.key().to_owned(), json!(record_id.to_string()));
+    data.insert("note".to_owned(), json!("-"));
+    assert_may_create(service, member, table, data, action).await
+}
+
+/// Adds a public or internal note to `record_id` as `member` via `PgService` (enforcing
+/// caller RBAC, record privacy, labels, plan gates, and note hooks).
+pub async fn add_chat_record_note(
+    pool: &PgPool,
+    service: &PgService,
+    member: &ChatMember,
+    kind: ChatRecordKind,
+    record_id: Uuid,
+    is_public: bool,
+    note_text: &str,
+) -> Result<String, ChatRefusal> {
+    let trimmed = note_text.trim();
+    if trimmed.is_empty() {
+        return Err(ChatRefusal::Said("Note text is required.".to_owned()));
+    }
+    let Some((table, action)) = note_table_and_action(kind, is_public) else {
+        return Err(ChatRefusal::Said(
+            "Adding notes to this record from chat is not supported.".to_owned(),
+        ));
+    };
+    read_as_member(service, pool, member, kind, record_id, &[], action).await?;
+    let mut data = Map::new();
+    data.insert(kind.key().to_owned(), json!(record_id.to_string()));
+    data.insert("note".to_owned(), json!(trimmed));
+    create_as_member(service, member, table, data, Map::new(), action).await?;
+    let visibility =
+        if is_public && !matches!(kind, ChatRecordKind::Alert | ChatRecordKind::AlertEpisode) {
+            "public"
+        } else {
+            "private"
+        };
+    Ok(format!("Added {visibility} note to this {}.", kind.noun()))
 }
 
 /// What a press of `action_id` on the record `value` answers, done as the member `chat_user_id`

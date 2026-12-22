@@ -868,6 +868,12 @@ async fn r2_t3_04_matrix_and_mattermost_sign_in_links_are_dm_only_refuse_bots_ra
             get(move || async move { Json(json!({ "id": bot_mm_id })) }),
         )
         .route(
+            "/api/v4/users/me/teams",
+            get(|| async {
+                Json(json!([{ "id": "mm-team-1", "name": "ops", "display_name": "Ops" }]))
+            }),
+        )
+        .route(
             "/api/v4/users/username/{username}",
             get(move |axum::extract::Path(uname): axum::extract::Path<String>| async move {
                 if uname == "otherbot" {
@@ -1997,6 +2003,16 @@ async fn r2_t3_13_workspaces_matrix_appservice_auth_mattermost_encoding_and_db_e
             get(|| async { Json(json!({ "id": "mm-bot-1" })) }),
         )
         .route(
+            "/api/v4/users/me/teams",
+            get(|| async {
+                Json(json!([{
+                    "id": "team/../admin?evil=1#frag",
+                    "name": "tricky",
+                    "display_name": "Tricky Team"
+                }]))
+            }),
+        )
+        .route(
             "/api/v4/teams/{team_id}/channels",
             get(move |uri: Uri| {
                 let sink = Arc::clone(&recorded_channels_uris);
@@ -2042,11 +2058,30 @@ async fn r2_t3_13_workspaces_matrix_appservice_auth_mattermost_encoding_and_db_e
     .execute(&pool)
     .await?;
 
-    let state = pg_state_with_executor(
-        pool.clone(),
-        None,
-        Arc::new(InMemoryDataSourceExecutor::default()),
+    let r2_cfg = PlatformConfig {
+        is_billing_enabled: false,
+        ..PlatformConfig::default()
+    };
+    let r2_store = PgPlatformStore::new(pool.clone(), &r2_cfg);
+    let r2_oauth = ou_domain_platform::video_call_oauth::LiveVideoCallOAuthProvider::new(
+        ou_domain_platform::video_call_oauth::VideoCallOAuthConfig {
+            zoom: Some(
+                ou_domain_platform::video_call_oauth::VideoCallAppCredentials {
+                    client_id: "zoom-r2-cid".into(),
+                    client_secret: "zoom-r2-csec".into(),
+                    tenant_id: None,
+                },
+            ),
+            ..ou_domain_platform::video_call_oauth::VideoCallOAuthConfig::default()
+        },
     );
+    let state = Arc::new(PlatformDomainState::with_components(
+        r2_cfg,
+        Arc::new(r2_store),
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(r2_oauth),
+        Arc::new(InMemoryHealthProbe::default()),
+    ));
     let resolver = Arc::new(InMemoryAuthResolver::default());
     let (owner_auth, tenant) = issue_user_headers(
         &resolver,
@@ -2210,10 +2245,7 @@ async fn r2_t3_13_workspaces_matrix_appservice_auth_mattermost_encoding_and_db_e
     )
     .await?;
     assert_eq!(mm_suggestion.status, StatusCode::OK);
-    assert_eq!(
-        mm_suggestion.json()?["suggestion"]["username"],
-        json!("alice_ops")
-    );
+    assert_eq!(mm_suggestion.json()?["username"], json!("alice_ops"));
 
     let uris = recorded_uris.lock().clone();
     assert_eq!(
