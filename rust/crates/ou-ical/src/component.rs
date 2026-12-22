@@ -109,6 +109,9 @@ pub(crate) fn parse(lines: &[String]) -> Result<Vec<Component>, Malformed> {
             }
             "end" if has_no_parameters => {
                 let ended = open.pop().ok_or(Malformed)?;
+                if ended.name != property.value.trim().to_lowercase() {
+                    return Err(Malformed);
+                }
                 match open.last_mut() {
                     Some(parent) => parent.components.push(ended),
                     None => roots.push(ended),
@@ -226,13 +229,16 @@ mod tests {
             assert_eq!(parse_line(line), Err(Malformed), "{line}");
         }
         for text in [
-            // Cut off half way, ended twice, and a property of nothing.
+            // Cut off half way, ended twice, mismatched END tag, and a property of nothing.
             "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:x",
             "BEGIN:VCALENDAR\nEND:VCALENDAR\nEND:VCALENDAR",
             "BEGIN:VCALENDAR\nEND:VCALENDAR\nUID:x",
+            "BEGIN:VEVENT\nUID:1\nEND:VCALENDAR",
+            "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:1\nEND:VCALENDAR\nEND:VEVENT",
         ] {
             assert_eq!(parsed(text), Err(Malformed), "{text}");
         }
+        assert!(parsed("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:1\nEND:vevent\nEND:vcalendar").is_ok());
         let nested = "BEGIN:VEVENT\n".repeat(200_000);
         assert_eq!(parsed(&nested), Err(Malformed));
     }

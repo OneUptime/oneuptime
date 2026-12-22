@@ -894,3 +894,36 @@ async fn the_latency_an_account_s_last_read_kept_counts_as_one_it_reported() -> 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_soft_deleted_monitor_is_not_rewritten_or_fed() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let steps = monitor_steps(
+        vec![query("a", PUBSUB_PUBLISH_OPERATIONS_METRIC, topic(), &[])],
+        vec![],
+        "a",
+        5.0,
+    );
+    let active = seed_monitor(&pool, project, "Metrics", &steps).await?;
+    let deleted = seed_monitor(&pool, project, "Metrics", &steps).await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+        .bind(deleted)
+        .execute(&pool)
+        .await?;
+    let deps = deps_of(&pool, None);
+
+    let counts = move_monitors(&deps, Utc::now(), false).await?;
+    assert_eq!((counts.moved, counts.kept, counts.failed), (1, 0, 0));
+    assert_eq!(
+        metric_of(&steps_of(&pool, active).await?),
+        PUBSUB_MESSAGES_PUBLISHED_METRIC
+    );
+    // Soft-deleted monitor must stay untouched and emit no MonitorFeed item.
+    assert_eq!(
+        metric_of(&steps_of(&pool, deleted).await?),
+        PUBSUB_PUBLISH_OPERATIONS_METRIC
+    );
+    assert!(monitor_feed(&pool, deleted).await?.is_empty());
+    Ok(())
+}
