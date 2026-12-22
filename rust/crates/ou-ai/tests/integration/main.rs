@@ -12,6 +12,7 @@ mod ask_ai;
 mod ask_ai_operational_actions_live;
 mod ask_ai_viewer_scoping_live;
 mod audit_p1_remediation_and_investigation_pg;
+mod audit_r2_coverage;
 mod auto_remediation_engine_live;
 mod chat_ops_pg;
 mod closed_loop_pg;
