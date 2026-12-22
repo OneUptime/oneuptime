@@ -569,3 +569,29 @@ impl ModelHooks for TelemetrySourceMapHooks {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn source_map_validation_gzip_and_empty_cleanup_paths_work() -> Result<(), DbError> {
+        let hooks = TelemetrySourceMapHooks::new(None);
+        hooks
+            .cleanup_unreferenced_content(&[("p".to_string(), "s".to_string(), "h".to_string())])
+            .await;
+
+        assert!(validate_source_map_v3("not-json").is_err());
+        assert!(validate_source_map_v3("[]").is_err());
+        assert!(validate_source_map_v3(r#"{"version":2,"mappings":""}"#).is_err());
+        assert!(validate_source_map_v3(r#"{"version":3}"#).is_err());
+        validate_source_map_v3(r#"{"version":3,"mappings":"AAAA"}"#)?;
+        validate_source_map_v3(r#"{"version":3,"sections":[]}"#)?;
+
+        let compressed = gzip_compress(b"hello sourcemap")?;
+        assert_eq!(gzip_decompress(&compressed)?, "hello sourcemap");
+        assert!(gzip_decompress(b"not-valid-gzip").is_err());
+        assert_eq!(sha256_hex(b"abc").len(), 64);
+        Ok(())
+    }
+}

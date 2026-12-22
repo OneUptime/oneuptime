@@ -510,5 +510,46 @@ mod tests {
             incoming["value"]["defaultMonitorStatusId"],
             json!(status_id)
         );
+
+        // Cover unwrapped objects, object-wrapped defaultMonitorStatusId, duplicate names, and caller-owned IDs.
+        assert_eq!(
+            read_object_id(Some(&json!({ "value": "  id-1  " }))).as_deref(),
+            Some("id-1")
+        );
+        assert_eq!(read_object_id(Some(&json!("   "))), None);
+        assert_eq!(read_object_id(Some(&json!(42))), None);
+
+        let mut plain = json!({
+            "monitorStepsInstanceArray": [
+                {
+                    "id": "caller-1",
+                    "monitorCriteria": {
+                        "monitorCriteriaInstanceArray": [
+                            { "name": "Dup", "incidents": [{ "id": "inc-owned", "title": "A" }], "alerts": [] },
+                            { "name": "Dup", "incidents": [{ "title": "A" }], "alerts": [] }
+                        ]
+                    }
+                }
+            ]
+        });
+        let stored_plain = json!({
+            "monitorStepsInstanceArray": [
+                {
+                    "id": "stored-step",
+                    "monitorCriteria": {
+                        "monitorCriteriaInstanceArray": [
+                            { "id": "c-0", "name": "Dup", "incidents": [{ "id": "inc-owned", "title": "A" }] },
+                            { "id": "c-1", "name": "Dup", "incidents": [{ "id": "inc-pos", "title": "A" }] }
+                        ]
+                    }
+                }
+            ]
+        });
+        assign_monitor_steps_ids(&mut plain, Some(&stored_plain), Some(status_id));
+        assert_eq!(
+            plain["monitorStepsInstanceArray"][0]["id"],
+            json!("caller-1")
+        );
+        assert_eq!(plain["defaultMonitorStatusId"], json!(status_id));
     }
 }

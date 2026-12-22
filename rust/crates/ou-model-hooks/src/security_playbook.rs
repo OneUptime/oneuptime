@@ -676,3 +676,56 @@ impl ModelHooks for SecurityPlaybookHooks {
         Ok(OnUpdate::new(update_by))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn normalize_write_validates_name_trigger_detection_source_and_rule_ids() -> Result<(), DbError>
+    {
+        let mut blank_name = row(json!({ "name": "   " }));
+        assert!(normalize_write(&mut blank_name).is_err());
+
+        let mut bad_trigger = row(json!({ "name": "PB", "trigger": "Unknown" }));
+        assert!(normalize_write(&mut bad_trigger).is_err());
+
+        let mut bad_source = row(json!({ "name": "PB", "detectionSource": "Alien" }));
+        assert!(normalize_write(&mut bad_source).is_err());
+
+        let mut valid = row(json!({
+            "name": "  Contain Host  ",
+            "trigger": "Case Opened",
+            "minimumSecurityCasePriorityId": "",
+            "detectionSource": "",
+            "detectionRuleIds": "[\"11111111-1111-4111-8111-111111111111\"]"
+        }));
+        normalize_write(&mut valid)?;
+        assert_eq!(valid["name"], json!("Contain Host"));
+        assert_eq!(valid["minimumSecurityCasePriorityId"], Value::Null);
+        assert_eq!(valid["detectionSource"], Value::Null);
+        assert_eq!(
+            valid["detectionRuleIds"],
+            json!(["11111111-1111-4111-8111-111111111111"])
+        );
+
+        let mut valid_src = row(json!({
+            "name": 42,
+            "detectionSource": "Threat Intel",
+            "detectionRuleIds": ["22222222-2222-4222-8222-222222222222"]
+        }));
+        normalize_write(&mut valid_src)?;
+        assert_eq!(valid_src["name"], json!("42"));
+
+        assert_eq!(
+            project_of(&row(json!({ "projectId": "p1" }))).as_deref(),
+            Some("p1")
+        );
+        Ok(())
+    }
+}

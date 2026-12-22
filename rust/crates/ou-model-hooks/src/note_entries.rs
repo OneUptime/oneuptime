@@ -565,5 +565,30 @@ mod tests {
             approved_by_line(&["Ana".to_string(), "Bob".to_string()]).as_str(),
             "\n\nApproved by Ana, Bob."
         );
+
+        let anon = row(json!({
+            "savedFromChatMessage": { "workspaceType": "Slack", "authorName": "   ", "authorUserId": "USER-1" },
+            "postedFromSlackMessageId": ":170",
+        }));
+        let saved = SavedFrom::read(&anon);
+        assert_eq!(saved.as_ref().map(SavedFrom::author), Some("Someone"));
+        assert_eq!(saved.as_ref().map(SavedFrom::workspace), Some("Slack"));
+        assert_eq!(saved.as_ref().and_then(|s| s.channel(&anon)), None);
+        assert_eq!(
+            note_updated(
+                NoteKind::Private,
+                &link(),
+                &FeedMarkdown::as_markdown("Investigating")
+            ),
+            "📄 updated **Private Note** for this [Incident INC-7](https://ou.test/i)\n\nInvestigating"
+        );
+        assert_eq!(
+            NoteTable::named("IncidentInternalNote").map(|t| t.kind),
+            Some(NoteKind::Private)
+        );
+        log_failure(
+            &WorkspaceRecord::new("p", WorkspaceEventType::Incident, "i"),
+            Err(DbError::BadData("simulated".to_string())),
+        );
     }
 }

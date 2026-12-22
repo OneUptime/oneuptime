@@ -625,5 +625,42 @@ mod tests {
             clear_mark(&mut PgRow::new(), &rules),
             Err(bad(OPTIONS_DIFFER))
         );
+        let mut clean = PgRow::new();
+        assert_eq!(clear_mark(&mut clean, &[row(json!({}))]), Ok(()));
+        assert!(!clean.contains_key("options"));
+
+        // Exercise remaining Severities, RuleType, single notificationChannel, bad severities, and severities_after list_changes.
+        assert_eq!(Severities::Incident.noun(), "incident");
+        assert_eq!(Severities::Alert.noun(), "alert");
+        assert!(sent_rule_type(None).is_err());
+        assert!(sent_rule_type(Some(&json!("UnknownRule"))).is_err());
+        let mut single_ch = row(json!({ "notificationChannel": "SMS" }));
+        assert_eq!(normalise_channels(&mut single_ch), Ok(()));
+        assert_eq!(single_ch["notificationChannels"], json!(["SMS"]));
+        assert!(normalise_channels(&mut row(json!({ "notificationChannel": "Fax" }))).is_err());
+        assert!(
+            normalise_severities(&mut row(json!({ "incidentSeverities": "not-list" }))).is_err()
+        );
+        assert!(normalise_severities(&mut row(json!({ "incidentSeverities": [7] }))).is_err());
+
+        let add_id = Uuid::new_v4();
+        let rem_id = Uuid::new_v4();
+        let mut list_changes = std::collections::BTreeMap::new();
+        list_changes.insert(
+            "incidentSeverities".to_string(),
+            ou_db_pg::ListChange {
+                add: vec![add_id],
+                remove: vec![rem_id],
+            },
+        );
+        let mut upd = UpdateBy::new(Map::new(), Map::new(), InteractionProps::root());
+        upd.list_changes = Some(list_changes);
+        assert!(changes_scope(&upd));
+        let after = severities_after(
+            &upd,
+            &row(json!({ "incidentSeverities": [rem_id.to_string()] })),
+            Severities::Incident,
+        );
+        assert_eq!(after, vec![add_id.to_string()]);
     }
 }

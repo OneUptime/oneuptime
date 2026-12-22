@@ -609,5 +609,26 @@ mod tests {
             }))
         );
         mark_pending(&cache, "", feature::DISCOVERY_SCANS).await;
+        // Exercise is_empty, with_feature_pending, and record_poll_outcome (blank & active probe)
+        assert!(ProbePendingWork::default().is_empty());
+        let pending_now = with_feature_pending(None, feature::MONITORS);
+        assert_eq!(pending_now["flags"][feature::MONITORS], json!(true));
+        record_poll_outcome(&cache, "", feature::MONITORS, false, at, None).await;
+        record_poll_outcome(
+            &cache,
+            "ab-probe",
+            feature::DISCOVERY_SCANS,
+            false,
+            DateTime::from_timestamp_millis(1_700_000_020_000).unwrap_or(at),
+            Some(DateTime::from_timestamp_millis(1_700_000_120_000).unwrap_or(at)),
+        )
+        .await;
+        let after_poll = cache
+            .get("probe-pending-work:ab-probe")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|raw| ProbePendingWork::from_json_str(&raw));
+        assert!(after_poll.is_some_and(|s| !s.is_empty()));
     }
 }

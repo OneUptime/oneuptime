@@ -631,6 +631,83 @@ mod tests {
         );
         assert_eq!(monitor.display_color, GREEN_500);
         assert!(kind_of(WorkspaceEventType::SecurityHunt).is_none());
+
+        // Scoped status pages (populated, untitled, and empty-deleted), Alert single-object relation,
+        // ScheduledMaintenance publishOnStatusPageAt + remediationNotes, and IncidentEpisode suppression.
+        let scoped_inc = entry(
+            WorkspaceEventType::Incident,
+            json!({
+                "title": "Edge outage",
+                "isScopedToStatusPages": true,
+                "statusPages": [
+                    { "_id": "sp1", "name": "Main Status" },
+                    { "_id": "sp2", "name": "   " }
+                ],
+                "remediationNotes": "Rollback v2",
+                "createdAt": "2026-12-20T10:00:00Z"
+            }),
+        );
+        assert!(scoped_inc.markdown.contains("Main Status"));
+        assert!(scoped_inc.markdown.contains("Untitled status page"));
+        assert!(scoped_inc.markdown.contains("Rollback v2"));
+        assert!(scoped_inc.created_at.is_some());
+
+        let scoped_empty = entry(
+            WorkspaceEventType::Incident,
+            json!({
+                "title": "Hidden outage",
+                "isScopedToStatusPages": true,
+                "statusPages": []
+            }),
+        );
+        assert!(scoped_empty
+            .markdown
+            .contains("not shown on any status page"));
+
+        let alert = entry(
+            WorkspaceEventType::Alert,
+            json!({
+                "title": "CPU high",
+                "alertNumber": 9,
+                "monitor": { "_id": "m1", "name": "Worker", "projectId": PROJECT },
+                "currentAlertState": { "name": "Triggered" },
+                "alertSeverity": { "name": "Warning" },
+                "isManuallyCreated": true
+            }),
+        );
+        assert!(alert.markdown.contains("Worker"));
+        assert!(alert.markdown.contains("#9"));
+
+        let episode = entry(
+            WorkspaceEventType::IncidentEpisode,
+            json!({
+                "title": "Episode 1",
+                "episodeNumber": 3,
+                "rootCause": "Ignored on episode create",
+                "remediationNotes": "Also ignored"
+            }),
+        );
+        assert!(!episode.markdown.contains("Ignored on episode create"));
+
+        let maint = entry(
+            WorkspaceEventType::ScheduledMaintenance,
+            json!({
+                "title": "DB Upgrade",
+                "startsAt": "2026-12-20T10:00:00Z",
+                "endsAt": "2026-12-20T11:30:00Z",
+                "publishOnStatusPageAt": "2026-12-19T10:00:00Z"
+            }),
+        );
+        assert!(maint.markdown.contains("Dec 19 2026"));
+
+        let policy = entry(
+            WorkspaceEventType::OnCallDutyPolicy,
+            json!({
+                "name": "Primary",
+                "labels": [{ "_id": "l1", "name": "core" }]
+            }),
+        );
+        assert!(policy.markdown.contains("Primary"));
     }
 
     #[test]

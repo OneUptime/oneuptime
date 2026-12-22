@@ -1327,4 +1327,30 @@ mod tests {
         assert_eq!(with_article("container group"), "a container group");
         assert_eq!(with_article("SQL failover group"), "a SQL failover group");
     }
+
+    #[test]
+    fn cloud_catalog_parse_and_evaluate_error_paths_cover_remaining_branches() {
+        let catalog = &*CATALOG;
+        let to_words = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        for bad in [
+            "aws ec2 describe",
+            "cloud",
+            "cloud describe",
+            "cloud dry-run",
+            "cloud dry-run dry-run stop i-123",
+            "cloud dry-run --region us-east-1",
+            "cloud dry-run describe i-123",
+            "cloud stop i-123 --bogus-flag val",
+        ] {
+            let verdict = evaluate(catalog, Provider::Aws, &to_words(bad));
+            assert_eq!(
+                verdict.tier,
+                Tier::Denied,
+                "expected Denied for '{bad}': {verdict:?}"
+            );
+        }
+        // Oversized command length refusal
+        let huge = vec!["cloud".to_string(), "a".repeat(MAX_COMMAND_LENGTH + 5)];
+        assert_eq!(evaluate(catalog, Provider::Aws, &huge).tier, Tier::Denied);
+    }
 }

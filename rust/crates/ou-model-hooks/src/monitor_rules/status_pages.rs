@@ -648,3 +648,22 @@ impl ModelHooks for PageRuleHooks {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_rules_debug_table_and_changed_helpers_work() {
+        assert!(format!("{MONITORS:?}").contains("StatusPageMonitorRule"));
+        assert_eq!(MONITORS.table(), "StatusPageMonitorRule");
+        assert_eq!(MONITOR_GROUPS.table(), "StatusPageMonitorGroupRule");
+        assert_eq!(matched("monitor name").regex, "api-.*");
+        assert!(Changed::default().is_empty());
+        assert!(!Changed {
+            added: vec!["r1".to_string()],
+            ..Changed::default()
+        }
+        .is_empty());
+    }
+}

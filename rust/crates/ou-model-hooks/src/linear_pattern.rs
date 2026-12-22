@@ -1046,4 +1046,44 @@ mod tests {
             "is too large to run. Shorten it, or repeat its parts fewer times."
         );
     }
+
+    #[test]
+    fn escapes_character_classes_octal_hex_unicode_and_syntax_errors_cover_parser_branches() {
+        // Control, hex, unicode, backspace, octal escapes inside character classes & atoms
+        for valid in [
+            r"[\f\n\r\t\v\b]",
+            r"[\cA\cZ]",
+            r"[\x41-\x5a\x61-\x7a\xZZ]",
+            r"[\u0041-\u005A\u0061-\u007a\uZZZZ]",
+            r"[\0\12\377\47]",
+            r"\x41\u0042\cC\f\n\r\t\v",
+            r"(a|b)?c+",
+            r"((?:a)?|b)x",
+            r"\/foo\/bar",
+        ] {
+            let _ = check(valid);
+        }
+        // Syntax error paths: trailing backslash, nothing to repeat, invalid group name,
+        // unterminated class, invalid \k with named groups, dangling \ inside class
+        for bad in [
+            "*abc",
+            "a**",
+            "(?<>a)",
+            "(?<a",
+            "abc\\",
+            "[abc",
+            "[abc\\",
+            "(?<ok>a)[\\k]",
+            "(?<ok>a)\\k<missing>",
+            "(?<ok>a)\\k<ok>",
+        ] {
+            assert!(check(bad).is_some(), "expected refusal for {bad}");
+        }
+        assert!(hex_value(Some(b'9' as u16)) == Some(9));
+        assert!(hex_value(Some(b'F' as u16)) == Some(15));
+        assert!(hex_value(Some(b'a' as u16)) == Some(10));
+        assert!(hex_value(Some(b'g' as u16)).is_none());
+        assert!(hex_value(None).is_none());
+        assert!(!syntax_error_reason(&SandboxError::Timeout { timeout_ms: 100 }).is_empty());
+    }
 }

@@ -1544,5 +1544,19 @@ mod tests {
             parsed.and_then(|m| m.get("A").cloned()).as_deref(),
             Some("B")
         );
+
+        // Component key placeholder / blank refusal
+        assert!(assert_created_component_key(Some(&json!("secret")), "a probe").is_err());
+        assert!(assert_created_component_key(Some(&json!("   ")), "a probe").is_err());
+        assert!(assert_created_component_key(
+            Some(&json!("please-change-this-to-random-value")),
+            "a runner",
+        )
+        .is_err());
+        assert!(assert_created_component_key(
+            Some(&json!("strong-random-key-1234567890abcdef")),
+            "a probe",
+        )
+        .is_ok());
     }
 }

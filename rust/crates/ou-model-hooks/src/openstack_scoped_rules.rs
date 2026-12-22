@@ -853,5 +853,43 @@ mod tests {
         let mut none = Map::new();
         add_labels(&mut none, &ScopedRulesMatch::default());
         assert!(none.is_empty());
+
+        // Cover ScopedRecord::Alert helpers, add_up dedup, and log_outcome branches.
+        assert_eq!(ScopedRecord::Alert.noun(), "alert");
+        assert_eq!(ScopedRecord::Alert.record_column(), "alertId");
+        assert_eq!(ScopedRecord::Alert.owner_table("userId"), "AlertOwnerUser");
+        assert_eq!(ScopedRecord::Alert.owner_table("teamId"), "AlertOwnerTeam");
+        assert_eq!(ScopedRecord::Alert.feed().table, ALERT_FEED.table);
+
+        let mut acc = OwnersAdded {
+            user_ids: vec!["u1".to_string()],
+            team_ids: vec![],
+            not_added: vec![OwnerNotAdded {
+                column: "userId",
+                id: "u-skip".to_string(),
+                refusal: None,
+            }],
+        };
+        add_up(
+            &mut acc,
+            OwnersAdded {
+                user_ids: vec![],
+                team_ids: vec!["t1".to_string()],
+                not_added: vec![
+                    OwnerNotAdded {
+                        column: "userId",
+                        id: "U-SKIP".to_string(),
+                        refusal: None,
+                    },
+                    OwnerNotAdded {
+                        column: "teamId",
+                        id: "t-skip".to_string(),
+                        refusal: None,
+                    },
+                ],
+            },
+        );
+        assert_eq!(acc.not_added.len(), 2);
+        log_outcome(ScopedRecord::Alert, Uuid::new_v4(), Uuid::new_v4(), &acc);
     }
 }

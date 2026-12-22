@@ -855,3 +855,63 @@ impl ModelHooks for ConfirmedByMasterAdminHooks {
         Ok(OnDelete::new(delete_by))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn account_write_helpers_and_debug_paths_cover_edges() {
+        let cache = Arc::new(LocalCacheBackend::new(1_000));
+        let hooks = AccountWriteHooks::new(Some(cache.clone()), AccessChangeRelay::default());
+        assert!(format!("{hooks:?}").contains("AccountWriteHooks"));
+        let sso_hooks = ConfirmedByMasterAdminHooks::new(Some(cache));
+        assert!(format!("{sso_hooks:?}").contains("ConfirmedByMasterAdminHooks"));
+
+        hooks.forget_wrong_codes("User-1").await;
+        AccountWriteHooks::new(None, AccessChangeRelay::default())
+            .forget_wrong_codes("User-1")
+            .await;
+
+        assert!(!names_only(None, "u1"));
+        assert!(names_only(Some(&json!("U1")), "u1"));
+        assert!(names_only(Some(&json!({ "value": ["u1", "U1"] })), "u1"));
+        assert!(!names_only(Some(&json!({ "value": ["u1", "u2"] })), "u1"));
+        assert!(!names_only(Some(&json!({ "value": [] })), "u1"));
+
+        assert_eq!(text_of(Some(&json!("hello"))), Some("hello"));
+        assert_eq!(
+            text_of(Some(&json!({ "value": "wrapped" }))),
+            Some("wrapped")
+        );
+        assert_eq!(text_of(Some(&json!(42))), None);
+
+        let email_row = Map::from_iter([("email".to_string(), json!("  Alice@Example.com "))]);
+        assert_eq!(
+            written_email(&email_row).as_deref(),
+            Some("alice@example.com")
+        );
+        assert!(!changes_email(&email_row, Some("alice@example.com")));
+        assert!(changes_email(&email_row, Some("bob@example.com")));
+
+        assert!(!writes_password(&Map::new()));
+        assert!(!writes_password(&Map::from_iter([(
+            "password".to_string(),
+            Value::Null,
+        )])));
+        assert!(!writes_password(&Map::from_iter([(
+            "password".to_string(),
+            json!(""),
+        )])));
+        assert!(writes_password(&Map::from_iter([(
+            "password".to_string(),
+            json!("secret"),
+        )])));
+        assert!(writes_password(&Map::from_iter([(
+            "password".to_string(),
+            json!(12345),
+        )])));
+    }
+}

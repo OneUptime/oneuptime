@@ -236,5 +236,71 @@ mod tests {
             starts.starts_with("Rule criteria filter 1: A pattern rule criteria operator's pattern cannot run: it refers back"),
             "{starts}"
         );
+
+        // Numbers, booleans, arrays, blank/long fields, unsupported operators, >max items/filters, extra keys, bad isEnabled.
+        assert_eq!(
+            validation_error(&criteria(json!([
+                { "field": "count", "operator": "Equals", "value": 42 },
+                { "field": "active", "operator": "Equals", "value": true },
+                { "field": "labels", "operator": "HasAnyOf", "value": ["id-1", "id-2"] }
+            ]))),
+            None
+        );
+        assert!(validation_error(&criteria(json!(["not-obj"]))).is_some());
+        assert!(validation_error(&criteria(
+            json!([{ "field": 123, "operator": "Equals", "value": "x" }])
+        ))
+        .is_some());
+        assert!(validation_error(&criteria(
+            json!([{ "field": "   ", "operator": "Equals", "value": "x" }])
+        ))
+        .is_some());
+        let long_field = "x".repeat(RULE_CRITERIA_MAX_STRING_LENGTH + 1);
+        assert!(validation_error(&criteria(
+            json!([{ "field": long_field, "operator": "Equals", "value": "x" }])
+        ))
+        .is_some());
+        assert!(validation_error(&criteria(
+            json!([{ "field": "name", "operator": "UnknownOp", "value": "x" }])
+        ))
+        .is_some());
+        let too_many_rel: Vec<String> = (0..(RULE_CRITERIA_MAX_RELATION_VALUES + 1))
+            .map(|i| format!("id-{i}"))
+            .collect();
+        assert!(validation_error(&criteria(
+            json!([{ "field": "labels", "operator": "HasAnyOf", "value": too_many_rel }])
+        ))
+        .is_some());
+        assert!(validation_error(&criteria(
+            json!([{ "field": "name", "operator": "Equals", "value": null }])
+        ))
+        .is_some());
+        assert!(validation_error(&criteria(
+            json!([{ "field": "name", "operator": "Equals", "value": {} }])
+        ))
+        .is_some());
+        assert!(validation_error(&criteria(
+            json!([{ "field": "name", "operator": "Equals", "value": ["a"] }])
+        ))
+        .is_some());
+        assert!(validation_error(
+            &json!({ "schemaVersion": 1, "filterCondition": "All", "filters": "bad" })
+        )
+        .is_some());
+        let too_many_filters: Vec<Value> = (0..(RULE_CRITERIA_MAX_FILTERS + 1))
+            .map(|_| json!({ "field": "name", "operator": "Equals", "value": "x" }))
+            .collect();
+        assert!(validation_error(&criteria(Value::Array(too_many_filters))).is_some());
+        assert!(validation_error(
+            &json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [], "extra": 1 })
+        )
+        .is_some());
+        assert!(validation_error(&json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [], "isEnabled": "yes" })).is_some());
+        assert_eq!(
+            validation_error(
+                &json!({ "schemaVersion": 1, "filterCondition": "Any", "filters": [], "isEnabled": false })
+            ),
+            None
+        );
     }
 }
