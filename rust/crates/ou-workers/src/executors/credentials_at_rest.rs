@@ -883,6 +883,12 @@ mod tests {
         )
         .await?;
 
+        // Age the baseline DataMigrations timestamps past the 24h SETTLE_PERIOD so a
+        // freshly created CI Postgres container does not stay in CredentialsAtRestOutcome::Waiting.
+        sqlx::query(r#"UPDATE "DataMigrations" SET "executedAt" = NOW() - INTERVAL '2 days'"#)
+            .execute(&pool)
+            .await?;
+
         let pg_service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig::default(),
