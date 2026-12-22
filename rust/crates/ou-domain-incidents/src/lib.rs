@@ -19,7 +19,6 @@ pub mod incidents_api;
 pub mod link_pages;
 pub mod live_ai;
 pub mod live_notifications;
-pub mod live_transcripts;
 mod maintenance_phase;
 pub mod maintenance_schedule;
 pub mod monitor_pause;
@@ -63,7 +62,6 @@ pub mod who_is_told;
 
 pub use live_ai::LiveAiDraftProvider;
 pub use live_notifications::LiveNotificationDispatcher;
-pub use live_transcripts::PgTranscriptProvider;
 
 use axum::Router;
 use ou_workers::catalog::DomainExecutorRegistry;

@@ -530,8 +530,6 @@ pub struct IncidentsDomainState {
     pub timeline_engine: Arc<crate::state_timeline::StateTimelineEngine>,
     /// Episode grouping engine (priority rules + HMAC + lock + waiting buffer + flapping).
     pub grouping_engine: Arc<crate::grouping::EpisodeGroupingEngine>,
-    /// Collaborative postmortem document engine.
-    pub postmortem_engine: Arc<crate::postmortem::PostmortemDocumentEngine>,
     /// Public note approval engine.
     pub approval_engine: Arc<crate::postmortem::PublicNoteApprovalEngine>,
     /// Escalation execution & merged-page engine.
@@ -669,10 +667,6 @@ impl IncidentsDomainState {
             secret.clone(),
             Arc::clone(&clock),
         ));
-        let postmortem_engine = Arc::new(crate::postmortem::PostmortemDocumentEngine::new(
-            Arc::clone(&incidents_store),
-            Arc::clone(&clock),
-        ));
         let approval_engine = Arc::new(crate::postmortem::PublicNoteApprovalEngine::new(
             Arc::clone(&incidents_store),
             Arc::clone(&clock),
@@ -698,7 +692,6 @@ impl IncidentsDomainState {
             clock,
             timeline_engine,
             grouping_engine,
-            postmortem_engine,
             approval_engine,
             escalation_engine,
             server_disabled_products: RwLock::new(HashSet::new()),
