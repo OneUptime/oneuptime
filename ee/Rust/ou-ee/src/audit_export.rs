@@ -843,6 +843,7 @@ mod tests {
     use ou_http_kit::{AllowlistEntry, SsrfPolicy};
     use reqwest::header::CONTENT_TYPE;
     use reqwest::Method;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -1898,6 +1899,246 @@ mod tests {
                 json!({ "field": "ipAddress", "newValue": "203.0.113.9" }),
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn syslog_enforces_ssrf_policy_and_dns_pinning_for_tcp_udp_and_tls(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let rec = build_test_export_record(Some(Uuid::nil()), 3, now);
+        let default_policy = SsrfPolicy::default();
+
+        // Bind live loopback TCP & UDP listeners to verify zero packets reach them under default policy.
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let tcp_port = tcp_listener.local_addr()?.port();
+        let udp_listener = UdpSocket::bind("127.0.0.1:0").await?;
+        let udp_port = udp_listener.local_addr()?.port();
+
+        for protocol in ["tcp", "udp", "tls"] {
+            let port = if protocol == "udp" {
+                udp_port
+            } else {
+                tcp_port
+            };
+            for host in [
+                "127.0.0.1",
+                "[::1]",
+                "169.254.169.254",
+                "10.0.0.1",
+                "192.168.1.1",
+                "localhost",
+                "metadata.google.internal",
+                "postgres",
+                "redis.default.svc.cluster.local",
+            ] {
+                let cfg: Map<String, Value> = serde_json::from_value(json!({
+                    "host": host,
+                    "port": port,
+                    "protocol": protocol,
+                }))
+                .unwrap_or_default();
+                let res = deliver_audit_export_batch(
+                    "syslog",
+                    &cfg,
+                    &Map::new(),
+                    "sys-ssrf",
+                    std::slice::from_ref(&rec),
+                    &default_policy,
+                    true,
+                    now,
+                )
+                .await;
+                assert!(
+                    res.is_err_and(|err| !err.retryable),
+                    "SSRF rejection must be permanent for {protocol}://{host}"
+                );
+            }
+        }
+
+        // Neither loopback socket received any traffic.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), tcp_listener.accept())
+                .await
+                .is_err()
+        );
+        let mut udp_buf = [0u8; 64];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), udp_listener.recv(&mut udp_buf))
+                .await
+                .is_err()
+        );
+
+        // Allowlisted hostname resolves via DNS and returns pinned SocketAddrs.
+        let localhost_policy = SsrfPolicy {
+            allowlist: [AllowlistEntry::parse("localhost")]
+                .into_iter()
+                .flatten()
+                .collect(),
+            ..SsrfPolicy::default()
+        };
+        let pinned = resolve_syslog_addrs(&localhost_policy, "localhost", tcp_port)
+            .await
+            .ok()
+            .ok_or("expected pinned localhost addrs")?;
+        assert!(!pinned.is_empty());
+        assert!(pinned.iter().all(|a| a.port() == tcp_port));
+
+        // Unresolvable public-looking hostname returns transient DNS error, respecting opaque_errors.
+        assert!(
+            resolve_syslog_addrs(&default_policy, "nonexistent.invalid", 514)
+                .await
+                .is_err_and(|e| e.retryable && e.message.contains("DNS lookup failed"))
+        );
+
+        let opaque_policy = SsrfPolicy {
+            opaque_errors: true,
+            ..SsrfPolicy::default()
+        };
+        assert!(
+            resolve_syslog_addrs(&opaque_policy, "nonexistent.invalid", 514)
+                .await
+                .is_err_and(|e| e.retryable && e.message == "Target could not be reached.")
+        );
+
+        // send_ssrf_checked validates hostname/URL BEFORE DNS resolution so opaque_errors never leaks DNS.
+        assert!(send_ssrf_checked(
+            &opaque_policy,
+            Method::POST,
+            "http://redis:6379/hook",
+            HeaderMap::new(),
+            None,
+        )
+        .await
+        .is_err_and(|e| !e.retryable && e.message == "Target could not be reached."));
+
+        // IPv4 vs IPv6 UDP bind address selection.
+        assert_eq!(
+            udp_bind_addr(&[SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 514)]),
+            "0.0.0.0:0"
+        );
+        assert_eq!(
+            udp_bind_addr(&[SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 514)]),
+            "[::]:0"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn syslog_udp_handles_multibyte_utf8_and_structured_shortening_without_panicking(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Direct char-boundary truncation across 2-, 3-, and 4-byte UTF-8 characters.
+        assert_eq!(truncate_utf8_bytes("abc", 10), "abc");
+        assert_eq!(truncate_utf8_bytes("aé", 2), "a");
+        assert_eq!(truncate_utf8_bytes("日本語", 4), "日");
+        assert_eq!(truncate_utf8_bytes("🔥🎉", 5), "🔥");
+
+        let now = Utc::now();
+        // Structured shortening keeps valid JSON when name/changes values exceed max_bytes.
+        let rich = json!({
+            "schemaVersion": 3,
+            "createdAt": "2026-12-22T00:00:00Z",
+            "resourceName": "日本語".repeat(80),
+            "changes": [
+                {
+                    "field": "description",
+                    "oldValue": "αβγ".repeat(600),
+                    "newValue": { "nested": "🔥".repeat(400) },
+                    "summary": ["line-1 ".repeat(40), "line-2", "line-3", 42]
+                },
+                {
+                    "field": "smallObj",
+                    "oldValue": { "a": 1 },
+                    "newValue": 123
+                },
+                "non-object-change"
+            ]
+        });
+        let fitted = fit_syslog_udp_message("oneuptime", &rich, now, 1024);
+        assert!(fitted.len() <= 1024, "len={}", fitted.len());
+        let json_part = fitted
+            .split_once(" - ")
+            .and_then(|(_, rest)| rest.split_once(" - "))
+            .map(|(_, body)| body)
+            .ok_or("missing RFC 5424 delimiter")?;
+        let parsed: Value = serde_json::from_str(json_part)?;
+        assert!(parsed["resourceName"]
+            .as_str()
+            .is_some_and(|s| s.contains("more characters")));
+
+        // Many changes trigger binary search keeping a prefix + "[… N more changes]" / "[… 1 more change]".
+        let many_changes: Vec<Value> = (0..30)
+            .map(|i| json!({ "field": format!("field_{i:02}"), "newValue": "val" }))
+            .collect();
+        let crowded_v3 = json!({
+            "schemaVersion": 3,
+            "createdAt": "2026-12-22T00:00:00Z",
+            "changes": many_changes,
+        });
+        let kept_subset = fit_syslog_udp_message("oneuptime", &crowded_v3, now, 600);
+        assert!(kept_subset.len() <= 600);
+        assert!(kept_subset.contains("more change"));
+
+        // Schema v1 with a single omitted change covers singular "change" + schemaVersion < 2.
+        let two_changes = json!({
+            "schemaVersion": 1,
+            "createdAt": "2026-12-22T00:00:00Z",
+            "changes": [
+                { "field": "first_field_name_01", "newValue": "abcdefgh" },
+                { "field": "second_field_name_02", "newValue": "abcdefgh" },
+            ]
+        });
+        let full_v1 = format_rfc5424_syslog_message("oneuptime", &two_changes, now);
+        let kept_one = fit_syslog_udp_message("oneuptime", &two_changes, now, full_v1.len() - 10);
+        assert!(kept_one.len() <= full_v1.len() - 10);
+        assert!(kept_one.contains("1 more change]"));
+
+        // Tiny budget forces mid == 0 break and falls back to UTF-8-safe byte truncation.
+        let tiny = fit_syslog_udp_message("oneuptime", &crowded_v3, now, 40);
+        assert!(tiny.len() <= 40);
+        assert!(std::str::from_utf8(tiny.as_bytes()).is_ok());
+
+        // Non-object JSON record exceeding max_bytes also truncates safely on a UTF-8 char boundary.
+        let non_obj = fit_syslog_udp_message("oneuptime", &json!("日本語🔥".repeat(20)), now, 90);
+        assert!(non_obj.len() <= 90);
+        assert!(std::str::from_utf8(non_obj.as_bytes()).is_ok());
+
+        // Real UDP delivery of a >65507-byte multi-byte UTF-8 record must NOT panic and must arrive
+        // as valid UTF-8 within the 65507-byte UDP ceiling.
+        let udp_srv = UdpSocket::bind("127.0.0.1:0").await?;
+        let udp_port = udp_srv.local_addr()?.port();
+        let policy = loopback_policy();
+        let huge_utf8 = json!({
+            "createdAt": "2026-12-22T00:00:00Z",
+            "userName": "管理者🔥",
+            "big": "日本語🔥".repeat(10_000),
+        });
+        for max_size in [1024u64, 65507u64] {
+            let cfg: Map<String, Value> = serde_json::from_value(json!({
+                "host": "127.0.0.1",
+                "port": udp_port,
+                "protocol": "udp",
+                "maxMessageSize": max_size,
+            }))
+            .unwrap_or_default();
+            assert!(deliver_audit_export_batch(
+                "syslog",
+                &cfg,
+                &Map::new(),
+                "sys-udp-utf8",
+                std::slice::from_ref(&huge_utf8),
+                &policy,
+                false,
+                now,
+            )
+            .await
+            .is_ok());
+            let mut buf = vec![0u8; 65535];
+            let n = tokio::time::timeout(Duration::from_secs(2), udp_srv.recv(&mut buf)).await??;
+            assert!(n <= max_size as usize, "received {n} > {max_size}");
+            let received = std::str::from_utf8(&buf[..n])?;
+            assert!(received.starts_with("<110>1 "));
+        }
         Ok(())
     }
 }

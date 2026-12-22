@@ -794,6 +794,38 @@ async fn the_postgres_console_answers_rows_as_values() -> TestResult {
     assert_eq!(shown["columns"], json!(["server_version"]));
     let explained = run_postgres_query(&pool, "EXPLAIN SELECT 1", true, 10).await?;
     assert_eq!(explained["rowsReturned"], 1);
+    let escaped = run_postgres_query(&pool, r"SELECT E'it''s\'' AS quoted", true, 10).await?;
+    assert_eq!(escaped["rows"], json!([{ "quoted": "it's'" }]));
+
+    // Adversarial read-only breakout payloads (E'\'' / E'\\' / newline continuation / unclosed
+    // literals) and comment-obfuscated host-access calls must be refused and leave the DB untouched.
+    for breakout in [
+        r"SELECT E'\''; COMMIT; CREATE TABLE pwned(x int); -- '",
+        r"SELECT E'\\'; COMMIT; CREATE TABLE pwned(x int); -- '",
+        "SELECT E'a'\n'\\''; COMMIT; CREATE TABLE pwned(x int); -- '",
+        "SELECT 'unclosed",
+    ] {
+        assert!(
+            run_postgres_query(&pool, breakout, true, 10).await.is_err(),
+            "expected read-only breakout rejected on live PG: {breakout}"
+        );
+    }
+    for host_bypass in [
+        r#"COPY "console_probe" TO /*x*/ '/tmp/pwn'"#,
+        "SELECT pg_read_file/*x*/('/etc/passwd')",
+        r#"SELECT "pg_read_file"/*x*/('/etc/passwd')"#,
+    ] {
+        assert!(
+            run_postgres_query(&pool, host_bypass, false, 10)
+                .await
+                .is_err(),
+            "expected host-access bypass rejected on live PG: {host_bypass}"
+        );
+    }
+    let pwned_exists: Option<String> = sqlx::query_scalar("SELECT to_regclass('pwned')::text")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(pwned_exists, None);
 
     let created =
         run_postgres_query(&pool, "CREATE TABLE console_probe (id int)", false, 10).await?;

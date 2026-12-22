@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpStream, UdpSocket};
@@ -526,8 +526,9 @@ pub(super) async fn send_ssrf_checked(
     headers: HeaderMap,
     body: Option<Bytes>,
 ) -> Result<(u16, String), AuditExportDeliveryError> {
-    let parsed = Url::parse(url)
-        .map_err(|e| AuditExportDeliveryError::permanent(format!("Invalid URL: {e}")))?;
+    let parsed = policy
+        .validate_url(url)
+        .map_err(|e| AuditExportDeliveryError::permanent(e.to_string()))?;
     let ips = resolve_url_ips(&parsed).await?;
     let retry = RetryConfig {
         max_attempts: 1,
@@ -755,7 +756,7 @@ pub async fn deliver_audit_export_batch(
             )
             .await
         }
-        _ => deliver_syslog_batch(config, records, now).await,
+        _ => deliver_syslog_batch(config, records, ssrf_policy, now).await,
     }
 }
 
@@ -1160,9 +1161,232 @@ async fn deliver_gcs_batch(
     })
 }
 
+const SYSLOG_UDP_NAME_LIMIT: usize = 128;
+const SYSLOG_UDP_VALUE_LIMITS: &[usize] = &[4096, 1024, 256, 64, 16];
+const SYSLOG_UDP_SHORTENED_NAMES: &[&str] = &[
+    "resourceName",
+    "userName",
+    "userEmail",
+    "apiKeyName",
+    "mcpClientName",
+    "workflowName",
+    "workflowRunAsCustomRoleName",
+    "workflowRunAsGiverName",
+];
+
+/// Returns the longest UTF-8 prefix of `text` whose byte length is at most `max_bytes`.
+pub(super) fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn limit_syslog_text(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let prefix: String = text.chars().take(max_chars).collect();
+    format!("{prefix} [… {} more characters]", total - max_chars)
+}
+
+fn shorten_syslog_change_value(value: &Value, max_chars: usize) -> Value {
+    match value {
+        Value::String(s) => Value::String(limit_syslog_text(s, max_chars)),
+        Value::Array(_) | Value::Object(_) => {
+            let serialized = value.to_string();
+            if serialized.len() > max_chars {
+                Value::String(format!("[{} bytes of JSON]", serialized.len()))
+            } else {
+                value.clone()
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+fn shorten_syslog_change(change: &Value, max_chars: usize) -> Value {
+    let Some(obj) = change.as_object() else {
+        return change.clone();
+    };
+    let mut out = obj.clone();
+    for key in ["oldValue", "newValue"] {
+        if let Some(val) = obj.get(key) {
+            out.insert(key.to_string(), shorten_syslog_change_value(val, max_chars));
+        }
+    }
+    if let Some(Value::Array(lines)) = obj.get("summary") {
+        let line_limit = (max_chars / 64).max(1);
+        let mut kept: Vec<Value> = lines
+            .iter()
+            .take(line_limit)
+            .map(|line| match line {
+                Value::String(s) => Value::String(limit_syslog_text(s, max_chars)),
+                other => other.clone(),
+            })
+            .collect();
+        if lines.len() > line_limit {
+            kept.push(Value::String(format!(
+                "[… {} more lines]",
+                lines.len() - line_limit
+            )));
+        }
+        out.insert("summary".to_string(), Value::Array(kept));
+    }
+    Value::Object(out)
+}
+
+/// Fits one RFC 5424 syslog UDP datagram into `max_bytes`: shortens change values and name
+/// fields first (keeping valid JSON as Node's `fitSyslogMessage` does), then trims the change
+/// list with a left-out count marker, and finally guarantees valid UTF-8 within `max_bytes`.
+pub(super) fn fit_syslog_udp_message(
+    hostname: &str,
+    record: &Value,
+    now: DateTime<Utc>,
+    max_bytes: usize,
+) -> String {
+    let whole = format_rfc5424_syslog_message(hostname, record, now);
+    if whole.len() <= max_bytes {
+        return whole;
+    }
+    let mut best = whole;
+    if let Some(obj) = record.as_object() {
+        let mut named = obj.clone();
+        for &key in SYSLOG_UDP_SHORTENED_NAMES {
+            if let Some(Value::String(text)) = obj.get(key) {
+                named.insert(
+                    key.to_string(),
+                    Value::String(limit_syslog_text(text, SYSLOG_UDP_NAME_LIMIT)),
+                );
+            }
+        }
+        let orig_changes = obj
+            .get("changes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut shortest_changes = orig_changes.clone();
+        for &limit in SYSLOG_UDP_VALUE_LIMITS {
+            shortest_changes = orig_changes
+                .iter()
+                .map(|ch| shorten_syslog_change(ch, limit))
+                .collect();
+            let mut candidate = named.clone();
+            if obj.contains_key("changes") {
+                candidate.insert(
+                    "changes".to_string(),
+                    Value::Array(shortest_changes.clone()),
+                );
+            }
+            let msg = format_rfc5424_syslog_message(hostname, &Value::Object(candidate), now);
+            if msg.len() <= max_bytes {
+                return msg;
+            }
+            best = msg;
+        }
+        if !shortest_changes.is_empty() {
+            let schema_version = obj
+                .get("schemaVersion")
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
+            let build_kept = |kept: usize| {
+                let omitted = shortest_changes.len() - kept;
+                let noun = if omitted == 1 { "change" } else { "changes" };
+                let more = if kept > 0 { "more " } else { "" };
+                let mut marker = Map::new();
+                marker.insert(
+                    "field".to_string(),
+                    Value::String(format!("[… {omitted} {more}{noun}]")),
+                );
+                if schema_version >= 2 {
+                    marker.insert("summary".to_string(), Value::Null);
+                }
+                let mut list = shortest_changes[..kept].to_vec();
+                list.push(Value::Object(marker));
+                let mut candidate = named.clone();
+                candidate.insert("changes".to_string(), Value::Array(list));
+                format_rfc5424_syslog_message(hostname, &Value::Object(candidate), now)
+            };
+            let mut low = 0usize;
+            let mut high = shortest_changes.len() - 1;
+            let mut fitted: Option<String> = None;
+            while low <= high {
+                let mid = low + (high - low) / 2;
+                let msg = build_kept(mid);
+                if msg.len() <= max_bytes {
+                    fitted = Some(msg);
+                    low = mid + 1;
+                } else if mid == 0 {
+                    break;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            if let Some(msg) = fitted {
+                return msg;
+            }
+            best = build_kept(0);
+        }
+    }
+    truncate_utf8_bytes(&best, max_bytes).to_string()
+}
+
+/// Validates the syslog host against `policy`, resolves any hostname via DNS, validates every
+/// resolved IP against `policy`, and returns pinned `SocketAddr`s so dialing never re-resolves.
+pub(super) async fn resolve_syslog_addrs(
+    policy: &SsrfPolicy,
+    host: &str,
+    port: u16,
+) -> Result<Vec<SocketAddr>, AuditExportDeliveryError> {
+    let bare_host = host
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host.trim());
+    policy
+        .validate_hostname(bare_host)
+        .map_err(|e| AuditExportDeliveryError::permanent(e.to_string()))?;
+    let ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        vec![ip]
+    } else {
+        tokio::net::lookup_host((bare_host, port))
+            .await
+            .map(|addrs| addrs.map(|a| a.ip()).collect())
+            .map_err(|e| {
+                let message = if policy.opaque_errors {
+                    "Target could not be reached.".to_string()
+                } else {
+                    format!("DNS lookup failed: {e}")
+                };
+                AuditExportDeliveryError::transient(message)
+            })?
+    };
+    policy
+        .validate_host_and_ips(bare_host, &ips)
+        .map_err(|e| AuditExportDeliveryError::permanent(e.to_string()))?;
+    Ok(ips
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect())
+}
+
+pub(super) fn udp_bind_addr(addrs: &[SocketAddr]) -> &'static str {
+    if addrs.iter().all(SocketAddr::is_ipv6) {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    }
+}
+
 async fn deliver_syslog_batch(
     config: &Map<String, Value>,
     records: &[Value],
+    ssrf_policy: &SsrfPolicy,
     now: DateTime<Utc>,
 ) -> Result<AuditExportDeliveryReceipt, AuditExportDeliveryError> {
     let host = cfg_str(config, "host").unwrap_or_default();
@@ -1180,6 +1404,8 @@ async fn deliver_syslog_batch(
     let framing = cfg_str(config, "framing").unwrap_or("octet-counting");
     let addr = format!("{host}:{port}");
 
+    let pinned_addrs = resolve_syslog_addrs(ssrf_policy, host, port).await?;
+
     if protocol == "tls" {
         return Err(AuditExportDeliveryError::permanent(
             "Syslog over TLS is not yet configured in this runtime; use Webhook over HTTPS or Syslog over TCP/UDP on a private network.",
@@ -1192,13 +1418,15 @@ async fn deliver_syslog_batch(
             .and_then(Value::as_u64)
             .map(|n| (n as usize).clamp(AUDIT_LOG_EXPORT_MIN_SYSLOG_UDP_MAX_BYTES, 65507))
             .unwrap_or(AUDIT_LOG_EXPORT_DEFAULT_SYSLOG_UDP_MAX_BYTES);
-        let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(transient_err)?;
-        socket.connect(&addr).await.map_err(transient_err)?;
+        let socket = UdpSocket::bind(udp_bind_addr(&pinned_addrs))
+            .await
+            .map_err(transient_err)?;
+        socket
+            .connect(pinned_addrs.as_slice())
+            .await
+            .map_err(transient_err)?;
         for rec in records {
-            let mut msg = format_rfc5424_syslog_message("oneuptime", rec, now);
-            if msg.len() > max_size {
-                msg.truncate(max_size);
-            }
+            let msg = fit_syslog_udp_message("oneuptime", rec, now, max_size);
             socket.send(msg.as_bytes()).await.map_err(transient_err)?;
         }
         return Ok(AuditExportDeliveryReceipt {
@@ -1207,10 +1435,13 @@ async fn deliver_syslog_batch(
         });
     }
 
-    let mut stream = tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&addr))
-        .await
-        .map_err(transient_err)?
-        .map_err(transient_err)?;
+    let mut stream = tokio::time::timeout(
+        Duration::from_secs(15),
+        TcpStream::connect(pinned_addrs.as_slice()),
+    )
+    .await
+    .map_err(transient_err)?
+    .map_err(transient_err)?;
 
     for rec in records {
         let msg = format_rfc5424_syslog_message("oneuptime", rec, now);

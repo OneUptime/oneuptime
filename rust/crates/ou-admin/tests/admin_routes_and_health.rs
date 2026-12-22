@@ -29,6 +29,7 @@ use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::enterprise_features::{EnterpriseFeatures, COMMUNITY_EDITION_MESSAGE};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
@@ -2159,7 +2160,7 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
         .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
         .with_session_confirmation(Arc::new(Confirmations::confirming()))
         .with_pg_installation_health(HealthThresholds::default());
-    let router = build_admin_router(state);
+    let router = build_admin_router(state.clone());
 
     let session_get_routes = [
         "/api/admin/health/capacity",
@@ -2565,9 +2566,37 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     assert_eq!(retried["failedJobs"]["action"], "retry");
     assert_eq!(retried["values"]["queue"], "Worker");
 
-    // A PostgreSQL process named as text, that blocks nobody, is not ended.
-    let (st, _, not_blocking) = send(
+    // Default AdminState (Community Edition) refuses Enterprise health actions with 402.
+    let (st, _, ce_refused) = send(
         &router,
+        Method::POST,
+        "/api/admin/health/actions/terminate-postgres-backend",
+        &auth_hdr,
+        Some(json!({ "pid": "2147483000" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::PAYMENT_REQUIRED, "{ce_refused}");
+    assert_eq!(ce_refused["error"], COMMUNITY_EDITION_MESSAGE);
+
+    // Licensed Enterprise Edition runs the action: a PostgreSQL process named as text,
+    // that blocks nobody, is not ended.
+    #[derive(Debug)]
+    struct InstanceHealthLicensed;
+    impl EnterpriseFeatures for InstanceHealthLicensed {
+        fn is_feature_active(&self, feature: &str) -> bool {
+            feature == "instance-health"
+        }
+        fn is_enterprise_edition(&self) -> bool {
+            true
+        }
+    }
+    let ee_router = build_admin_router(
+        state
+            .clone()
+            .with_enterprise_features(Arc::new(InstanceHealthLicensed)),
+    );
+    let (st, _, not_blocking) = send(
+        &ee_router,
         Method::POST,
         "/api/admin/health/actions/terminate-postgres-backend",
         &auth_hdr,
@@ -5119,7 +5148,6 @@ async fn the_support_bundle_holds_each_section_its_page_lists_once() -> TestResu
         EnterpriseLicenseFacts, EnterpriseLicenseFeaturesFacts, LicenseSource,
     };
     use ou_admin::support_bundle::{not_collected_yet, NOT_COLLECTED_SECTIONS};
-    use ou_db_pg::enterprise_features::EnterpriseFeatures;
 
     #[derive(Debug)]
     struct Enterprise;
