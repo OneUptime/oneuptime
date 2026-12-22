@@ -25,6 +25,8 @@ const LIST: &str = "indicator list";
 const PAGE_SIZE: usize = 10_000;
 /// The most indicators a tenant holds.
 const MAX_INDICATORS: usize = 15_000;
+/// Upper bound on indicator pages read even if a page contains entries missing `"id"`.
+const MAX_INDICATOR_PAGES: usize = 100;
 
 /// Defender for Endpoint's API and what a token for it names, by cloud.
 fn endpoint_of(cloud: &str) -> (&'static str, &'static str) {
@@ -89,7 +91,9 @@ async fn count_indicators(
 ) -> Result<usize, ConnectorError> {
     let mut count = 0;
     let mut skip = 0;
+    let mut pages = 0usize;
     loop {
+        pages += 1;
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("$filter", "application eq 'OneUptime'")
             .append_pair("$top", &PAGE_SIZE.to_string())
@@ -106,7 +110,7 @@ async fn count_indicators(
             .filter(|indicator| !read_string(indicator, "id").is_empty())
             .count();
         // A tenant holds no more than that, so a list that keeps going is not read for ever.
-        if page.len() < PAGE_SIZE || count >= MAX_INDICATORS {
+        if page.len() < PAGE_SIZE || count >= MAX_INDICATORS || pages >= MAX_INDICATOR_PAGES {
             return Ok(count.min(MAX_INDICATORS));
         }
         skip += PAGE_SIZE;
@@ -159,6 +163,35 @@ pub(super) async fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::{HttpRequest, TransportError};
+    use async_trait::async_trait;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct IdlessPagesTransport {
+        indicator_calls: AtomicUsize,
+        page_body: String,
+    }
+
+    #[async_trait]
+    impl ConnectorTransport for IdlessPagesTransport {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            if request.url.contains("/oauth2/v2.0/token") {
+                return Ok(HttpResponse::new(
+                    200,
+                    json!({ "access_token": "tok", "expires_in": 3600 }).to_string(),
+                    BTreeMap::new(),
+                ));
+            }
+            self.indicator_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(HttpResponse::new(
+                200,
+                self.page_body.clone(),
+                BTreeMap::new(),
+            ))
+        }
+    }
 
     #[test]
     fn the_permissions_of_an_app_are_read_off_its_token() {
@@ -171,5 +204,42 @@ mod tests {
         for token in ["", "not-a-jwt", "a.b.c", "a.e30.c"] {
             assert!(roles_of(token).is_empty(), "{token}");
         }
+    }
+
+    #[tokio::test]
+    async fn count_indicators_stops_at_max_pages_when_items_lack_id() -> Result<(), ConnectorError>
+    {
+        let value: Vec<Value> = (0..PAGE_SIZE).map(|_| json!({})).collect();
+        let transport = Arc::new(IdlessPagesTransport {
+            indicator_calls: AtomicUsize::new(0),
+            page_body: json!({ "value": value }).to_string(),
+        });
+        let app = App {
+            login_host: "login.microsoftonline.com",
+            tenant_id: "tenant-1".to_string(),
+            client_id: "client-1".to_string(),
+            client_secret: "secret-1".to_string(),
+        };
+        let client = MicrosoftClient::new(
+            "Microsoft Defender",
+            app,
+            super::super::sign_in_hint,
+            transport.clone(),
+            REQUEST_TIMEOUT,
+        );
+        let count = count_indicators(
+            &client,
+            (
+                "https://api.security.microsoft.com",
+                "https://api.security.microsoft.com",
+            ),
+        )
+        .await?;
+        assert_eq!(count, 0);
+        assert_eq!(
+            transport.indicator_calls.load(Ordering::SeqCst),
+            MAX_INDICATOR_PAGES
+        );
+        Ok(())
     }
 }

@@ -38,6 +38,9 @@ pub const DEFENDER_INDICATOR_BATCH_SIZE: usize = 500;
 /// Maximum indicators per OData list page (`DEFENDER_INDICATOR_PAGE_SIZE`).
 pub const DEFENDER_INDICATOR_PAGE_SIZE: usize = 10_000;
 
+/// Upper bound on indicator pages read while listing OneUptime's Defender indicators.
+const MAX_INDICATOR_PAGES: usize = 100;
+
 const DEFENDER_INDICATOR_TITLE_MAX_LENGTH: usize = 100;
 const DEFENDER_INDICATOR_DESCRIPTION_MAX_LENGTH: usize = 500;
 
@@ -299,7 +302,9 @@ impl DefenderEndpointClient {
         let step = "Microsoft Defender indicator list";
         let mut indicators = Vec::new();
         let mut skip = 0usize;
+        let mut pages = 0usize;
         loop {
+            pages += 1;
             let query = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair(
                     "$filter",
@@ -345,7 +350,7 @@ impl DefenderEndpointClient {
                         .map(|d| d.with_timezone(&Utc)),
                 });
             }
-            if page_len < DEFENDER_INDICATOR_PAGE_SIZE {
+            if page_len < DEFENDER_INDICATOR_PAGE_SIZE || pages >= MAX_INDICATOR_PAGES {
                 return Ok(indicators);
             }
             skip += DEFENDER_INDICATOR_PAGE_SIZE;

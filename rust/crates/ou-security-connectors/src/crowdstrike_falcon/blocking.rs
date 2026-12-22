@@ -11,6 +11,7 @@ use http::Method;
 use ou_security::log_parsers::helpers::read_string;
 use ou_security::log_parsers::json::JsValue;
 use serde_json::json;
+use std::collections::HashSet;
 use std::time::Instant;
 
 /// The check's name; apart from the switch's, which the Dashboard translates.
@@ -24,6 +25,8 @@ const SCOPE_HINT: &str =
 /// What the IOCs OneUptime adds say they come from.
 const IOC_SOURCE: &str = "OneUptime";
 const IOC_PAGE_SIZE: usize = 500;
+/// Upper bound on pages read while counting OneUptime's custom IOCs.
+const MAX_IOC_PAGES: usize = 200;
 
 /// The query of a page of OneUptime's IOCs, the one after `after` when it names one.
 fn ioc_query(after: &str) -> String {
@@ -87,7 +90,10 @@ impl Asker<'_> {
         let step = "CrowdStrike Falcon IOC list";
         let mut count = 0;
         let mut after = String::new();
+        let mut pages = 0usize;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
         loop {
+            pages += 1;
             let path = format!("/iocs/combined/indicator/v1?{}", ioc_query(&after));
             let response = self.ask(step, Method::GET, &path, None).await?;
             if !response.is_success() {
@@ -110,7 +116,11 @@ impl Asker<'_> {
             let next = body
                 .map(|body| read_string(body, "meta.pagination.after"))
                 .unwrap_or_default();
-            if page.len() < IOC_PAGE_SIZE || next.is_empty() || next == after {
+            if page.len() < IOC_PAGE_SIZE
+                || next.is_empty()
+                || pages >= MAX_IOC_PAGES
+                || !seen_cursors.insert(next.clone())
+            {
                 return Ok(count);
             }
             after = next;
@@ -176,5 +186,83 @@ impl Asker<'_> {
             format!("The API client does not hold {missing}, so OneUptime cannot add the IOCs that block the files you block."),
         )
         .with_remediation(REMEDIATION)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::TransportError;
+    use async_trait::async_trait;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct CyclingTransport {
+        calls: AtomicUsize,
+        mode: &'static str,
+    }
+
+    #[async_trait]
+    impl ConnectorTransport for CyclingTransport {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            let resources: Vec<serde_json::Value> = (0..IOC_PAGE_SIZE)
+                .map(|i| json!({ "id": format!("ioc-{n}-{i}") }))
+                .collect();
+            let after = match self.mode {
+                "cycle" => {
+                    if request.url.contains("after=cur-a") {
+                        "cur-b".to_string()
+                    } else {
+                        "cur-a".to_string()
+                    }
+                }
+                _ => format!("cur-{n}"),
+            };
+            let body = json!({
+                "resources": resources,
+                "meta": { "pagination": { "after": after } }
+            })
+            .to_string();
+            Ok(HttpResponse::new(200, body, BTreeMap::new()))
+        }
+    }
+
+    #[tokio::test]
+    async fn count_iocs_stops_on_two_cursor_cycle() -> Result<(), ConnectorError> {
+        let transport = CyclingTransport {
+            calls: AtomicUsize::new(0),
+            mode: "cycle",
+        };
+        let asker = Asker {
+            transport: &transport,
+            host: "api.crowdstrike.com",
+            client_secret: "sec",
+            token: "tok",
+        };
+        let count = asker.count_iocs().await?;
+        // Page 1 ("" -> cur-a), Page 2 ("cur-a" -> cur-b), Page 3 ("cur-b" -> cur-a seen -> stop).
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(count, 3 * IOC_PAGE_SIZE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn count_iocs_stops_at_max_pages() -> Result<(), ConnectorError> {
+        let transport = CyclingTransport {
+            calls: AtomicUsize::new(0),
+            mode: "unbounded",
+        };
+        let asker = Asker {
+            transport: &transport,
+            host: "api.crowdstrike.com",
+            client_secret: "sec",
+            token: "tok",
+        };
+        let count = asker.count_iocs().await?;
+        assert_eq!(transport.calls.load(Ordering::SeqCst), MAX_IOC_PAGES);
+        assert_eq!(count, MAX_IOC_PAGES * IOC_PAGE_SIZE);
+        Ok(())
     }
 }

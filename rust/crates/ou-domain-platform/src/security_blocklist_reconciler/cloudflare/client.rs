@@ -5,7 +5,10 @@ use crate::security_data_hooks::security_block_rules::Action;
 use http::Method;
 use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, HttpResponse};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
+
+const MAX_LIST_ITEM_PAGES: usize = 100;
 
 // ============================================================================
 // Cloudflare REST Client for Blocking
@@ -274,7 +277,10 @@ impl CloudflareBlockingClient {
         let enc: String = url::form_urlencoded::byte_serialize(list_id.as_bytes()).collect();
         let mut items = Vec::new();
         let mut cursor = String::new();
+        let mut pages = 0usize;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
         loop {
+            pages += 1;
             let query = {
                 let mut params = url::form_urlencoded::Serializer::new(String::new());
                 params.append_pair("per_page", "500");
@@ -326,8 +332,14 @@ impl CloudflareBlockingClient {
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            if after.is_empty() || after == cursor || arr.is_empty() {
+            if after.is_empty() || arr.is_empty() {
                 return Ok((items, false));
+            }
+            if after == cursor
+                || pages >= MAX_LIST_ITEM_PAGES
+                || !seen_cursors.insert(after.clone())
+            {
+                return Ok((items, true));
             }
             cursor = after;
         }
@@ -808,5 +820,85 @@ pub(super) fn classify_cf_error(
     CfApiError {
         kind,
         message: format!("{step} failed (HTTP {}): {joined}.", resp.status),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use ou_security_connectors::transport::TransportError;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct ListItemPaginationTransport {
+        calls: AtomicUsize,
+        mode: &'static str,
+    }
+
+    #[async_trait]
+    impl ConnectorTransport for ListItemPaginationTransport {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            let (result, after) = match self.mode {
+                "cycle" => {
+                    let next = if request.url.contains("cursor=cur-a") {
+                        "cur-b".to_string()
+                    } else {
+                        "cur-a".to_string()
+                    };
+                    (
+                        json!([{ "id": format!("item-{n}"), "ip": "1.2.3.4", "comment": "OneUptime" }]),
+                        next,
+                    )
+                }
+                _ => (json!([{ "missing": true }]), format!("cur-{n}")),
+            };
+            Ok(HttpResponse::new(
+                200,
+                json!({
+                    "success": true,
+                    "result": result,
+                    "result_info": { "cursors": { "after": after } }
+                })
+                .to_string(),
+                BTreeMap::new(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn list_list_items_detects_two_cursor_cycle_and_marks_truncated() -> Result<(), String> {
+        let transport = Arc::new(ListItemPaginationTransport {
+            calls: AtomicUsize::new(0),
+            mode: "cycle",
+        });
+        let client = CloudflareBlockingClient::new("tok".to_string(), transport.clone());
+        let (items, truncated) = client
+            .list_list_items("acct-1", "list-1")
+            .await
+            .map_err(|e| e.message)?;
+        assert!(truncated);
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(items.len(), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_list_items_stops_at_max_pages_when_items_lack_id_or_ip() -> Result<(), String> {
+        let transport = Arc::new(ListItemPaginationTransport {
+            calls: AtomicUsize::new(0),
+            mode: "unbounded_invalid",
+        });
+        let client = CloudflareBlockingClient::new("tok".to_string(), transport.clone());
+        let (items, truncated) = client
+            .list_list_items("acct-1", "list-1")
+            .await
+            .map_err(|e| e.message)?;
+        assert!(truncated);
+        assert!(items.is_empty());
+        assert_eq!(transport.calls.load(Ordering::SeqCst), MAX_LIST_ITEM_PAGES);
+        Ok(())
     }
 }

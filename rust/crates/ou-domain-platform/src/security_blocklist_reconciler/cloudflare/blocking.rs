@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use uuid::Uuid;
 
+const MAX_ACCESS_RULE_PAGES: u64 = 100;
+
 // ============================================================================
 // CloudflareBlocking Logic
 // ============================================================================
@@ -636,7 +638,7 @@ impl CloudflareBlocking {
                     out.push(r);
                 }
             }
-            if page >= total_pages || count == 0 {
+            if page >= total_pages || page >= MAX_ACCESS_RULE_PAGES || count == 0 {
                 return Ok(out);
             }
             page += 1;
@@ -1211,5 +1213,72 @@ impl CloudflareBlocking {
             }
         }
         Ok((left == 0, left, kept_lists))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use ou_security_connectors::transport::{
+        ConnectorTransport, HttpRequest, HttpResponse, TransportError,
+    };
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct HugeTotalPagesTransport {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ConnectorTransport for HugeTotalPagesTransport {
+        async fn send(&self, _request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(HttpResponse::new(
+                200,
+                json!({
+                    "success": true,
+                    "result": [{
+                        "id": format!("rule-{n}"),
+                        "mode": "block",
+                        "notes": "OneUptime blocklist",
+                        "configuration": { "target": "ip", "value": "203.0.113.1" }
+                    }],
+                    "result_info": { "total_pages": 999_999 }
+                })
+                .to_string(),
+                BTreeMap::new(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn read_oneuptime_access_rules_caps_pages_on_huge_total_pages() -> Result<(), String> {
+        let transport = Arc::new(HugeTotalPagesTransport {
+            calls: AtomicUsize::new(0),
+        });
+        let client = CloudflareBlockingClient::new("tok".to_string(), transport.clone());
+        let blocking = CloudflareBlocking {
+            client,
+            project_id: Uuid::new_v4(),
+            account_id: "acct-1".to_string(),
+            read_zone_ids: Vec::new(),
+            block_zone_ids: Vec::new(),
+            now: Utc::now(),
+            fast_polling: true,
+        };
+        let rules = blocking
+            .read_oneuptime_access_rules(Action::Block)
+            .await
+            .map_err(|e| e.message)?;
+        assert_eq!(
+            transport.calls.load(Ordering::SeqCst),
+            MAX_ACCESS_RULE_PAGES as usize
+        );
+        assert_eq!(rules.len(), MAX_ACCESS_RULE_PAGES as usize);
+        Ok(())
     }
 }
