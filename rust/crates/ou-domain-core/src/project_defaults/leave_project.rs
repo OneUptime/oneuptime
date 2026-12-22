@@ -161,18 +161,17 @@ pub(super) fn mint_calendar_feed_token() -> (String, String, String) {
     (token, token_hash, token_hint)
 }
 
-pub(super) async fn open_incident_state_ids(pool: &PgPool, project_id: Uuid) -> Vec<Uuid> {
-    let rows = match sqlx::query(
+pub(super) async fn open_incident_state_ids(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let rows = sqlx::query(
         r#"SELECT "_id", "order"::int4 AS "order", "isResolvedState" FROM "IncidentState"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .fetch_all(pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return Vec::new(),
-    };
+    .await?;
     let resolved_order: Option<i32> = rows
         .iter()
         .filter(|r| {
@@ -183,7 +182,8 @@ pub(super) async fn open_incident_state_ids(pool: &PgPool, project_id: Uuid) -> 
         })
         .filter_map(|r| r.try_get::<Option<i32>, _>("order").ok().flatten())
         .min();
-    rows.iter()
+    Ok(rows
+        .iter()
         .filter_map(|r| {
             let id: Uuid = r.try_get("_id").ok()?;
             let is_resolved = r
@@ -206,21 +206,20 @@ pub(super) async fn open_incident_state_ids(pool: &PgPool, project_id: Uuid) -> 
             }
             Some(id)
         })
-        .collect()
+        .collect())
 }
 
-pub(super) async fn open_alert_state_ids(pool: &PgPool, project_id: Uuid) -> Vec<Uuid> {
-    let rows = match sqlx::query(
+pub(super) async fn open_alert_state_ids(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let rows = sqlx::query(
         r#"SELECT "_id", "order"::int4 AS "order", "isResolvedState" FROM "AlertState"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .fetch_all(pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return Vec::new(),
-    };
+    .await?;
     let resolved_order: Option<i32> = rows
         .iter()
         .filter(|r| {
@@ -231,7 +230,8 @@ pub(super) async fn open_alert_state_ids(pool: &PgPool, project_id: Uuid) -> Vec
         })
         .filter_map(|r| r.try_get::<Option<i32>, _>("order").ok().flatten())
         .min();
-    rows.iter()
+    Ok(rows
+        .iter()
         .filter_map(|r| {
             let id: Uuid = r.try_get("_id").ok()?;
             let is_resolved = r
@@ -254,24 +254,20 @@ pub(super) async fn open_alert_state_ids(pool: &PgPool, project_id: Uuid) -> Vec
             }
             Some(id)
         })
-        .collect()
+        .collect())
 }
 
 pub(super) async fn open_scheduled_maintenance_state_ids(
     pool: &PgPool,
     project_id: Uuid,
-) -> Vec<Uuid> {
-    let rows = match sqlx::query(
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let rows = sqlx::query(
         r#"SELECT "_id", "order"::int4 AS "order", "isEndedState", "isResolvedState" FROM "ScheduledMaintenanceState"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .fetch_all(pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return Vec::new(),
-    };
+    .await?;
     let ended_order: Option<i32> = rows
         .iter()
         .filter(|r| {
@@ -283,7 +279,8 @@ pub(super) async fn open_scheduled_maintenance_state_ids(
         })
         .filter_map(|r| r.try_get::<Option<i32>, _>("order").ok().flatten())
         .min();
-    rows.iter()
+    Ok(rows
+        .iter()
         .filter_map(|r| {
             let id: Uuid = r.try_get("_id").ok()?;
             let is_over = r
@@ -310,7 +307,7 @@ pub(super) async fn open_scheduled_maintenance_state_ids(
             }
             Some(id)
         })
-        .collect()
+        .collect())
 }
 
 /// Cleans up everything attached to `(user_id, project_id)` once the user no
@@ -583,7 +580,18 @@ async fn cleanup_open_resource_roles_and_owners(
 ) {
     // 7. Resource assignments: open incident episode roles, open incident roles,
     //    open lifecycle owner rows, and all non-lifecycle owner rows.
-    let open_inc_states = open_incident_state_ids(pool, pid).await;
+    let open_inc_states = match open_incident_state_ids(pool, pid).await {
+        Ok(ids) => ids,
+        Err(err) => {
+            warn!(
+                project_id = %project_id,
+                user_id = %user_id,
+                error = %err,
+                "leave_project: failed to query open IncidentState rows; skipping open incident role/owner cleanup"
+            );
+            Vec::new()
+        }
+    };
     if !open_inc_states.is_empty() {
         if let Ok(res) = sqlx::query(
             r#"DELETE FROM "IncidentEpisodeRoleMember" m
@@ -650,7 +658,18 @@ async fn cleanup_open_resource_roles_and_owners(
         }
     }
 
-    let open_alert_states = open_alert_state_ids(pool, pid).await;
+    let open_alert_states = match open_alert_state_ids(pool, pid).await {
+        Ok(ids) => ids,
+        Err(err) => {
+            warn!(
+                project_id = %project_id,
+                user_id = %user_id,
+                error = %err,
+                "leave_project: failed to query open AlertState rows; skipping open alert owner cleanup"
+            );
+            Vec::new()
+        }
+    };
     if !open_alert_states.is_empty() {
         for (owner_table, fk_col, parent_table) in [
             ("AlertOwnerUser", "alertId", "Alert"),
@@ -677,7 +696,18 @@ async fn cleanup_open_resource_roles_and_owners(
         }
     }
 
-    let open_sm_states = open_scheduled_maintenance_state_ids(pool, pid).await;
+    let open_sm_states = match open_scheduled_maintenance_state_ids(pool, pid).await {
+        Ok(ids) => ids,
+        Err(err) => {
+            warn!(
+                project_id = %project_id,
+                user_id = %user_id,
+                error = %err,
+                "leave_project: failed to query open ScheduledMaintenanceState rows; skipping open maintenance owner cleanup"
+            );
+            Vec::new()
+        }
+    };
     if !open_sm_states.is_empty() {
         if let Ok(res) = sqlx::query(
             r#"DELETE FROM "ScheduledMaintenanceOwnerUser" o

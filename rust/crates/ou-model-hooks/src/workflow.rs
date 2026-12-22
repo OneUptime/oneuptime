@@ -847,7 +847,7 @@ async fn record_workflow_graph_save(
             let oldest = oldest_version_kept(version_number);
             if oldest > 1 {
                 let delete_query = Map::from_iter([
-                    ("workflowId".to_string(), Value::String(workflow_id)),
+                    ("workflowId".to_string(), Value::String(workflow_id.clone())),
                     (
                         "versionNumber".to_string(),
                         json!({ "_type": "LessThan", "value": oldest }),
@@ -855,7 +855,14 @@ async fn record_workflow_graph_save(
                 ]);
                 let mut delete = DeleteBy::new(delete_query, root_no_hooks());
                 delete.limit = 10_000;
-                let _ = service.delete_by(table, delete).await;
+                if let Err(err) = service.delete_by(table, delete).await {
+                    tracing::warn!(
+                        workflow_id = %workflow_id,
+                        oldest_version_kept = oldest,
+                        error = %err,
+                        "WorkflowHooks: failed to prune old WorkflowVersion rows"
+                    );
+                }
             }
             Ok(())
         }

@@ -801,20 +801,36 @@ impl ModelHooks for DataReconciliationDeleteHooks {
                     .flatten()
                 {
                     let mut q = Map::new();
-                    q.insert("_id".to_string(), Value::String(check_id));
+                    q.insert("_id".to_string(), Value::String(check_id.clone()));
                     q.insert("projectId".to_string(), Value::String(project_id.clone()));
                     let mut del = DeleteBy::new(q, InteractionProps::root());
                     del.limit = 1;
-                    let _ = ctx.service.delete_by(check_table, del).await;
+                    if let Err(err) = ctx.service.delete_by(check_table, del).await {
+                        tracing::warn!(
+                            reconciliation_id = %rec.id,
+                            check_id = %check_id,
+                            project_id = %project_id,
+                            error = %err,
+                            "DataReconciliationDeleteHooks: failed to cascade-delete DataCheck"
+                        );
+                    }
                 }
             }
             if let (Some(mon_id), Some(mon_table)) = (rec.monitor_id, find_table("Monitor")) {
                 let mut q = Map::new();
-                q.insert("_id".to_string(), Value::String(mon_id));
-                q.insert("projectId".to_string(), Value::String(project_id));
+                q.insert("_id".to_string(), Value::String(mon_id.clone()));
+                q.insert("projectId".to_string(), Value::String(project_id.clone()));
                 let mut del = DeleteBy::new(q, InteractionProps::root());
                 del.limit = 1;
-                let _ = ctx.service.delete_by(mon_table, del).await;
+                if let Err(err) = ctx.service.delete_by(mon_table, del).await {
+                    tracing::warn!(
+                        reconciliation_id = %rec.id,
+                        monitor_id = %mon_id,
+                        project_id = %project_id,
+                        error = %err,
+                        "DataReconciliationDeleteHooks: failed to cascade-delete Monitor"
+                    );
+                }
             }
         }
         Ok(())

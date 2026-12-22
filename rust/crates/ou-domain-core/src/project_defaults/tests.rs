@@ -1,4 +1,5 @@
 use super::*;
+use sqlx::postgres::PgPoolOptions;
 
 #[test]
 fn ai_daily_limits_refuse_zero_with_enable_ai_guidance() {
@@ -681,4 +682,20 @@ fn access_log_format_topology_retention_table_columns_ladder_and_call_template_r
     let mut full = PgRow::new();
     apply_new_project_defaults(&mut full);
     assert!(validate_project_settings(&mut full, true, true).is_ok());
+}
+
+#[tokio::test]
+async fn open_state_queries_propagate_database_errors_instead_of_returning_empty(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pool =
+        PgPoolOptions::new().connect_lazy("postgres://postgres:postgres@127.0.0.1:1/test")?;
+    pool.close().await;
+    let project_id = Uuid::new_v4();
+
+    assert!(open_incident_state_ids(&pool, project_id).await.is_err());
+    assert!(open_alert_state_ids(&pool, project_id).await.is_err());
+    assert!(open_scheduled_maintenance_state_ids(&pool, project_id)
+        .await
+        .is_err());
+    Ok(())
 }
