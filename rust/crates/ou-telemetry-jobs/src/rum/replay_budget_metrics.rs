@@ -152,17 +152,36 @@ struct BudgetApplication {
     monthly_budget_in_bytes: Option<f64>,
 }
 
+/// Inputs for a single session replay budget gauge row (`buildMetricRow`).
+#[derive(Debug, Clone, Copy)]
+pub struct BudgetMetricRowInput<'a> {
+    /// Owning project.
+    pub project_id: Uuid,
+    /// RUM application entity ID.
+    pub application_id: Uuid,
+    /// Metric series name.
+    pub name: &'a str,
+    /// Gauge value.
+    pub value: f64,
+    /// Metric attributes.
+    pub attributes: &'a Map<String, Value>,
+    /// Ingestion timestamp.
+    pub ingestion: DateTime<Utc>,
+    /// Retention timestamp.
+    pub retention: DateTime<Utc>,
+}
+
 /// A gauge of a budget, as Node writes it (`buildMetricRow`).
-#[allow(clippy::too_many_arguments)]
-pub fn budget_metric_row(
-    project_id: Uuid,
-    application_id: Uuid,
-    name: &str,
-    value: f64,
-    attributes: &Map<String, Value>,
-    ingestion: DateTime<Utc>,
-    retention: DateTime<Utc>,
-) -> Value {
+pub fn budget_metric_row(input: &BudgetMetricRowInput<'_>) -> Value {
+    let BudgetMetricRowInput {
+        project_id,
+        application_id,
+        name,
+        value,
+        attributes,
+        ingestion,
+        retention,
+    } = *input;
     let at = ingestion.format("%Y-%m-%d %H:%M:%S").to_string();
     let mut keys: Vec<String> = attributes.keys().cloned().collect();
     keys.sort();
@@ -218,25 +237,25 @@ fn application_rows(
         if used == 0.0 {
             return;
         }
-        rows.push(budget_metric_row(
-            application.project_id,
-            application.id,
-            bytes_metric,
-            used,
-            &attributes,
+        rows.push(budget_metric_row(&BudgetMetricRowInput {
+            project_id: application.project_id,
+            application_id: application.id,
+            name: bytes_metric,
+            value: used,
+            attributes: &attributes,
             ingestion,
             retention,
-        ));
+        }));
         if let Some(percent) = limit.and_then(|limit| percent_used(used, limit)) {
-            rows.push(budget_metric_row(
-                application.project_id,
-                application.id,
-                percent_metric,
-                percent,
-                &attributes,
+            rows.push(budget_metric_row(&BudgetMetricRowInput {
+                project_id: application.project_id,
+                application_id: application.id,
+                name: percent_metric,
+                value: percent,
+                attributes: &attributes,
                 ingestion,
                 retention,
-            ));
+            }));
         }
     };
     let mut project_attributes = Map::new();

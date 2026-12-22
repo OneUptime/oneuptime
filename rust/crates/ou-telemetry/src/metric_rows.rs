@@ -9,6 +9,7 @@
 
 use crate::pipelines::trim_js;
 use chrono::{SecondsFormat, Utc};
+use ou_config::EnvSource;
 use ou_db_ch::{bare_identifier, ClickHouseClient, ClickHouseError};
 use serde_json::Value;
 
@@ -77,6 +78,11 @@ pub fn should_wait_for_async_insert(raw: Option<&str>) -> bool {
     value != "false" && value != "0"
 }
 
+/// `shouldWaitForAsyncInsert` read from `env`.
+pub fn should_wait_for_async_insert_from_env(env: &EnvSource) -> bool {
+    should_wait_for_async_insert(env.get(WAIT_FOR_ASYNC_INSERT_ENV))
+}
+
 /// `insertJsonRows` on `table`: nothing for no rows; otherwise one insert of
 /// every row, with [`insert_json_rows_settings`] and the ack mode the
 /// environment sets now. A failed insert is logged as Node logs it and
@@ -87,12 +93,23 @@ pub async fn insert_json_rows(
     rows: &[Value],
     options: &InsertJsonRowsOptions,
 ) -> Result<(), ClickHouseError> {
+    let env = EnvSource::from_process_env().unwrap_or_default();
+    insert_json_rows_with_env(ch, table, rows, options, &env).await
+}
+
+/// [`insert_json_rows`] reading [`WAIT_FOR_ASYNC_INSERT_ENV`] from `env`.
+pub async fn insert_json_rows_with_env(
+    ch: &ClickHouseClient,
+    table: &str,
+    rows: &[Value],
+    options: &InsertJsonRowsOptions,
+    env: &EnvSource,
+) -> Result<(), ClickHouseError> {
     if rows.is_empty() {
         return Ok(());
     }
     let table = bare_identifier(table)?;
-    let waits =
-        should_wait_for_async_insert(std::env::var(WAIT_FOR_ASYNC_INSERT_ENV).ok().as_deref());
+    let waits = should_wait_for_async_insert_from_env(env);
     let settings = settings_clause(&insert_json_rows_settings(options, waits))?;
 
     let mut body = String::new();
@@ -160,4 +177,23 @@ fn setting_literal(value: &str) -> String {
 
 fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_for_async_insert_reads_isolated_env_source() {
+        assert!(should_wait_for_async_insert_from_env(&EnvSource::new()));
+        assert!(should_wait_for_async_insert_from_env(
+            &EnvSource::from_pairs([(WAIT_FOR_ASYNC_INSERT_ENV, "true")])
+        ));
+        assert!(!should_wait_for_async_insert_from_env(
+            &EnvSource::from_pairs([(WAIT_FOR_ASYNC_INSERT_ENV, "false")])
+        ));
+        assert!(!should_wait_for_async_insert_from_env(
+            &EnvSource::from_pairs([(WAIT_FOR_ASYNC_INSERT_ENV, " 0 ")])
+        ));
+    }
 }

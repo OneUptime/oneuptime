@@ -133,6 +133,8 @@ pub struct AnalyticsApiState {
     realtime_emitter: Option<Arc<dyn AnalyticsRealtimeEmitter>>,
     /// Whether billing plan gates are enforced (`BILLING_ENABLED`, Node's `IsBillingEnabled`).
     is_billing_enabled: bool,
+    /// Per-project daily byte budget for RUM session replay (`SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
+    session_replay_daily_byte_limit: u64,
 }
 
 /// The caller resolver holds the secrets sessions are signed with: it is not printed.
@@ -150,10 +152,11 @@ impl AnalyticsApiState {
     /// Creates an `AnalyticsApiState` with an in-process `moka` cache and 15-day default
     /// retention, telling callers apart with `callers` (see [`caller::AuthenticatedCallers`]).
     pub fn new(client: ClickHouseClient, callers: Arc<dyn CallerResolver>) -> Self {
-        let source_map_max_bytes = ou_telemetry::source_maps::max_bytes_per_resolve();
-        let is_billing_enabled = ou_config::EnvSource::from_process_env()
-            .ok()
-            .is_some_and(|env| env.parse_switch("BILLING_ENABLED", false, true, &mut Vec::new()));
+        let env = ou_config::EnvSource::from_process_env().unwrap_or_default();
+        let source_map_max_bytes = ou_telemetry::source_maps::max_bytes_per_resolve_from_env(&env);
+        let is_billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, &mut Vec::new());
+        let session_replay_daily_byte_limit =
+            session_replay::session_replay_daily_byte_limit_from_env(&env);
         Self {
             client,
             cache: SnappedWindowCache::default(),
@@ -167,7 +170,20 @@ impl AnalyticsApiState {
             audit_log: None,
             realtime_emitter: None,
             is_billing_enabled,
+            session_replay_daily_byte_limit,
         }
+    }
+
+    /// Overrides the per-project daily byte budget for session replay
+    /// (`SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
+    pub fn with_session_replay_daily_byte_limit(mut self, limit: u64) -> Self {
+        self.session_replay_daily_byte_limit = limit.max(1);
+        self
+    }
+
+    /// Returns the per-project daily byte budget for session replay.
+    pub const fn session_replay_daily_byte_limit(&self) -> u64 {
+        self.session_replay_daily_byte_limit
     }
 
     /// Overrides whether billing plan gates are enforced (`BILLING_ENABLED`).

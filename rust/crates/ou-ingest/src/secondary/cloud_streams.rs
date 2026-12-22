@@ -248,14 +248,17 @@ pub(super) async fn handle_firehose(
 
     let now = Utc::now();
     let now_ns = datetime_to_unix_nano(now);
+    let delivery = FirehoseDeliveryContext {
+        state: &state,
+        conn: &conn,
+        service_name: &service_name,
+        request_id: &request_id,
+        dedup_key: &dedup_key,
+    };
 
     let batch = match decode_firehose_records(
-        &state,
-        &conn,
-        &service_name,
+        &delivery,
         &envelope,
-        &request_id,
-        &dedup_key,
         is_metrics,
         &arn_account_id,
         &arn_region,
@@ -268,17 +271,7 @@ pub(super) async fn handle_firehose(
     };
 
     let _ = envelope.timestamp;
-    ingest_and_note_firehose_batch(
-        &state,
-        &conn,
-        &service_name,
-        &request_id,
-        &dedup_key,
-        stack,
-        now,
-        batch,
-    )
-    .await
+    ingest_and_note_firehose_batch(&delivery, stack, now, batch).await
 }
 
 async fn authorize_firehose_delivery(
@@ -521,19 +514,29 @@ async fn decode_firehose_envelope(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+struct FirehoseDeliveryContext<'a> {
+    state: &'a TelemetryState,
+    conn: &'a CloudStreamConnection,
+    service_name: &'a str,
+    request_id: &'a str,
+    dedup_key: &'a str,
+}
+
 async fn decode_firehose_records(
-    state: &TelemetryState,
-    conn: &CloudStreamConnection,
-    service_name: &str,
+    ctx: &FirehoseDeliveryContext<'_>,
     envelope: &FirehoseEnvelope,
-    request_id: &str,
-    dedup_key: &str,
     is_metrics: bool,
     arn_account_id: &str,
     arn_region: &str,
     now_ns: u64,
 ) -> Result<DecodedFirehoseBatch, Response> {
+    let FirehoseDeliveryContext {
+        state,
+        conn,
+        service_name,
+        request_id,
+        dedup_key,
+    } = *ctx;
     let mut total_decoded: usize = 0;
     let mut raw_metric_resources: Vec<ResourceMetrics> = Vec::new();
     let mut log_records: Vec<OtlpLogRecord> = Vec::new();
@@ -738,17 +741,19 @@ async fn decode_firehose_records(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn ingest_and_note_firehose_batch(
-    state: &TelemetryState,
-    conn: &CloudStreamConnection,
-    service_name: &str,
-    request_id: &str,
-    dedup_key: &str,
+    ctx: &FirehoseDeliveryContext<'_>,
     stack: AwsStreamStack,
     now: DateTime<Utc>,
     batch: DecodedFirehoseBatch,
 ) -> Response {
+    let FirehoseDeliveryContext {
+        state,
+        conn,
+        service_name,
+        request_id,
+        dedup_key,
+    } = *ctx;
     let DecodedFirehoseBatch {
         total_decoded,
         raw_metric_resources,

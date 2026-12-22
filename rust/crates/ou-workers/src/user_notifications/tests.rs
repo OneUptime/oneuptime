@@ -1,3 +1,4 @@
+use super::sms_and_call::{CallDispatchInput, CallLogEntry, SmsDispatchInput, SmsLogEntry};
 use super::*;
 use crate::test_helpers::{capture_mail_service, seed_row, test_deps, unreachable_pg_pool};
 use axum::extract::Path;
@@ -1719,16 +1720,18 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
         };
         let sms_r = env_disp
             .dispatch_sms_provider(
-                &None,
-                Some(&gw_sc),
-                false,
-                Some(Uuid::new_v4()),
-                "cb-tok",
-                "+15552223339",
-                "gw direct sms",
-                &NotificationAbout {
-                    project_id: Some(ok_proj),
-                    ..NotificationAbout::default()
+                &SmsDispatchInput {
+                    project_cfg: &None,
+                    server_cfg: Some(&gw_sc),
+                    has_custom_provider: false,
+                    log_id: Some(Uuid::new_v4()),
+                    callback_token: "cb-tok",
+                    to_number: "+15552223339",
+                    sms_text: "gw direct sms",
+                    about: &NotificationAbout {
+                        project_id: Some(ok_proj),
+                        ..NotificationAbout::default()
+                    },
                 },
                 &mut delivery,
             )
@@ -1736,19 +1739,21 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
         assert_eq!(sms_r.is_ok(), expect_ok);
         let call_r = env_disp
             .dispatch_call_provider(
-                &None,
-                Some(&gw_sc),
-                false,
-                Some(Uuid::new_v4()),
-                "cb-tok",
-                "+15552223339",
-                "gw direct call",
-                &steps,
-                "en",
-                None,
-                &NotificationAbout {
-                    project_id: Some(ok_proj),
-                    ..NotificationAbout::default()
+                &CallDispatchInput {
+                    project_cfg: &None,
+                    server_cfg: Some(&gw_sc),
+                    has_custom_provider: false,
+                    call_log_id: Some(Uuid::new_v4()),
+                    callback_token: "cb-tok",
+                    to_number: "+15552223339",
+                    plain_message: "gw direct call",
+                    steps: &steps,
+                    language: "en",
+                    voice: None,
+                    about: &NotificationAbout {
+                        project_id: Some(ok_proj),
+                        ..NotificationAbout::default()
+                    },
                 },
                 &mut delivery,
             )
@@ -1756,33 +1761,38 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
         assert_eq!(call_r.is_ok(), expect_ok);
     }
     // server_cfg = None with global_twilio vs unconfigured
+    let default_about = NotificationAbout::default();
     assert!(env_disp
         .dispatch_sms_provider(
-            &None,
-            None,
-            false,
-            None,
-            "t",
-            "+15552223339",
-            "hi",
-            &NotificationAbout::default(),
+            &SmsDispatchInput {
+                project_cfg: &None,
+                server_cfg: None,
+                has_custom_provider: false,
+                log_id: None,
+                callback_token: "t",
+                to_number: "+15552223339",
+                sms_text: "hi",
+                about: &default_about,
+            },
             &mut delivery
         )
         .await
         .is_ok());
     assert!(env_disp
         .dispatch_call_provider(
-            &None,
-            None,
-            false,
-            None,
-            "t",
-            "+15552223339",
-            "hi",
-            &steps,
-            "en",
-            None,
-            &NotificationAbout::default(),
+            &CallDispatchInput {
+                project_cfg: &None,
+                server_cfg: None,
+                has_custom_provider: false,
+                call_log_id: None,
+                callback_token: "t",
+                to_number: "+15552223339",
+                plain_message: "hi",
+                steps: &steps,
+                language: "en",
+                voice: None,
+                about: &default_about,
+            },
             &mut delivery
         )
         .await
@@ -1796,62 +1806,71 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
     );
     assert!(empty_disp
         .dispatch_sms_provider(
-            &None,
-            None,
-            false,
-            None,
-            "t",
-            "+15552223339",
-            "hi",
-            &NotificationAbout::default(),
+            &SmsDispatchInput {
+                project_cfg: &None,
+                server_cfg: None,
+                has_custom_provider: false,
+                log_id: None,
+                callback_token: "t",
+                to_number: "+15552223339",
+                sms_text: "hi",
+                about: &default_about,
+            },
             &mut delivery
         )
         .await
         .is_err());
     assert!(empty_disp
         .dispatch_call_provider(
-            &None,
-            None,
-            false,
-            None,
-            "t",
-            "+15552223339",
-            "hi",
-            &steps,
-            "en",
-            None,
-            &NotificationAbout::default(),
+            &CallDispatchInput {
+                project_cfg: &None,
+                server_cfg: None,
+                has_custom_provider: false,
+                call_log_id: None,
+                callback_token: "t",
+                to_number: "+15552223339",
+                plain_message: "hi",
+                steps: &steps,
+                language: "en",
+                voice: None,
+                about: &default_about,
+            },
             &mut delivery
         )
         .await
         .is_err());
+    let empty_server_cfg = ServerTelephonyConfig::default();
     assert!(empty_disp
         .dispatch_sms_provider(
-            &None,
-            Some(&ServerTelephonyConfig::default()),
-            false,
-            None,
-            "t",
-            "+15552223339",
-            "hi",
-            &NotificationAbout::default(),
+            &SmsDispatchInput {
+                project_cfg: &None,
+                server_cfg: Some(&empty_server_cfg),
+                has_custom_provider: false,
+                log_id: None,
+                callback_token: "t",
+                to_number: "+15552223339",
+                sms_text: "hi",
+                about: &default_about,
+            },
             &mut delivery
         )
         .await
         .is_err());
     assert!(empty_disp
         .dispatch_call_provider(
-            &None,
-            Some(&ServerTelephonyConfig::default()),
-            false,
-            None,
-            "t",
-            "+15552223339",
-            "hi",
-            &steps,
-            "en",
-            None,
-            &NotificationAbout::default(),
+            &CallDispatchInput {
+                project_cfg: &None,
+                server_cfg: Some(&empty_server_cfg),
+                has_custom_provider: false,
+                call_log_id: None,
+                callback_token: "t",
+                to_number: "+15552223339",
+                plain_message: "hi",
+                steps: &steps,
+                language: "en",
+                voice: None,
+                about: &default_about,
+            },
             &mut delivery
         )
         .await
@@ -1866,16 +1885,18 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
         .await;
     let sms_log_id = base_dispatcher
         .insert_sms_log(
-            "+15550000000",
-            Some("+15551111111"),
-            "body",
-            "Delivered",
-            "already delivered by callback",
-            0,
-            None,
-            Some("Twilio"),
-            None,
-            1,
+            &SmsLogEntry {
+                to_number: "+15550000000",
+                from_number: Some("+15551111111"),
+                sms_text: "body",
+                status: "Delivered",
+                status_message: "already delivered by callback",
+                cost_cents: 0,
+                callback_token: None,
+                provider_type: Some("Twilio"),
+                provider_message_id: None,
+                attempts: 1,
+            },
             &NotificationAbout {
                 project_id: Some(ok_proj),
                 ..NotificationAbout::default()
@@ -1894,16 +1915,18 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
 
     let call_log_id = base_dispatcher
         .insert_call_log(
-            "+15550000000",
-            Some("+15551111111"),
-            &json!({"message": "hi"}),
-            "Completed",
-            "already completed by callback",
-            0,
-            None,
-            Some("Twilio"),
-            None,
-            1,
+            &CallLogEntry {
+                to_number: "+15550000000",
+                from_number: Some("+15551111111"),
+                call_data: &json!({"message": "hi"}),
+                status: "Completed",
+                status_message: "already completed by callback",
+                cost_cents: 0,
+                callback_token: None,
+                provider_type: Some("Twilio"),
+                provider_call_id: None,
+                attempts: 1,
+            },
             &NotificationAbout {
                 project_id: Some(ok_proj),
                 ..NotificationAbout::default()

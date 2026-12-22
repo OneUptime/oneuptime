@@ -18,8 +18,8 @@ use ou_ingest::session_replay::{
 use ou_ingest::source_maps::{
     self, clean_source_path, decode_vlq_segment, match_score, normalize_path, parse_stack_trace,
     resolve_frames, symbolicate_stack_trace, validate_source_map_content, MinifiedStackFrame,
-    SourceMapBundle, SourceMapIndex, SourceMapState, SourceMapStoreError, SourceMapsStore,
-    StoredSourceMapMeta, StoredSourceMapRecord,
+    ReplaceSourceMapInput, SourceMapBundle, SourceMapIndex, SourceMapState, SourceMapStoreError,
+    SourceMapsStore, StoredSourceMapMeta, StoredSourceMapRecord,
 };
 use ou_telemetry::pipelines::{
     InMemoryScrubRuleStore, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
@@ -2496,13 +2496,7 @@ impl SourceMapsStore for ScriptedSourceMapsStore {
 
     async fn replace_source_map(
         &self,
-        _project_id: &str,
-        _service_id: &str,
-        _service_name: &str,
-        _service_version: &str,
-        _bundle_path: &str,
-        _content: &str,
-        _blob_key: &str,
+        _input: &ReplaceSourceMapInput<'_>,
     ) -> Result<StoredSourceMapRecord, SourceMapStoreError> {
         if self.fail_replace {
             Err(SourceMapStoreError::Compression("write failed".to_string()))

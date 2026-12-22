@@ -28,6 +28,65 @@ use ou_notifications::voice_sms::{
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+pub(super) struct SmsDispatchInput<'a> {
+    pub(super) project_cfg: &'a Option<(ProjectCallSmsConfigRecord, Option<String>)>,
+    pub(super) server_cfg: Option<&'a ServerTelephonyConfig>,
+    pub(super) has_custom_provider: bool,
+    pub(super) log_id: Option<Uuid>,
+    pub(super) callback_token: &'a str,
+    pub(super) to_number: &'a str,
+    pub(super) sms_text: &'a str,
+    pub(super) about: &'a NotificationAbout,
+}
+
+pub(super) struct SmsLogEntry<'a> {
+    pub(super) to_number: &'a str,
+    pub(super) from_number: Option<&'a str>,
+    pub(super) sms_text: &'a str,
+    pub(super) status: &'a str,
+    pub(super) status_message: &'a str,
+    pub(super) cost_cents: i32,
+    pub(super) callback_token: Option<&'a str>,
+    pub(super) provider_type: Option<&'a str>,
+    pub(super) provider_message_id: Option<&'a str>,
+    pub(super) attempts: i32,
+}
+
+struct CallScript<'a> {
+    to_number: &'a str,
+    plain_message: &'a str,
+    steps: &'a [TwimlStep],
+    language: &'a str,
+    voice: Option<&'a str>,
+}
+
+pub(super) struct CallDispatchInput<'a> {
+    pub(super) project_cfg: &'a Option<(ProjectCallSmsConfigRecord, Option<String>)>,
+    pub(super) server_cfg: Option<&'a ServerTelephonyConfig>,
+    pub(super) has_custom_provider: bool,
+    pub(super) call_log_id: Option<Uuid>,
+    pub(super) callback_token: &'a str,
+    pub(super) to_number: &'a str,
+    pub(super) plain_message: &'a str,
+    pub(super) steps: &'a [TwimlStep],
+    pub(super) language: &'a str,
+    pub(super) voice: Option<&'a str>,
+    pub(super) about: &'a NotificationAbout,
+}
+
+pub(super) struct CallLogEntry<'a> {
+    pub(super) to_number: &'a str,
+    pub(super) from_number: Option<&'a str>,
+    pub(super) call_data: &'a Value,
+    pub(super) status: &'a str,
+    pub(super) status_message: &'a str,
+    pub(super) cost_cents: i32,
+    pub(super) callback_token: Option<&'a str>,
+    pub(super) provider_type: Option<&'a str>,
+    pub(super) provider_call_id: Option<&'a str>,
+    pub(super) attempts: i32,
+}
+
 impl ChannelDispatcher {
     /// Sends an SMS with project channel gating, billing/balance checks, `SmsLog`
     /// persistence (pre-insert `'Sending'` -> CAS update `'Sent'`/`'Error'` + redacted
@@ -48,7 +107,6 @@ impl ChannelDispatcher {
         outcome
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn send_sms_measured(
         &self,
         to_number: &str,
@@ -101,16 +159,18 @@ impl ChannelDispatcher {
 
         let log_id = self
             .insert_sms_log(
-                to_number,
-                from_number.as_deref(),
-                &logged_text,
-                "Sending",
-                "Sending SMS...",
-                0,
-                Some(&callback_token),
-                Some(&provider_type_label),
-                None,
-                1,
+                &SmsLogEntry {
+                    to_number,
+                    from_number: from_number.as_deref(),
+                    sms_text: &logged_text,
+                    status: "Sending",
+                    status_message: "Sending SMS...",
+                    cost_cents: 0,
+                    callback_token: Some(&callback_token),
+                    provider_type: Some(&provider_type_label),
+                    provider_message_id: None,
+                    attempts: 1,
+                },
                 about,
             )
             .await
@@ -118,14 +178,16 @@ impl ChannelDispatcher {
 
         let dispatch_res = self
             .dispatch_sms_provider(
-                &project_cfg,
-                server_cfg.as_ref(),
-                has_custom_provider,
-                log_id,
-                &callback_token,
-                to_number,
-                sms_text,
-                about,
+                &SmsDispatchInput {
+                    project_cfg: &project_cfg,
+                    server_cfg: server_cfg.as_ref(),
+                    has_custom_provider,
+                    log_id,
+                    callback_token: &callback_token,
+                    to_number,
+                    sms_text,
+                    about,
+                },
                 delivery,
             )
             .await;
@@ -166,16 +228,18 @@ impl ChannelDispatcher {
                 let msg = "Project is blocked.".to_string();
                 let _ = self
                     .insert_sms_log(
-                        to_number,
-                        None,
-                        logged_text,
-                        "Error",
-                        &msg,
-                        0,
-                        None,
-                        None,
-                        None,
-                        0,
+                        &SmsLogEntry {
+                            to_number,
+                            from_number: None,
+                            sms_text: logged_text,
+                            status: "Error",
+                            status_message: &msg,
+                            cost_cents: 0,
+                            callback_token: None,
+                            provider_type: None,
+                            provider_message_id: None,
+                            attempts: 0,
+                        },
                         about,
                     )
                     .await;
@@ -192,16 +256,18 @@ impl ChannelDispatcher {
             Ok(ChannelGateOutcome::ChannelDisabled(msg)) => {
                 let _ = self
                     .insert_sms_log(
-                        to_number,
-                        None,
-                        logged_text,
-                        "Error",
-                        &msg,
-                        0,
-                        None,
-                        None,
-                        None,
-                        0,
+                        &SmsLogEntry {
+                            to_number,
+                            from_number: None,
+                            sms_text: logged_text,
+                            status: "Error",
+                            status_message: &msg,
+                            cost_cents: 0,
+                            callback_token: None,
+                            provider_type: None,
+                            provider_message_id: None,
+                            attempts: 0,
+                        },
                         about,
                     )
                     .await;
@@ -219,16 +285,18 @@ impl ChannelDispatcher {
                 let msg = PaidMessagingChannel::Sms.low_balance_message().to_string();
                 let _ = self
                     .insert_sms_log(
-                        to_number,
-                        None,
-                        logged_text,
-                        "Low Balance",
-                        &msg,
-                        0,
-                        None,
-                        None,
-                        None,
-                        0,
+                        &SmsLogEntry {
+                            to_number,
+                            from_number: None,
+                            sms_text: logged_text,
+                            status: "Low Balance",
+                            status_message: &msg,
+                            cost_cents: 0,
+                            callback_token: None,
+                            provider_type: None,
+                            provider_message_id: None,
+                            attempts: 0,
+                        },
                         about,
                     )
                     .await;
@@ -295,19 +363,21 @@ impl ChannelDispatcher {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn dispatch_sms_provider(
         &self,
-        project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
-        server_cfg: Option<&ServerTelephonyConfig>,
-        has_custom_provider: bool,
-        log_id: Option<Uuid>,
-        callback_token: &str,
-        to_number: &str,
-        sms_text: &str,
-        about: &NotificationAbout,
+        input: &SmsDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
     ) -> Result<String, String> {
+        let SmsDispatchInput {
+            project_cfg,
+            server_cfg,
+            has_custom_provider,
+            log_id,
+            callback_token,
+            to_number,
+            sms_text,
+            about,
+        } = *input;
         // The address the provider reports how it ended on says whose account it went out on
         // (`withProviderConfig`), for OneUptime Health > Delivery.
         let twilio_cb = self
@@ -555,21 +625,23 @@ impl ChannelDispatcher {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn insert_sms_log(
         &self,
-        to_number: &str,
-        from_number: Option<&str>,
-        sms_text: &str,
-        status: &str,
-        status_message: &str,
-        cost_cents: i32,
-        callback_token: Option<&str>,
-        provider_type: Option<&str>,
-        provider_message_id: Option<&str>,
-        attempts: i32,
+        entry: &SmsLogEntry<'_>,
         about: &NotificationAbout,
     ) -> Result<Uuid, sqlx::Error> {
+        let SmsLogEntry {
+            to_number,
+            from_number,
+            sms_text,
+            status,
+            status_message,
+            cost_cents,
+            callback_token,
+            provider_type,
+            provider_message_id,
+            attempts,
+        } = *entry;
         let Some(project_id) = about.project_id else {
             return Ok(Uuid::nil());
         };
@@ -689,11 +761,13 @@ impl ChannelDispatcher {
         let mut delivery = self.start_delivery(DeliveryChannel::Call, about);
         let outcome = self
             .make_call_measured(
-                to_number,
-                plain_message,
-                steps,
-                language,
-                voice,
+                &CallScript {
+                    to_number,
+                    plain_message,
+                    steps,
+                    language,
+                    voice,
+                },
                 about,
                 &mut delivery,
             )
@@ -702,17 +776,19 @@ impl ChannelDispatcher {
         outcome
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn make_call_measured(
         &self,
-        to_number: &str,
-        plain_message: &str,
-        steps: &[TwimlStep],
-        language: &str,
-        voice: Option<&str>,
+        script: &CallScript<'_>,
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
+        let CallScript {
+            to_number,
+            plain_message,
+            steps,
+            language,
+            voice,
+        } = *script;
         let project_cfg = match about.project_id {
             Some(pid) => self
                 .load_project_call_sms_config(pid, about.project_call_sms_config_id, true)
@@ -760,16 +836,18 @@ impl ChannelDispatcher {
         // carry the real CallLog UUID + statusCallbackToken (#14109, #14455).
         let call_log_id = self
             .insert_call_log(
-                to_number,
-                from_number.as_deref(),
-                &call_data,
-                "Calling",
-                "Placing call...",
-                0,
-                Some(&callback_token),
-                Some(&provider_type_label),
-                None,
-                1,
+                &CallLogEntry {
+                    to_number,
+                    from_number: from_number.as_deref(),
+                    call_data: &call_data,
+                    status: "Calling",
+                    status_message: "Placing call...",
+                    cost_cents: 0,
+                    callback_token: Some(&callback_token),
+                    provider_type: Some(&provider_type_label),
+                    provider_call_id: None,
+                    attempts: 1,
+                },
                 about,
             )
             .await
@@ -777,17 +855,19 @@ impl ChannelDispatcher {
 
         let dispatch_res = self
             .dispatch_call_provider(
-                &project_cfg,
-                server_cfg.as_ref(),
-                has_custom_provider,
-                call_log_id,
-                &callback_token,
-                to_number,
-                plain_message,
-                steps,
-                language,
-                voice,
-                about,
+                &CallDispatchInput {
+                    project_cfg: &project_cfg,
+                    server_cfg: server_cfg.as_ref(),
+                    has_custom_provider,
+                    call_log_id,
+                    callback_token: &callback_token,
+                    to_number,
+                    plain_message,
+                    steps,
+                    language,
+                    voice,
+                    about,
+                },
                 delivery,
             )
             .await;
@@ -828,7 +908,19 @@ impl ChannelDispatcher {
                 let msg = "Project is blocked.".to_string();
                 let _ = self
                     .insert_call_log(
-                        to_number, None, call_data, "Error", &msg, 0, None, None, None, 0, about,
+                        &CallLogEntry {
+                            to_number,
+                            from_number: None,
+                            call_data,
+                            status: "Error",
+                            status_message: &msg,
+                            cost_cents: 0,
+                            callback_token: None,
+                            provider_type: None,
+                            provider_call_id: None,
+                            attempts: 0,
+                        },
+                        about,
                     )
                     .await;
                 self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
@@ -844,7 +936,19 @@ impl ChannelDispatcher {
             Ok(ChannelGateOutcome::ChannelDisabled(msg)) => {
                 let _ = self
                     .insert_call_log(
-                        to_number, None, call_data, "Error", &msg, 0, None, None, None, 0, about,
+                        &CallLogEntry {
+                            to_number,
+                            from_number: None,
+                            call_data,
+                            status: "Error",
+                            status_message: &msg,
+                            cost_cents: 0,
+                            callback_token: None,
+                            provider_type: None,
+                            provider_call_id: None,
+                            attempts: 0,
+                        },
+                        about,
                     )
                     .await;
                 self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
@@ -861,16 +965,18 @@ impl ChannelDispatcher {
                 let msg = PaidMessagingChannel::Call.low_balance_message().to_string();
                 let _ = self
                     .insert_call_log(
-                        to_number,
-                        None,
-                        call_data,
-                        "Low Balance",
-                        &msg,
-                        0,
-                        None,
-                        None,
-                        None,
-                        0,
+                        &CallLogEntry {
+                            to_number,
+                            from_number: None,
+                            call_data,
+                            status: "Low Balance",
+                            status_message: &msg,
+                            cost_cents: 0,
+                            callback_token: None,
+                            provider_type: None,
+                            provider_call_id: None,
+                            attempts: 0,
+                        },
                         about,
                     )
                     .await;
@@ -937,22 +1043,24 @@ impl ChannelDispatcher {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn dispatch_call_provider(
         &self,
-        project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
-        server_cfg: Option<&ServerTelephonyConfig>,
-        has_custom_provider: bool,
-        call_log_id: Option<Uuid>,
-        callback_token: &str,
-        to_number: &str,
-        plain_message: &str,
-        steps: &[TwimlStep],
-        language: &str,
-        voice: Option<&str>,
-        about: &NotificationAbout,
+        input: &CallDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
     ) -> Result<String, String> {
+        let CallDispatchInput {
+            project_cfg,
+            server_cfg,
+            has_custom_provider,
+            call_log_id,
+            callback_token,
+            to_number,
+            plain_message,
+            steps,
+            language,
+            voice,
+            about,
+        } = *input;
         // The address the provider reports how it ended on says whose account it went out on
         // (`withProviderConfig`), for OneUptime Health > Delivery.
         let twilio_cb = self
@@ -1304,21 +1412,23 @@ impl ChannelDispatcher {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn insert_call_log(
         &self,
-        to_number: &str,
-        from_number: Option<&str>,
-        call_data: &Value,
-        status: &str,
-        status_message: &str,
-        cost_cents: i32,
-        callback_token: Option<&str>,
-        provider_type: Option<&str>,
-        provider_call_id: Option<&str>,
-        attempts: i32,
+        entry: &CallLogEntry<'_>,
         about: &NotificationAbout,
     ) -> Result<Uuid, sqlx::Error> {
+        let CallLogEntry {
+            to_number,
+            from_number,
+            call_data,
+            status,
+            status_message,
+            cost_cents,
+            callback_token,
+            provider_type,
+            provider_call_id,
+            attempts,
+        } = *entry;
         let Some(project_id) = about.project_id else {
             return Ok(Uuid::nil());
         };

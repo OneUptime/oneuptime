@@ -28,6 +28,7 @@ pub(super) use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCo
 pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::Json;
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
+pub(super) use ou_config::EnvSource;
 pub(super) use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, to_array_text, ChParamType, ParamOptions,
     QuerySettings, Statement,
@@ -519,36 +520,57 @@ pub fn encode_replay_chunk_frames(chunks: &[(u32, &str)], max_bytes: usize) -> (
     (out, omitted)
 }
 
+/// Reads `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` from `env`,
+/// defaulting to [`DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`].
+pub(crate) fn session_replay_daily_byte_limit_from_env(env: &EnvSource) -> u64 {
+    let default_i64 =
+        i64::try_from(DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY).unwrap_or(i64::MAX);
+    let mut warnings = Vec::new();
+    let parsed = env.parse_int(
+        "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+        default_i64,
+        Some(1),
+        None,
+        &mut warnings,
+    );
+    u64::try_from(parsed).unwrap_or(DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY)
+}
+
+pub(super) fn detect_published_recorder_version_from_env(env: &EnvSource) -> Option<String> {
+    let root = env.get_non_empty("ONEUPTIME_FILES_ROOT");
+    let candidates = [
+        root.as_ref().map(|d| {
+            format!("{d}/packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json")
+        }),
+        root.as_ref()
+            .map(|d| format!("{d}/FeatureSet/BrowserRecorder/public/dist/manifest.json")),
+        root.as_ref().map(|d| format!("{d}/dist/manifest.json")),
+        Some(format!("{DEFAULT_RECORDER_PUBLIC_DIR}/dist/manifest.json")),
+        Some("packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json".into()),
+        Some("FeatureSet/BrowserRecorder/public/dist/manifest.json".into()),
+    ];
+    for path_str in candidates.into_iter().flatten() {
+        if let Ok(raw) = std::fs::read_to_string(Path::new(&path_str)) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(ver) = val
+                    .get("recorderVersion")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(ver.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn detect_published_recorder_version() -> Option<String> {
     static CACHED: OnceLock<Option<String>> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let root = std::env::var("ONEUPTIME_FILES_ROOT").ok();
-            let candidates = [
-                root.as_ref().map(|d| {
-                    format!("{d}/packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json")
-                }),
-                root.as_ref()
-                    .map(|d| format!("{d}/FeatureSet/BrowserRecorder/public/dist/manifest.json")),
-                root.as_ref().map(|d| format!("{d}/dist/manifest.json")),
-                Some(format!("{DEFAULT_RECORDER_PUBLIC_DIR}/dist/manifest.json")),
-                Some("packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json".into()),
-                Some("FeatureSet/BrowserRecorder/public/dist/manifest.json".into()),
-            ];
-            for path_str in candidates.into_iter().flatten() {
-                if let Ok(raw) = std::fs::read_to_string(Path::new(&path_str)) {
-                    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                        if let Some(ver) = val
-                            .get("recorderVersion")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                        {
-                            return Some(ver.to_string());
-                        }
-                    }
-                }
-            }
-            None
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            detect_published_recorder_version_from_env(&env)
         })
         .clone()
 }
@@ -719,5 +741,43 @@ mod tests {
 
         assert!(build_session_header_projection_sql(true).contains("sIdentifiedUserLabel"));
         assert!(!build_session_header_projection_sql(false).contains("sIdentifiedUserLabel"));
+    }
+
+    #[test]
+    fn env_source_helpers_read_daily_limit_and_recorder_manifest(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            session_replay_daily_byte_limit_from_env(&EnvSource::new()),
+            DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY
+        );
+        assert_eq!(
+            session_replay_daily_byte_limit_from_env(&EnvSource::from_pairs([(
+                "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+                "2097152"
+            )])),
+            2_097_152
+        );
+        for invalid in ["0", "-10", "not-a-number"] {
+            assert_eq!(
+                session_replay_daily_byte_limit_from_env(&EnvSource::from_pairs([(
+                    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+                    invalid
+                )])),
+                DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY
+            );
+        }
+
+        let dir = std::env::temp_dir().join(format!("ou-recorder-manifest-{}", Uuid::new_v4()));
+        let dist = dir.join("dist");
+        std::fs::create_dir_all(&dist)?;
+        std::fs::write(
+            dist.join("manifest.json"),
+            r#"{"recorderVersion":"9.8.7-test"}"#,
+        )?;
+        let env = EnvSource::from_pairs([("ONEUPTIME_FILES_ROOT", dir.to_string_lossy().as_ref())]);
+        let found = detect_published_recorder_version_from_env(&env);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found.as_deref(), Some("9.8.7-test"));
+        Ok(())
     }
 }

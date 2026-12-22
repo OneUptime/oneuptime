@@ -201,16 +201,16 @@ impl PageConnection {
         let last_pulled_at = time(row, "lastPulledAt");
         let last_successful_pull_at = time(row, "lastSuccessfulPullAt");
         let last_error = Some(text(row, "lastError")).filter(|error| !error.is_empty());
-        let status = health(
-            row.get("isEnabled").and_then(Value::as_bool) == Some(false),
-            time(row, "createdAt"),
+        let status = health(&ConnectionHealthInput {
+            is_off: row.get("isEnabled").and_then(Value::as_bool) == Some(false),
+            created_at: time(row, "createdAt"),
             last_pulled_at,
             last_successful_pull_at,
-            last_error.is_some(),
-            summary.as_ref().map(|summary| summary.status.as_str()),
-            interval,
+            has_error: last_error.is_some(),
+            last_read_status: summary.as_ref().map(|summary| summary.status.as_str()),
+            read_interval_in_minutes: interval,
             now,
-        );
+        });
         let organization_name = summary
             .as_ref()
             .map(|summary| summary.organization_name.clone())
@@ -258,18 +258,29 @@ impl PageConnection {
     }
 }
 
-/// How a connection is doing (`getNetworkControllerConnectionHealth`).
-#[allow(clippy::too_many_arguments)]
-fn health(
+struct ConnectionHealthInput<'a> {
     is_off: bool,
     created_at: Option<DateTime<Utc>>,
     last_pulled_at: Option<DateTime<Utc>>,
     last_successful_pull_at: Option<DateTime<Utc>>,
     has_error: bool,
-    last_read_status: Option<&str>,
+    last_read_status: Option<&'a str>,
     read_interval_in_minutes: u64,
     now: DateTime<Utc>,
-) -> ConnectionStatus {
+}
+
+/// How a connection is doing (`getNetworkControllerConnectionHealth`).
+fn health(input: &ConnectionHealthInput<'_>) -> ConnectionStatus {
+    let ConnectionHealthInput {
+        is_off,
+        created_at,
+        last_pulled_at,
+        last_successful_pull_at,
+        has_error,
+        last_read_status,
+        read_interval_in_minutes,
+        now,
+    } = *input;
     if is_off {
         return ConnectionStatus::Off;
     }

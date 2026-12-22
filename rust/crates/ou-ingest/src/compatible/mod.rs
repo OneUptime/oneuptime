@@ -38,6 +38,7 @@ use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_telemetry::auth::BudgetSignal;
 use ou_telemetry::correlation::extract_resource_entity_keys;
+pub(crate) use ou_telemetry::decode_base64_like_node;
 use ou_telemetry::exception::{
     extract_exception_from_log_with_stored, extract_exceptions_with_fingerprints_from_span,
     OccurrenceFingerprints,
@@ -405,34 +406,6 @@ fn basic_key(headers: &HeaderMap) -> Option<String> {
     } else {
         password
     })
-}
-
-/// Base64 decoded as Node's `Buffer.from(text, "base64")` decodes it: the
-/// URL-safe alphabet too, up to the first `=`, skipping any other character,
-/// with or without padding; a last lone character holds no byte.
-pub(crate) fn decode_base64_like_node(text: &str) -> Vec<u8> {
-    const LENIENT: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
-        &base64::alphabet::STANDARD,
-        base64::engine::GeneralPurposeConfig::new()
-            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
-            .with_decode_allow_trailing_bits(true),
-    );
-    let mut cleaned: String = text
-        .chars()
-        .take_while(|&c| c != '=')
-        .filter_map(|c| match c {
-            '-' => Some('+'),
-            '_' => Some('/'),
-            c if c.is_ascii_alphanumeric() || c == '+' || c == '/' => Some(c),
-            _ => None,
-        })
-        .collect();
-    if cleaned.len() % 4 == 1 {
-        cleaned.pop();
-    }
-    // Only the alphabet is left, in whole groups or a 2- or 3-character tail,
-    // which the lenient engine always decodes.
-    base64::Engine::decode(&LENIENT, cleaned).unwrap_or_default()
 }
 
 // ============================================================================

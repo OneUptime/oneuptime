@@ -167,14 +167,16 @@ pub(super) async fn pyroscope_ingest(
 
         let raw_len = raw_profile.len() as u64;
         let (otlp_profiles, sample_count) = decode_pyroscope_payload_to_otlp_bounded(
-            &app_name,
-            &spy,
-            &format,
-            &[],
-            &raw_profile,
-            MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+            &PyroscopeDecodeInput {
+                service_name: &app_name,
+                spy_name: &spy,
+                format_hint: &format,
+                extra_labels: &[],
+                raw: &raw_profile,
+                max_profile_bytes: MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+                now,
+            },
             &mut budget_remaining,
-            now,
         )
         .map_err(map_pyroscope_decode_error)?;
         Ok::<_, Response>((otlp_profiles, sample_count, raw_len))
@@ -266,14 +268,16 @@ pub(super) async fn pyroscope_push_ingest(
                 continue;
             }
             match decode_pyroscope_payload_to_otlp_bounded(
-                &svc_name,
-                "pyroscope-push",
-                "",
-                &extra_labels,
-                &raw_profile,
-                MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+                &PyroscopeDecodeInput {
+                    service_name: &svc_name,
+                    spy_name: "pyroscope-push",
+                    format_hint: "",
+                    extra_labels: &extra_labels,
+                    raw: &raw_profile,
+                    max_profile_bytes: MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+                    now,
+                },
                 &mut budget_remaining,
-                now,
             ) {
                 Ok((otlp_req, _)) => {
                     out.push((otlp_req, raw_profile.len() as u64));

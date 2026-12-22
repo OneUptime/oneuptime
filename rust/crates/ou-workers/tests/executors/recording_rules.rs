@@ -41,6 +41,7 @@ async fn rule(
     project: Uuid,
     output: &str,
     definition: &Value,
+    target_at: DateTime<Utc>,
 ) -> Result<Uuid, sqlx::Error> {
     // Computed up to ten minutes ago: the job's next window takes in the minute the records
     // were stored in, however long the set-up took on a busy machine.
@@ -53,7 +54,7 @@ async fn rule(
         .bind(project)
         .bind(output)
         .bind(definition)
-        .bind(last_minute() - Duration::minutes(10))
+        .bind(target_at - Duration::minutes(10))
         .fetch_one(pool)
         .await
 }
@@ -64,18 +65,23 @@ fn last_minute() -> DateTime<Utc> {
     DateTime::from_timestamp(minute, 0).unwrap_or_default() - Duration::seconds(30)
 }
 
+fn bucket_epoch(at: DateTime<Utc>) -> i64 {
+    (at.timestamp() / 60) * 60
+}
+
 fn clickhouse_time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-/// `rows`, each a project, its columns and their values, in `table` in the last whole minute.
+/// `rows`, each a project, its columns and their values, in `table` at `target_at`.
 async fn stored(
     ch: &ClickHouseClient,
     table: &str,
     time_columns: &[&str],
+    target_at: DateTime<Utc>,
     rows: &[(Uuid, Value)],
 ) -> TestResult {
-    let at = clickhouse_time(last_minute());
+    let at = clickhouse_time(target_at);
     let kept_until = clickhouse_time(Utc::now() + Duration::days(10));
     let mut body = String::new();
     for (project, columns) in rows {
@@ -94,26 +100,36 @@ async fn stored(
     Ok(())
 }
 
-/// What the rules of `project` wrote: each output's values.
+/// What the rules of `project` wrote: `(at_target_minute, other_minutes)` so tests can verify
+/// both exact matched values at `target_at` and `#12648` zero-over-no-points on empty minutes.
 async fn written(
     ch: &ClickHouseClient,
     project: Uuid,
     outputs: &str,
-) -> Result<Vec<(String, f64)>, Box<dyn std::error::Error>> {
+    target_at: DateTime<Utc>,
+) -> Result<(Vec<(String, f64)>, Vec<(String, f64)>), Box<dyn std::error::Error>> {
+    let target_bucket = bucket_epoch(target_at);
     let rows: Vec<Value> = ch
         .query_json_rows(&format!(
-            "SELECT name, value FROM MetricItemV3 WHERE projectId = '{project}' AND startsWith(name, '{outputs}') ORDER BY name, value"
+            "SELECT name, toUnixTimestamp(time) AS bucket_epoch, value FROM MetricItemV3 WHERE projectId = '{project}' AND startsWith(name, '{outputs}') ORDER BY name, bucket_epoch, value"
         ))
         .await?;
-    Ok(rows
-        .iter()
-        .map(|row| {
-            (
-                row["name"].as_str().unwrap_or_default().to_string(),
-                row["value"].as_f64().unwrap_or(f64::NAN),
-            )
-        })
-        .collect())
+    let mut at_target = Vec::new();
+    let mut other_minutes = Vec::new();
+    for row in &rows {
+        let name = row["name"].as_str().unwrap_or_default().to_string();
+        let value = row["value"].as_f64().unwrap_or(f64::NAN);
+        let epoch = row["bucket_epoch"]
+            .as_i64()
+            .or_else(|| row["bucket_epoch"].as_str().and_then(|s| s.parse().ok()))
+            .unwrap_or(-1);
+        if epoch == target_bucket {
+            at_target.push((name, value));
+        } else {
+            other_minutes.push((name, value));
+        }
+    }
+    Ok((at_target, other_minutes))
 }
 
 async fn run(deps: &ExecutorDeps, job: &str) -> TestResult {
@@ -142,6 +158,7 @@ async fn a_metric_rule_reads_the_metric_it_names_in_its_own_project() -> TestRes
     let own = project(&pool, "own").await?;
     let other = project(&pool, "other").await?;
 
+    let target_at = last_minute();
     let mut rows = vec![
         (
             own,
@@ -163,7 +180,7 @@ async fn a_metric_rule_reads_the_metric_it_names_in_its_own_project() -> TestRes
             json!({ "name": name, "value": 10.0 + index as f64, "attributes": { "host": name } }),
         ));
     }
-    stored(&ch, "MetricItemV3", &["time"], &rows).await?;
+    stored(&ch, "MetricItemV3", &["time"], target_at, &rows).await?;
 
     let source = |fields: Value| json!({ "sources": [fields], "expression": "A" });
     rule(
@@ -172,6 +189,7 @@ async fn a_metric_rule_reads_the_metric_it_names_in_its_own_project() -> TestRes
         own,
         "out_plain",
         &source(json!({ "alias": "A", "metricName": "cpu", "aggregationType": "Sum" })),
+        target_at,
     )
     .await?;
     for (index, name) in QUOTED.iter().enumerate() {
@@ -181,6 +199,7 @@ async fn a_metric_rule_reads_the_metric_it_names_in_its_own_project() -> TestRes
             own,
             &format!("out_name_{index}"),
             &source(json!({ "alias": "A", "metricName": name, "aggregationType": "Sum" })),
+            target_at,
         )
         .await?;
         rule(
@@ -192,6 +211,7 @@ async fn a_metric_rule_reads_the_metric_it_names_in_its_own_project() -> TestRes
                 "alias": "A", "metricName": "", "aggregationType": "Sum",
                 "filterAttributeKey": "host", "filterAttributeValue": name,
             })),
+            target_at,
         )
         .await?;
         // A key no attribute can have is left out of the query, as before.
@@ -204,6 +224,7 @@ async fn a_metric_rule_reads_the_metric_it_names_in_its_own_project() -> TestRes
                 "alias": "A", "metricName": "cpu", "aggregationType": "Sum",
                 "filterAttributeKey": name, "filterAttributeValue": "a",
             })),
+            target_at,
         )
         .await?;
     }
@@ -221,7 +242,11 @@ async fn a_metric_rule_reads_the_metric_it_names_in_its_own_project() -> TestRes
     }
     expected.push(("out_plain".to_string(), 3.0));
     expected.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(written(&ch, own, "out_").await?, expected);
+    let (at_target, other_minutes) = written(&ch, own, "out_", target_at).await?;
+    assert_eq!(at_target, expected);
+    // Ungrouped Sum emits 0.0 for empty catch-up minutes (#12648).
+    assert!(!other_minutes.is_empty());
+    assert!(other_minutes.iter().all(|(_, v)| *v == 0.0));
     assert!(all_computed(&pool, "MetricRecordingRule").await?);
     Ok(())
 }
@@ -235,6 +260,7 @@ async fn log_and_trace_rules_compare_what_they_filter_by() -> TestResult {
     let deps = deps.with_clickhouse(ch.clone());
     let own = project(&pool, "own").await?;
     let other = project(&pool, "other").await?;
+    let target_at = last_minute();
 
     let log = |body: &str, severity: &str| {
         json!({
@@ -254,8 +280,15 @@ async fn log_and_trace_rules_compare_what_they_filter_by() -> TestResult {
         logs.push((own, log(text, text)));
         spans.push((own, span(text)));
     }
-    stored(&ch, "LogItemV3", &["time"], &logs).await?;
-    stored(&ch, "SpanItemV3", &["startTime", "endTime"], &spans).await?;
+    stored(&ch, "LogItemV3", &["time"], target_at, &logs).await?;
+    stored(
+        &ch,
+        "SpanItemV3",
+        &["startTime", "endTime"],
+        target_at,
+        &spans,
+    )
+    .await?;
 
     for (index, text) in QUOTED.iter().enumerate() {
         for (field, filter) in [
@@ -273,6 +306,7 @@ async fn log_and_trace_rules_compare_what_they_filter_by() -> TestResult {
                 own,
                 &format!("log_{field}_{index}"),
                 &json!({ "aggregationType": "Count", "filter": filter }),
+                target_at,
             )
             .await?;
         }
@@ -296,6 +330,7 @@ async fn log_and_trace_rules_compare_what_they_filter_by() -> TestResult {
                 own,
                 &format!("span_{field}_{index}"),
                 &json!({ "sources": [source], "expression": "A" }),
+                target_at,
             )
             .await?;
         }
@@ -313,6 +348,7 @@ async fn log_and_trace_rules_compare_what_they_filter_by() -> TestResult {
                 "aggregationType": aggregation, "valueAttribute": "ms",
                 "groupByAttributes": ["user"], "filter": { "body": "plain" },
             }),
+            target_at,
         )
         .await?;
     }
@@ -328,6 +364,7 @@ async fn log_and_trace_rules_compare_what_they_filter_by() -> TestResult {
             ],
             "expression": "A * 10 + B", "groupByAttribute": "user",
         }),
+        target_at,
     )
     .await?;
 
@@ -336,7 +373,7 @@ async fn log_and_trace_rules_compare_what_they_filter_by() -> TestResult {
 
     // Each rule found the one record it names, never the others. A body is searched: the last
     // text is the start of two more.
-    let logged = written(&ch, own, "log_").await?;
+    let (logged, logged_other) = written(&ch, own, "log_", target_at).await?;
     assert_eq!(logged.len(), QUOTED.len() * 4 + 9, "{logged:?}");
     for (name, value) in &logged {
         let expected = match name.as_str() {
@@ -346,12 +383,23 @@ async fn log_and_trace_rules_compare_what_they_filter_by() -> TestResult {
         };
         assert_eq!(*value, expected, "{name}");
     }
-    let traced = written(&ch, own, "span_").await?;
+    // Ungrouped log Count emits 0.0 on empty minutes (#12648); grouped log_ms_* never does.
+    assert!(!logged_other.is_empty());
+    assert!(logged_other
+        .iter()
+        .all(|(name, v)| !name.starts_with("log_ms_") && *v == 0.0));
+
+    let (traced, traced_other) = written(&ch, own, "span_", target_at).await?;
     assert_eq!(traced.len(), QUOTED.len() * 3 + 1, "{traced:?}");
     for (name, value) in &traced {
         let expected = if name == "span_matching" { 21.0 } else { 1.0 };
         assert_eq!(*value, expected, "{name}");
     }
+    // Ungrouped trace Count emits 0.0 on empty minutes (#12648); grouped span_matching never does.
+    assert!(!traced_other.is_empty());
+    assert!(traced_other
+        .iter()
+        .all(|(name, v)| name != "span_matching" && *v == 0.0));
     assert!(all_computed(&pool, "LogRecordingRule").await?);
     assert!(all_computed(&pool, "TraceRecordingRule").await?);
     Ok(())

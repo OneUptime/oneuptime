@@ -444,6 +444,34 @@ pub(super) async fn execute_single_template_change(
     result
 }
 
+async fn persist_template_change_progress(
+    pool: &PgPool,
+    change_id: Uuid,
+    status: &str,
+    target_ids: &[String],
+    lines: &[Value],
+    resolved_incidents: u64,
+    resolved_alerts: u64,
+) -> Result<(), HandlerError> {
+    persist_template_change_state(
+        pool,
+        &TemplateChangePersistState {
+            change_id,
+            status,
+            target_ids,
+            lines,
+            resolved_incidents,
+            resolved_alerts,
+            is_template_deleted: false,
+            is_auto_import_rule_pointed: None,
+            auto_import_rule_error: None,
+            error_message: None,
+            mark_completed: status != "Running",
+        },
+    )
+    .await
+}
+
 async fn run_claimed_template_change(
     deps: &ExecutorDeps,
     change_id: Uuid,
@@ -568,17 +596,19 @@ async fn run_claimed_template_change(
         }
         persist_template_change_state(
             &deps.pool,
-            change_id,
-            "Failed",
-            &target_ids,
-            &lines,
-            resolved_incidents,
-            resolved_alerts,
-            false,
-            None,
-            None,
-            Some("This monitor template was not found."),
-            true,
+            &TemplateChangePersistState {
+                change_id,
+                status: "Failed",
+                target_ids: &target_ids,
+                lines: &lines,
+                resolved_incidents,
+                resolved_alerts,
+                is_template_deleted: false,
+                is_auto_import_rule_pointed: None,
+                auto_import_rule_error: None,
+                error_message: Some("This monitor template was not found."),
+                mark_completed: true,
+            },
         )
         .await?;
         return Ok(true);
@@ -604,7 +634,7 @@ async fn run_claimed_template_change(
         }
         if deadline.has_passed() {
             // Leave status as Running so sweep can resume remaining monitors.
-            persist_template_change_state(
+            persist_template_change_progress(
                 &deps.pool,
                 change_id,
                 "Running",
@@ -612,11 +642,6 @@ async fn run_claimed_template_change(
                 &lines,
                 resolved_incidents,
                 resolved_alerts,
-                false,
-                None,
-                None,
-                None,
-                false,
             )
             .await?;
             return Ok(true);
@@ -648,14 +673,16 @@ async fn run_claimed_template_change(
 
         let (line, inc_res, alert_res) = process_single_monitor_in_template_change(
             &deps.pool,
-            project_id,
-            mid,
-            &kind,
-            template_id,
-            loaded_template.as_ref(),
-            &effective_template_name,
-            apply_template_settings,
-            clear_template_settings,
+            &TemplateMonitorChangeInput {
+                project_id,
+                monitor_id_str: mid,
+                kind: &kind,
+                target_template_id: template_id,
+                template: loaded_template.as_ref(),
+                template_name: &effective_template_name,
+                apply_template_settings,
+                clear_template_settings,
+            },
         )
         .await;
         processed_ids.insert(mid.to_ascii_lowercase());
@@ -666,7 +693,7 @@ async fn run_claimed_template_change(
 
         if since_flush >= flush_every {
             since_flush = 0;
-            persist_template_change_state(
+            persist_template_change_progress(
                 &deps.pool,
                 change_id,
                 "Running",
@@ -674,18 +701,13 @@ async fn run_claimed_template_change(
                 &lines,
                 resolved_incidents,
                 resolved_alerts,
-                false,
-                None,
-                None,
-                None,
-                false,
             )
             .await?;
         }
     }
 
     if stopped {
-        persist_template_change_state(
+        persist_template_change_progress(
             &deps.pool,
             change_id,
             "Stopped",
@@ -693,11 +715,6 @@ async fn run_claimed_template_change(
             &lines,
             resolved_incidents,
             resolved_alerts,
-            false,
-            None,
-            None,
-            None,
-            true,
         )
         .await?;
         return Ok(true);
@@ -724,17 +741,19 @@ async fn run_claimed_template_change(
 
     persist_template_change_state(
         &deps.pool,
-        change_id,
-        "Completed",
-        &target_ids,
-        &lines,
-        resolved_incidents,
-        resolved_alerts,
-        is_template_deleted,
-        is_auto_import_rule_pointed,
-        auto_import_rule_error.as_deref(),
-        None,
-        true,
+        &TemplateChangePersistState {
+            change_id,
+            status: "Completed",
+            target_ids: &target_ids,
+            lines: &lines,
+            resolved_incidents,
+            resolved_alerts,
+            is_template_deleted,
+            is_auto_import_rule_pointed,
+            auto_import_rule_error: auto_import_rule_error.as_deref(),
+            error_message: None,
+            mark_completed: true,
+        },
     )
     .await?;
 
@@ -949,13 +968,15 @@ async fn apply_link_template_to_monitor(
     let (ri, ra) = if apply_template_settings {
         resolve_removed_criteria_in_worker(
             pool,
-            project_id,
-            mon.monitor_id,
-            &mon.monitor_name,
-            template_name,
-            WorkerCriteriaReplacedBecause::LinkedToTemplate,
-            mon.current_steps.as_ref(),
-            new_steps.as_ref(),
+            &RemovedCriteriaContext {
+                project_id,
+                monitor_id: mon.monitor_id,
+                monitor_name: &mon.monitor_name,
+                template_name,
+                because: WorkerCriteriaReplacedBecause::LinkedToTemplate,
+                old_steps: mon.current_steps.as_ref(),
+                new_steps: new_steps.as_ref(),
+            },
         )
         .await
     } else {
@@ -1065,13 +1086,15 @@ async fn apply_unlink_template_from_monitor(
     let (ri, ra) = if is_clearing {
         resolve_removed_criteria_in_worker(
             pool,
-            project_id,
-            mon.monitor_id,
-            &mon.monitor_name,
-            &effective_tpl_name,
-            WorkerCriteriaReplacedBecause::ClearedOnUnlink,
-            mon.current_steps.as_ref(),
-            new_steps.as_ref(),
+            &RemovedCriteriaContext {
+                project_id,
+                monitor_id: mon.monitor_id,
+                monitor_name: &mon.monitor_name,
+                template_name: &effective_tpl_name,
+                because: WorkerCriteriaReplacedBecause::ClearedOnUnlink,
+                old_steps: mon.current_steps.as_ref(),
+                new_steps: new_steps.as_ref(),
+            },
         )
         .await
     } else {
@@ -1089,18 +1112,31 @@ async fn apply_unlink_template_from_monitor(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct TemplateMonitorChangeInput<'a> {
+    pub(super) project_id: Uuid,
+    pub(super) monitor_id_str: &'a str,
+    pub(super) kind: &'a str,
+    pub(super) target_template_id: Option<Uuid>,
+    pub(super) template: Option<&'a LoadedTemplate>,
+    pub(super) template_name: &'a str,
+    pub(super) apply_template_settings: bool,
+    pub(super) clear_template_settings: bool,
+}
+
 pub(super) async fn process_single_monitor_in_template_change(
     pool: &PgPool,
-    project_id: Uuid,
-    monitor_id_str: &str,
-    kind: &str,
-    target_template_id: Option<Uuid>,
-    template: Option<&LoadedTemplate>,
-    template_name: &str,
-    apply_template_settings: bool,
-    clear_template_settings: bool,
+    input: &TemplateMonitorChangeInput<'_>,
 ) -> (Value, u64, u64) {
+    let TemplateMonitorChangeInput {
+        project_id,
+        monitor_id_str,
+        kind,
+        target_template_id,
+        template,
+        template_name,
+        apply_template_settings,
+        clear_template_settings,
+    } = *input;
     let Ok(monitor_id) = Uuid::parse_str(monitor_id_str) else {
         return (
             json!({
@@ -1342,21 +1378,37 @@ pub(super) async fn try_point_auto_import_rule(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct TemplateChangePersistState<'a> {
+    pub(super) change_id: Uuid,
+    pub(super) status: &'a str,
+    pub(super) target_ids: &'a [String],
+    pub(super) lines: &'a [Value],
+    pub(super) resolved_incidents: u64,
+    pub(super) resolved_alerts: u64,
+    pub(super) is_template_deleted: bool,
+    pub(super) is_auto_import_rule_pointed: Option<bool>,
+    pub(super) auto_import_rule_error: Option<&'a str>,
+    pub(super) error_message: Option<&'a str>,
+    pub(super) mark_completed: bool,
+}
+
 pub(super) async fn persist_template_change_state(
     pool: &PgPool,
-    change_id: Uuid,
-    status: &str,
-    target_ids: &[String],
-    lines: &[Value],
-    resolved_incidents: u64,
-    resolved_alerts: u64,
-    is_template_deleted: bool,
-    is_auto_import_rule_pointed: Option<bool>,
-    auto_import_rule_error: Option<&str>,
-    error_message: Option<&str>,
-    mark_completed: bool,
+    state: &TemplateChangePersistState<'_>,
 ) -> Result<(), HandlerError> {
+    let TemplateChangePersistState {
+        change_id,
+        status,
+        target_ids,
+        lines,
+        resolved_incidents,
+        resolved_alerts,
+        is_template_deleted,
+        is_auto_import_rule_pointed,
+        auto_import_rule_error,
+        error_message,
+        mark_completed,
+    } = *state;
     let mut changed = 0u64;
     let mut unchanged = 0u64;
     let mut skipped = 0u64;

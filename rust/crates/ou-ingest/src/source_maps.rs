@@ -181,6 +181,25 @@ pub struct StoredSourceMapRecord {
     pub meta: StoredSourceMapMeta,
 }
 
+/// Inputs for storing or replacing a single uploaded source map bundle.
+#[derive(Debug, Clone, Copy)]
+pub struct ReplaceSourceMapInput<'a> {
+    /// Owning project ID.
+    pub project_id: &'a str,
+    /// Owning service ID.
+    pub service_id: &'a str,
+    /// Human-readable service name.
+    pub service_name: &'a str,
+    /// Release version string.
+    pub service_version: &'a str,
+    /// Normalized bundle path.
+    pub bundle_path: &'a str,
+    /// Raw JSON source map content.
+    pub content: &'a str,
+    /// Target `ou-blob` key for the uploaded source map.
+    pub blob_key: &'a str,
+}
+
 /// Pluggable persistence backend for source maps and service resolution.
 #[async_trait]
 pub trait SourceMapsStore: Send + Sync + std::fmt::Debug {
@@ -200,16 +219,9 @@ pub trait SourceMapsStore: Send + Sync + std::fmt::Debug {
     ) -> Result<Vec<String>, SourceMapStoreError>;
 
     /// Stores a source map, replacing any previous upload for the same `(project, service, version, bundle)`.
-    #[allow(clippy::too_many_arguments)]
     async fn replace_source_map(
         &self,
-        project_id: &str,
-        service_id: &str,
-        service_name: &str,
-        service_version: &str,
-        bundle_path: &str,
-        content: &str,
-        blob_key: &str,
+        input: &ReplaceSourceMapInput<'_>,
     ) -> Result<StoredSourceMapRecord, SourceMapStoreError>;
 
     /// Loads all source map bundles for `(project_id, service_id, service_version)` from `ou-blob`,
@@ -283,14 +295,17 @@ impl SourceMapsStore for InMemorySourceMapsStore {
 
     async fn replace_source_map(
         &self,
-        project_id: &str,
-        service_id: &str,
-        service_name: &str,
-        service_version: &str,
-        bundle_path: &str,
-        content: &str,
-        blob_key: &str,
+        input: &ReplaceSourceMapInput<'_>,
     ) -> Result<StoredSourceMapRecord, SourceMapStoreError> {
+        let ReplaceSourceMapInput {
+            project_id,
+            service_id,
+            service_name,
+            service_version,
+            bundle_path,
+            content,
+            blob_key,
+        } = *input;
         let size_bytes = content.len();
         self.blob_store
             .put(blob_key, Bytes::from(content.as_bytes().to_vec()))
@@ -592,14 +607,17 @@ impl SourceMapsStore for PgSourceMapsStore {
 
     async fn replace_source_map(
         &self,
-        project_id: &str,
-        service_id: &str,
-        service_name: &str,
-        service_version: &str,
-        bundle_path: &str,
-        content: &str,
-        _blob_key: &str,
+        input: &ReplaceSourceMapInput<'_>,
     ) -> Result<StoredSourceMapRecord, SourceMapStoreError> {
+        let ReplaceSourceMapInput {
+            project_id,
+            service_id,
+            service_name,
+            service_version,
+            bundle_path,
+            content,
+            blob_key: _blob_key,
+        } = *input;
         let size_bytes = content.len();
         let content_hash = sha256_hex(content.as_bytes());
         let content_blob_key = source_map_content_blob_key(project_id, service_id, &content_hash);
@@ -1279,15 +1297,15 @@ async fn upload_source_maps(
         );
         match state
             .store
-            .replace_source_map(
-                &policy.project_id,
-                &service_id,
-                &service_name,
-                &service_version,
-                &bundle_path,
-                &content,
-                &blob_key,
-            )
+            .replace_source_map(&ReplaceSourceMapInput {
+                project_id: &policy.project_id,
+                service_id: &service_id,
+                service_name: &service_name,
+                service_version: &service_version,
+                bundle_path: &bundle_path,
+                content: &content,
+                blob_key: &blob_key,
+            })
             .await
         {
             Ok(rec) => saved_records.push(rec),
@@ -1393,13 +1411,7 @@ mod tests {
         }
         async fn replace_source_map(
             &self,
-            _project_id: &str,
-            _service_id: &str,
-            _service_name: &str,
-            _service_version: &str,
-            _bundle_path: &str,
-            _content: &str,
-            _blob_key: &str,
+            _input: &ReplaceSourceMapInput<'_>,
         ) -> Result<StoredSourceMapRecord, SourceMapStoreError> {
             Err(SourceMapStoreError::Database("replace err".to_string()))
         }

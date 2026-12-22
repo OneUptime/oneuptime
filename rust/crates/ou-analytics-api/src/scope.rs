@@ -2,7 +2,6 @@
 //! analytics models), `LlmConversationPrivacy` enforcement on `SpanItemV3`,
 //! and `SnappedWindowCache` backed by `ou-cache`.
 
-use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
 use http::HeaderMap;
 use ou_cache::{CacheBackend, LocalCacheBackend};
@@ -19,6 +18,7 @@ use ou_schema_ir::{
     permission_display_title, permission_title, ChColumnDescriptor, ChTableDescriptor,
     TitledPermission,
 };
+use ou_telemetry::decode_base64_like_node;
 use ou_wire::{ExceptionCode, HEADER_API_KEY};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -512,7 +512,7 @@ pub fn read_api_key_from_authorization(authorization: &str) -> Option<String> {
     match scheme.as_str() {
         "bearer" => is_api_key(&credential).then_some(credential),
         "basic" => {
-            let decoded = decode_base64_as_node(&credential);
+            let decoded = decode_base64_like_node(&credential);
             let text = String::from_utf8_lossy(&decoded);
             let (user, password) = text.split_once(':').unwrap_or((text.as_ref(), ""));
             if is_api_key(password) {
@@ -523,35 +523,6 @@ pub fn read_api_key_from_authorization(authorization: &str) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// Base64 read as Node's `Buffer.from(text, "base64")` reads it: either
-/// alphabet (`+/` or `-_`), padding optional, decoding stopping at the first
-/// `=`, and any other character skipped. A last lone symbol holds less than a
-/// byte and is dropped.
-fn decode_base64_as_node(text: &str) -> Vec<u8> {
-    const LENIENT: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
-        &base64::alphabet::STANDARD,
-        base64::engine::GeneralPurposeConfig::new()
-            .with_decode_allow_trailing_bits(true)
-            .with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone),
-    );
-    let mut symbols: Vec<u8> = Vec::with_capacity(text.len());
-    for byte in text.bytes() {
-        match byte {
-            b'=' => break,
-            b'-' => symbols.push(b'+'),
-            b'_' => symbols.push(b'/'),
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => symbols.push(byte),
-            _ => {}
-        }
-    }
-    if symbols.len() % 4 == 1 {
-        symbols.pop();
-    }
-    // Every symbol is in the alphabet and no group is short of a byte, so this
-    // decodes; an empty result stands for nothing decoded either way.
-    LENIENT.decode(&symbols).unwrap_or_default()
 }
 
 // ============================================================================

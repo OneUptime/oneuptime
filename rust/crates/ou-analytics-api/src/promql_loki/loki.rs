@@ -632,19 +632,19 @@ pub(super) async fn loki_query(
         } => {
             let start = ns_to_utc(eval_ns.saturating_sub(i128::from(range_ms) * 1_000_000).max(0));
             let end = ns_to_utc(eval_ns);
-            run_loki_metric_query(
-                &state,
-                &project_id,
-                &filter,
-                &pipeline,
+            run_loki_metric_query(&LokiMetricQuery {
+                state: &state,
+                project_id: &project_id,
+                filter: &filter,
+                pipeline: &pipeline,
                 func,
-                outer_agg.as_ref(),
+                outer_agg: outer_agg.as_ref(),
                 start,
                 end,
                 range_ms,
-                None,
-                false,
-            )
+                step_ms: None,
+                as_matrix: false,
+            })
             .await
         }
     }
@@ -790,38 +790,52 @@ pub(super) async fn loki_query_range(
                 Ok(None) => None,
                 _ => return loki_text_error(StatusCode::BAD_REQUEST, "invalid step parameter"),
             };
-            run_loki_metric_query(
-                &state,
-                &project_id,
-                &filter,
-                &pipeline,
+            run_loki_metric_query(&LokiMetricQuery {
+                state: &state,
+                project_id: &project_id,
+                filter: &filter,
+                pipeline: &pipeline,
                 func,
-                outer_agg.as_ref(),
+                outer_agg: outer_agg.as_ref(),
                 start,
                 end,
                 range_ms,
                 step_ms,
-                true,
-            )
+                as_matrix: true,
+            })
             .await
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn run_loki_metric_query(
-    state: &AnalyticsApiState,
-    project_id: &str,
-    filter: &TelemetryServiceFilter,
-    pipeline: &LogPipeline,
-    func: LogMetricFn,
-    outer_agg: Option<&(PromAggOp, Option<Grouping>, Option<usize>)>,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    range_ms: i64,
-    step_ms: Option<i64>,
-    as_matrix: bool,
-) -> Response {
+pub(super) struct LokiMetricQuery<'a> {
+    pub(super) state: &'a AnalyticsApiState,
+    pub(super) project_id: &'a str,
+    pub(super) filter: &'a TelemetryServiceFilter,
+    pub(super) pipeline: &'a LogPipeline,
+    pub(super) func: LogMetricFn,
+    pub(super) outer_agg: Option<&'a (PromAggOp, Option<Grouping>, Option<usize>)>,
+    pub(super) start: DateTime<Utc>,
+    pub(super) end: DateTime<Utc>,
+    pub(super) range_ms: i64,
+    pub(super) step_ms: Option<i64>,
+    pub(super) as_matrix: bool,
+}
+
+pub(super) async fn run_loki_metric_query(query: &LokiMetricQuery<'_>) -> Response {
+    let LokiMetricQuery {
+        state,
+        project_id,
+        filter,
+        pipeline,
+        func,
+        outer_agg,
+        start,
+        end,
+        range_ms,
+        step_ms,
+        as_matrix,
+    } = *query;
     let range_secs = (range_ms as f64 / 1000.0).max(1.0);
     let needs_post_stages = !pipeline.stages.is_empty()
         || matches!(
@@ -971,21 +985,7 @@ pub(super) async fn run_loki_metric_query(
         }
         out
     } else {
-        match eval_loki_metric_fast_sql(
-            state,
-            project_id,
-            filter,
-            pipeline,
-            func,
-            &extra_group_labels,
-            start,
-            end,
-            range_ms,
-            step_ms,
-            as_matrix,
-        )
-        .await
-        {
+        match eval_loki_metric_fast_sql(query, &extra_group_labels).await {
             Ok(series) => series,
             Err(resp) => return resp,
         }
@@ -1368,20 +1368,23 @@ pub(super) fn evaluate_sliding_window_buckets(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn eval_loki_metric_fast_sql(
-    state: &AnalyticsApiState,
-    project_id: &str,
-    filter: &TelemetryServiceFilter,
-    pipeline: &LogPipeline,
-    func: LogMetricFn,
+    query: &LokiMetricQuery<'_>,
     extra_group_labels: &[String],
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    range_ms: i64,
-    step_ms: Option<i64>,
-    as_matrix: bool,
 ) -> Result<Vec<EvalSeries>, Response> {
+    let LokiMetricQuery {
+        state,
+        project_id,
+        filter,
+        pipeline,
+        func,
+        start,
+        end,
+        range_ms,
+        step_ms,
+        as_matrix,
+        ..
+    } = *query;
     let range_secs = (range_ms as f64 / 1_000.0).max(1.0);
     let agg_expr = match func {
         LogMetricFn::BytesRate | LogMetricFn::BytesOverTime => {

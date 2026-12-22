@@ -902,7 +902,6 @@ impl WorkerRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn handle_unknown_claimed_job(
         &self,
         queue: QueueName,

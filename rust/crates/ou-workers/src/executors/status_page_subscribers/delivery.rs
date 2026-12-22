@@ -308,20 +308,32 @@ pub(super) async fn load_custom_template(
     })
 }
 
+/// Shared event/page/link context for rendering subscriber templates and default copy.
+pub(super) struct EventRenderContext<'a> {
+    pub(super) kind: SubscriberNotificationJobKind,
+    pub(super) page: &'a LoadedStatusPage,
+    pub(super) payload: &'a EventNotificationPayload,
+    pub(super) resources_names: &'a [String],
+    pub(super) details_url: &'a str,
+    pub(super) unsubscribe_url: &'a str,
+}
+
 /// Builds BOTH the email-HTML variable map (used by default `.hbs` templates and
 /// custom email HTML bodies) AND the plain-text variable map (used by email subjects,
 /// SMS, Slack, and Microsoft Teams custom templates) from one unified `EventNotificationPayload`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_event_template_vars(
-    kind: SubscriberNotificationJobKind,
-    page: &LoadedStatusPage,
-    payload: &EventNotificationPayload,
-    resources_names: &[String],
+    ctx: &EventRenderContext<'_>,
     affected_status_pages: &str,
-    details_url: &str,
-    unsubscribe_url: &str,
     translator: &ServerTranslator,
 ) -> (Map<String, Value>, Map<String, Value>) {
+    let EventRenderContext {
+        kind,
+        page,
+        payload,
+        resources_names,
+        details_url,
+        unsubscribe_url,
+    } = *ctx;
     let none_label = translator.translate_text("None");
     let resources_plain = if resources_names.is_empty() {
         none_label.clone()
@@ -603,17 +615,19 @@ pub(super) struct LocalizedDefaultCopy {
     pub(super) teams_markdown: String,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_localized_default_copy(
-    kind: SubscriberNotificationJobKind,
-    page: &LoadedStatusPage,
-    payload: &EventNotificationPayload,
-    resources_names: &[String],
-    details_url: &str,
-    unsubscribe_url: &str,
+    ctx: &EventRenderContext<'_>,
     translator: &ServerTranslator,
     is_reminder: bool,
 ) -> LocalizedDefaultCopy {
+    let EventRenderContext {
+        kind,
+        page,
+        payload,
+        resources_names,
+        details_url,
+        unsubscribe_url,
+    } = *ctx;
     let state = payload
         .state_name
         .as_deref()
@@ -1353,17 +1367,16 @@ async fn deliver_event_to_single_subscriber(
         .clone()
         .unwrap_or_else(|| page.default_language.clone());
     let translator = ServerTranslator::for_reader(Some(&reader_lang));
+    let render_ctx = EventRenderContext {
+        kind: shared.kind,
+        page,
+        payload: shared.payload,
+        resources_names,
+        details_url,
+        unsubscribe_url: &unsubscribe_url,
+    };
     let vars_in = |translator: &ServerTranslator| {
-        build_event_template_vars(
-            shared.kind,
-            page,
-            shared.payload,
-            resources_names,
-            shared.affected_status_pages,
-            details_url,
-            &unsubscribe_url,
-            translator,
-        )
+        build_event_template_vars(&render_ctx, shared.affected_status_pages, translator)
     };
     // OneUptime's own email is in the subscriber's language. A page's own
     // template is one text for all: its values are in the page's language
@@ -1371,16 +1384,7 @@ async fn deliver_event_to_single_subscriber(
     let (email_vars, _) = vars_in(&translator);
     let (template_email_vars, template_plain_vars) =
         vars_in(&ServerTranslator::for_reader(Some(&page.default_language)));
-    let copy = build_localized_default_copy(
-        shared.kind,
-        page,
-        shared.payload,
-        resources_names,
-        details_url,
-        &unsubscribe_url,
-        &translator,
-        shared.is_reminder,
-    );
+    let copy = build_localized_default_copy(&render_ctx, &translator, shared.is_reminder);
 
     let about = NotificationAbout {
         project_id: Some(shared.payload.project_id),
@@ -1398,13 +1402,15 @@ async fn deliver_event_to_single_subscriber(
         let (s, f) = deliver_subscriber_email(
             shared,
             templates,
-            to_email,
-            &reader_lang,
-            &email_vars,
-            &template_email_vars,
-            &template_plain_vars,
-            &copy,
-            &about,
+            &SubscriberEmailInput {
+                to_email,
+                reader_lang: &reader_lang,
+                email_vars: &email_vars,
+                template_email_vars: &template_email_vars,
+                template_plain_vars: &template_plain_vars,
+                copy: &copy,
+                about: &about,
+            },
         )
         .await;
         sent += s;
@@ -1459,18 +1465,30 @@ async fn deliver_event_to_single_subscriber(
     (sent, failed, 0)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct SubscriberEmailInput<'a> {
+    to_email: &'a str,
+    reader_lang: &'a str,
+    email_vars: &'a Map<String, Value>,
+    template_email_vars: &'a Map<String, Value>,
+    template_plain_vars: &'a Map<String, Value>,
+    copy: &'a LocalizedDefaultCopy,
+    about: &'a NotificationAbout,
+}
+
 async fn deliver_subscriber_email(
     shared: &PageDeliveryShared<'_>,
     templates: &PageTemplates,
-    to_email: &str,
-    reader_lang: &str,
-    email_vars: &Map<String, Value>,
-    template_email_vars: &Map<String, Value>,
-    template_plain_vars: &Map<String, Value>,
-    copy: &LocalizedDefaultCopy,
-    about: &NotificationAbout,
+    input: &SubscriberEmailInput<'_>,
 ) -> (u64, u64) {
+    let SubscriberEmailInput {
+        to_email,
+        reader_lang,
+        email_vars,
+        template_email_vars,
+        template_plain_vars,
+        copy,
+        about,
+    } = *input;
     let norm = to_email.trim().to_ascii_lowercase();
     let proceed = if shared.use_dedupe {
         shared.dedupe_emails.lock().await.insert(norm.clone())

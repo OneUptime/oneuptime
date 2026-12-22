@@ -172,6 +172,16 @@ struct Counts {
     runs_queued: AtomicU64,
 }
 
+struct QueueLoopContext {
+    queue: QueueName,
+    lease: Duration,
+    wake: Arc<Notify>,
+    stop: Stop,
+    counts: Arc<Counts>,
+    global_slots: Option<Arc<QueueJobSlots>>,
+    claimed_tx: mpsc::UnboundedSender<(String, Option<DateTime<Utc>>)>,
+}
+
 /// A schedule this process runs, and the run of it it queued last.
 #[derive(Debug)]
 struct Schedule {
@@ -349,15 +359,15 @@ impl WorkerRuntime {
                 .lock_duration
                 .unwrap_or(queue.policy().lock_duration);
             let wake = Arc::clone(&wakes[queue]);
-            tasks.spawn(Arc::clone(&self).work_queue(
-                *queue,
+            tasks.spawn(Arc::clone(&self).work_queue(QueueLoopContext {
+                queue: *queue,
                 lease,
                 wake,
-                stop.clone(),
-                Arc::clone(&counts),
-                global_slots.clone(),
-                claimed_tx.clone(),
-            ));
+                stop: stop.clone(),
+                counts: Arc::clone(&counts),
+                global_slots: global_slots.clone(),
+                claimed_tx: claimed_tx.clone(),
+            }));
             let every = settings
                 .stalled_check_every
                 .unwrap_or(stalled_interval(lease));
@@ -561,17 +571,16 @@ impl WorkerRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn work_queue(
-        self: Arc<Self>,
-        queue: QueueName,
-        lease: Duration,
-        wake: Arc<Notify>,
-        mut stop: Stop,
-        counts: Arc<Counts>,
-        global_slots: Option<Arc<QueueJobSlots>>,
-        claimed_tx: mpsc::UnboundedSender<(String, Option<DateTime<Utc>>)>,
-    ) -> Vec<String> {
+    async fn work_queue(self: Arc<Self>, loop_ctx: QueueLoopContext) -> Vec<String> {
+        let QueueLoopContext {
+            queue,
+            lease,
+            wake,
+            mut stop,
+            counts,
+            global_slots,
+            claimed_tx,
+        } = loop_ctx;
         let at_once = self.config.concurrency_for(queue).max(1);
         let look_again = queue
             .policy()

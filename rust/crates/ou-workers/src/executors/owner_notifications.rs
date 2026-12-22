@@ -923,7 +923,6 @@ async fn resume_owner_added(
 /// `IncidentOwner:SendUnresolvedReminderNotification` words it; `None` when the incident is
 /// gone. `is_project_owner`: they are told as one of the project's owners, the incident
 /// having none of its own.
-#[allow(clippy::too_many_arguments)]
 pub async fn build_incident_reminder_request_by_id(
     pool: &PgPool,
     base_url: &str,
@@ -1105,7 +1104,6 @@ pub async fn build_incident_reminder_request_by_id(
 /// What reminding owner `user_id` that alert `alert_id` is still open sends them
 /// (`AlertOwnerUnresolvedReminder`), as [`build_incident_reminder_request_by_id`] does for an
 /// incident.
-#[allow(clippy::too_many_arguments)]
 pub async fn build_alert_reminder_request_by_id(
     pool: &PgPool,
     base_url: &str,
@@ -1287,7 +1285,6 @@ pub async fn build_alert_reminder_request_by_id(
 /// What reminding owner `user_id` that scheduled maintenance event `sm_id` is still open sends
 /// them (`ScheduledMaintenanceOwnerUnresolvedReminder`), as
 /// [`build_incident_reminder_request_by_id`] does for an incident.
-#[allow(clippy::too_many_arguments)]
 pub async fn build_scheduled_maintenance_reminder_request_by_id(
     pool: &PgPool,
     base_url: &str,

@@ -29,7 +29,8 @@
 
 use crate::rum::product_analytics_erasure::{
     batch_filters, count_statement, push_match_user_keys, subject_filters, user_session_lookup,
-    ErasureRequestType, ProductAnalyticsFilter, EVENT_TABLE, SESSION_TABLE, USER_TABLE,
+    ErasureRequestType, ProductAnalyticsFilter, SubjectFiltersInput, EVENT_TABLE, SESSION_TABLE,
+    USER_TABLE,
 };
 use crate::rum::tombstone::{
     forget_erasure_user_keys, read_erased_session_ids, read_erasure_user_keys,
@@ -839,17 +840,17 @@ impl ErasureStore<'_> {
             user_session_ids = Some(found);
         }
 
-        let delete_filters = subject_filters(
-            request.project_id,
-            kind,
-            request.rum_application_id,
-            target,
-            &other_user_keys,
-            request.start_date,
-            request.end_date,
-            user_session_ids.as_deref().unwrap_or_default(),
-            !lookup_filled,
-        )?;
+        let delete_filters = subject_filters(&SubjectFiltersInput {
+            project_id: request.project_id,
+            request_type: kind,
+            rum_application_id: request.rum_application_id,
+            target_value: target,
+            other_user_keys: &other_user_keys,
+            start_date: request.start_date,
+            end_date: request.end_date,
+            session_ids: user_session_ids.as_deref().unwrap_or_default(),
+            is_final_pass: !lookup_filled,
+        })?;
 
         let mut count_filters = delete_filters.clone();
         if let Some(sessions) = &user_session_ids {

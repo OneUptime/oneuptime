@@ -683,23 +683,24 @@ fn status_page_subscriber_report_template_renders_full_sections(
         "downtimeInHoursAndMinutes": "0h 15m",
         "totalIncidentCount": 2,
     });
-    let vars = build_status_page_report_template_vars(
-        &page,
-        &StatusPageReportPeriodTexts {
-            period_name: "the last 7 days".to_string(),
-            report_dates: "7 days (Apr 1, 2026 - Apr 8, 2026)".to_string(),
-            start_date: "Apr 1, 2026".to_string(),
-            end_date: "Apr 8, 2026".to_string(),
-        },
-        "UTC",
-        "99.92%",
-        "0h 15m",
-        2,
-        true,
-        true,
-        vec![row.clone()],
-        vec![row],
-    );
+    let period_texts = StatusPageReportPeriodTexts {
+        period_name: "the last 7 days".to_string(),
+        report_dates: "7 days (Apr 1, 2026 - Apr 8, 2026)".to_string(),
+        start_date: "Apr 1, 2026".to_string(),
+        end_date: "Apr 8, 2026".to_string(),
+    };
+    let vars = build_status_page_report_template_vars(StatusPageReportTemplateInput {
+        page: &page,
+        period: &period_texts,
+        report_timezone: "UTC",
+        average_uptime_percent: "99.92%",
+        total_downtime_in_hours_and_minutes: "0h 15m",
+        total_incidents: 2,
+        has_resources: true,
+        has_uptime: true,
+        report_resources: vec![row.clone()],
+        report_rows: vec![row],
+    });
     let html = render_email_template("StatusPageSubscriberReport.hbs", &Value::Object(vars))?;
     assert!(html.contains("Uptime Report: Acme Status"));
     assert!(html.contains("99.92%"));
@@ -1336,13 +1337,15 @@ fn all_15_subscriber_hbs_templates_render_with_complete_content_and_colors(
     );
     for (kind, payload, expected_snippets) in cases {
         let (email_vars, plain_vars) = build_event_template_vars(
-            kind,
-            &page,
-            &payload,
-            &resources,
+            &EventRenderContext {
+                kind,
+                page: &page,
+                payload: &payload,
+                resources_names: &resources,
+                details_url: "https://status.acme.test/details",
+                unsubscribe_url: "https://status.acme.test/unsub",
+            },
             "Acme Status",
-            "https://status.acme.test/details",
-            "https://status.acme.test/unsub",
             &en,
         );
         let html =
@@ -1475,7 +1478,18 @@ fn a_maintenance_is_dated_in_the_reader_s_language_and_the_page_s_time_zones(
     let kind = SubscriberNotificationJobKind::ScheduledMaintenanceCreated;
     let vars = |page: &LoadedStatusPage, event: &EventNotificationPayload, language: &str| {
         let translator = ServerTranslator::for_reader(Some(language));
-        build_event_template_vars(kind, page, event, &[], "", "", "", &translator)
+        build_event_template_vars(
+            &EventRenderContext {
+                kind,
+                page,
+                payload: event,
+                resources_names: &[],
+                details_url: "",
+                unsubscribe_url: "",
+            },
+            "",
+            &translator,
+        )
     };
 
     // A page that chose two zones, one of them twice, and one that is none.
@@ -1510,12 +1524,14 @@ fn a_maintenance_is_dated_in_the_reader_s_language_and_the_page_s_time_zones(
 
     // Slack and Teams say when it starts.
     let copy = build_localized_default_copy(
-        kind,
-        &two,
-        &event,
-        &[],
-        "",
-        "",
+        &EventRenderContext {
+            kind,
+            page: &two,
+            payload: &event,
+            resources_names: &[],
+            details_url: "",
+            unsubscribe_url: "",
+        },
         &ServerTranslator::for_reader(Some("de")),
         false,
     );
@@ -1542,12 +1558,14 @@ fn a_maintenance_is_dated_in_the_reader_s_language_and_the_page_s_time_zones(
         ..event
     };
     let copy = build_localized_default_copy(
-        SubscriberNotificationJobKind::IncidentCreated,
-        &two,
-        &incident,
-        &[],
-        "",
-        "",
+        &EventRenderContext {
+            kind: SubscriberNotificationJobKind::IncidentCreated,
+            page: &two,
+            payload: &incident,
+            resources_names: &[],
+            details_url: "",
+            unsubscribe_url: "",
+        },
         &ServerTranslator::for_reader(Some("de")),
         false,
     );
@@ -2801,28 +2819,18 @@ fn localized_copy_all_job_kinds_report_periods_and_pure_helpers() {
     ];
     for kind in all_kinds {
         for (res, is_rem) in [(&[][..], false), (&["API".to_string()][..], true)] {
-            let (ev, pv) = build_event_template_vars(
+            let render_ctx = EventRenderContext {
                 kind,
-                &page,
-                &payload,
-                res,
-                "Acme Status",
-                "https://status.acme.test/d",
-                "https://status.acme.test/u",
-                &translator,
-            );
+                page: &page,
+                payload: &payload,
+                resources_names: res,
+                details_url: "https://status.acme.test/d",
+                unsubscribe_url: "https://status.acme.test/u",
+            };
+            let (ev, pv) = build_event_template_vars(&render_ctx, "Acme Status", &translator);
             assert!(ev.contains_key("statusPageName"));
             assert!(pv.contains_key("statusPageName"));
-            let copy = build_localized_default_copy(
-                kind,
-                &page,
-                &payload,
-                res,
-                "https://status.acme.test/d",
-                "https://status.acme.test/u",
-                &translator,
-                is_rem,
-            );
+            let copy = build_localized_default_copy(&render_ctx, &translator, is_rem);
             assert!(!copy.email_subject.is_empty());
             assert!(!copy.sms_body.is_empty());
             assert!(!copy.slack_text.is_empty());

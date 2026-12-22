@@ -5,6 +5,7 @@ use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
+use ou_db_ch::{ChParamType, QuerySettings, Statement};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -155,33 +156,14 @@ pub(super) async fn enforce_product_analytics_retention(
         if deadline.has_passed() {
             break;
         }
-        let (months, app_predicate) = match bucket {
+        let months = match &bucket {
             PaRetentionBucket::Only { months, app_ids } => {
                 if app_ids.is_empty() {
                     continue;
                 }
-                let list = app_ids
-                    .iter()
-                    .map(|id| format!("'{}'", escape_ch_lit(id)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                (months, format!("rumApplicationId IN ({list})"))
+                *months
             }
-            PaRetentionBucket::AllBut {
-                months,
-                excluded_app_ids,
-            } => {
-                if excluded_app_ids.is_empty() {
-                    (months, "1 = 1".to_string())
-                } else {
-                    let list = excluded_app_ids
-                        .iter()
-                        .map(|id| format!("'{}'", escape_ch_lit(id)))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    (months, format!("rumApplicationId NOT IN ({list})"))
-                }
-            }
+            PaRetentionBucket::AllBut { months, .. } => *months,
         };
 
         let cutoff_dt = subtract_calendar_months(now, months);
@@ -193,38 +175,73 @@ pub(super) async fn enforce_product_analytics_retention(
             (
                 "RumProductAnalyticsEventV1",
                 "RumProductAnalyticsEventV1Local",
-                format!("time < '{cutoff_ts}'"),
+                "time",
+                cutoff_ts.as_str(),
             ),
             (
                 "RumProductAnalyticsSessionV1",
                 "RumProductAnalyticsSessionV1Local",
-                format!("startTime < '{cutoff_ts}'"),
+                "startTime",
+                cutoff_ts.as_str(),
             ),
             (
                 "RumProductAnalyticsUserV1",
                 "RumProductAnalyticsUserV1Local",
-                format!("month < '{cutoff_month}'"),
+                "month",
+                cutoff_month.as_str(),
             ),
         ];
 
-        for (dist_table, local_table, time_pred) in targets {
+        let push_where = |stmt: &mut Statement, time_col: &str, cutoff: &str| {
+            match &bucket {
+                PaRetentionBucket::Only { app_ids, .. } => {
+                    stmt.push_sql("rumApplicationId IN ");
+                    stmt.push_text_in_list(app_ids, false);
+                }
+                PaRetentionBucket::AllBut {
+                    excluded_app_ids, ..
+                } => {
+                    if excluded_app_ids.is_empty() {
+                        stmt.push_sql("1 = 1");
+                    } else {
+                        stmt.push_sql("rumApplicationId NOT IN ");
+                        stmt.push_text_in_list(excluded_app_ids, false);
+                    }
+                }
+            }
+            stmt.push_sql(&format!(" AND {time_col} < toDateTime("));
+            stmt.push_param(ChParamType::String, cutoff);
+            stmt.push_sql(")");
+        };
+
+        let probe_settings = QuerySettings {
+            max_execution_time_secs: Some(30),
+            ..QuerySettings::default()
+        };
+
+        for (dist_table, local_table, time_col, cutoff) in targets {
             if deadline.has_passed() {
                 break;
             }
-            let probe_sql = format!(
-                "SELECT 1 AS found FROM {db}.{dist_table} WHERE {app_predicate} AND {time_pred} LIMIT 1"
-            );
+            let mut probe_stmt = Statement::from_sql("SELECT 1 AS found FROM ");
+            probe_stmt.push_identifier(db);
+            probe_stmt.push_sql(&format!(".{dist_table} WHERE "));
+            push_where(&mut probe_stmt, time_col, cutoff);
+            probe_stmt.push_sql(" LIMIT 1");
             let rows = ch
-                .query_readonly_json_rows::<ProbeRow>(&probe_sql, 30)
+                .query_statement_rows::<ProbeRow>(&probe_stmt, &probe_settings)
                 .await
                 .map_err(failed)?;
             if rows.is_empty() {
                 continue;
             }
-            let delete_sql = format!(
-                "ALTER TABLE {db}.{local_table}{cluster_clause} DELETE WHERE {app_predicate} AND {time_pred}"
-            );
-            ch.execute(&delete_sql).await.map_err(failed)?;
+            let mut delete_stmt = Statement::from_sql("ALTER TABLE ");
+            delete_stmt.push_identifier(db);
+            delete_stmt.push_sql(&format!(".{local_table}{cluster_clause} DELETE WHERE "));
+            push_where(&mut delete_stmt, time_col, cutoff);
+            ch.execute_statement(&delete_stmt, &QuerySettings::default())
+                .await
+                .map_err(failed)?;
             mutations_issued = mutations_issued.saturating_add(1);
         }
     }
@@ -730,21 +747,22 @@ async fn build_finalized_rum_session_row(
             return Ok(None);
         }
     }
-    let pid_esc = escape_ch_lit(&cand.project_id);
-    let aid_esc = escape_ch_lit(&cand.rum_application_id);
-    let sid_esc = escape_ch_lit(&cand.session_id);
-
     // Read newest existing header row so we preserve device/identity/tags/retentionDate.
-    let hdr_sql = format!(
-        "SELECT * FROM {db}.RumSessionV1 \
-         WHERE projectId = '{pid_esc}' \
-           AND rumApplicationId = '{aid_esc}' \
-           AND sessionId = '{sid_esc}' \
-           AND retentionDate >= now() \
-         ORDER BY version DESC LIMIT 1"
-    );
+    let mut hdr_stmt = Statement::from_sql("SELECT * FROM ");
+    hdr_stmt.push_identifier(db);
+    hdr_stmt.push_sql(".RumSessionV1 WHERE projectId = ");
+    hdr_stmt.push_param(ChParamType::String, &cand.project_id);
+    hdr_stmt.push_sql(" AND rumApplicationId = ");
+    hdr_stmt.push_param(ChParamType::String, &cand.rum_application_id);
+    hdr_stmt.push_sql(" AND sessionId = ");
+    hdr_stmt.push_param(ChParamType::String, &cand.session_id);
+    hdr_stmt.push_sql(" AND retentionDate >= now() ORDER BY version DESC LIMIT 1");
+    let hdr_settings = QuerySettings {
+        max_execution_time_secs: Some(15),
+        ..QuerySettings::default()
+    };
     let hdr_rows = ch
-        .query_readonly_json_rows::<Value>(&hdr_sql, 15)
+        .query_readonly_statement_json_values(&hdr_stmt, &hdr_settings)
         .await
         .map_err(failed)?;
     let Some(mut hdr_val) = hdr_rows.into_iter().next() else {
@@ -755,22 +773,31 @@ async fn build_finalized_rum_session_row(
     };
 
     // Read all deduplicated chunks for this session (without payload column).
-    let chunk_sql = format!(
+    let mut chunk_stmt = Statement::from_sql(
         "SELECT tabId, chunkIndex, chunkStartOffsetMs, chunkEndOffsetMs, \
          eventCount, hasFullSnapshot, isFinal, payloadBytes, errorCount, \
          rageClickCount, deadClickCount, errorClickCount, refreshRageCount, \
          clickCount, customEventCount, customSignalCount, customSignalFrustrationCount, \
-         customSignalNames, url, routes \
-         FROM {db}.RumSessionChunkV1 \
-         WHERE projectId = '{pid_esc}' \
-           AND rumApplicationId = '{aid_esc}' \
-           AND sessionId = '{sid_esc}' \
-           AND retentionDate >= now() \
-         ORDER BY tabId ASC, chunkIndex ASC, version DESC \
-         LIMIT 1 BY tabId, chunkIndex"
+         customSignalNames, url, routes FROM ",
     );
+    chunk_stmt.push_identifier(db);
+    chunk_stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
+    chunk_stmt.push_param(ChParamType::String, &cand.project_id);
+    chunk_stmt.push_sql(" AND rumApplicationId = ");
+    chunk_stmt.push_param(ChParamType::String, &cand.rum_application_id);
+    chunk_stmt.push_sql(" AND sessionId = ");
+    chunk_stmt.push_param(ChParamType::String, &cand.session_id);
+    chunk_stmt.push_sql(
+        " AND retentionDate >= now() \
+         ORDER BY tabId ASC, chunkIndex ASC, version DESC \
+         LIMIT 1 BY tabId, chunkIndex",
+    );
+    let chunk_settings = QuerySettings {
+        max_execution_time_secs: Some(30),
+        ..QuerySettings::default()
+    };
     let chunks = ch
-        .query_readonly_json_rows::<Value>(&chunk_sql, 30)
+        .query_readonly_statement_json_values(&chunk_stmt, &chunk_settings)
         .await
         .map_err(failed)?;
     let agg = aggregate_rum_chunks(&chunks);

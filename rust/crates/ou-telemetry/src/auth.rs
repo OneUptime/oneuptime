@@ -1393,3 +1393,54 @@ pub fn encode_google_rpc_status(
 
     out
 }
+
+/// Base64 decoded as Node's `Buffer.from(text, "base64")` decodes it: accepts
+/// both standard (`+/`) and URL-safe (`-_`) alphabets, stops at the first `=`,
+/// skips any non-alphabet characters, accepts padded or unpadded input, allows
+/// non-zero trailing bits, and drops a lone trailing symbol that holds less
+/// than a byte.
+pub fn decode_base64_like_node(text: &str) -> Vec<u8> {
+    const LENIENT: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let mut symbols: Vec<u8> = Vec::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'=' => break,
+            b'-' => symbols.push(b'+'),
+            b'_' => symbols.push(b'/'),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => symbols.push(byte),
+            _ => {}
+        }
+    }
+    if symbols.len() % 4 == 1 {
+        symbols.pop();
+    }
+    base64::Engine::decode(&LENIENT, &symbols).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod base64_tests {
+    use super::decode_base64_like_node;
+
+    #[test]
+    fn decode_base64_like_node_matches_node_buffer_semantics() {
+        // Standard padded and unpadded.
+        assert_eq!(decode_base64_like_node("dXNlcjpwYXNz"), b"user:pass");
+        assert_eq!(decode_base64_like_node("YQ=="), b"a");
+        assert_eq!(decode_base64_like_node("YQ"), b"a");
+        assert_eq!(decode_base64_like_node("YWI="), b"ab");
+        assert_eq!(decode_base64_like_node("YWI"), b"ab");
+        // Stops at first `=` even if more valid base64 follows.
+        assert_eq!(decode_base64_like_node("YQ==YWI="), b"a");
+        // URL-safe `-` and `_` alphabet plus ignored whitespace/punctuation.
+        assert_eq!(decode_base64_like_node(" - _ \n"), &[0xfb]);
+        // Lone trailing character is dropped.
+        assert_eq!(decode_base64_like_node("dXNlcjpwYXNzA"), b"user:pass");
+        assert!(decode_base64_like_node("A").is_empty());
+        assert!(decode_base64_like_node("!!!").is_empty());
+    }
+}

@@ -469,12 +469,14 @@ pub(super) async fn answer_chunk(
             .chunk_storage
             .consume_chunk_limits(
                 state.valkey.as_deref(),
-                &key_policy.project_id,
-                &accepted,
-                staged_chunk_count,
-                staged_payload_bytes,
-                state.settings.max_bytes_per_project_per_day,
-                Utc::now(),
+                &ChunkLimitCharge {
+                    project_id: &key_policy.project_id,
+                    policy: &accepted,
+                    chunk_count: staged_chunk_count,
+                    bytes: staged_payload_bytes,
+                    max_daily_bytes: state.settings.max_bytes_per_project_per_day,
+                    now: Utc::now(),
+                },
             )
             .await
         {

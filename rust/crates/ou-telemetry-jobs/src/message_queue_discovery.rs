@@ -8,7 +8,7 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use ou_config::EnvSource;
-use ou_db_ch::ClickHouseClient;
+use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::service::Slug;
 use ou_message_queues::discovery::{
     discovered_message_queue_broker_address, is_message_queue_auto_create_candidate,
@@ -19,8 +19,8 @@ use ou_message_queues::discovery::{
     MESSAGE_QUEUE_AUTO_CREATE_BUDGET_ENV, MESSAGE_QUEUE_MIN_SPANS_ENV,
 };
 use ou_message_queues::discovery_sql::{
-    build_messaging_metric_discovery_sql, build_messaging_metric_projects_sql,
-    build_messaging_span_discovery_sql, messaging_discovery_column, DiscoveryWindow,
+    build_messaging_metric_discovery_sql_parts, build_messaging_metric_projects_sql,
+    build_messaging_span_discovery_sql_parts, messaging_discovery_column, DiscoveryWindow,
 };
 use ou_message_queues::identity::{
     build_message_queue_display_name, build_message_queue_identifier, to_message_queue_identity,
@@ -220,23 +220,15 @@ fn metric_row(row: &JsonValue, attributes: usize) -> MetricDiscoveryRow {
     }
 }
 
-/// Runs one queue query as Node wrote it, its own SETTINGS included: read-only, but allowed
-/// the settings it names.
-async fn query_rows(
+/// Runs one parameterized queue query with its own SETTINGS included: read-only (`readonly=2`),
+/// binding `projectId` as a ClickHouse query parameter instead of string interpolation.
+async fn query_statement_rows(
     clickhouse: &ClickHouseClient,
-    sql: &str,
+    statement: &Statement,
 ) -> Result<Vec<JsonValue>, Box<dyn std::error::Error + Send + Sync>> {
-    let body = clickhouse
-        .query_with_settings(
-            &format!("{} FORMAT JSONEachRow", sql.trim_end()),
-            &[("readonly", "2")],
-        )
-        .await?;
-    let mut rows = Vec::new();
-    for line in body.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        rows.push(serde_json::from_str::<JsonValue>(line)?);
-    }
-    Ok(rows)
+    Ok(clickhouse
+        .query_readonly_statement_json_values(statement, &QuerySettings::default())
+        .await?)
 }
 
 /// `readMessageQueueRows`: one queue query's rows, isolated - a failing query costs only its
@@ -247,9 +239,9 @@ async fn read_queue_rows(
     what: &str,
     share: &str,
     max_rows: i64,
-    sql: &str,
+    statement: &Statement,
 ) -> Vec<JsonValue> {
-    match query_rows(clickhouse, sql).await {
+    match query_statement_rows(clickhouse, statement).await {
         Ok(rows) => {
             if i64::try_from(rows.len()).unwrap_or(i64::MAX) >= max_rows {
                 tracing::warn!(
@@ -276,12 +268,12 @@ pub async fn messaging_metric_projects(
     end: DateTime<Utc>,
     max_projects: i64,
 ) -> Vec<Uuid> {
-    let sql = build_messaging_metric_projects_sql(
+    let stmt = Statement::from_sql(build_messaging_metric_projects_sql(
         &date_time_sql(start),
         &date_time_sql(end),
         max_projects,
-    );
-    match query_rows(clickhouse, &sql).await {
+    ));
+    match query_statement_rows(clickhouse, &stmt).await {
         Ok(rows) => rows
             .iter()
             .filter_map(|row| row["projectId"].as_str())
@@ -682,27 +674,38 @@ pub async fn discover_message_queues(
         max_rows,
     };
     // One scan at a time: the span query, then the metric query.
+    let project_id_str = project_id.to_string();
     let span_attributes = messaging_resolver_input_attributes().len();
+    let (span_prefix, span_suffix) =
+        build_messaging_span_discovery_sql_parts(&window(MAX_MESSAGE_QUEUE_SPAN_ROWS));
+    let mut span_stmt = Statement::from_sql(span_prefix);
+    span_stmt.push_param(ChParamType::String, &project_id_str);
+    span_stmt.push_sql(&span_suffix);
     let span_rows: Vec<SpanDiscoveryRow> = read_queue_rows(
         clickhouse,
         project_id,
         "messaging span",
         "messaging system",
         MAX_MESSAGE_QUEUE_SPAN_ROWS,
-        &build_messaging_span_discovery_sql(&window(MAX_MESSAGE_QUEUE_SPAN_ROWS)),
+        &span_stmt,
     )
     .await
     .iter()
     .map(|row| span_row(row, span_attributes))
     .collect();
     let metric_attributes = messaging_metric_resolver_input_attributes().len();
+    let (metric_prefix, metric_suffix) =
+        build_messaging_metric_discovery_sql_parts(&window(MAX_MESSAGE_QUEUE_METRIC_ROWS));
+    let mut metric_stmt = Statement::from_sql(metric_prefix);
+    metric_stmt.push_param(ChParamType::String, &project_id_str);
+    metric_stmt.push_sql(&metric_suffix);
     let metric_rows: Vec<MetricDiscoveryRow> = read_queue_rows(
         clickhouse,
         project_id,
         "broker and messaging client metric",
         "metric",
         MAX_MESSAGE_QUEUE_METRIC_ROWS,
-        &build_messaging_metric_discovery_sql(&window(MAX_MESSAGE_QUEUE_METRIC_ROWS)),
+        &metric_stmt,
     )
     .await
     .iter()

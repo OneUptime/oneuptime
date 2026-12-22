@@ -110,15 +110,53 @@ pub(crate) struct OwnerAddedSpec {
     pub ensures_setting: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-const fn spec(
-    job_name: &'static str,
-    kind: OwnerNotificationKind,
-    event_type: &'static str,
+struct OwnerTables {
     record_table: &'static str,
     owner_user_table: &'static str,
     owner_team_table: &'static str,
     record_column: &'static str,
+}
+
+const fn tables(
+    record_table: &'static str,
+    owner_user_table: &'static str,
+    owner_team_table: &'static str,
+    record_column: &'static str,
+) -> OwnerTables {
+    OwnerTables {
+        record_table,
+        owner_user_table,
+        owner_team_table,
+        record_column,
+    }
+}
+
+struct ResourceCopy {
+    noun: &'static str,
+    title: &'static str,
+    path: &'static str,
+    ownership_note: Option<&'static str>,
+}
+
+const fn copy(
+    noun: &'static str,
+    title: &'static str,
+    path: &'static str,
+    ownership_note: Option<&'static str>,
+) -> ResourceCopy {
+    ResourceCopy {
+        noun,
+        title,
+        path,
+        ownership_note,
+    }
+}
+
+const fn spec(
+    job_name: &'static str,
+    kind: OwnerNotificationKind,
+    event_type: &'static str,
+    tbl: OwnerTables,
     words: OwnerAddedWords,
     ensures_setting: bool,
 ) -> OwnerAddedSpec {
@@ -126,43 +164,33 @@ const fn spec(
         job_name,
         kind,
         event_type,
-        record_table,
-        owner_user_table,
-        owner_team_table,
-        record_column,
+        record_table: tbl.record_table,
+        owner_user_table: tbl.owner_user_table,
+        owner_team_table: tbl.owner_team_table,
+        record_column: tbl.record_column,
         words,
         ensures_setting,
     }
 }
 
 /// A `runResourceOwnerAddedJob` job.
-#[allow(clippy::too_many_arguments)]
 const fn resource(
     job_name: &'static str,
     kind: OwnerNotificationKind,
     event_type: &'static str,
-    record_table: &'static str,
-    owner_user_table: &'static str,
-    owner_team_table: &'static str,
-    record_column: &'static str,
-    noun: &'static str,
-    title: &'static str,
-    path: &'static str,
-    ownership_note: Option<&'static str>,
+    tbl: OwnerTables,
+    res: ResourceCopy,
 ) -> OwnerAddedSpec {
     spec(
         job_name,
         kind,
         event_type,
-        record_table,
-        owner_user_table,
-        owner_team_table,
-        record_column,
+        tbl,
         OwnerAddedWords::Resource {
-            noun,
-            title,
-            path,
-            ownership_note,
+            noun: res.noun,
+            title: res.title,
+            path: res.path,
+            ownership_note: res.ownership_note,
         },
         true,
     )
@@ -172,46 +200,46 @@ use OwnerNotificationKind as K;
 
 /// Every owner-added job.
 pub(crate) const OWNER_ADDED_SPECS: &[OwnerAddedSpec] = &[
-    spec("IncidentOwner:SendOwnerAddedEmail", K::IncidentOwnerAdded, EVENT_INCIDENT_OWNER_ADDED, "Incident", "IncidentOwnerUser", "IncidentOwnerTeam", "incidentId", OwnerAddedWords::Incident, false),
-    spec("AlertOwner:SendOwnerAddedEmail", K::AlertOwnerAdded, EVENT_ALERT_OWNER_ADDED, "Alert", "AlertOwnerUser", "AlertOwnerTeam", "alertId", OwnerAddedWords::Alert, false),
-    spec("IncidentEpisodeOwner:SendOwnerAddedEmail", K::IncidentEpisodeOwnerAdded, EVENT_INCIDENT_EPISODE_OWNER_ADDED, "IncidentEpisode", "IncidentEpisodeOwnerUser", "IncidentEpisodeOwnerTeam", "incidentEpisodeId", OwnerAddedWords::IncidentEpisode, false),
-    spec("AlertEpisodeOwner:SendOwnerAddedEmail", K::AlertEpisodeOwnerAdded, EVENT_ALERT_EPISODE_OWNER_ADDED, "AlertEpisode", "AlertEpisodeOwnerUser", "AlertEpisodeOwnerTeam", "alertEpisodeId", OwnerAddedWords::AlertEpisode, false),
-    spec("ScheduledMaintenanceOwner:SendOwnerAddedEmail", K::ScheduledMaintenanceOwnerAdded, EVENT_SCHEDULED_MAINTENANCE_OWNER_ADDED, "ScheduledMaintenance", "ScheduledMaintenanceOwnerUser", "ScheduledMaintenanceOwnerTeam", "scheduledMaintenanceId", OwnerAddedWords::ScheduledMaintenance, false),
-    spec("MonitorOwner:SendOwnerAddedEmail", K::MonitorOwnerAdded, EVENT_MONITOR_OWNER_ADDED, "Monitor", "MonitorOwnerUser", "MonitorOwnerTeam", "monitorId", OwnerAddedWords::Monitor, false),
-    spec("StatusPageOwner:SendOwnerAddedEmail", K::StatusPageOwnerAdded, EVENT_STATUS_PAGE_OWNER_ADDED, "StatusPage", "StatusPageOwnerUser", "StatusPageOwnerTeam", "statusPageId", OwnerAddedWords::StatusPage, false),
-    spec("AIAgentOwner:SendOwnerAddedEmail", K::AIAgentOwnerAdded, EVENT_AI_AGENT_OWNER_ADDED, "AIAgent", "AIAgentOwnerUser", "AIAgentOwnerTeam", "aiAgentId", OwnerAddedWords::AiAgent, false),
-    spec("ProbeOwner:SendOwnerAddedEmail", K::ProbeOwnerAdded, EVENT_PROBE_OWNER_ADDED, "Probe", "ProbeOwnerUser", "ProbeOwnerTeam", "probeId", OwnerAddedWords::Probe, false),
-    spec("SloOwners:SendOwnerAddedNotification", K::ServiceLevelObjectiveOwnerAdded, EVENT_SLO_OWNER_ADDED, "ServiceLevelObjective", "ServiceLevelObjectiveOwnerUser", "ServiceLevelObjectiveOwnerTeam", "serviceLevelObjectiveId", OwnerAddedWords::Slo, true),
-    spec("DataAssetOwner:SendOwnerAddedNotification", K::DataAssetOwnerAdded, EVENT_DATA_ASSET_OWNER_ADDED, "DataAsset", "DataAssetOwnerUser", "DataAssetOwnerTeam", "dataAssetId", OwnerAddedWords::DataAsset, true),
-    spec("DataPipelineOwner:SendOwnerAddedNotification", K::DataPipelineOwnerAdded, EVENT_DATA_PIPELINE_OWNER_ADDED, "DataPipeline", "DataPipelineOwnerUser", "DataPipelineOwnerTeam", "dataPipelineId", OwnerAddedWords::DataPipeline, true),
-    spec("DataStoreOwner:SendOwnerAddedNotification", K::DataStoreOwnerAdded, EVENT_DATA_STORE_OWNER_ADDED, "DataStore", "DataStoreOwnerUser", "DataStoreOwnerTeam", "dataStoreId", OwnerAddedWords::DataStore, true),
-    resource("CephClusterOwner:SendOwnerAddedNotification", K::CephClusterOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "CephCluster", "CephClusterOwnerUser", "CephClusterOwnerTeam", "cephClusterId", "Ceph cluster", "Ceph Cluster", "ceph", None),
-    spec("CloudResourceOwner:SendOwnerAddedNotification", K::CloudResourceOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "CloudResource", "CloudResourceOwnerUser", "CloudResourceOwnerTeam", "cloudResourceId", OwnerAddedWords::CloudResource, true),
-    resource("DashboardOwner:SendOwnerAddedNotification", K::DashboardOwnerAdded, EVENT_DASHBOARD_OWNER_ADDED, "Dashboard", "DashboardOwnerUser", "DashboardOwnerTeam", "dashboardId", "dashboard", "Dashboard", "dashboards", None),
-    resource("DatabaseServerOwner:SendOwnerAddedNotification", K::DatabaseServerOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "DatabaseServer", "DatabaseServerOwnerUser", "DatabaseServerOwnerTeam", "databaseServerId", "database", "Database", "databases", None),
-    resource("DockerHostOwner:SendOwnerAddedNotification", K::DockerHostOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "DockerHost", "DockerHostOwnerUser", "DockerHostOwnerTeam", "dockerHostId", "Docker host", "Docker Host", "docker", None),
-    resource("DockerSwarmClusterOwner:SendOwnerAddedNotification", K::DockerSwarmClusterOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "DockerSwarmCluster", "DockerSwarmClusterOwnerUser", "DockerSwarmClusterOwnerTeam", "dockerSwarmClusterId", "Docker Swarm cluster", "Docker Swarm Cluster", "docker-swarm", None),
-    resource("HostOwner:SendOwnerAddedNotification", K::HostOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "Host", "HostOwnerUser", "HostOwnerTeam", "hostId", "host", "Host", "host", None),
-    resource("IncomingCallPolicyOwner:SendOwnerAddedNotification", K::IncomingCallPolicyOwnerAdded, EVENT_INCOMING_CALL_POLICY_OWNER_ADDED, "IncomingCallPolicy", "IncomingCallPolicyOwnerUser", "IncomingCallPolicyOwnerTeam", "incomingCallPolicyId", "incoming call policy", "Incoming Call Policy", "on-call-duty/incoming-call-policies", Some("You are told when a call to this incoming call policy reaches nobody.")),
-    resource("IoTFleetOwner:SendOwnerAddedNotification", K::IoTFleetOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "IoTFleet", "IoTFleetOwnerUser", "IoTFleetOwnerTeam", "iotFleetId", "IoT fleet", "IoT Fleet", "iot", None),
-    resource("KubernetesClusterOwner:SendOwnerAddedNotification", K::KubernetesClusterOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "KubernetesCluster", "KubernetesClusterOwnerUser", "KubernetesClusterOwnerTeam", "kubernetesClusterId", "Kubernetes cluster", "Kubernetes Cluster", "kubernetes", None),
-    resource("MessageQueueOwner:SendOwnerAddedNotification", K::MessageQueueOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "MessageQueue", "MessageQueueOwnerUser", "MessageQueueOwnerTeam", "messageQueueId", "queue", "Queue", "queues", None),
-    resource("MonitorGroupOwner:SendOwnerAddedNotification", K::MonitorGroupOwnerAdded, EVENT_MONITOR_GROUP_OWNER_ADDED, "MonitorGroup", "MonitorGroupOwnerUser", "MonitorGroupOwnerTeam", "monitorGroupId", "monitor group", "Monitor Group", "monitor-groups", None),
-    resource("NetworkDeviceOwner:SendOwnerAddedEmail", K::NetworkDeviceOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "NetworkDevice", "NetworkDeviceOwnerUser", "NetworkDeviceOwnerTeam", "networkDeviceId", "network device", "Network Device", "network-devices", None),
-    resource("OnCallDutyPolicyOwner:SendOwnerAddedNotification", K::OnCallDutyPolicyOwnerAdded, EVENT_ON_CALL_POLICY_OWNER_ADDED, "OnCallDutyPolicy", "OnCallDutyPolicyOwnerUser", "OnCallDutyPolicyOwnerTeam", "onCallDutyPolicyId", "on-call policy", "On-Call Policy", "on-call-duty/policies", Some("You are told when a page this on-call policy sends cannot reach someone the way they asked to be reached.")),
-    resource("OnCallDutyPolicyScheduleOwner:SendOwnerAddedNotification", K::OnCallDutyPolicyScheduleOwnerAdded, EVENT_ON_CALL_SCHEDULE_OWNER_ADDED, "OnCallDutyPolicySchedule", "OnCallDutyPolicyScheduleOwnerUser", "OnCallDutyPolicyScheduleOwnerTeam", "onCallDutyPolicyScheduleId", "on-call schedule", "On-Call Schedule", "on-call-duty/schedules", None),
-    resource("OpenStackCloudOwner:SendOwnerAddedNotification", K::OpenStackCloudOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "OpenStackCloud", "OpenStackCloudOwnerUser", "OpenStackCloudOwnerTeam", "openStackCloudId", "OpenStack cloud", "OpenStack Cloud", "openstack", None),
-    resource("PodmanHostOwner:SendOwnerAddedNotification", K::PodmanHostOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "PodmanHost", "PodmanHostOwnerUser", "PodmanHostOwnerTeam", "podmanHostId", "Podman host", "Podman Host", "podman", None),
-    resource("ProxmoxClusterOwner:SendOwnerAddedNotification", K::ProxmoxClusterOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "ProxmoxCluster", "ProxmoxClusterOwnerUser", "ProxmoxClusterOwnerTeam", "proxmoxClusterId", "Proxmox cluster", "Proxmox Cluster", "proxmox", None),
-    resource("RumApplicationOwner:SendOwnerAddedNotification", K::RumApplicationOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "RumApplication", "RumApplicationOwnerUser", "RumApplicationOwnerTeam", "rumApplicationId", "RUM application", "RUM Application", "rum", None),
-    resource("RunbookOwner:SendOwnerAddedNotification", K::RunbookOwnerAdded, EVENT_RUNBOOK_OWNER_ADDED, "Runbook", "RunbookOwnerUser", "RunbookOwnerTeam", "runbookId", "runbook", "Runbook", "runbooks", None),
-    resource("RunnerOwner:SendOwnerAddedNotification", K::RunnerOwnerAdded, EVENT_RUNNER_OWNER_ADDED, "Runner", "RunnerOwnerUser", "RunnerOwnerTeam", "runnerId", "Runner", "Runner", "runbooks/runners", None),
-    resource("ServerlessFunctionOwner:SendOwnerAddedNotification", K::ServerlessFunctionOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "ServerlessFunction", "ServerlessFunctionOwnerUser", "ServerlessFunctionOwnerTeam", "serverlessFunctionId", "serverless function", "Serverless Function", "serverless", None),
-    resource("ServiceOwner:SendOwnerAddedNotification", K::ServiceOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "Service", "ServiceOwnerUser", "ServiceOwnerTeam", "serviceId", "service", "Service", "service", None),
-    resource("StorageArrayOwner:SendOwnerAddedNotification", K::StorageArrayOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "StorageArray", "StorageArrayOwnerUser", "StorageArrayOwnerTeam", "storageArrayId", "storage array", "Storage Array", "storage-arrays", None),
-    resource("VMwareVCenterOwner:SendOwnerAddedNotification", K::VMwareVCenterOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "VMwareVCenter", "VMwareVCenterOwnerUser", "VMwareVCenterOwnerTeam", "vmwareVCenterId", "VMware vCenter", "VMware vCenter", "vmware", None),
-    resource("WorkflowOwner:SendOwnerAddedNotification", K::WorkflowOwnerAdded, EVENT_WORKFLOW_OWNER_ADDED, "Workflow", "WorkflowOwnerUser", "WorkflowOwnerTeam", "workflowId", "workflow", "Workflow", "workflows", None),
-    resource("XcpNgPoolOwner:SendOwnerAddedNotification", K::XcpNgPoolOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, "XcpNgPool", "XcpNgPoolOwnerUser", "XcpNgPoolOwnerTeam", "xcpNgPoolId", "XCP-ng pool", "XCP-ng Pool", "xcp-ng", None),
+    spec("IncidentOwner:SendOwnerAddedEmail", K::IncidentOwnerAdded, EVENT_INCIDENT_OWNER_ADDED, tables("Incident", "IncidentOwnerUser", "IncidentOwnerTeam", "incidentId"), OwnerAddedWords::Incident, false),
+    spec("AlertOwner:SendOwnerAddedEmail", K::AlertOwnerAdded, EVENT_ALERT_OWNER_ADDED, tables("Alert", "AlertOwnerUser", "AlertOwnerTeam", "alertId"), OwnerAddedWords::Alert, false),
+    spec("IncidentEpisodeOwner:SendOwnerAddedEmail", K::IncidentEpisodeOwnerAdded, EVENT_INCIDENT_EPISODE_OWNER_ADDED, tables("IncidentEpisode", "IncidentEpisodeOwnerUser", "IncidentEpisodeOwnerTeam", "incidentEpisodeId"), OwnerAddedWords::IncidentEpisode, false),
+    spec("AlertEpisodeOwner:SendOwnerAddedEmail", K::AlertEpisodeOwnerAdded, EVENT_ALERT_EPISODE_OWNER_ADDED, tables("AlertEpisode", "AlertEpisodeOwnerUser", "AlertEpisodeOwnerTeam", "alertEpisodeId"), OwnerAddedWords::AlertEpisode, false),
+    spec("ScheduledMaintenanceOwner:SendOwnerAddedEmail", K::ScheduledMaintenanceOwnerAdded, EVENT_SCHEDULED_MAINTENANCE_OWNER_ADDED, tables("ScheduledMaintenance", "ScheduledMaintenanceOwnerUser", "ScheduledMaintenanceOwnerTeam", "scheduledMaintenanceId"), OwnerAddedWords::ScheduledMaintenance, false),
+    spec("MonitorOwner:SendOwnerAddedEmail", K::MonitorOwnerAdded, EVENT_MONITOR_OWNER_ADDED, tables("Monitor", "MonitorOwnerUser", "MonitorOwnerTeam", "monitorId"), OwnerAddedWords::Monitor, false),
+    spec("StatusPageOwner:SendOwnerAddedEmail", K::StatusPageOwnerAdded, EVENT_STATUS_PAGE_OWNER_ADDED, tables("StatusPage", "StatusPageOwnerUser", "StatusPageOwnerTeam", "statusPageId"), OwnerAddedWords::StatusPage, false),
+    spec("AIAgentOwner:SendOwnerAddedEmail", K::AIAgentOwnerAdded, EVENT_AI_AGENT_OWNER_ADDED, tables("AIAgent", "AIAgentOwnerUser", "AIAgentOwnerTeam", "aiAgentId"), OwnerAddedWords::AiAgent, false),
+    spec("ProbeOwner:SendOwnerAddedEmail", K::ProbeOwnerAdded, EVENT_PROBE_OWNER_ADDED, tables("Probe", "ProbeOwnerUser", "ProbeOwnerTeam", "probeId"), OwnerAddedWords::Probe, false),
+    spec("SloOwners:SendOwnerAddedNotification", K::ServiceLevelObjectiveOwnerAdded, EVENT_SLO_OWNER_ADDED, tables("ServiceLevelObjective", "ServiceLevelObjectiveOwnerUser", "ServiceLevelObjectiveOwnerTeam", "serviceLevelObjectiveId"), OwnerAddedWords::Slo, true),
+    spec("DataAssetOwner:SendOwnerAddedNotification", K::DataAssetOwnerAdded, EVENT_DATA_ASSET_OWNER_ADDED, tables("DataAsset", "DataAssetOwnerUser", "DataAssetOwnerTeam", "dataAssetId"), OwnerAddedWords::DataAsset, true),
+    spec("DataPipelineOwner:SendOwnerAddedNotification", K::DataPipelineOwnerAdded, EVENT_DATA_PIPELINE_OWNER_ADDED, tables("DataPipeline", "DataPipelineOwnerUser", "DataPipelineOwnerTeam", "dataPipelineId"), OwnerAddedWords::DataPipeline, true),
+    spec("DataStoreOwner:SendOwnerAddedNotification", K::DataStoreOwnerAdded, EVENT_DATA_STORE_OWNER_ADDED, tables("DataStore", "DataStoreOwnerUser", "DataStoreOwnerTeam", "dataStoreId"), OwnerAddedWords::DataStore, true),
+    resource("CephClusterOwner:SendOwnerAddedNotification", K::CephClusterOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("CephCluster", "CephClusterOwnerUser", "CephClusterOwnerTeam", "cephClusterId"), copy("Ceph cluster", "Ceph Cluster", "ceph", None)),
+    spec("CloudResourceOwner:SendOwnerAddedNotification", K::CloudResourceOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("CloudResource", "CloudResourceOwnerUser", "CloudResourceOwnerTeam", "cloudResourceId"), OwnerAddedWords::CloudResource, true),
+    resource("DashboardOwner:SendOwnerAddedNotification", K::DashboardOwnerAdded, EVENT_DASHBOARD_OWNER_ADDED, tables("Dashboard", "DashboardOwnerUser", "DashboardOwnerTeam", "dashboardId"), copy("dashboard", "Dashboard", "dashboards", None)),
+    resource("DatabaseServerOwner:SendOwnerAddedNotification", K::DatabaseServerOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("DatabaseServer", "DatabaseServerOwnerUser", "DatabaseServerOwnerTeam", "databaseServerId"), copy("database", "Database", "databases", None)),
+    resource("DockerHostOwner:SendOwnerAddedNotification", K::DockerHostOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("DockerHost", "DockerHostOwnerUser", "DockerHostOwnerTeam", "dockerHostId"), copy("Docker host", "Docker Host", "docker", None)),
+    resource("DockerSwarmClusterOwner:SendOwnerAddedNotification", K::DockerSwarmClusterOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("DockerSwarmCluster", "DockerSwarmClusterOwnerUser", "DockerSwarmClusterOwnerTeam", "dockerSwarmClusterId"), copy("Docker Swarm cluster", "Docker Swarm Cluster", "docker-swarm", None)),
+    resource("HostOwner:SendOwnerAddedNotification", K::HostOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("Host", "HostOwnerUser", "HostOwnerTeam", "hostId"), copy("host", "Host", "host", None)),
+    resource("IncomingCallPolicyOwner:SendOwnerAddedNotification", K::IncomingCallPolicyOwnerAdded, EVENT_INCOMING_CALL_POLICY_OWNER_ADDED, tables("IncomingCallPolicy", "IncomingCallPolicyOwnerUser", "IncomingCallPolicyOwnerTeam", "incomingCallPolicyId"), copy("incoming call policy", "Incoming Call Policy", "on-call-duty/incoming-call-policies", Some("You are told when a call to this incoming call policy reaches nobody."))),
+    resource("IoTFleetOwner:SendOwnerAddedNotification", K::IoTFleetOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("IoTFleet", "IoTFleetOwnerUser", "IoTFleetOwnerTeam", "iotFleetId"), copy("IoT fleet", "IoT Fleet", "iot", None)),
+    resource("KubernetesClusterOwner:SendOwnerAddedNotification", K::KubernetesClusterOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("KubernetesCluster", "KubernetesClusterOwnerUser", "KubernetesClusterOwnerTeam", "kubernetesClusterId"), copy("Kubernetes cluster", "Kubernetes Cluster", "kubernetes", None)),
+    resource("MessageQueueOwner:SendOwnerAddedNotification", K::MessageQueueOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("MessageQueue", "MessageQueueOwnerUser", "MessageQueueOwnerTeam", "messageQueueId"), copy("queue", "Queue", "queues", None)),
+    resource("MonitorGroupOwner:SendOwnerAddedNotification", K::MonitorGroupOwnerAdded, EVENT_MONITOR_GROUP_OWNER_ADDED, tables("MonitorGroup", "MonitorGroupOwnerUser", "MonitorGroupOwnerTeam", "monitorGroupId"), copy("monitor group", "Monitor Group", "monitor-groups", None)),
+    resource("NetworkDeviceOwner:SendOwnerAddedEmail", K::NetworkDeviceOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("NetworkDevice", "NetworkDeviceOwnerUser", "NetworkDeviceOwnerTeam", "networkDeviceId"), copy("network device", "Network Device", "network-devices", None)),
+    resource("OnCallDutyPolicyOwner:SendOwnerAddedNotification", K::OnCallDutyPolicyOwnerAdded, EVENT_ON_CALL_POLICY_OWNER_ADDED, tables("OnCallDutyPolicy", "OnCallDutyPolicyOwnerUser", "OnCallDutyPolicyOwnerTeam", "onCallDutyPolicyId"), copy("on-call policy", "On-Call Policy", "on-call-duty/policies", Some("You are told when a page this on-call policy sends cannot reach someone the way they asked to be reached."))),
+    resource("OnCallDutyPolicyScheduleOwner:SendOwnerAddedNotification", K::OnCallDutyPolicyScheduleOwnerAdded, EVENT_ON_CALL_SCHEDULE_OWNER_ADDED, tables("OnCallDutyPolicySchedule", "OnCallDutyPolicyScheduleOwnerUser", "OnCallDutyPolicyScheduleOwnerTeam", "onCallDutyPolicyScheduleId"), copy("on-call schedule", "On-Call Schedule", "on-call-duty/schedules", None)),
+    resource("OpenStackCloudOwner:SendOwnerAddedNotification", K::OpenStackCloudOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("OpenStackCloud", "OpenStackCloudOwnerUser", "OpenStackCloudOwnerTeam", "openStackCloudId"), copy("OpenStack cloud", "OpenStack Cloud", "openstack", None)),
+    resource("PodmanHostOwner:SendOwnerAddedNotification", K::PodmanHostOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("PodmanHost", "PodmanHostOwnerUser", "PodmanHostOwnerTeam", "podmanHostId"), copy("Podman host", "Podman Host", "podman", None)),
+    resource("ProxmoxClusterOwner:SendOwnerAddedNotification", K::ProxmoxClusterOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("ProxmoxCluster", "ProxmoxClusterOwnerUser", "ProxmoxClusterOwnerTeam", "proxmoxClusterId"), copy("Proxmox cluster", "Proxmox Cluster", "proxmox", None)),
+    resource("RumApplicationOwner:SendOwnerAddedNotification", K::RumApplicationOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("RumApplication", "RumApplicationOwnerUser", "RumApplicationOwnerTeam", "rumApplicationId"), copy("RUM application", "RUM Application", "rum", None)),
+    resource("RunbookOwner:SendOwnerAddedNotification", K::RunbookOwnerAdded, EVENT_RUNBOOK_OWNER_ADDED, tables("Runbook", "RunbookOwnerUser", "RunbookOwnerTeam", "runbookId"), copy("runbook", "Runbook", "runbooks", None)),
+    resource("RunnerOwner:SendOwnerAddedNotification", K::RunnerOwnerAdded, EVENT_RUNNER_OWNER_ADDED, tables("Runner", "RunnerOwnerUser", "RunnerOwnerTeam", "runnerId"), copy("Runner", "Runner", "runbooks/runners", None)),
+    resource("ServerlessFunctionOwner:SendOwnerAddedNotification", K::ServerlessFunctionOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("ServerlessFunction", "ServerlessFunctionOwnerUser", "ServerlessFunctionOwnerTeam", "serverlessFunctionId"), copy("serverless function", "Serverless Function", "serverless", None)),
+    resource("ServiceOwner:SendOwnerAddedNotification", K::ServiceOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("Service", "ServiceOwnerUser", "ServiceOwnerTeam", "serviceId"), copy("service", "Service", "service", None)),
+    resource("StorageArrayOwner:SendOwnerAddedNotification", K::StorageArrayOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("StorageArray", "StorageArrayOwnerUser", "StorageArrayOwnerTeam", "storageArrayId"), copy("storage array", "Storage Array", "storage-arrays", None)),
+    resource("VMwareVCenterOwner:SendOwnerAddedNotification", K::VMwareVCenterOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("VMwareVCenter", "VMwareVCenterOwnerUser", "VMwareVCenterOwnerTeam", "vmwareVCenterId"), copy("VMware vCenter", "VMware vCenter", "vmware", None)),
+    resource("WorkflowOwner:SendOwnerAddedNotification", K::WorkflowOwnerAdded, EVENT_WORKFLOW_OWNER_ADDED, tables("Workflow", "WorkflowOwnerUser", "WorkflowOwnerTeam", "workflowId"), copy("workflow", "Workflow", "workflows", None)),
+    resource("XcpNgPoolOwner:SendOwnerAddedNotification", K::XcpNgPoolOwnerAdded, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, tables("XcpNgPool", "XcpNgPoolOwnerUser", "XcpNgPoolOwnerTeam", "xcpNgPoolId"), copy("XCP-ng pool", "XCP-ng Pool", "xcp-ng", None)),
 ];
 
 /// The owner-added job named `job_name`.

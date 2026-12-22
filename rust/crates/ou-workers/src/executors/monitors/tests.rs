@@ -1009,40 +1009,46 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     // 1. Link with template=None -> failed; already linked with apply=false -> unchanged; apply=true with no ND binding -> failed.
     let (r_none, _, _) = process_single_monitor_in_template_change(
         &pool,
-        pid,
-        &mon_a.to_string(),
-        "link",
-        Some(tpl_a),
-        None,
-        "",
-        false,
-        false,
+        &TemplateMonitorChangeInput {
+            project_id: pid,
+            monitor_id_str: &mon_a.to_string(),
+            kind: "link",
+            target_template_id: Some(tpl_a),
+            template: None,
+            template_name: "",
+            apply_template_settings: false,
+            clear_template_settings: false,
+        },
     )
     .await;
     assert_eq!(r_none["outcome"], "failed");
     let (r_unch, _, _) = process_single_monitor_in_template_change(
         &pool,
-        pid,
-        &mon_a.to_string(),
-        "link",
-        Some(tpl_a),
-        Some(&loaded_a),
-        "Tpl A",
-        false,
-        false,
+        &TemplateMonitorChangeInput {
+            project_id: pid,
+            monitor_id_str: &mon_a.to_string(),
+            kind: "link",
+            target_template_id: Some(tpl_a),
+            template: Some(&loaded_a),
+            template_name: "Tpl A",
+            apply_template_settings: false,
+            clear_template_settings: false,
+        },
     )
     .await;
     assert_eq!(r_unch["outcome"], "unchanged");
     let (r_nd_fail, _, _) = process_single_monitor_in_template_change(
         &pool,
-        pid,
-        &mon_a.to_string(),
-        "link",
-        Some(tpl_a),
-        Some(&loaded_a),
-        "Tpl A",
-        true,
-        false,
+        &TemplateMonitorChangeInput {
+            project_id: pid,
+            monitor_id_str: &mon_a.to_string(),
+            kind: "link",
+            target_template_id: Some(tpl_a),
+            template: Some(&loaded_a),
+            template_name: "Tpl A",
+            apply_template_settings: true,
+            clear_template_settings: false,
+        },
     )
     .await;
     assert_eq!(r_nd_fail["outcome"], "failed");
@@ -1050,40 +1056,46 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     // 2. Unlink: different template -> skipped; not linked -> unchanged; empty template_name fallback lookup.
     let (r_diff, _, _) = process_single_monitor_in_template_change(
         &pool,
-        pid,
-        &mon_a.to_string(),
-        "unlink",
-        Some(tpl_b),
-        None,
-        "",
-        false,
-        false,
+        &TemplateMonitorChangeInput {
+            project_id: pid,
+            monitor_id_str: &mon_a.to_string(),
+            kind: "unlink",
+            target_template_id: Some(tpl_b),
+            template: None,
+            template_name: "",
+            apply_template_settings: false,
+            clear_template_settings: false,
+        },
     )
     .await;
     assert_eq!(r_diff["outcome"], "skipped");
     let (r_un_unch, _, _) = process_single_monitor_in_template_change(
         &pool,
-        pid,
-        &mon_unlinked.to_string(),
-        "unlink",
-        Some(tpl_a),
-        None,
-        "",
-        false,
-        false,
+        &TemplateMonitorChangeInput {
+            project_id: pid,
+            monitor_id_str: &mon_unlinked.to_string(),
+            kind: "unlink",
+            target_template_id: Some(tpl_a),
+            template: None,
+            template_name: "",
+            apply_template_settings: false,
+            clear_template_settings: false,
+        },
     )
     .await;
     assert_eq!(r_un_unch["outcome"], "unchanged");
     let (r_un_ok, _, _) = process_single_monitor_in_template_change(
         &pool,
-        pid,
-        &mon_a.to_string(),
-        "unlink",
-        Some(tpl_a),
-        None,
-        "",
-        false,
-        false,
+        &TemplateMonitorChangeInput {
+            project_id: pid,
+            monitor_id_str: &mon_a.to_string(),
+            kind: "unlink",
+            target_template_id: Some(tpl_a),
+            template: None,
+            template_name: "",
+            apply_template_settings: false,
+            clear_template_settings: false,
+        },
     )
     .await;
     assert_eq!(r_un_ok["outcome"], "changed");
@@ -1453,13 +1465,15 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     });
     let (ri, ra) = resolve_removed_criteria_in_worker(
         &pool,
-        pid,
-        mon_linked_id,
-        "LinkedMon",
-        "Template B",
-        WorkerCriteriaReplacedBecause::ClearedOnUnlink,
-        Some(&before_auto),
-        None,
+        &RemovedCriteriaContext {
+            project_id: pid,
+            monitor_id: mon_linked_id,
+            monitor_name: "LinkedMon",
+            template_name: "Template B",
+            because: WorkerCriteriaReplacedBecause::ClearedOnUnlink,
+            old_steps: Some(&before_auto),
+            new_steps: None,
+        },
     )
     .await;
     assert_eq!(ri, 1);
