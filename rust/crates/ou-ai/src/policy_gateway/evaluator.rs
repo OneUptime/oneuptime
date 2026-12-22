@@ -1251,3 +1251,7 @@ fn decide(
         fail_closed: false,
     }
 }
+
+#[cfg(test)]
+#[path = "evaluator_coverage_tests.rs"]
+mod coverage_tests;

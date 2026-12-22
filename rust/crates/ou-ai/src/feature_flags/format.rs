@@ -368,3 +368,7 @@ mod tests {
         assert_eq!(round_percent(5, 0), 0.0);
     }
 }
+
+#[cfg(test)]
+#[path = "format_tests.rs"]
+mod coverage_tests;

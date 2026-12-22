@@ -418,4 +418,64 @@ mod tests {
         assert!(allowlist_glob_matches("echo ?", "echo a"));
         assert!(!allowlist_glob_matches("echo ?", "echo ab"));
     }
+
+    #[test]
+    fn is_riskier_change_now_covers_kubectl_resource_bash_and_ssh() {
+        let mk = |step_type: CommandStepType, command: &str| PlanCommand {
+            sequence: 1,
+            step_type,
+            runner_id: "r1".to_string(),
+            runner_name_snapshot: "agent".to_string(),
+            kubernetes_cluster_id: None,
+            kubernetes_cluster_name_snapshot: None,
+            kubectl_tier: None,
+            resource_type: None,
+            resource_id: None,
+            resource_name_snapshot: None,
+            resource_command_tier: None,
+            managed_as_code: None,
+            command: command.to_string(),
+            timeout_in_ms: 5_000,
+            rationale: "fix".to_string(),
+            expected_effect: "ok".to_string(),
+            rollback_command: None,
+            policy_verdict: super::super::command_plan::PolicyVerdict::AutoApproved,
+            rolled_back_change_id: None,
+            was_auto_executed: false,
+            git_ops: None,
+            revert_watch: None,
+            git_ops_lasting_fix: None,
+            reach: None,
+            dry_run: None,
+            track_record: None,
+            execution: None,
+            rollback_execution: None,
+        };
+        let mut k_risky = mk(CommandStepType::Kubectl, "kubectl get pods");
+        k_risky.kubectl_tier = Some(CommandTier::RiskyWrite);
+        assert!(is_riskier_change_now(&k_risky));
+        assert!(!is_riskier_change_now(&mk(
+            CommandStepType::Kubectl,
+            "kubectl rollout restart deployment/api -n prod"
+        )));
+        assert!(is_riskier_change_now(&mk(
+            CommandStepType::Kubectl,
+            "kubectl rollout restart deployment -l app=api -n prod"
+        )));
+
+        let mut r_risky = mk(CommandStepType::ResourceCommand, "docker restart web");
+        r_risky.resource_command_tier = Some(CommandTier::RiskyWrite);
+        assert!(is_riskier_change_now(&r_risky));
+        // Missing resource_type fails closed as riskier
+        assert!(is_riskier_change_now(&mk(
+            CommandStepType::ResourceCommand,
+            "docker restart web"
+        )));
+        let mut r_typed = mk(CommandStepType::ResourceCommand, "docker restart web");
+        r_typed.resource_type = Some(super::super::resource_type::AiResourceType::DockerHost);
+        let _ = is_riskier_change_now(&r_typed);
+
+        assert!(is_riskier_change_now(&mk(CommandStepType::Bash, "echo ok")));
+        assert!(is_riskier_change_now(&mk(CommandStepType::Ssh, "uptime")));
+    }
 }

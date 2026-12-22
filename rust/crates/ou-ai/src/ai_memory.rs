@@ -885,3 +885,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "ai_memory_tests.rs"]
+mod coverage_tests;

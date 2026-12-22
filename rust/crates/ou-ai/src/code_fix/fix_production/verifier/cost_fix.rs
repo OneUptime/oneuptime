@@ -1054,3 +1054,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "cost_fix_tests.rs"]
+mod coverage_tests;

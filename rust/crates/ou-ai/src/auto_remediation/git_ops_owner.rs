@@ -533,3 +533,7 @@ mod tests {
         assert_eq!(maker_of(&with(json!({}))), None);
     }
 }
+
+#[cfg(test)]
+#[path = "git_ops_owner_tests.rs"]
+mod coverage_tests;

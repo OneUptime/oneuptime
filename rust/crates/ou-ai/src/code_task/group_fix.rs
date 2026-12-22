@@ -380,16 +380,5 @@ async fn read_issue_task(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_task_s_state_is_said_as_the_group_s_fix_says_it() {
-        assert_eq!(change_state("Working", true), state::OPENED);
-        assert_eq!(change_state("Working", false), state::WRITING);
-        assert_eq!(change_state("WaitingForYou", false), state::WAITING_FOR_YOU);
-        assert_eq!(change_state("Failed", false), state::FAILED);
-        assert_eq!(change_state("Stopped", false), state::FAILED);
-        assert_eq!(change_state("Done", false), state::ENDED);
-    }
-}
+#[path = "group_fix_tests.rs"]
+mod tests;

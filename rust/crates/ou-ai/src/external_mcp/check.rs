@@ -656,3 +656,7 @@ mod tests {
         assert_eq!(redact_with("abcdef", &[], 4), "abc…");
     }
 }
+
+#[cfg(test)]
+#[path = "check_tests.rs"]
+mod coverage_tests;

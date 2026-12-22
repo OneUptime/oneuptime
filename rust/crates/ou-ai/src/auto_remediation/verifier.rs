@@ -1036,3 +1036,7 @@ mod note_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "verifier_tests.rs"]
+mod coverage_tests;

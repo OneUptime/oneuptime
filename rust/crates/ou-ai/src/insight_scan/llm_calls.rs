@@ -20,6 +20,21 @@ use crate::governance::untrusted_line;
 pub(crate) const IS_ANSWER_SQL: &str =
     "(llmCallKind = 'answer' OR (llmCallKind = '' AND llmRequestModel != ''))";
 
+/// A bad answer: a failed call or any issue (`IS_BAD_ANSWER_SQL`, #16448).
+pub(crate) const IS_BAD_ANSWER_SQL: &str = "(statusCode = 2 OR notEmpty(llmIssues))";
+
+/// Where a tool call's arguments are recorded (`LlmToolCallArgumentsAttributeKeys`), the first
+/// attribute key that holds them (#16448).
+pub(crate) const TOOL_CALL_ARGUMENTS_ATTRIBUTE_KEYS: [&str; 3] = [
+    "gen_ai.tool.call.arguments",
+    "ai.toolCall.args",
+    "input.value",
+];
+
+/// The tool a call ran: its `gen_ai.tool.name`, else the span's name (#16448).
+pub(crate) const TOOL_NAME_SQL: &str =
+    "if(ifNull(llmToolName, '') != '', llmToolName, ifNull(name, ''))";
+
 /// A conversation's calls, or one request's when it names no conversation
 /// (`CONVERSATION_KEY_SQL`, `LlmConversationKeyUtil`'s `c:` and `t:`).
 pub(crate) const CONVERSATION_KEY_SQL: &str =

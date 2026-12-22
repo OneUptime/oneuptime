@@ -114,3 +114,7 @@ impl SseParser {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+#[path = "sse_tests.rs"]
+mod coverage_tests;

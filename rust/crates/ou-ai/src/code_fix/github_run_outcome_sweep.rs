@@ -258,3 +258,7 @@ impl GitHubRunOutcomeSweep {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "github_run_outcome_sweep_tests.rs"]
+mod coverage_tests;

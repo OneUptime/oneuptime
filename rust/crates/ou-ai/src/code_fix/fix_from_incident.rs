@@ -1257,3 +1257,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "fix_from_incident_tests.rs"]
+mod coverage_tests;

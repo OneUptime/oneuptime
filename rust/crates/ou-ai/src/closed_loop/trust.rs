@@ -1096,5 +1096,61 @@ mod tests {
             evaluation.earned_level,
             AutonomyTrustLevel::AutoPullRequestWithCiRepair
         );
+
+        // Exercise closed/open states, Red CI, Unverifiable, Watching, Regressed, out-of-window,
+        // and both invalid and cooling-down demotions in `score`.
+        let mixed = vec![
+            outcome(1, "closed", Some("Red"), None, 1, now),
+            outcome(2, "open", None, None, 2, now),
+            outcome(3, "merged", Some("Green"), Some("Unverifiable"), 3, now),
+            outcome(4, "merged", Some("Green"), Some("Watching"), 4, now),
+            outcome(5, "merged", Some("Green"), Some("Regressed"), 5, now),
+            outcome(6, "merged", Some("Green"), Some("Verified"), 6, now),
+            outcome(7, "merged", Some("Green"), Some("Verified"), 120, now),
+        ];
+        let bad_date_demotion = AutonomyDemotion {
+            project_id: "project".to_string(),
+            code_repository_id: "project-scope".to_string(),
+            task_type: CodeFixTaskType::ImproveLogging,
+            demoted_at: "not-a-timestamp".to_string(),
+            reason: "bad date".to_string(),
+            regressed_pull_request_number: None,
+        };
+        let ev_bad_dem = score(
+            "project",
+            "project-scope",
+            CodeFixTaskType::ImproveLogging,
+            &mixed,
+            Some(&bad_date_demotion),
+            &AutonomyTrustThresholds::default(),
+            now,
+        );
+        assert!(ev_bad_dem.is_demoted);
+        assert_eq!(ev_bad_dem.metrics.closed_unmerged_count, 1);
+        assert_eq!(ev_bad_dem.metrics.open_count, 1);
+        assert_eq!(ev_bad_dem.metrics.ci_failed_count, 1);
+        assert_eq!(ev_bad_dem.metrics.unverifiable_count, 1);
+        assert_eq!(ev_bad_dem.metrics.pending_verification_count, 1);
+        assert!(ev_bad_dem.metrics.last_regressed_at.is_some());
+
+        let cooling_demotion = AutonomyDemotion {
+            demoted_at: iso(now - Duration::hours(1)),
+            ..bad_date_demotion
+        };
+        let ev_cool = score(
+            "project",
+            "project-scope",
+            CodeFixTaskType::ImproveLogging,
+            &mixed,
+            Some(&cooling_demotion),
+            &AutonomyTrustThresholds::default(),
+            now,
+        );
+        assert!(ev_cool.is_demoted);
+        assert!(ev_cool.active_demotion.is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "trust_tests.rs"]
+mod coverage_tests;

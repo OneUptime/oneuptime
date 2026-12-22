@@ -543,3 +543,7 @@ async fn assert_no_similar_fix(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "exception_fix_tests.rs"]
+mod tests;

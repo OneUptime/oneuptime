@@ -1396,3 +1396,7 @@ mod tests {
         assert_eq!((newest, since), (None, day("2026-12-16T00:00:00Z")));
     }
 }
+
+#[cfg(test)]
+#[path = "read_coverage_tests.rs"]
+mod coverage_tests;

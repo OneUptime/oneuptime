@@ -70,8 +70,8 @@ pub struct AgentJob {
     pub error_message: Option<String>,
     /// Whether an agent took it.
     pub was_taken: bool,
-    claim_deadline_at: Option<DateTime<Utc>>,
-    lease_expires_at: Option<DateTime<Utc>>,
+    pub(super) claim_deadline_at: Option<DateTime<Utc>>,
+    pub(super) lease_expires_at: Option<DateTime<Utc>>,
 }
 
 /// Whether the command of an ended job ran (`KubectlRunState`).
@@ -604,3 +604,7 @@ mod tests {
         assert_eq!(stopped.ran(), Ran::InPart);
     }
 }
+
+#[cfg(test)]
+#[path = "agent_job_tests.rs"]
+mod coverage_tests;

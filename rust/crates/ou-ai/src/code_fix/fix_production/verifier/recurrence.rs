@@ -820,3 +820,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "recurrence_tests.rs"]
+mod coverage_tests;

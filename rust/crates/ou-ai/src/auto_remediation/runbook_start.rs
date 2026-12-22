@@ -247,3 +247,7 @@ fn waiting_steps(steps: &[Value]) -> Value {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "runbook_start_tests.rs"]
+mod coverage_tests;

@@ -708,7 +708,7 @@ pub(crate) async fn read_new_exception_types(
                 exception_type: text("exceptionType")?,
                 message: text("message")?,
                 occurrence_count: row
-                    .try_get::<Option<i64>, _>("occuranceCount")?
+                    .try_get::<Option<i32>, _>("occuranceCount")?
                     .unwrap_or(0)
                     .max(0) as u64,
                 stack_trace: row
@@ -1520,3 +1520,7 @@ mod tests {
         assert_eq!(busiest(&[BUSY, QUIET], &[]), [BUSY, QUIET]);
     }
 }
+
+#[cfg(test)]
+#[path = "repository_profile_tests.rs"]
+mod coverage_tests;

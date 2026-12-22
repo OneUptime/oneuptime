@@ -42,6 +42,8 @@ mod checks;
 mod checks_tests;
 mod deploy_and_settle;
 #[cfg(test)]
+mod extra_verifiers_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1119,3 +1121,7 @@ fn compare_key(
 fn to_iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
+
+#[cfg(test)]
+#[path = "verifier_tests.rs"]
+mod coverage_tests;

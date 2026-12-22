@@ -523,3 +523,7 @@ impl ExternalMcpServerStore for PgExternalMcpServerStore {
         self.read_runner_job(id).await
     }
 }
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod coverage_tests;

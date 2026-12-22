@@ -511,6 +511,10 @@ pub async fn fetch_usage(
 }
 
 #[cfg(test)]
+#[path = "anthropic_coverage_tests.rs"]
+mod coverage_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;

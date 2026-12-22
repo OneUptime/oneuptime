@@ -647,5 +647,40 @@ mod tests {
             read_message(&result).map(|message| message.parts[0].text.clone()),
             Some(" raw ".to_string())
         );
+
+        // fetch_chats with missing complianceAccessKey surfaces FailureKind::Settings
+        #[derive(Debug)]
+        struct NoopTransport;
+        #[async_trait::async_trait]
+        impl ConnectorTransport for NoopTransport {
+            async fn send(
+                &self,
+                _request: ou_security_connectors::HttpRequest,
+            ) -> Result<ou_security_connectors::HttpResponse, ou_security_connectors::TransportError>
+            {
+                Err(ou_security_connectors::TransportError::new("unused"))
+            }
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap_or_else(|_| unreachable!());
+        let opts = ChatFetchOptions {
+            transport: &NoopTransport,
+            now: Utc::now(),
+            state: PullState::default(),
+            backfill_start: Utc::now() - chrono::Duration::days(1),
+            window_end: Utc::now(),
+            max_requests: 1,
+            max_duration: Duration::from_secs(5),
+            timeout: None,
+        };
+        assert!(format!("{opts:?}").contains("ChatFetchOptions"));
+        let empty_settings = Settings {
+            provider: super::super::TestedProvider::ClaudeEnterprise,
+            config: Map::new(),
+            secrets: Map::new(),
+        };
+        let err = rt.block_on(fetch_chats(&empty_settings, &opts));
+        assert!(err.is_err());
     }
 }

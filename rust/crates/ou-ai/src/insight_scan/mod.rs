@@ -321,3 +321,7 @@ pub(crate) fn to_fixed(value: f64, digits: usize) -> String {
     let value = if value.is_finite() { value } else { 0.0 };
     crate::production_review::composer::text::to_fixed(value, digits)
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod coverage_tests;

@@ -25,6 +25,26 @@ struct StoreTelemetryContext {
     telemetry_owner: Option<(&'static str, Uuid, String)>,
 }
 
+struct DataSecurityIssueSummary<'a> {
+    issue_id: Uuid,
+    issue_title: &'a str,
+    check_id: &'a str,
+    severity: &'a str,
+    evidence: &'a str,
+    data_store_id: Option<Uuid>,
+    is_group_infra_fix: bool,
+}
+
+struct EnqueueFixRunRequest<'a> {
+    service: &'a ou_db_pg::PgService,
+    props: &'a InteractionProps,
+    root_props: &'a InteractionProps,
+    issue_id: Uuid,
+    issue_title: &'a str,
+    resolved_repo_id: Uuid,
+    spec: FixTaskSpec,
+}
+
 struct FixTaskSpec {
     task_type: CodeFixTaskType,
     task_context: Map<String, Value>,
@@ -224,31 +244,32 @@ impl PgClickHouseToolExecutor {
         }
 
         let spec = build_fix_task_spec(
-            issue_id,
-            &issue_title,
-            &check_id,
-            &severity,
-            &evidence,
-            data_store_id,
+            &DataSecurityIssueSummary {
+                issue_id,
+                issue_title: &issue_title,
+                check_id: &check_id,
+                severity: &severity,
+                evidence: &evidence,
+                data_store_id,
+                is_group_infra_fix: args.get("groupFix").and_then(Value::as_bool) == Some(true),
+            },
             &store_ctx,
-            args.get("groupFix").and_then(Value::as_bool) == Some(true),
         );
+        let task_type = spec.task_type;
 
         let mut root_props = InteractionProps::root();
         root_props.tenant_id = Some(self.caller.project_id.to_string());
 
         let run_id = self
-            .enqueue_data_security_fix_run(
-                &service,
-                &props,
-                &root_props,
+            .enqueue_data_security_fix_run(EnqueueFixRunRequest {
+                service: &service,
+                props: &props,
+                root_props: &root_props,
                 issue_id,
-                &issue_title,
+                issue_title: &issue_title,
                 resolved_repo_id,
-                spec.task_type,
-                spec.task_context,
-                &spec.request_message,
-            )
+                spec,
+            })
             .await?;
 
         let mut issue_patch = Map::new();
@@ -272,7 +293,7 @@ impl PgClickHouseToolExecutor {
                 "runId": run_id.to_string(),
                 "dataSecurityIssueId": issue_id.to_string(),
                 "codeRepositoryId": resolved_repo_id.to_string(),
-                "codeFixTaskType": spec.task_type.as_str(),
+                "codeFixTaskType": task_type.as_str(),
                 "repository": format!("{org}/{repo_name}"),
                 "status": "Queued",
             }),
@@ -280,19 +301,24 @@ impl PgClickHouseToolExecutor {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn enqueue_data_security_fix_run(
         &self,
-        service: &ou_db_pg::PgService,
-        props: &InteractionProps,
-        root_props: &InteractionProps,
-        issue_id: Uuid,
-        issue_title: &str,
-        resolved_repo_id: Uuid,
-        task_type: CodeFixTaskType,
-        task_context: Map<String, Value>,
-        request_message: &str,
+        req: EnqueueFixRunRequest<'_>,
     ) -> Result<Uuid, String> {
+        let EnqueueFixRunRequest {
+            service,
+            props,
+            root_props,
+            issue_id,
+            issue_title,
+            resolved_repo_id,
+            spec,
+        } = req;
+        let FixTaskSpec {
+            task_type,
+            task_context,
+            request_message,
+        } = spec;
         if let Some(code_tasks) = &self.code_tasks {
             if let Some(blocker) = code_tasks
                 .gate_blocker(props, self.caller.project_id, Some(resolved_repo_id), true)
@@ -326,7 +352,7 @@ impl PgClickHouseToolExecutor {
                         self.caller.project_id,
                         resolved_repo_id,
                         issue_id,
-                        request_message,
+                        &request_message,
                     )
                     .await
                     .map_err(|e| format_db_error("fix_data_security_issue_with_ai", e))?,
@@ -400,23 +426,16 @@ impl PgClickHouseToolExecutor {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_fix_task_spec(
-    issue_id: Uuid,
-    issue_title: &str,
-    check_id: &str,
-    severity: &str,
-    evidence: &str,
-    data_store_id: Option<Uuid>,
+    issue: &DataSecurityIssueSummary<'_>,
     store_ctx: &StoreTelemetryContext,
-    is_group_infra_fix: bool,
 ) -> FixTaskSpec {
-    let mut request_parts = vec![format!("Fix Data Security issue: {issue_title}")];
-    if !check_id.is_empty() {
-        request_parts.push(format!("Check: {check_id}"));
+    let mut request_parts = vec![format!("Fix Data Security issue: {}", issue.issue_title)];
+    if !issue.check_id.is_empty() {
+        request_parts.push(format!("Check: {}", issue.check_id));
     }
-    if !severity.is_empty() {
-        request_parts.push(format!("Severity: {severity}"));
+    if !issue.severity.is_empty() {
+        request_parts.push(format!("Severity: {}", issue.severity));
     }
     if !store_ctx.store_name.is_empty() {
         request_parts.push(format!(
@@ -424,8 +443,8 @@ fn build_fix_task_spec(
             store_ctx.store_name, store_ctx.store_kind
         ));
     }
-    if !evidence.is_empty() {
-        request_parts.push(format!("Evidence: {evidence}"));
+    if !issue.evidence.is_empty() {
+        request_parts.push(format!("Evidence: {}", issue.evidence));
     }
     let request_message = request_parts.join("\n");
 
@@ -438,19 +457,19 @@ fn build_fix_task_spec(
                     "ownerKind": owner_kind,
                     "serviceId": owner_id.to_string(),
                     "serviceName": owner_name,
-                    "issueIds": [issue_id.to_string()],
-                    "hasSecrets": check_id == SECRETS_IN_TELEMETRY,
+                    "issueIds": [issue.issue_id.to_string()],
+                    "hasSecrets": issue.check_id == SECRETS_IN_TELEMETRY,
                     "request": request_message,
                 }),
             );
             (CodeFixTaskType::FixSensitiveDataInTelemetry, ctx)
-        } else if is_group_infra_fix {
+        } else if issue.is_group_infra_fix {
             let mut ctx = Map::new();
             ctx.insert(
                 "infrastructureFix".to_string(),
                 json!({
-                    "issueIds": [issue_id.to_string()],
-                    "dataStoreId": data_store_id.map(|id| id.to_string()),
+                    "issueIds": [issue.issue_id.to_string()],
+                    "dataStoreId": issue.data_store_id.map(|id| id.to_string()),
                     "request": request_message,
                 }),
             );
@@ -470,3 +489,7 @@ fn build_fix_task_spec(
         request_message,
     }
 }
+
+#[cfg(test)]
+#[path = "data_security_ai_fix_tests.rs"]
+mod tests;

@@ -729,4 +729,42 @@ fn quantities_and_money_are_said_as_node_says_them() {
     assert_eq!(format_usd_monthly(0.0), "$0/mo");
     assert_eq!(format_percent(12.46), "12.5%");
     assert_eq!(format_percent(30.0), "30%");
+
+    // CostReductionBasis::None: watching before max_watch_days and Unverifiable once over!
+    let no_basis_base = CostOptimizationMeasure {
+        monthly_cost_usd: None,
+        cpu_request_cores: None,
+        memory_request_bytes: None,
+        cost_sample_count: 50.0,
+        ..CostOptimizationMeasure::default()
+    };
+    let no_basis_after = CostOptimizationMeasure {
+        monthly_cost_usd: None,
+        cpu_request_cores: None,
+        memory_request_bytes: None,
+        cost_sample_count: 50.0,
+        ..CostOptimizationMeasure::default()
+    };
+    let waiting_basis = decide(
+        CostOptimizationBaselineKind::KubernetesWorkload,
+        36,
+        &no_basis_base,
+        Some(&no_basis_after),
+        25.0,
+        "version 2.1.0",
+        &target(),
+    );
+    assert_eq!(waiting_basis.status, FixProductionStatus::Watching);
+    assert!(waiting_basis.summary.contains("comparable post-deploy"));
+    let over_basis = decide(
+        CostOptimizationBaselineKind::KubernetesWorkload,
+        7 * 24 + 1,
+        &no_basis_base,
+        Some(&no_basis_after),
+        25.0,
+        "version 2.1.0",
+        &target(),
+    );
+    assert_eq!(over_basis.status, FixProductionStatus::Unverifiable);
+    assert!(over_basis.summary.contains("No comparable cost or request"));
 }

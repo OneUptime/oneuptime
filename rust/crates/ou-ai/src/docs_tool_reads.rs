@@ -487,6 +487,12 @@ mod tests {
             assert!(md.contains("Step 1."));
             assert!(!md.contains("Real alerts section."));
         }
+        // Empty target returns None; final section runs cleanly to EOF
+        assert!(find_docs_section(&page, "  # ").is_none());
+        let last = find_docs_section(&page, "alerts");
+        assert!(last
+            .as_ref()
+            .is_some_and(|(sec, md)| sec.title == "Alerts" && md.contains("Real alerts section.")));
     }
 
     #[test]
@@ -498,3 +504,7 @@ mod tests {
         assert_eq!(normalize_docs_language(Some("xx-unknown")), "en");
     }
 }
+
+#[cfg(test)]
+#[path = "docs_tool_reads_tests.rs"]
+mod coverage_tests;

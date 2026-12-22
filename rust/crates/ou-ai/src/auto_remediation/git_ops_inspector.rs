@@ -234,3 +234,7 @@ fn log_unread(fix: &Suggestion, error: &sqlx::Error) {
         "the object a fix changes could not be read"
     );
 }
+
+#[cfg(test)]
+#[path = "git_ops_inspector_tests.rs"]
+mod coverage_tests;

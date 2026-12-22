@@ -501,3 +501,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "run_attempts_tests.rs"]
+mod coverage_tests;

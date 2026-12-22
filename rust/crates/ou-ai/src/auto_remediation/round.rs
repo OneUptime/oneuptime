@@ -1142,3 +1142,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "round_tests.rs"]
+mod coverage_tests;

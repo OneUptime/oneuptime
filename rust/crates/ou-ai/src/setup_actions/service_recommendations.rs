@@ -844,3 +844,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "service_recommendations_tests.rs"]
+mod coverage_tests;

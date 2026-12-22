@@ -24,6 +24,9 @@
 //!      check, idempotent dedupe, and `ActionRequired -> FixOpened` transition.
 
 mod compose;
+#[cfg(test)]
+#[path = "mod_coverage_tests.rs"]
+mod coverage_tests;
 mod respond;
 #[cfg(test)]
 mod tests;

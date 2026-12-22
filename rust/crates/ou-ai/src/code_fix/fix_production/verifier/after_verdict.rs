@@ -614,3 +614,7 @@ pub fn demotion_record(
     }
     record
 }
+
+#[cfg(test)]
+#[path = "after_verdict_tests.rs"]
+mod coverage_tests;

@@ -1125,3 +1125,7 @@ impl SetupAction for AddMonitorsToStatusPage {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "status_page_tests.rs"]
+mod coverage_tests;

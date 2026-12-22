@@ -1641,3 +1641,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "telemetry_scope_tests.rs"]
+mod coverage_tests;

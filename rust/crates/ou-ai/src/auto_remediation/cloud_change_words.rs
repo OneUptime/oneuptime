@@ -308,3 +308,7 @@ mod tests {
         assert_eq!(count_of(None), None);
     }
 }
+
+#[cfg(test)]
+#[path = "cloud_change_words_tests.rs"]
+mod coverage_tests;

@@ -466,3 +466,7 @@ impl SetupAction for SetUpPaging {
  * add_to_on_call_policy
  * ---------------------------------------------------------------------------
  */
+
+#[cfg(test)]
+#[path = "set_up_paging_tests.rs"]
+mod coverage_tests;

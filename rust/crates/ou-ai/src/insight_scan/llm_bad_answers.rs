@@ -21,7 +21,8 @@ use uuid::Uuid;
 use super::llm_calls::{
     compare_ascii, excluded_service_ids, first_attribute_sql, is_valid_uuid, label_or_none,
     normalize_fingerprint_part, push_service_filter, query_settings, read_service_names,
-    read_string_value, round_to, sanitize_trace_id, to_non_negative_int, IS_ANSWER_SQL, MODEL_SQL,
+    read_string_value, round_to, sanitize_trace_id, to_non_negative_int, IS_ANSWER_SQL,
+    IS_BAD_ANSWER_SQL, MODEL_SQL,
 };
 use super::{
     clickhouse_time, restricted_service_ids, to_fixed, DetectorContext, InsightCandidate,
@@ -66,8 +67,6 @@ const FINISH_REASON_ATTRIBUTE_KEYS: [&str; 4] = [
 /// A failed call, by its status too, so the spans written before `llmIssues` count
 /// (`IS_FAILED_SQL`).
 const IS_FAILED_SQL: &str = "(statusCode = 2 OR has(llmIssues, 'failed'))";
-/// A bad answer: a failed call or any issue (`IS_BAD_ANSWER_SQL`).
-const IS_BAD_ANSWER_SQL: &str = "(statusCode = 2 OR notEmpty(llmIssues))";
 
 /// What went wrong with an answer (`LlmAnswerIssue`), as the span's `llmIssues` stores it, in
 /// the order every list shows them (`LlmAnswerIssueUtil.getAllIssues`).
@@ -1300,3 +1299,7 @@ mod tests {
         assert!(!reasons.sql.contains("NOT IN"));
     }
 }
+
+#[cfg(test)]
+#[path = "llm_bad_answers_tests.rs"]
+mod coverage_tests;

@@ -318,3 +318,7 @@ where
         has_any_service_edge,
     })
 }
+
+#[cfg(test)]
+#[path = "connected_services_tests.rs"]
+mod coverage_tests;

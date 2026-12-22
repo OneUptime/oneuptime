@@ -953,3 +953,7 @@ mod tests {
             .any(|name| name == "query_traces" || name == "run_kubectl"));
     }
 }
+
+#[cfg(test)]
+#[path = "investigation_engine_tests.rs"]
+mod coverage_tests;

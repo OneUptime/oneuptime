@@ -500,3 +500,7 @@ mod tests {
         assert_eq!(read_kept_access("x"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "poller_tests.rs"]
+mod coverage_tests;

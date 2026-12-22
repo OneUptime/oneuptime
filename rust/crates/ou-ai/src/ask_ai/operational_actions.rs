@@ -772,6 +772,10 @@ pub(super) fn operational_action(name: &str) -> Option<&'static dyn SetupAction>
 }
 
 #[cfg(test)]
+#[path = "operational_actions_tests.rs"]
+mod extra_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::setup_actions::ACTIONS;

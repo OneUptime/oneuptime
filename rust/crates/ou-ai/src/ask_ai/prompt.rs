@@ -1042,6 +1042,19 @@ mod tests {
         let text = prompt(&[], Some(&page));
         assert!(text.contains("No tool offered in this conversation reads it"));
         assert!(text.contains("No tool that reads this project's data is offered"));
+
+        // Cover how_to_investigate with is_run=true, query_telemetry_resources-only, and aggregations+raw
+        let tools = vec![
+            "lookup_context".to_string(),
+            "query_telemetry_resources".to_string(),
+            "query_traces".to_string(),
+            "search_logs".to_string(),
+        ];
+        let has = |name: &str| tools.iter().any(|t| t == name);
+        let run_text = how_to_investigate(&tools, &has, true);
+        assert!(run_text.contains("Use only the tools offered in this run:"));
+        assert!(run_text.contains("discover resources with query_telemetry_resources."));
+        assert!(run_text.contains("Prefer aggregations"));
     }
 
     #[test]

@@ -1128,3 +1128,7 @@ mod tests {
         assert_eq!(web_address(None), None);
     }
 }
+
+#[cfg(test)]
+#[path = "code_host_tests.rs"]
+mod coverage_tests;

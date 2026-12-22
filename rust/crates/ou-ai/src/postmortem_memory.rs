@@ -1078,5 +1078,10 @@ mod tests {
         };
         assert_eq!(to_searchable_text(Some(&takeaway)), "pool\ndeploy\nalert");
         assert_eq!(to_searchable_text(None), "");
+
+        // strip_html_comments removes closed comments, keeps text around them, and drops unclosed tails
+        assert_eq!(strip_html_comments("plain text"), "plain text");
+        assert_eq!(strip_html_comments("a<!-- hidden -->b"), "ab");
+        assert_eq!(strip_html_comments("a<!-- c1 -->b<!-- unclosed"), "ab");
     }
 }

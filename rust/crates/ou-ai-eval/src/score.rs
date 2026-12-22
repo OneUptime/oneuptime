@@ -944,4 +944,66 @@ mod tests {
         assert!(text.contains("Incidents"));
         assert!(text.contains("Alerts"));
     }
+
+    #[tokio::test]
+    async fn score_enums_and_postgres_connect_error_paths() {
+        assert_eq!(GoldenCaseSubjectType::Incident.as_str(), "Incident");
+        assert_eq!(GoldenCaseSubjectType::Alert.as_str(), "Alert");
+
+        assert_eq!(
+            HumanVerdict::parse(Some("Confirmed")),
+            Some(HumanVerdict::Confirmed)
+        );
+        assert_eq!(
+            HumanVerdict::parse(Some("Rejected")),
+            Some(HumanVerdict::Rejected)
+        );
+        assert_eq!(HumanVerdict::parse(Some("Other")), None);
+        assert_eq!(HumanVerdict::parse(None), None);
+
+        assert_eq!(
+            EvalAutoGrade::parse(Some("MATCH")),
+            Some(EvalAutoGrade::Match)
+        );
+        assert_eq!(
+            EvalAutoGrade::parse(Some("partial")),
+            Some(EvalAutoGrade::Partial)
+        );
+        assert_eq!(
+            EvalAutoGrade::parse(Some("Mismatch")),
+            Some(EvalAutoGrade::Mismatch)
+        );
+        assert_eq!(EvalAutoGrade::parse(Some("bad")), None);
+        assert_eq!(EvalAutoGrade::Match.as_str(), "Match");
+        assert_eq!(EvalAutoGrade::Partial.as_str(), "Partial");
+        assert_eq!(EvalAutoGrade::Mismatch.as_str(), "Mismatch");
+        assert_eq!(EvalAutoGrade::Match.rank(), 2);
+        assert_eq!(EvalAutoGrade::Partial.rank(), 1);
+        assert_eq!(EvalAutoGrade::Mismatch.rank(), 0);
+        assert_eq!(EvalAutoGrade::from(AutoGrade::Match), EvalAutoGrade::Match);
+        assert_eq!(
+            EvalAutoGrade::from(AutoGrade::Partial),
+            EvalAutoGrade::Partial
+        );
+        assert_eq!(
+            EvalAutoGrade::from(AutoGrade::Mismatch),
+            EvalAutoGrade::Mismatch
+        );
+
+        // Invalid DATABASE_URL fails cleanly
+        let bad_url_env = EnvSource::from_pairs([("DATABASE_URL", "not://[invalid")]);
+        assert!(connect_read_only_postgres(&bad_url_env).await.is_err());
+
+        // Unreachable host with TLS verify + CA PEM exercises DatastoreConfig TLS branches
+        let tls_env = EnvSource::from_pairs([
+            ("DATABASE_HOST", "127.0.0.1"),
+            ("DATABASE_PORT", "1"),
+            ("DATABASE_SSL_REJECT_UNAUTHORIZED", "true"),
+            (
+                "DATABASE_SSL_CA",
+                "-----BEGIN CERTIFICATE-----\nINVALID\n-----END CERTIFICATE-----",
+            ),
+        ]);
+        assert!(connect_read_only_postgres(&tls_env).await.is_err());
+    }
 }

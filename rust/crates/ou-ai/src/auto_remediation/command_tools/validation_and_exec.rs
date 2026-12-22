@@ -1409,3 +1409,7 @@ impl RemediationCommandToolkit {
         Ok(status.as_deref() == Some(SuggestionStatus::Planning.as_str()))
     }
 }
+
+#[cfg(test)]
+#[path = "validation_and_exec_coverage_tests.rs"]
+mod coverage_tests;

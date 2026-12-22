@@ -1012,3 +1012,214 @@ pub(super) fn parse_verdict_finding_entries(raw: &Value) -> Vec<VerdictFindingEn
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn deserialize_handles_malformed_partial_and_all_enum_variants() {
+        // Basic scalar/date/ms parsers on malformed and valid inputs
+        assert_eq!(
+            parse_ms(Some(&json!(1700000000000_i64))),
+            Some(1700000000000)
+        );
+        assert!(parse_ms(Some(&json!("2026-01-15T10:00:00Z"))).is_some());
+        assert_eq!(parse_ms(Some(&json!("not-a-date"))), None);
+        assert_eq!(parse_ms(None), None);
+        assert_eq!(str_groups(None), Vec::<Vec<String>>::new());
+        assert_eq!(
+            str_groups(Some(&json!([["a", "b", 42], "skip"]))),
+            vec![vec!["a".to_string(), "b".to_string()]]
+        );
+
+        // Unplaced field: partial + malformed shapes
+        let uf = parse_unplaced_field(&json!({
+            "location": "users.extra",
+            "neighbours": ["id", "email"],
+            "shapes": [
+                { "shape": "uuid", "share": 0.9 },
+                { "shape": "broken" }
+            ],
+            "valueCount": 120,
+            "averageLength": 36.0
+        }));
+        assert_eq!(uf.location_kind, "Column");
+        assert_eq!(uf.shapes.len(), 1);
+        assert_eq!(uf.value_count, 120);
+
+        // Group facts across Module/Stack/Component/unknown tagRole & code block
+        for (role_str, expected_role) in [
+            ("Module", Some(TagRole::Module)),
+            ("Stack", Some(TagRole::Stack)),
+            ("Component", Some(TagRole::Component)),
+            ("Unknown", None),
+        ] {
+            let gf = parse_group_facts(&json!({
+                "cause": "Tag",
+                "checkId": "public-bucket",
+                "tag": ["env", "prod"],
+                "tagRole": role_str,
+                "tags": [["team", "sec"], ["only-one"]],
+                "code": {
+                    "repositoryId": "r1",
+                    "repositoryName": "infra",
+                    "paths": ["tf/s3.tf"],
+                    "codeKind": "Terraform",
+                    "reason": "matched bucket"
+                }
+            }));
+            assert_eq!(gf.tag_role, expected_role);
+            assert_eq!(gf.tags.len(), 1);
+            assert!(gf.code.is_some());
+        }
+
+        // RecordField + RecordFieldStatus variants
+        assert_eq!(parse_record_field("purpose"), Some(RecordField::Purpose));
+        assert_eq!(
+            parse_record_field("retention"),
+            Some(RecordField::Retention)
+        );
+        assert_eq!(
+            parse_record_field("legalBasis"),
+            Some(RecordField::LegalBasis)
+        );
+        assert_eq!(
+            parse_record_field("dataSubjects"),
+            Some(RecordField::People)
+        );
+        assert_eq!(parse_record_field("unknown"), None);
+        assert_eq!(
+            parse_record_field_status("Drafted"),
+            RecordFieldStatus::Drafted
+        );
+        assert_eq!(
+            parse_record_field_status("Confirmed"),
+            RecordFieldStatus::Confirmed
+        );
+        assert_eq!(
+            parse_record_field_status("ChangeProposed"),
+            RecordFieldStatus::ChangeProposed
+        );
+        assert_eq!(
+            parse_record_field_status("Written"),
+            RecordFieldStatus::Written
+        );
+        assert_eq!(
+            parse_record_field_status("Observed"),
+            RecordFieldStatus::FilledIn
+        );
+        assert_eq!(parse_record_field_status("Other"), RecordFieldStatus::Empty);
+
+        // Record dossier with services, externalHosts, aiProviders, copies, traces/metrics/logs retention
+        for sig in ["traces", "metrics", "logs"] {
+            let rd = parse_record_dossier(&json!({
+                "store": { "_id": "s1", "name": "store-1", "description": "desc", "subjectCountries": ["DE"] },
+                "services": [{ "serviceId": "svc-1", "name": "api", "description": "core" }],
+                "externalHosts": [{ "host": "api.stripe.com", "via": "egress" }],
+                "aiProviders": [{ "provider": "OpenAI", "via": "sdk" }],
+                "copies": [{ "otherStore": { "_id": "s2", "name": "replica" }, "isCopyOfThisStore": true }],
+                "telemetryRetention": { "signal": sig, "days": 30, "maxDays": 90 }
+            }));
+            assert_eq!(rd.services.len(), 1);
+            assert_eq!(rd.external_hosts.len(), 1);
+            assert_eq!(rd.ai_providers.len(), 1);
+            assert_eq!(rd.copies.len(), 1);
+            assert_eq!(rd.copies[0].other_store_id, "s2");
+            assert_eq!(rd.telemetry_retention.as_ref().map(|t| t.signal), Some(sig));
+        }
+
+        // Impact assessment dossier with array & string & null record values
+        let ia = parse_impact_assessment_dossier(&json!({
+            "store": { "id": "st-1", "name": "pg" },
+            "openIssues": [{ "id": "i1", "title": "Unencrypted", "checkId": "enc", "severity": "High" }],
+            "fixedIssues": [{ "id": "i2", "title": "Old", "resolvedAt": "2026-01-01T00:00:00Z" }],
+            "record": [
+                { "field": "purpose", "value": "billing", "status": "Confirmed" },
+                { "field": "dataSubjects", "value": ["customers", "employees"], "status": "FilledIn" },
+                { "field": "retention", "value": 123, "status": "Unknown" },
+                { "field": "ignoredField", "value": "x" }
+            ],
+            "now": "2026-02-01T00:00:00Z"
+        }));
+        assert_eq!(ia.open_issues.len(), 1);
+        assert_eq!(ia.fixed_issues.len(), 1);
+        assert_eq!(ia.record.len(), 3);
+        assert_eq!(ia.record[1].value, "customers, employees");
+        assert_eq!(ia.record[2].value, "");
+
+        // Impact assessment triggers + routes + country codes + unknown trigger skipped
+        assert!(parse_triggers(None).is_empty());
+        let triggers = parse_triggers(Some(&json!([
+            { "trigger": "SpecialCategory", "categories": ["Health"] },
+            { "trigger": "LargeScale", "records": 500000 },
+            {
+                "trigger": "LeavesCountries",
+                "transfers": [
+                    { "route": "Replication", "fromCountries": ["DE"], "toRegion": "us-east-1", "toCountry": "US", "leavesEea": true },
+                    { "route": "Copy", "fromCountries": ["FR"], "toRegion": "unknown", "toCountry": "JP", "copyStoreName": "jp-bak" },
+                    { "route": "Other", "fromCountries": ["GB"], "toRegion": "eu-west-1" }
+                ]
+            },
+            { "trigger": "UnknownTrigger" }
+        ])));
+        assert_eq!(triggers.len(), 3);
+        assert_eq!(triggers[2].transfers.as_ref().map(Vec::len), Some(3));
+
+        // Owner evidence all EvidenceSource + Unmatched variants
+        let evidence = parse_owner_evidence(Some(&json!([
+            { "id": "e1", "source": "CloudTag", "unmatched": "NoTeamNamed", "owners": [{ "kind": "Team", "id": "t1" }] },
+            { "id": "e2", "source": "ServiceOwners", "unmatched": "NoMemberWithEmail" },
+            { "id": "e3", "source": "CodeOwners", "unmatched": "NotAPerson" },
+            { "id": "e4", "source": "ChangedBy", "unmatched": "ServiceHasNoOwners" },
+            { "id": "e5", "source": "AddedBy", "unmatched": "UnknownHandle" },
+            { "id": "e6", "source": "Unknown", "unmatched": "Unknown" }
+        ])));
+        assert_eq!(evidence.len(), 6);
+        assert!(parse_owner_evidence(None).is_empty());
+
+        // Scrub places across fieldName/value + trace/metric/log + shapes
+        assert!(parse_scrub_places(None).is_empty());
+        let places = parse_scrub_places(Some(&json!([
+            { "ref": "p1", "foundBy": "fieldName", "signal": "trace", "shapes": [{ "shape": "email", "share": 1.0 }], "valueCount": 5, "averageLength": 14.0 },
+            { "ref": "p2", "foundBy": "value", "signal": "metric" },
+            { "ref": "p3", "signal": "log" }
+        ])));
+        assert_eq!(places.len(), 3);
+        assert_eq!(places[0].signal, ScrubRuleSignal::Trace);
+        assert_eq!(places[1].signal, ScrubRuleSignal::Metric);
+        assert_eq!(places[2].signal, ScrubRuleSignal::Log);
+
+        // Verdict finding entries: empty + full with signs, precedent, and expect
+        assert!(parse_verdict_finding_entries(&json!({})).is_empty());
+        let entries = parse_verdict_finding_entries(&json!({
+            "findings": [{
+                "finding": {
+                    "_id": "not-a-uuid",
+                    "dataTypeId": "credit-card",
+                    "location": "orders.card_id",
+                    "valueCount": 50,
+                    "isFreeText": true,
+                    "isNameHinted": true,
+                    "isFoundByName": false,
+                    "isAiSuggested": true,
+                    "isScrubbed": false
+                },
+                "signs": ["MostlyTestValues", "NamePointsElsewhere", "IdFieldWithLuhnNumbers", "Unknown"],
+                "nameSaysInstead": ["orderId"],
+                "precedent": [
+                    { "decision": "Confirmed", "location": "orders.cc", "reason": "real cards", "isSameName": true, "isSameStore": true },
+                    { "decision": "NotSensitive", "location": "orders.ref", "reason": "synthetic" }
+                ],
+                "expect": ["Confirmed", "NotSensitive", "Bogus"],
+                "cites": ["P1"]
+            }]
+        }));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0.signs.len(), 3);
+        assert_eq!(entries[0].0.precedent.len(), 2);
+        assert_eq!(entries[0].1.len(), 2);
+        assert_eq!(entries[0].2.len(), 1);
+    }
+}

@@ -224,3 +224,7 @@ impl CodeWebhooks {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod coverage_tests;

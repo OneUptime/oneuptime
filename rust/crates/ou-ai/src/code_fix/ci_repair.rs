@@ -1485,3 +1485,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "ci_repair_tests.rs"]
+mod coverage_tests;

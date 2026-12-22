@@ -1387,3 +1387,7 @@ mod tests {
         assert_eq!(repository(Some(" ai-fix ")).trigger_label(), "ai-fix");
     }
 }
+
+#[cfg(test)]
+#[path = "github_tests.rs"]
+mod coverage_tests;

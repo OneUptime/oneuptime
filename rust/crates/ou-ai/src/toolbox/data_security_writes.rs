@@ -1820,3 +1820,7 @@ mod tests {
         assert!(string_array_arg(&args, "missing", 5).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "data_security_writes_tests.rs"]
+mod coverage_tests;

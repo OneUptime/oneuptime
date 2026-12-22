@@ -7,6 +7,7 @@
 //! for the server; what Node's services decide over their reads (which provider a project
 //! uses, which may be chosen) is decided here, once, over either.
 
+#[cfg(any(test, feature = "testkit"))]
 pub mod memory;
 pub mod pg;
 pub mod pipelines;

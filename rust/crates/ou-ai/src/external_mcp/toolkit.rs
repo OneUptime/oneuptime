@@ -950,3 +950,7 @@ mod tests {
         assert_eq!(shown_name("pods \"all\""), "\"pods \\\"all\\\"\"");
     }
 }
+
+#[cfg(test)]
+#[path = "toolkit_tests.rs"]
+mod coverage_tests;

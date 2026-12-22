@@ -975,3 +975,7 @@ impl DailyLimitNoticeTracker {
         guard.insert(key, today);
     }
 }
+
+#[cfg(test)]
+#[path = "notifications_tests.rs"]
+mod coverage_tests;

@@ -439,3 +439,7 @@ mod tests {
         assert_eq!(pull_request_label(CodeRepositoryType::Forgejo, 7), "#7");
     }
 }
+
+#[cfg(test)]
+#[path = "ask_tests.rs"]
+mod coverage_tests;

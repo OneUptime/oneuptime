@@ -1620,3 +1620,7 @@ mod tests {
         assert_eq!(entities, [stable_compose_host]);
     }
 }
+
+#[cfg(test)]
+#[path = "metric_drift_tests.rs"]
+mod coverage_tests;

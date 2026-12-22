@@ -1242,3 +1242,7 @@ mod tests {
         assert_eq!(format_percent(71.6), "72%");
     }
 }
+
+#[cfg(test)]
+#[path = "metric_verdict_tests.rs"]
+mod coverage_tests;

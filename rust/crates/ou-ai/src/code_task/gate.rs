@@ -285,3 +285,7 @@ impl Gate<'_> {
         None
     }
 }
+
+#[cfg(test)]
+#[path = "gate_tests.rs"]
+mod coverage_tests;

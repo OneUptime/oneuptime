@@ -748,3 +748,11 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "chat_actions_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "chat_actions_coverage_tests.rs"]
+mod coverage_tests;

@@ -794,5 +794,95 @@ mod tests {
             FollowUpOutcome::OpenPullRequestCapReached.as_str(),
             "round2-open-pr-cap-reached"
         );
+        for (variant, expected) in [
+            (FollowUpOutcome::Enqueued, "round2-enqueued"),
+            (
+                FollowUpOutcome::ProjectAiDisabled,
+                "round2-project-ai-disabled",
+            ),
+            (FollowUpOutcome::NotOptedIn, "round2-not-opted-in"),
+            (FollowUpOutcome::NotRegressed, "round2-not-regressed"),
+            (FollowUpOutcome::NotMerged, "round2-not-merged"),
+            (
+                FollowUpOutcome::UnsupportedTaskType,
+                "round2-unsupported-task-type",
+            ),
+            (
+                FollowUpOutcome::AlreadyRoundTwoFix,
+                "round2-already-round2-fix",
+            ),
+            (
+                FollowUpOutcome::MaxAttemptsReached,
+                "round2-max-attempts-reached",
+            ),
+            (
+                FollowUpOutcome::ActiveFollowUpExists,
+                "round2-active-followup-exists",
+            ),
+            (
+                FollowUpOutcome::RepositoryDisabled,
+                "round2-repository-disabled",
+            ),
+            (
+                FollowUpOutcome::DailyBudgetExceeded,
+                "round2-daily-budget-exceeded",
+            ),
+            (FollowUpOutcome::NoRepository, "round2-no-repository"),
+            (FollowUpOutcome::GateBlocked, "round2-gate-blocked"),
+            (FollowUpOutcome::Error, "round2-error"),
+        ] {
+            assert_eq!(variant.as_str(), expected);
+        }
+
+        // Cover compose_production_verdict_comment link-only private repo without URL,
+        // deployed_commit_sha, and Regressed with & without deploy info.
+        let link_private = compose_production_verdict_comment(&VerdictCommentInput {
+            fix_id: "fix-1",
+            status: FixProductionStatus::Verified,
+            summary: Some("ok"),
+            deployed_version: None,
+            deployed_commit_sha: None,
+            task_url: None,
+            round_two_task_url: None,
+            pull_request_term: "",
+            product_name: "",
+            posting: ProductionReviewPosting::Link,
+            is_public_repository: Some(false),
+            omit_telemetry_summary: false,
+        });
+        assert!(link_private.contains("configured to post links only"));
+        assert!(link_private.contains("Open OneUptime to see the verdict."));
+
+        let regressed_sha = compose_production_verdict_comment(&VerdictCommentInput {
+            fix_id: "fix-2",
+            status: FixProductionStatus::Regressed,
+            summary: Some("Errors spiked"),
+            deployed_version: None,
+            deployed_commit_sha: Some("abcdef1234567890"),
+            task_url: Some("https://dash.example/run/1"),
+            round_two_task_url: Some("https://dash.example/run/2"),
+            pull_request_term: "merge request",
+            product_name: "OneUptime",
+            posting: ProductionReviewPosting::Review,
+            is_public_repository: Some(false),
+            omit_telemetry_summary: false,
+        });
+        assert!(regressed_sha.contains("regressed in production after commit `abcdef1` shipped."));
+
+        let regressed_no_deploy = compose_production_verdict_comment(&VerdictCommentInput {
+            fix_id: "fix-3",
+            status: FixProductionStatus::Regressed,
+            summary: Some("Errors spiked"),
+            deployed_version: None,
+            deployed_commit_sha: None,
+            task_url: None,
+            round_two_task_url: None,
+            pull_request_term: "pull request",
+            product_name: "OneUptime",
+            posting: ProductionReviewPosting::Review,
+            is_public_repository: Some(false),
+            omit_telemetry_summary: false,
+        });
+        assert!(regressed_no_deploy.contains("This pull request regressed in production."));
     }
 }

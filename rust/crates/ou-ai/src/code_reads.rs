@@ -1086,3 +1086,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "code_reads_coverage_tests.rs"]
+mod coverage_tests;

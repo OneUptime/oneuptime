@@ -885,3 +885,7 @@ pub(super) async fn run_get_trace(
         None,
     ))
 }
+
+#[cfg(test)]
+#[path = "exceptions_and_traces_tests.rs"]
+mod coverage_tests;

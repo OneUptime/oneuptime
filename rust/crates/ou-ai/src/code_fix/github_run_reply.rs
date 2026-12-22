@@ -756,4 +756,56 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn build_result_lines_covers_revise_ci_repair_and_review_commands(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let mk_ctx = |cmd: &str| ReplyContext {
+            github: GitHubTaskContext {
+                code_repository_id: Uuid::new_v4().to_string(),
+                installation_id: "1".to_string(),
+                organization_name: "acme".to_string(),
+                repository_name: "api".to_string(),
+                command_type: cmd.to_string(),
+                issue_number: None,
+                pull_request_number: Some(7),
+            },
+            trigger_comment_id: None,
+            trigger_comment_kind: GitHubCommentKind::IssueComment,
+            acknowledgement_comment_id: None,
+            opened_pull_request_urls: None,
+            outcome_report_attempts: 0,
+        };
+        let mut run = FinishedGitHubRun {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            status: "Completed".to_string(),
+            error_message: None,
+            task_context: Some(json!({
+                "ciFailureAutoRepair": {
+                    "pullRequestRecordId": Uuid::new_v4().to_string(),
+                    "codeRepositoryId": Uuid::new_v4().to_string(),
+                    "pullRequestNumber": 7,
+                    "triggerSource": "github_check_run",
+                    "attemptNumber": 2,
+                    "maxAttempts": 3,
+                    "headRefName": "fix-ci",
+                    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "failingCheckNames": ["unit-tests"],
+                    "failureSummary": "unit tests failed"
+                }
+            })),
+        };
+        let ci_lines = build_result_lines(&pool, &run, &mk_ctx("Revise")).await?;
+        assert!(ci_lines[0].contains("attempt 2 of 3"));
+
+        run.task_context = Some(json!({}));
+        let rev_lines = build_result_lines(&pool, &run, &mk_ctx("Revise")).await?;
+        assert!(rev_lines[0].contains("Please re-review"));
+
+        let review_lines = build_result_lines(&pool, &run, &mk_ctx("Review")).await?;
+        assert!(review_lines[0].contains("My review is posted"));
+        Ok(())
+    }
 }

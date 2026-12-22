@@ -1032,6 +1032,148 @@ async fn llm_quality_fix_covers_target_resolution_error_paths_and_queries() -> T
         );
     }
 
+    // Valid LlmBadAnswerSpike insight with serviceId:
+    // (a) restricted service BEFORE baseline is saved -> Unverifiable (hits read_llm_quality_target L874-889 + pre-baseline restriction L471-481)
+    let restricted_svc = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'restricted-llm-svc', $3)"#,
+    )
+    .bind(restricted_svc)
+    .bind(env.project_id)
+    .bind(format!("rsvc-{}", restricted_svc.simple()))
+    .execute(&env.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "LlmObservabilityConnection" (
+               "_id", "version", "projectId", "serviceId", "name", "provider",
+               "conversationReaders", "isEnabled", "secrets", "storeConversationText"
+           )
+           VALUES ($1, 1, $2, $3, 'Restricted Conn', 'claude-enterprise', 'admins', TRUE, '{}'::jsonb, FALSE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(env.project_id)
+    .bind(restricted_svc)
+    .execute(&env.pool)
+    .await?;
+    let ins_bad_restricted = env
+        .insert_insight(
+            LLM_BAD_ANSWER_SPIKE,
+            Some(restricted_svc),
+            Some("restricted-llm-svc"),
+            None,
+            Some(json!({
+                "llmBadAnswer": {
+                    "serviceId": restricted_svc.to_string(),
+                    "serviceName": "restricted-llm-svc",
+                    "model": "gpt-4o",
+                    "operationName": "chat",
+                    "provider": "openai"
+                }
+            })),
+        )
+        .await?;
+    let run_bad_restricted = env
+        .insert_run(
+            env.project_id,
+            None,
+            "CodeRequest",
+            Some(ins_bad_restricted),
+            None,
+            None,
+        )
+        .await?;
+    let mut fix_bad_restricted = env
+        .insert_fix(
+            Some(run_bad_restricted),
+            "LlmQuality",
+            sha,
+            now - Duration::days(2),
+            None,
+            None,
+            Map::new(),
+        )
+        .await?;
+    verifier
+        .verify_llm_quality_fix(&mut fix_bad_restricted, &mut VerifierRun::new(now))
+        .await?;
+    let (st_r, sum_r) = env.read_fix_status(fix_bad_restricted.id).await?;
+    assert_eq!(st_r.as_deref(), Some("Unverifiable"));
+    assert!(sum_r.as_deref().is_some_and(|s| s.contains("restricted")));
+
+    // (b) unrestricted service with valid LlmBadAnswerSpike -> measures baseline & settles thin baseline (L547-552)
+    let ins_bad_ok = env
+        .insert_insight(
+            LLM_BAD_ANSWER_SPIKE,
+            Some(env.service_id),
+            Some("checkout"),
+            None,
+            Some(json!({
+                "llmBadAnswer": {
+                    "serviceId": env.service_id.to_string(),
+                    "serviceName": "checkout",
+                    "model": "gpt-4o",
+                    "operationName": "chat",
+                    "provider": "openai"
+                }
+            })),
+        )
+        .await?;
+    let run_bad_ok = env
+        .insert_run(
+            env.project_id,
+            None,
+            "CodeRequest",
+            Some(ins_bad_ok),
+            None,
+            None,
+        )
+        .await?;
+    let mut fix_bad_ok = env
+        .insert_fix(
+            Some(run_bad_ok),
+            "LlmQuality",
+            sha,
+            now - Duration::days(2),
+            None,
+            None,
+            Map::new(),
+        )
+        .await?;
+    verifier
+        .verify_llm_quality_fix(&mut fix_bad_ok, &mut VerifierRun::new(now))
+        .await?;
+    assert_eq!(
+        env.read_fix_status(fix_bad_ok.id).await?.0.as_deref(),
+        Some("Unverifiable")
+    );
+
+    // Exercise read_exception by explicit exception_id (found + missing) and (None, None)
+    let exc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId",
+               "exceptionType", "message", "fingerprint", "occuranceCount", "isResolved", "firstSeenAt", "lastSeenAt")
+           VALUES ($1, 1, $2, $3, 'TypeError', 'boom', 'fp-watch-1', 4, FALSE, $4, $4)"#,
+    )
+    .bind(exc_id)
+    .bind(env.project_id)
+    .bind(env.service_id)
+    .bind(now)
+    .execute(&env.pool)
+    .await?;
+    let found_exc = verifier
+        .read_exception(&fix_bad_ok, Some(exc_id), None)
+        .await?;
+    assert_eq!(found_exc.as_ref().map(|e| e.id), Some(exc_id));
+    assert!(verifier
+        .read_exception(&fix_bad_ok, Some(Uuid::new_v4()), None)
+        .await?
+        .is_none());
+    assert!(verifier
+        .read_exception(&fix_bad_ok, None, None)
+        .await?
+        .is_none());
+
     // Valid LlmToolLoop insight using topLoopedTools fallback -> thin baseline Unverifiable.
     let loop_ins = env
         .insert_insight(

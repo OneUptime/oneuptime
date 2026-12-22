@@ -464,3 +464,11 @@ impl IntoResponse for AiError {
 pub fn build_router(state: Arc<api::AiApiState>) -> Router {
     api::build_ai_api_router(state)
 }
+
+#[cfg(test)]
+#[path = "public_p0_and_zero_coverage_tests.rs"]
+mod public_p0_and_zero_coverage_tests;
+
+#[cfg(test)]
+#[path = "public_p0_routes_tests.rs"]
+mod public_p0_routes_tests;

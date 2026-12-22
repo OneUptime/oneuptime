@@ -597,6 +597,78 @@ async fn covers_read_summary_degraded_sources_and_update_autonomy_lifecycle() ->
         .await?;
     assert!(bare_summary.is_object());
 
+    // 7b. Exercise update_autonomy guard branches:
+    //     read-only credential, non-manager project scope, non-allowlisted L3, demoted L3, target > earned!
+    let mut ro_caller = owner.clone();
+    ro_caller.props.is_read_only_credential = true;
+    assert!(state
+        .update_autonomy(
+            &ro_caller,
+            AutonomyRequest {
+                task_type: CodeFixTaskType::FixException,
+                target_level: AutonomyTrustLevel::AutoPullRequestWithCiRepair,
+                code_repository_id: None,
+                window_days: Some(30),
+            },
+            now,
+        )
+        .await
+        .is_err());
+    assert!(state
+        .update_autonomy(
+            &bare_caller,
+            AutonomyRequest {
+                task_type: CodeFixTaskType::FixException,
+                target_level: AutonomyTrustLevel::AutoPullRequestWithCiRepair,
+                code_repository_id: None,
+                window_days: Some(30),
+            },
+            now,
+        )
+        .await
+        .is_err());
+    assert!(state
+        .update_autonomy(
+            &owner,
+            AutonomyRequest {
+                task_type: CodeFixTaskType::CodeRequest,
+                target_level: AutonomyTrustLevel::AutoMergeCanary,
+                code_repository_id: None,
+                window_days: Some(30),
+            },
+            now,
+        )
+        .await
+        .is_err());
+    // Active demotion blocks Level 3 auto-merge for FixException
+    assert!(state
+        .update_autonomy(
+            &owner,
+            AutonomyRequest {
+                task_type: CodeFixTaskType::FixException,
+                target_level: AutonomyTrustLevel::AutoMergeCanary,
+                code_repository_id: Some(repo_id),
+                window_days: Some(30),
+            },
+            now,
+        )
+        .await
+        .is_err());
+    // Target above earned level for a lane with no history fails cleanly
+    assert!(state
+        .update_autonomy(
+            &owner,
+            AutonomyRequest {
+                task_type: CodeFixTaskType::ImproveLogging,
+                target_level: AutonomyTrustLevel::AutoMergeCanary,
+                code_repository_id: None,
+                window_days: Some(30),
+            },
+            now,
+        )
+        .await
+        .is_err());
+
     // 8. Closed PG pool exercises every non-permission DB error degradedSources branch!
     pool.close().await;
     let closed_summary = state

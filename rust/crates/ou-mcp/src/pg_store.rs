@@ -638,17 +638,33 @@ impl McpToolBackend for PgMcpBackend {
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, McpToolFailure> {
-        // A closed-loop tool's refusal keeps the status code Node gave it (`OneUptimeApiError`).
+        self.run_tool(catalog, tool, arguments, ctx).await
+    }
+}
+
+impl PgMcpBackend {
+    /// Dispatches custom (non-CRUD) MCP tools to their domain handlers (closed-loop,
+    /// OneUptime AI toolbox, telemetry, Setup Health, Data Observability, Setup actions,
+    /// and Data Security actions), preserving each downstream route's status code and
+    /// message (`OneUptimeApiError`, #14465, #16448).
+    async fn dispatch_custom_tool(
+        &self,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+        ctx: &ToolExecutionContext,
+    ) -> Option<Result<Value, McpToolFailure>> {
+        // A deployment or another change, recorded through the change events' route as the
+        // caller (ClosedLoopTools, #14465).
         if let Some(result) = self
             .closed_loop_tools()
             .run(&tool.name, ctx, arguments)
             .await
         {
-            return result;
+            return Some(result);
         }
-        // So does a refusal of one of OneUptime AI's tools.
+        // OneUptime AI's toolbox tools.
         if let Some(result) = self.toolbox().run(&tool.name, ctx, arguments).await {
-            return result;
+            return Some(result);
         }
         // A telemetry tool reads its analytics route, and a refusal keeps the status code and the
         // answer that route gave, as Node's `OneUptimeApiError` did.
@@ -656,40 +672,44 @@ impl McpToolBackend for PgMcpBackend {
             if let Some(result) =
                 run_telemetry_tool(self.api_client.as_deref(), tool, ctx, arguments).await
             {
-                return result;
+                return Some(result);
             }
         }
-        // Setup Health reads its route too, and a refusal keeps the route's status code and answer.
+        // The project's Setup Health findings, from their route, as the caller.
         if let Some(result) =
             run_setup_health_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
         {
-            return result;
+            return Some(result);
         }
-        // So does a table's freshness.
+        // Whether a watched table is fresh, from Data Observability's route, as the caller.
         if let Some(result) =
             run_data_table_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
         {
-            return result;
+            return Some(result);
         }
-        // So does a setup action's.
+        // Ask AI's setup actions, one call each, from their route, as the person signed in.
         if let Some(result) =
             run_setup_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
         {
-            return result;
+            return Some(result);
         }
-        // So does a Data Security action's.
+        // Ask AI's Data Security actions and their two reads, one call each, from their route.
         if let Some(result) =
             run_data_security_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
         {
-            return result;
+            return Some(result);
         }
-        // Every other tool: a record tool's and a workflow tool's refusals keep the status code
-        // and the answer of the route that makes their read or write (#14640).
-        self.run_tool(catalog, tool, arguments, ctx).await
+        // Telemetry fallback for non-analytics-flagged telemetry tools.
+        if !tool.is_analytics {
+            if let Some(result) =
+                run_telemetry_tool(self.api_client.as_deref(), tool, ctx, arguments).await
+            {
+                return Some(result);
+            }
+        }
+        None
     }
-}
 
-impl PgMcpBackend {
     /// Runs `tool` as [`McpToolBackend::execute_tool`] describes. A refusal of a record's read or
     /// write, of an acknowledge, a resolve or a note keeps the status code and the answer of the
     /// route that makes it: Node's tools went through those routes, and `buildErrorResult` gave
@@ -764,53 +784,7 @@ impl PgMcpBackend {
             }
         }
 
-        // A deployment or another change, recorded through the change events' route as the
-        // caller (ClosedLoopTools, #14465).
-        if let Some(result) = self
-            .closed_loop_tools()
-            .run(&tool.name, ctx, arguments)
-            .await
-        {
-            return result;
-        }
-
-        // The project's Setup Health findings, from their route, as the caller (WorkflowTools'
-        // get_setup_health).
-        if let Some(result) =
-            run_setup_health_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
-        {
-            return result;
-        }
-
-        // Whether a watched table is fresh, from Data Observability's route, as the caller
-        // (WorkflowTools' get_data_table_freshness).
-        if let Some(result) =
-            run_data_table_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
-        {
-            return result;
-        }
-
-        // Ask AI's setup actions, one call each, from their route, as the person signed in
-        // (SetupTools).
-        if let Some(result) =
-            run_setup_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
-        {
-            return result;
-        }
-
-        // Ask AI's Data Security actions and their two reads, one call each, from their route
-        // (DataSecurityTools).
-        if let Some(result) =
-            run_data_security_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
-        {
-            return result;
-        }
-
-        // Logs, metrics, spans and the other telemetry, from the model's analytics route, as the
-        // caller (#14465).
-        if let Some(result) =
-            run_telemetry_tool(self.api_client.as_deref(), tool, ctx, arguments).await
-        {
+        if let Some(result) = self.dispatch_custom_tool(tool, arguments, ctx).await {
             return result;
         }
 

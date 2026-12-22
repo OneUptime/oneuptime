@@ -1907,3 +1907,7 @@ impl SloBudgetPolicyCheck {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "slo_budget_coverage_tests.rs"]
+mod coverage_tests;

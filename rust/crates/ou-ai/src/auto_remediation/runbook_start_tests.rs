@@ -1,0 +1,135 @@
+use std::sync::Arc;
+
+use chrono::Utc;
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use serde_json::{json, Map};
+use uuid::Uuid;
+
+use super::*;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[test]
+fn start_refusal_display_and_execution_id_cover_all_variants() {
+    let exec_id = Uuid::new_v4();
+    for refusal in [
+        StartRefusal::NotFound,
+        StartRefusal::TurnedOff,
+        StartRefusal::NoSteps,
+        StartRefusal::ProductSwitchedOff,
+        StartRefusal::NotQueued(exec_id),
+    ] {
+        assert!(!refusal.to_string().is_empty());
+    }
+    assert_eq!(StartRefusal::NotFound.execution_id(), None);
+    assert_eq!(
+        StartRefusal::NotQueued(exec_id).execution_id(),
+        Some(exec_id)
+    );
+}
+
+#[tokio::test]
+async fn start_runbook_covers_refusals_step_ordering_queueing_and_fail_run() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let products = ServerProducts::new(Arc::clone(&service), "", false);
+    let now = Utc::now();
+
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'RbStartProj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("rbstart-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let req = |runbook_id: Uuid| RunbookStart {
+        project_id,
+        runbook_id,
+        incident_id: None,
+        alert_id: None,
+        trigger_type: "AiAutoRemediation",
+        trigger_details: json!({"source": "test"}),
+        triggered_by_user_id: None,
+        inputs: Map::new(),
+    };
+
+    // 1. NotFound
+    assert_eq!(
+        start_runbook(&pool, Some(&products), req(Uuid::new_v4()), now).await?,
+        Err(StartRefusal::NotFound)
+    );
+
+    // 2. TurnedOff
+    let off_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled", "steps")
+           VALUES ($1, 1, $2, 'Disabled RB', 'disabled-rb', FALSE, '[{"id":"s1","order":1}]'::jsonb)"#,
+    )
+    .bind(off_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        start_runbook(&pool, Some(&products), req(off_id), now).await?,
+        Err(StartRefusal::TurnedOff)
+    );
+
+    // 3. NoSteps
+    let empty_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled", "steps")
+           VALUES ($1, 1, $2, 'Empty RB', 'empty-rb', TRUE, '[]'::jsonb)"#,
+    )
+    .bind(empty_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        start_runbook(&pool, Some(&products), req(empty_id), now).await?,
+        Err(StartRefusal::NoSteps)
+    );
+
+    // 4. Success with unsorted steps + fail_run coverage
+    let ok_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled", "steps")
+           VALUES ($1, 1, $2, 'Restart Web', 'restart-web', TRUE, $3)"#,
+    )
+    .bind(ok_id)
+    .bind(project_id)
+    .bind(json!([
+        {"id": "second", "order": 2},
+        {"id": "first", "order": 1.0}
+    ]))
+    .execute(&pool)
+    .await?;
+
+    let started = start_runbook(&pool, Some(&products), req(ok_id), now)
+        .await?
+        .map_err(|r| format!("unexpected refusal: {r}"))?;
+    assert_eq!(started.name, "Restart Web");
+
+    let step_execs: Value =
+        sqlx::query_scalar(r#"SELECT "stepExecutions" FROM "RunbookExecution" WHERE "_id" = $1"#)
+            .bind(started.execution_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(step_execs[0]["step"]["id"], json!("first"));
+    assert_eq!(step_execs[1]["step"]["id"], json!("second"));
+
+    fail_run(&pool, started.execution_id, now).await?;
+    let status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "RunbookExecution" WHERE "_id" = $1"#)
+            .bind(started.execution_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "Failed");
+
+    Ok(())
+}

@@ -1036,3 +1036,7 @@ impl Subject<'_> {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+#[path = "remediation_lanes_tests.rs"]
+mod coverage_tests;

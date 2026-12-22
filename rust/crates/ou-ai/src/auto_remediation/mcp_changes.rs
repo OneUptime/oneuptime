@@ -367,3 +367,7 @@ async fn make(services: &RemediationServices, id: Uuid) -> Result<(), String> {
     say(services, &suggestion, note).await;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "mcp_changes_tests.rs"]
+mod coverage_tests;

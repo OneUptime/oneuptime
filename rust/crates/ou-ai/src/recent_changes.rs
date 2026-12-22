@@ -945,3 +945,7 @@ mod tests {
         assert_eq!(changes[1].not_checked, Some(NotChecked::TookTooLong));
     }
 }
+
+#[cfg(test)]
+#[path = "recent_changes_tests.rs"]
+mod coverage_tests;

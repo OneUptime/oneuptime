@@ -1084,3 +1084,7 @@ async fn is_under_open_pull_request_cap(
     .await?;
     Ok(open < i64::from(limit))
 }
+
+#[cfg(test)]
+#[path = "lasting_fix_tests.rs"]
+mod coverage_tests;

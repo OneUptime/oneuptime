@@ -977,3 +977,7 @@ mod tests {
         assert_eq!(kept.entries.lock().len(), MAX_CACHED_SCOPES);
     }
 }
+
+#[cfg(test)]
+#[path = "scope_tests.rs"]
+mod coverage_tests;

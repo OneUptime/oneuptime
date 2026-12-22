@@ -967,3 +967,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_fix_runner_coverage_tests.rs"]
+mod coverage_tests;

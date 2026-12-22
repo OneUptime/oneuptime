@@ -444,4 +444,93 @@ async fn covers_attribute_from_code_host_compare_fallback_patches_creds_and_pr_l
     )
     .await;
     assert_eq!(res_np.suspect_commits.len(), 1);
+
+    // 7. Empty/unresolvable targets -> early empty return (L1348, L1374-1380)
+    let unresolvable = vec![AttributionTarget {
+        file_path: "node_modules/pkg/index.js".to_string(),
+        line_number: Some(1),
+        function_name: None,
+        frame_index: Some(0),
+    }];
+    let res_empty = attribute_from_code_host(
+        &AttributionInput {
+            targets: &unresolvable,
+            tree_paths: Some(&tree),
+            commit_sha: None,
+            fallback_ref: None,
+            deploy_commit_sha: None,
+            previous_deploy_commit_sha: None,
+            deploy_window_start: None,
+            deploy_window_end: None,
+            reference_time: Some(now),
+            repository_label: None,
+            max_results: None,
+            budget: None,
+        },
+        &reader_no_patches,
+    )
+    .await;
+    assert!(res_empty.suspect_commits.is_empty());
+
+    // 8. More than MAX_ATTRIBUTION_TARGETS targets -> caps at MAX (L1345) + compare CredentialsRefused (L1416)
+    let many_targets: Vec<AttributionTarget> = (1..=12)
+        .map(|line| AttributionTarget {
+            file_path: "src/pay.ts".to_string(),
+            line_number: Some(line),
+            function_name: None,
+            frame_index: None,
+        })
+        .collect();
+    let reader_cmp_cred = StubCommitReader {
+        compare_err: Some(CommitReadError::CredentialsRefused("401".to_string())),
+        ..StubCommitReader::default()
+    };
+    let res_cmp_cred = attribute_from_code_host(
+        &AttributionInput {
+            targets: &many_targets,
+            tree_paths: Some(&tree),
+            commit_sha: Some(head_sha),
+            fallback_ref: Some("main"),
+            deploy_commit_sha: Some(head_sha),
+            previous_deploy_commit_sha: Some(base_sha),
+            deploy_window_start: None,
+            deploy_window_end: None,
+            reference_time: Some(now),
+            repository_label: None,
+            max_results: None,
+            budget: None,
+        },
+        &reader_cmp_cred,
+    )
+    .await;
+    assert_eq!(
+        res_cmp_cred.degraded_reason.as_deref(),
+        Some("code host credentials refused")
+    );
+
+    // 9. commit() returns CredentialsRefused when compare failed / no previous_deploy_commit_sha (L1436-1448)
+    let reader_commit_cred = StubCommitReader {
+        commit_err: Some(CommitReadError::CredentialsRefused("403".to_string())),
+        reads_patches_flag: false,
+        ..StubCommitReader::default()
+    };
+    let res_cc = attribute_from_code_host(
+        &AttributionInput {
+            targets: &targets,
+            tree_paths: Some(&tree),
+            commit_sha: None,
+            fallback_ref: None,
+            deploy_commit_sha: Some(head_sha),
+            previous_deploy_commit_sha: None,
+            deploy_window_start: None,
+            deploy_window_end: None,
+            reference_time: Some(now),
+            repository_label: None,
+            max_results: None,
+            budget: None,
+        },
+        &reader_commit_cred,
+    )
+    .await;
+    assert!(res_cc.suspect_commits.is_empty());
 }

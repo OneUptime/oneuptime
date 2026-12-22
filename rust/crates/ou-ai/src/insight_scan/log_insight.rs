@@ -2005,3 +2005,7 @@ mod tests {
         assert_eq!(to_silent_failure_error(None), None);
     }
 }
+
+#[cfg(test)]
+#[path = "log_insight_tests.rs"]
+mod coverage_tests;

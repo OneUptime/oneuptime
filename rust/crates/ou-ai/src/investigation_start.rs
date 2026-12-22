@@ -1174,3 +1174,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "investigation_start_tests.rs"]
+mod coverage_tests;

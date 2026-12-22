@@ -895,5 +895,57 @@ mod tests {
             Some((InsufficientSignal, false, "SLOs. Services.".to_string()))
         );
         assert_eq!(combine(None, None), None);
+
+        // Cover p99-only drop, p99-only still degraded, and p99 worsened > 1.5x alongside errors!
+        let slow_only_before = ServiceSnapshot {
+            span_count: 50,
+            error_rate: 0.0,
+            p99_duration_ms: 4_000.0,
+            ..service(15)
+        };
+        let slow_recovered_after = ServiceSnapshot {
+            span_count: 50,
+            error_rate: 0.0,
+            p99_duration_ms: 1_000.0,
+            ..service(5)
+        };
+        let eval_p99_ok = evaluate_services(
+            std::slice::from_ref(&slow_only_before),
+            &[slow_recovered_after],
+        );
+        assert_eq!(eval_p99_ok.verdict, RecoveryVerdict::Recovered);
+        assert!(eval_p99_ok.summary.contains("p99 latency dropped"));
+
+        let slow_stuck_after = ServiceSnapshot {
+            span_count: 50,
+            error_rate: 0.0,
+            p99_duration_ms: 3_800.0,
+            ..service(5)
+        };
+        let eval_p99_stuck = evaluate_services(&[slow_only_before], &[slow_stuck_after]);
+        assert_eq!(eval_p99_stuck.verdict, RecoveryVerdict::StillDegraded);
+        assert!(eval_p99_stuck.summary.contains("p99 latency remains"));
+
+        let err_and_slow_before = ServiceSnapshot {
+            span_count: 50,
+            error_span_count: 12,
+            error_rate: 0.24,
+            exception_count: 10,
+            exception_rate_per_minute: 2.0,
+            p99_duration_ms: 2_500.0,
+            ..service(15)
+        };
+        let err_fixed_p99_worse = ServiceSnapshot {
+            span_count: 50,
+            error_span_count: 0,
+            error_rate: 0.0,
+            exception_count: 0,
+            exception_rate_per_minute: 0.0,
+            p99_duration_ms: 5_000.0,
+            ..service(5)
+        };
+        let eval_p99_worse = evaluate_services(&[err_and_slow_before], &[err_fixed_p99_worse]);
+        assert_eq!(eval_p99_worse.verdict, RecoveryVerdict::StillDegraded);
+        assert!(eval_p99_worse.summary.contains("p99 latency worsened"));
     }
 }

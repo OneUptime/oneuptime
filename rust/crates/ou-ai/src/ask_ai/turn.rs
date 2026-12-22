@@ -1811,3 +1811,7 @@ pub async fn resume_turn(deps: TurnDeps, request: TurnRequest, decisions: Vec<Ac
 pub fn spawn_resume(deps: TurnDeps, request: TurnRequest, decisions: Vec<ActionDecision>) {
     tokio::spawn(resume_turn(deps, request, decisions));
 }
+
+#[cfg(test)]
+#[path = "turn_tests.rs"]
+mod coverage_tests;

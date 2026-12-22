@@ -594,3 +594,7 @@ pub async fn interrupted(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+#[path = "command_rollback_tests.rs"]
+mod coverage_tests;

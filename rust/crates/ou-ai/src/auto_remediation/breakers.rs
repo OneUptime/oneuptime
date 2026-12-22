@@ -679,3 +679,7 @@ impl TargetSlotLock {
             .await;
     }
 }
+
+#[cfg(test)]
+#[path = "breakers_tests.rs"]
+mod coverage_tests;

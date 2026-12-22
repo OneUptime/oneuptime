@@ -715,3 +715,7 @@ impl SetupAction for SetUpSlo {
 const SLO_CREATED: &str = "SLO created";
 const SLO_KIND: &str = "SLO";
 const SLO_TARGET_OVER_DAYS: &str = "Target {{target}} over {{days}} days";
+
+#[cfg(test)]
+#[path = "slo_tests.rs"]
+mod coverage_tests;

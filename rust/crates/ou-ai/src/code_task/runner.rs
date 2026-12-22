@@ -65,7 +65,7 @@ impl Decision {
 
 /// Why a global Runner may not take a repository's runs (`GlobalRunnerKeptOffReason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeptOffReason {
+pub(crate) enum KeptOffReason {
     ConnectionToken,
     TokenNotMinted,
 }
@@ -76,7 +76,7 @@ pub(crate) struct RunnerStatus {
     pub(crate) decision: Decision,
     pub(crate) is_online: bool,
     pub(crate) takes_no_code_fixes: bool,
-    kept_off_reason: Option<KeptOffReason>,
+    pub(crate) kept_off_reason: Option<KeptOffReason>,
     pub(crate) runner_name: Option<String>,
 }
 

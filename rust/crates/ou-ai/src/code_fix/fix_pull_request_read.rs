@@ -535,3 +535,7 @@ mod tests {
         assert!(!escaped.contains("[click](https://evil.test)"), "{escaped}");
     }
 }
+
+#[cfg(test)]
+#[path = "fix_pull_request_read_tests.rs"]
+mod coverage_tests;

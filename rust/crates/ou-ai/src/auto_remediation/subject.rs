@@ -195,3 +195,19 @@ fn is_already_there(refusal: &str) -> bool {
     ]
     .contains(&refusal)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_already_there;
+
+    #[test]
+    fn is_already_there_matches_incident_and_alert_duplicate_state_refusals() {
+        assert!(is_already_there(
+            "Incident state cannot be same as previous state."
+        ));
+        assert!(is_already_there(
+            "Alert state cannot be same as previous state."
+        ));
+        assert!(!is_already_there("Permission denied"));
+    }
+}

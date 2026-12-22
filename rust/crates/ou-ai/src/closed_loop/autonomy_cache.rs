@@ -440,3 +440,7 @@ pub(super) fn sandbox_summary(runners: Option<&[Map<String, Value>]>) -> (Value,
     }
     (json!("unknown"), json!("Runner reported no sandbox status"))
 }
+
+#[cfg(test)]
+#[path = "autonomy_cache_tests.rs"]
+mod coverage_tests;

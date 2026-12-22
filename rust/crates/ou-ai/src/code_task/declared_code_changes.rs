@@ -1411,3 +1411,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "declared_code_changes_tests.rs"]
+mod coverage_tests;

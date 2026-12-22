@@ -1256,3 +1256,7 @@ impl LogReads for ClickHouseLogReads<'_> {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "logs_tests.rs"]
+mod coverage_tests;

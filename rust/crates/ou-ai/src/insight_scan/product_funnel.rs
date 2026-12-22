@@ -1868,3 +1868,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "product_funnel_tests.rs"]
+mod coverage_tests;

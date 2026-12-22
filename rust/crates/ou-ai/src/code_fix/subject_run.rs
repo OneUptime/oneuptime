@@ -479,3 +479,7 @@ mod tests {
         assert_eq!(run_llm_provider_id(""), None);
     }
 }
+
+#[cfg(test)]
+#[path = "subject_run_tests.rs"]
+mod coverage_tests;

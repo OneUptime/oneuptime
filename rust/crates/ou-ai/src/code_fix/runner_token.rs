@@ -770,3 +770,7 @@ mod tests {
         assert_eq!(opened.to_json()["serverOpensPullRequest"], true);
     }
 }
+
+#[cfg(test)]
+#[path = "runner_token_tests.rs"]
+mod coverage_tests;

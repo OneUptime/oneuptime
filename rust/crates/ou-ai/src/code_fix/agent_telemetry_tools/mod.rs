@@ -957,3 +957,7 @@ pub(super) async fn filter_ids_for_audience(
         .filter(|id| readable.contains(&id.to_string().to_lowercase()))
         .collect())
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod coverage_tests;

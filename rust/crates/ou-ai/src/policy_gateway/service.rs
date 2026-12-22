@@ -793,3 +793,7 @@ pub fn verify_audit_chain(records: &[PolicyAuditRecord]) -> PolicyAuditChainVeri
         reason: None,
     }
 }
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod coverage_tests;

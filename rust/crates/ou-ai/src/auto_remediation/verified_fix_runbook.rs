@@ -504,3 +504,7 @@ mod tests {
         assert_eq!(cut("  a \n b\t c ", 120), "a b c");
     }
 }
+
+#[cfg(test)]
+#[path = "verified_fix_runbook_tests.rs"]
+mod coverage_tests;

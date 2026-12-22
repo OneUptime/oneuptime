@@ -26,6 +26,7 @@ use super::llm_calls::{
     normalize_fingerprint_part, push_service_filter, query_settings, read_service_names,
     read_string_value, round_to, sanitize_label, sanitize_trace_id, to_non_negative_float,
     to_non_negative_int, CONVERSATION_KEY_SQL, IS_ANSWER_SQL, MAX_LABEL_LENGTH, MODEL_SQL,
+    TOOL_CALL_ARGUMENTS_ATTRIBUTE_KEYS, TOOL_NAME_SQL,
 };
 use super::{
     clickhouse_time, restricted_service_ids, to_fixed, DetectorContext, InsightCandidate,
@@ -64,17 +65,6 @@ pub const LLM_TOOL_LOOP_MAX_CONVERSATION_ROWS: u32 = 500;
 pub const LLM_TOOL_LOOP_MAX_CALLS_PER_CONVERSATION: u32 = 200;
 /// The most looped tools an insight names (`LLM_TOOL_LOOP_MAX_TOP_TOOLS`).
 pub const LLM_TOOL_LOOP_MAX_TOP_TOOLS: usize = 5;
-
-/// Where a tool call's arguments are recorded (`LlmToolCallArgumentsAttributeKeys`), the first
-/// that holds them.
-const TOOL_CALL_ARGUMENTS_ATTRIBUTE_KEYS: [&str; 3] = [
-    "gen_ai.tool.call.arguments",
-    "ai.toolCall.args",
-    "input.value",
-];
-
-/// The tool a call ran: its `gen_ai.tool.name`, else the span's name.
-const TOOL_NAME_SQL: &str = "if(ifNull(llmToolName, '') != '', llmToolName, ifNull(name, ''))";
 
 /// One tool call of a conversation (`LlmToolCallObservation`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1741,3 +1731,7 @@ mod tests {
         assert!(!turns.sql.contains("attributes"), "{}", turns.sql);
     }
 }
+
+#[cfg(test)]
+#[path = "llm_tool_loops_tests.rs"]
+mod coverage_tests;

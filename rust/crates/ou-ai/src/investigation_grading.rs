@@ -468,6 +468,10 @@ async fn grade(
 }
 
 #[cfg(test)]
+#[path = "investigation_grading_tests.rs"]
+mod pg_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -783,3 +783,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "pull_request_sync_tests.rs"]
+mod coverage_tests;

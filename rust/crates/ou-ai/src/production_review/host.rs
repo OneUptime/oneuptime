@@ -1387,3 +1387,7 @@ mod tests {
         assert!(!ReviewHostError::from(ReplyError::InstallationNotFound).is_not_found());
     }
 }
+
+#[cfg(test)]
+#[path = "host_tests.rs"]
+mod coverage_tests;

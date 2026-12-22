@@ -1805,3 +1805,7 @@ mod tests {
         assert!(RepositoryRunnerDecision::NoRunner.lets_work(Unauthenticated, None));
     }
 }
+
+#[cfg(test)]
+#[path = "pipelines_tests.rs"]
+mod coverage_tests;

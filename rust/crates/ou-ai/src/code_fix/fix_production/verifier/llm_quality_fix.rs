@@ -40,7 +40,8 @@ use crate::code_fix::fix_production::verdict::{
 };
 use crate::insight_scan::llm_calls::{
     first_attribute_sql, round_to, to_non_negative_float, to_non_negative_int,
-    CONVERSATION_KEY_SQL, IS_ANSWER_SQL, MODEL_SQL,
+    CONVERSATION_KEY_SQL, IS_ANSWER_SQL, IS_BAD_ANSWER_SQL, MODEL_SQL,
+    TOOL_CALL_ARGUMENTS_ATTRIBUTE_KEYS, TOOL_NAME_SQL,
 };
 use crate::insight_scan::llm_costs::{push_covered_condition, CountedCallsScope};
 use crate::insight_scan::llm_tool_loops::{
@@ -54,13 +55,6 @@ use crate::insight_scan::{
 use crate::AiError;
 
 const TABLE_NAME: &str = "SpanItemV3";
-const IS_BAD_ANSWER_SQL: &str = "(statusCode = 2 OR notEmpty(llmIssues))";
-const TOOL_NAME_EXPR_SQL: &str = "if(ifNull(llmToolName, '') != '', llmToolName, ifNull(name, ''))";
-const TOOL_CALL_ARGUMENTS_ATTRIBUTE_KEYS: [&str; 3] = [
-    "gen_ai.tool.call.arguments",
-    "ai.toolCall.args",
-    "input.value",
-];
 const MAX_MARKED_INSIGHTS: usize = 16;
 
 /// Pre-merge OpenTelemetry `gen_ai.*` quality, tool-loop, cost/token, and p99-latency baseline
@@ -357,9 +351,9 @@ pub fn build_tool_loop_conversations_statement(
          groupArray({max_calls})(startTimeUnixNano) AS startNanos \
          FROM (SELECT {CONVERSATION_KEY_SQL} AS conversationKey, \
          startTimeUnixNano, \
-         {TOOL_NAME_EXPR_SQL} AS toolName, \
+         {TOOL_NAME_SQL} AS toolName, \
          if({raw_args_sql} != '', 1, 0) AS hasArgs, \
-         lower(hex(cityHash64({TOOL_NAME_EXPR_SQL}, {raw_args_sql}))) AS signatureHash \
+         lower(hex(cityHash64({TOOL_NAME_SQL}, {raw_args_sql}))) AS signatureHash \
          FROM {TABLE_NAME} WHERE projectId = "
     ));
     statement

@@ -741,3 +741,7 @@ mod tests {
         assert_eq!(join_record_title("", ""), "");
     }
 }
+
+#[cfg(test)]
+#[path = "chat_ops_tests.rs"]
+mod coverage_tests;
