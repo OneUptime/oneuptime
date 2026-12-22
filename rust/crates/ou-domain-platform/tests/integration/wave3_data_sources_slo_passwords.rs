@@ -375,8 +375,19 @@ async fn slo_event_buckets_hydrated_from_live_clickhouse_with_version_deduplicat
     let (_ch_db, ch_client) = ou_testkit::or_skip!(fresh_test_clickhouse().await?);
 
     let project_id = Uuid::new_v4();
+    let service_id = Uuid::new_v4();
     let slo_id = Uuid::new_v4();
     seed_project(&pool, project_id).await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Checkout Service', $3, 1, NOW(), NOW())"#,
+    )
+    .bind(service_id)
+    .bind(project_id)
+    .bind(format!("svc-{}", service_id.simple()))
+    .execute(&pool)
+    .await?;
 
     sqlx::query(
         r#"INSERT INTO "ServiceLevelObjective" (
@@ -392,6 +403,15 @@ async fn slo_event_buckets_hydrated_from_live_clickhouse_with_version_deduplicat
     .bind(slo_id)
     .bind(project_id)
     .bind(format!("slo-{}", slo_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveService" ("serviceLevelObjectiveId", "serviceId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(slo_id)
+    .bind(service_id)
     .execute(&pool)
     .await?;
 
@@ -424,6 +444,42 @@ async fn slo_event_buckets_hydrated_from_live_clickhouse_with_version_deduplicat
     );
     ch_client.execute(&insert_sql).await?;
 
+    // Insert live SpanItemV3 entry spans for two canary versions so release-check measures
+    // live telemetry (`#16565`) rather than stale SloHistory!
+    // v1.0: 10 good / 10 total (100% -> Pass)
+    // v2.0: 7 good + 3 error / 10 total (70% -> Fail on 99% target)
+    let span_ts = (now - Duration::minutes(2))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let mut span_rows = Vec::new();
+    for i in 0..10_u32 {
+        let trace_id = format!("{:032x}", i + 1);
+        let span_id = format!("{:016x}", i + 1);
+        span_rows.push(format!(
+            "('{project_id}', '{service_id}', 'Service', '{trace_id}', '{span_id}', 'POST /checkout', \
+              '{span_ts}', '{span_ts}', 1000000, 1, 1, map('resource.service.version', 'v1.0'), \
+              now() + INTERVAL 15 DAY, '{}', now())",
+            Uuid::new_v4(),
+        ));
+    }
+    for i in 0..10_u32 {
+        let trace_id = format!("{:032x}", i + 101);
+        let span_id = format!("{:016x}", i + 101);
+        let status_code = if i < 3 { 2 } else { 1 };
+        span_rows.push(format!(
+            "('{project_id}', '{service_id}', 'Service', '{trace_id}', '{span_id}', 'POST /checkout', \
+              '{span_ts}', '{span_ts}', 1000000, {status_code}, 1, map('resource.service.version', 'v2.0'), \
+              now() + INTERVAL 15 DAY, '{}', now())",
+            Uuid::new_v4(),
+        ));
+    }
+    let insert_spans_sql = format!(
+        "INSERT INTO SpanItemV3 (projectId, primaryEntityId, primaryEntityType, traceId, spanId, name, \
+         startTime, endTime, durationUnixNano, statusCode, isEntrySpan, attributes, retentionDate, _id, createdAt) VALUES {}",
+        span_rows.join(", ")
+    );
+    ch_client.execute(&insert_spans_sql).await?;
+
     let config = PlatformConfig::default();
     let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config).with_clickhouse(ch_client));
     let slo = pg_store
@@ -437,7 +493,7 @@ async fn slo_event_buckets_hydrated_from_live_clickhouse_with_version_deduplicat
     assert_eq!(slo.event_buckets[1].good_count, 99);
     assert_eq!(slo.event_buckets[1].total_count, 100);
 
-    // Mount HTTP router and verify release-check evaluates real ClickHouse SLI (197/200 = 98.5%).
+    // Mount HTTP router and verify release-check evaluates live SpanItemV3 counts (overall + canary).
     let state = Arc::new(PlatformDomainState::with_components(
         config,
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
@@ -449,36 +505,90 @@ async fn slo_event_buckets_hydrated_from_live_clickhouse_with_version_deduplicat
     let project_id_str = project_id.to_string();
     let auth = user_headers("slo-owner", &project_id_str);
 
-    let release_check = send_json(
+    let rc_all = send_json(
         &router,
         Method::POST,
         &format!("/api/service-level-objective/{slo_id}/release-check"),
         &auth,
         &json!({
             "windowInMinutes": 60,
-            "maxBurnRate": 2.0,
+            "maxBurnRate": 20.0,
             "minimumRequestCount": 1
         }),
     )
     .await?;
-    assert_eq!(release_check.status, StatusCode::OK);
-    let rc_json = release_check.json()?;
-    assert_eq!(rc_json["goodRequestCount"], 197);
-    assert_eq!(rc_json["totalRequestCount"], 200);
-    let sli = rc_json["sliPercentage"]
+    assert_eq!(rc_all.status, StatusCode::OK, "{:?}", rc_all.text());
+    let rc_all_json = rc_all.json()?;
+    assert_eq!(rc_all_json["goodRequestCount"], 17);
+    assert_eq!(rc_all_json["totalRequestCount"], 20);
+    let sli_all = rc_all_json["sliPercentage"]
         .as_f64()
         .ok_or("sliPercentage missing")?;
-    assert!((sli - 98.5).abs() < 0.01, "expected ~98.5, got {sli}");
+    assert!(
+        (sli_all - 85.0).abs() < 0.01,
+        "expected 85.0, got {sli_all}"
+    );
 
+    // Canary v1.0 passes (10/10 = 100%).
+    let rc_v1 = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/service-level-objective/{slo_id}/release-check"),
+        &auth,
+        &json!({
+            "windowInMinutes": 60,
+            "serviceVersion": "v1.0",
+            "maxBurnRate": 1.0,
+            "failWithStatusCode": true
+        }),
+    )
+    .await?;
+    assert_eq!(rc_v1.status, StatusCode::OK);
+    let rc_v1_json = rc_v1.json()?;
+    assert_eq!(rc_v1_json["verdict"], "Pass");
+    assert_eq!(rc_v1_json["goodRequestCount"], 10);
+    assert_eq!(rc_v1_json["totalRequestCount"], 10);
+
+    // Canary v2.0 fails (7/10 = 70%, burnRate = 30.0 > 1.0 -> HTTP 412).
+    let rc_v2 = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/service-level-objective/{slo_id}/release-check"),
+        &auth,
+        &json!({
+            "windowInMinutes": 60,
+            "serviceVersion": "v2.0",
+            "maxBurnRate": 1.0,
+            "failWithStatusCode": true
+        }),
+    )
+    .await?;
+    assert_eq!(rc_v2.status, StatusCode::PRECONDITION_FAILED);
+    let rc_v2_json = rc_v2.json()?;
+    assert_eq!(rc_v2_json["verdict"], "Fail");
+    assert_eq!(rc_v2_json["goodRequestCount"], 7);
+    assert_eq!(rc_v2_json["totalRequestCount"], 10);
+
+    // Monthly report sums SloHistory (197/200 = 98.5%) and matches Node sloMonthlyReportToJSON.
     let monthly = send(
         &router,
         Method::GET,
-        &format!("/api/service-level-objective/{slo_id}/monthly-report"),
+        &format!("/api/service-level-objective/{slo_id}/monthly-report?months=1"),
         &auth,
         None,
     )
     .await?;
     assert_eq!(monthly.status, StatusCode::OK);
+    let mr_json = monthly.json()?;
+    assert_eq!(mr_json["unit"], "Requests");
+    assert_eq!(mr_json["sliType"], "Request Success");
+    assert_eq!(mr_json["total"]["total"], 200.0);
+    assert_eq!(mr_json["total"]["bad"], 3.0);
+    assert_eq!(mr_json["total"]["verdict"], "BelowTarget");
+    assert_eq!(mr_json["total"]["includesMonthToDate"], true);
+    assert!(mr_json["months"][0]["monthStart"].as_str().is_some());
+    assert!(mr_json["months"][0]["monthEnd"].as_str().is_some());
+    assert_eq!(mr_json["months"][0]["isMonthToDate"], true);
 
     Ok(())
 }

@@ -6,6 +6,9 @@ use crate::common::{
 };
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::{ModelEventEmitters, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::slo::{
     calendar_month_window, compute_burn_rate, compute_counter_metric_sli, compute_error_budget,
@@ -1560,23 +1563,36 @@ async fn a_monthly_report_reads_its_period_zone_and_months_as_node_does() -> Tes
     )
     .await?
     .json()?;
+    assert_eq!(last_three["unit"], "Seconds");
+    assert_eq!(last_three["sliType"], "Monitor Uptime");
+    assert_eq!(
+        last_three["period"],
+        json!({ "kind": "LastMonths", "months": 3 })
+    );
+    assert!(last_three["generatedAt"].as_str().is_some());
+    assert_eq!(last_three["total"]["includesMonthToDate"], true);
     let starts: Vec<&str> = last_three["months"]
         .as_array()
         .map(|months| {
             months
                 .iter()
-                .filter_map(|m| m["startDate"].as_str())
+                .filter_map(|m| m["monthStart"].as_str())
                 .collect()
         })
         .unwrap_or_default();
     assert_eq!(
         starts,
         vec![
-            "2017-10-01T04:00:00+00:00",
-            "2017-11-01T04:00:00+00:00",
-            "2017-12-01T04:00:00+00:00"
+            "2017-10-01T04:00:00.000Z",
+            "2017-11-01T04:00:00.000Z",
+            "2017-12-01T04:00:00.000Z"
         ]
     );
+    assert_eq!(last_three["months"][0]["isMonthToDate"], false);
+    assert_eq!(last_three["months"][2]["isMonthToDate"], true);
+    assert_eq!(last_three["months"][0]["verdict"], "NoData");
+    assert!(last_three["months"][0].get("sliPercentage").is_none());
+
     let year = send(
         &router,
         Method::GET,
@@ -1586,18 +1602,19 @@ async fn a_monthly_report_reads_its_period_zone_and_months_as_node_does() -> Tes
     )
     .await?
     .json()?;
+    assert_eq!(year["period"], json!({ "kind": "Year", "year": 2017 }));
     let year_starts: Vec<&str> = year["months"]
         .as_array()
         .map(|months| {
             months
                 .iter()
-                .filter_map(|m| m["startDate"].as_str())
+                .filter_map(|m| m["monthStart"].as_str())
                 .collect()
         })
         .unwrap_or_default();
     assert_eq!(year_starts.len(), 12);
-    assert_eq!(year_starts.get(9), Some(&"2017-10-01T04:00:00+00:00"));
-    assert_eq!(year_starts.get(10), Some(&"2017-11-01T03:00:00+00:00"));
+    assert_eq!(year_starts.get(9), Some(&"2017-10-01T04:00:00.000Z"));
+    assert_eq!(year_starts.get(10), Some(&"2017-11-01T03:00:00.000Z"));
 
     let default_months = send(
         &router,
@@ -1640,11 +1657,22 @@ async fn a_monthly_report_lists_a_monitor_it_cannot_name_with_no_name() -> TestR
     )
     .await?
     .json()?;
+    // Monitors are sorted worst SLI first, tie-broken by name ascending (Node: buildSloMonthlyReport).
     assert_eq!(
         report["monitors"],
         json!([
-            { "monitorId": "monitor-named", "name": "Homepage" },
-            { "monitorId": "monitor-unnamed", "name": "" }
+            {
+                "monitorId": "monitor-unnamed",
+                "name": "",
+                "months": [{ "total": 0.0, "bad": 0.0, "verdict": "NoData" }],
+                "total": { "total": 0.0, "bad": 0.0, "verdict": "NoData" }
+            },
+            {
+                "monitorId": "monitor-named",
+                "name": "Homepage",
+                "months": [{ "total": 0.0, "bad": 0.0, "verdict": "NoData" }],
+                "total": { "total": 0.0, "bad": 0.0, "verdict": "NoData" }
+            }
         ])
     );
     Ok(())
@@ -1959,6 +1987,285 @@ async fn r2_t3_10_pg_add_burn_rate_rules_scopes_alert_severity_by_project_id() -
         Some(sev_a),
         "own project's AlertSeverity UUID must be linked"
     );
+
+    pool.close().await;
+    drop(db);
+    Ok(())
+}
+
+/// Regression test for `#16565`: MonitorUptime SLOs must reject `serviceVersion` on release-check.
+#[tokio::test]
+async fn release_check_rejects_service_version_on_monitor_uptime_slo() -> TestResult {
+    let (state, store) = common::platform();
+    let project_id = Uuid::new_v4().to_string();
+    let slo = report_slo(&project_id, None);
+    let slo_id = slo.id.clone();
+    store.seed_slo(slo);
+    let router = common::router(state);
+
+    let resp = send(
+        &router,
+        Method::GET,
+        &format!("/api/service-level-objective/{slo_id}/release-check?serviceVersion=v1.2.3"),
+        &user_headers("u-owner", &project_id),
+        None,
+    )
+    .await?;
+    assert_eq!(resp.status, StatusCode::BAD_REQUEST);
+    let msg = resp.json()?["message"].as_str().unwrap_or("").to_owned();
+    assert!(
+        msg.contains("serviceVersion") && msg.contains("monitor uptime"),
+        "expected MonitorUptime serviceVersion refusal, got {msg}"
+    );
+    Ok(())
+}
+
+/// Regression test for `#16563` & `#16564` (`R3-T3-03`, `R3-T3-04`):
+/// - `release-check` and `monthly-report` enforce `@AccessControlColumn("labels")` on
+///   `ServiceLevelObjective` via `get_slo_as_caller`.
+/// - `monthly-report` filters attached `monitors` by the caller's `Monitor` RBAC (keeping the
+///   SLO's aggregate `months`/`total` intact while omitting unreadable monitor IDs/names) and
+///   emits Node's exact `sloMonthlyReportToJSON` schema.
+#[tokio::test]
+async fn slo_release_check_and_monthly_report_enforce_label_rbac_and_monitor_filtering_pg(
+) -> TestResult {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+
+    let project_id = Uuid::new_v4();
+    let label_a = Uuid::new_v4();
+    let label_b = Uuid::new_v4();
+    let mon_a = Uuid::new_v4();
+    let mon_b = Uuid::new_v4();
+    let status_up = Uuid::new_v4();
+    let slo_a = Uuid::new_v4();
+    let slo_b = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'SLO RBAC Proj', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("slo-rbac-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    for (lid, name) in [(label_a, "Team A"), (label_b, "Team B")] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, '#2563eb', NOW(), NOW())"#,
+        )
+        .bind(lid)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("lbl-{}", lid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "priority", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#22c55e', true, 1, NOW(), NOW())"#,
+    )
+    .bind(status_up)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    for (mid, name, lid) in [
+        (mon_a, "Visible Monitor A", label_a),
+        (mon_b, "Secret Monitor B", label_b),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "firstMeasuredAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, 'Website', $5, NOW() - INTERVAL '10 days', NOW(), NOW())"#,
+        )
+        .bind(mid)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("mon-{}", mid.simple()))
+        .bind(status_up)
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#)
+            .bind(mid)
+            .bind(lid)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatusTimeline"
+               ("_id", "version", "projectId", "monitorId", "monitorStatusId", "startsAt", "isMonitoringOff", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, NOW() - INTERVAL '10 days', false, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(mid)
+        .bind(status_up)
+        .execute(&pool)
+        .await?;
+    }
+
+    for (sid, name, lid) in [(slo_a, "SLO A", label_a), (slo_b, "SLO B", label_b)] {
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjective" (
+                   "_id", "projectId", "name", "slug", "sliType", "targetPercentage",
+                   "windowType", "windowDays", "multiMonitorMode", "sloStatus",
+                   "atRiskThresholdPercentage", "deploymentsAllowed",
+                   "version", "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES (
+                   $1, $2, $3, $4, 'Monitor Uptime', 99.9,
+                   'Rolling', 30, 'Any Down', 'Healthy', 25, true,
+                   1, 'System', NOW(), NOW()
+               )"#,
+        )
+        .bind(sid)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("slo-{}", sid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveLabel" ("serviceLevelObjectiveId", "labelId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(sid)
+        .bind(lid)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Attach BOTH mon_a (Label A) and mon_b (Label B) to slo_a, and mon_b to slo_b.
+    for (sid, mid) in [(slo_a, mon_a), (slo_a, mon_b), (slo_b, mon_b)] {
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(sid)
+        .bind(mid)
+        .execute(&pool)
+        .await?;
+    }
+
+    let config = PlatformConfig::default();
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let state = Arc::new(
+        ou_domain_platform::state::PlatformDomainState::for_server(
+            config,
+            store,
+            Arc::new(ou_security::InMemoryRateLimitStore::new()),
+            Arc::new(LocalCacheBackend::new(64)),
+            ModelEventEmitters::recording(),
+            &EnvSource::default(),
+        )
+        .with_hooked_service(service),
+    );
+    let router = common::router(state);
+    let pid = project_id.to_string();
+
+    // Label-A-restricted caller for both SLOs and Monitors.
+    let uid = Uuid::new_v4().to_string();
+    let label_a_headers = common::member_with_grants(
+        &uid,
+        &pid,
+        &[
+            ("ReadServiceLevelObjective", &[label_a.to_string()]),
+            ("ReadProjectMonitor", &[label_a.to_string()]),
+        ],
+    );
+
+    // Label-A caller MUST get 404 on Label-B SLO for BOTH release-check and monthly-report!
+    let rc_b = send(
+        &router,
+        Method::GET,
+        &format!("/api/service-level-objective/{slo_b}/release-check"),
+        &label_a_headers,
+        None,
+    )
+    .await?;
+    assert_eq!(rc_b.status, StatusCode::NOT_FOUND);
+
+    let mr_b = send(
+        &router,
+        Method::GET,
+        &format!("/api/service-level-objective/{slo_b}/monthly-report?months=1"),
+        &label_a_headers,
+        None,
+    )
+    .await?;
+    assert_eq!(mr_b.status, StatusCode::NOT_FOUND);
+
+    // Label-A caller CAN read slo_a, and monthly-report exposes ONLY mon_a (NEVER mon_b)!
+    let rc_a = send(
+        &router,
+        Method::GET,
+        &format!("/api/service-level-objective/{slo_a}/release-check"),
+        &label_a_headers,
+        None,
+    )
+    .await?;
+    assert_eq!(rc_a.status, StatusCode::OK);
+
+    let mr_a = send(
+        &router,
+        Method::GET,
+        &format!("/api/service-level-objective/{slo_a}/monthly-report?months=2"),
+        &label_a_headers,
+        None,
+    )
+    .await?;
+    assert_eq!(mr_a.status, StatusCode::OK);
+    let mr_json = mr_a.json()?;
+    assert_eq!(mr_json["unit"], "Seconds");
+    assert_eq!(mr_json["sliType"], "Monitor Uptime");
+    assert_eq!(
+        mr_json["period"],
+        json!({ "kind": "LastMonths", "months": 2 })
+    );
+    assert!(mr_json["months"][1]["monthStart"].as_str().is_some());
+    assert!(mr_json["months"][1]["monthEnd"].as_str().is_some());
+    assert_eq!(mr_json["months"][1]["isMonthToDate"], true);
+    assert_eq!(mr_json["months"][1]["verdict"], "OnTrack");
+    assert_eq!(mr_json["total"]["includesMonthToDate"], true);
+    assert_eq!(mr_json["total"]["verdict"], "OnTrack");
+
+    let monitors = mr_json["monitors"]
+        .as_array()
+        .ok_or("monitors must be array")?;
+    assert_eq!(
+        monitors.len(),
+        1,
+        "secret Label-B monitor MUST be filtered out, got {monitors:?}"
+    );
+    assert_eq!(monitors[0]["monitorId"], mon_a.to_string());
+    assert_eq!(monitors[0]["name"], "Visible Monitor A");
+    assert_eq!(monitors[0]["months"].as_array().map(Vec::len), Some(2));
+    assert_eq!(monitors[0]["total"]["verdict"], "OnTrack");
+
+    // Caller with SLO read ONLY (no Monitor read permission at all): aggregate report succeeds
+    // with `monitors: []`!
+    let slo_only_uid = Uuid::new_v4().to_string();
+    let slo_only = common::member_with_grants(
+        &slo_only_uid,
+        &pid,
+        &[("ReadServiceLevelObjective", &[label_a.to_string()])],
+    );
+    let mr_no_mon = send(
+        &router,
+        Method::GET,
+        &format!("/api/service-level-objective/{slo_a}/monthly-report?months=1"),
+        &slo_only,
+        None,
+    )
+    .await?;
+    assert_eq!(mr_no_mon.status, StatusCode::OK);
+    let mr_no_mon_json = mr_no_mon.json()?;
+    assert_eq!(mr_no_mon_json["monitors"], json!([]));
+    assert!(mr_no_mon_json["total"]["total"].as_f64().unwrap_or(0.0) > 0.0);
 
     pool.close().await;
     drop(db);
