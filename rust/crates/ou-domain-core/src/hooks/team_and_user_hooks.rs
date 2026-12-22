@@ -137,8 +137,20 @@ impl ModelHooks for TeamOwnerBuiltInGuardHooks {
     ) -> Result<OnCreate, DbError> {
         let team_id = create_by
             .data
-            .get("teamId")
+            .get("ownedTeamId")
             .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| {
+                create_by
+                    .data
+                    .get("ownedTeam")
+                    .and_then(ou_db_pg::relation_id::read)
+            })
+            .or_else(|| {
+                create_by
+                    .data
+                    .get("teamId")
+                    .and_then(ou_db_pg::relation_id::read)
+            })
             .or_else(|| {
                 create_by
                     .data
@@ -150,18 +162,11 @@ impl ModelHooks for TeamOwnerBuiltInGuardHooks {
             tq.insert("_id".to_string(), Value::String(tid));
             let mut tsel = Map::new();
             tsel.insert("isTeamEditable".to_string(), Value::Bool(true));
+            let mut root = InteractionProps::root();
+            root.ignore_hooks = true;
             if let Some(team) = ctx
                 .service
-                .find_by(
-                    team_table,
-                    tq,
-                    Some(&tsel),
-                    None,
-                    0,
-                    1,
-                    &InteractionProps::root(),
-                    false,
-                )
+                .find_by(team_table, tq, Some(&tsel), None, 0, 1, &root, false)
                 .await?
                 .rows
                 .into_iter()

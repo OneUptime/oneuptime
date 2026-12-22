@@ -188,10 +188,6 @@ const PORTED_OUTSIDE_THE_HOOKS: &[(&str, &str)] = &[
         "ou-runbook server_api: an agent's credentials are checked against PostgreSQL on every request, and an agent deleted there is forgotten, so an edit or a delete applies at once on every process",
     ),
     (
-        "ScheduledMaintenanceCalendarFeed",
-        "ou-domain-platform ical_shortlink_import_ops and pg_ops: one feed per project, its token made by the server",
-    ),
-    (
         "SecurityEvent",
         "ou-analytics-api created_rows: an event created through the API names an Azure resource by its ID in lower case, once",
     ),
@@ -202,10 +198,6 @@ const PORTED_OUTSIDE_THE_HOOKS: &[(&str, &str)] = &[
     (
         "Span",
         "ou-analytics-api base_api and query_rewrites: resource filters become entity conditions",
-    ),
-    (
-        "StatusPageFooterLink",
-        "ou-db-pg service: a status page is required; deletes go by id",
     ),
     (
         "UserTwoFactorBackupCode",
