@@ -2065,4 +2065,340 @@ mod tests {
 
         Ok(())
     }
+
+    #[tokio::test]
+    async fn azure_live_reads_coverage_push_specs_retries_pagination_and_edge_cases(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helpers: describe_spec all arms, plain/number_of/sku/log_line/is_guid/is_location/host_of
+        for kind in [
+            "app-service",
+            "app-service-plan",
+            "container-app",
+            "virtual-machine",
+            "vm-scale-set",
+            "postgresql-flexible-server",
+            "mysql-flexible-server",
+            "sql-failover-group",
+        ] {
+            assert!(describe_spec(kind).is_some());
+        }
+        assert!(describe_spec("unknown").is_none());
+        assert_eq!(plain(Some(&json!(true))), "yes");
+        assert_eq!(plain(Some(&json!(false))), "no");
+        assert_eq!(plain(Some(&json!(42.5))), "42.5");
+        assert_eq!(plain(Some(&json!({}))), "");
+        assert_eq!(number_of(Some(&json!("12.5"))), Some(12.5));
+        assert_eq!(number_of(Some(&json!(""))), None);
+        assert_eq!(
+            sku(Some(&json!({"name": "Basic", "tier": "Basic"}))),
+            "Basic"
+        );
+        assert_eq!(sku(None), "");
+        assert!(is_guid("11111111-2222-3333-4444-555555555555"));
+        assert!(!is_guid("not-a-guid"));
+        assert!(is_location("eastus2"));
+        assert!(!is_location("East US"));
+        assert!(host_of("https://management.azure.com/foo").is_some());
+        assert!(host_of("not a url").is_none());
+
+        // log_line: no message column, long >200 char extra column, Type fallback when $table empty
+        let cols = vec![
+            "TimeGenerated".into(),
+            "Type".into(),
+            "LongAttr".into(),
+            "Extra".into(),
+        ];
+        let row = vec![
+            json!("2026-11-16T11:00:00Z"),
+            json!("AppTraces"),
+            json!("z".repeat(250)),
+            json!("ok"),
+        ];
+        let (ts, line) = log_line(&cols, &row);
+        assert!(ts.is_some());
+        assert!(line.contains("[AppTraces]"));
+        assert!(line.contains("…"));
+
+        // Local mock covering:
+        // - 429 Retry-After retry -> 200 OK
+        // - non-JSON-object 200 response error
+        // - Resource Graph empty row (NotFound) and location lookup for unknown kind
+        // - Activity log pagination (same-host nextLink followed, foreign nextLink stopped)
+        // - 403 permission error + 404 not-found on Log Analytics
+        let sub = "11111111-2222-3333-4444-555555555555";
+        let retry_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let retry_hits_srv = std::sync::Arc::clone(&retry_hits);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base = format!("http://{addr}");
+        let page2_url = format!("{base}/azure/activity_page_2");
+
+        let app = Router::new()
+            .route(
+                "/azure-login/{*rest}",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({"access_token": "az-tok-edge", "expires_in": 3600}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/azure-logs/{*rest}",
+                any(|Path(rest): Path<String>| async move {
+                    if rest.contains("missing-la") {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            json!({"error": {"message": "workspace missing"}}).to_string(),
+                        );
+                    }
+                    (StatusCode::OK, json!({"tables": []}).to_string())
+                }),
+            )
+            .route(
+                "/azure/{*rest}",
+                any(move |Path(rest): Path<String>, body: axum::body::Bytes| {
+                    let retry_hits_srv = std::sync::Arc::clone(&retry_hits_srv);
+                    let p2 = page2_url.clone();
+                    async move {
+                        if rest.contains("ResourceGraph/resources") {
+                            let body_s = String::from_utf8_lossy(&body);
+                            if body_s.contains("gone-acct") {
+                                return (StatusCode::OK, json!({"data": []}).to_string());
+                            }
+                            if body_s.contains("global-acct") {
+                                return (
+                                    StatusCode::OK,
+                                    json!({"data": [{
+                                        "id": format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/global-acct"),
+                                        "name": "g",
+                                        "location": "global!"
+                                    }]}).to_string(),
+                                );
+                            }
+                            return (
+                                StatusCode::OK,
+                                json!({"data": [{
+                                    "id": format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/ok-acct"),
+                                    "name": "ok",
+                                    "location": "westus2"
+                                }]}).to_string(),
+                            );
+                        }
+                        if rest.contains("bad-json-vm") {
+                            return (StatusCode::OK, "[1,2,3]".to_string());
+                        }
+                        if rest.contains("denied-vm") {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                json!({"error": {"message": "AuthorizationFailed az-tok-edge"}})
+                                    .to_string(),
+                            );
+                        }
+                        if rest.contains("retry-vm") {
+                            if retry_hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                                return (StatusCode::TOO_MANY_REQUESTS, String::new());
+                            }
+                            if rest.ends_with("/instanceView") {
+                                return (StatusCode::OK, json!({"statuses": []}).to_string());
+                            }
+                            return (
+                                StatusCode::OK,
+                                json!({"name": "retry-vm", "location": "eastus", "properties": {}})
+                                    .to_string(),
+                            );
+                        }
+                        if rest.contains("availabilityStatuses/current") {
+                            return (StatusCode::NOT_FOUND, String::new());
+                        }
+                        if rest == "activity_page_2" {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "value": [{
+                                        "eventTimestamp": "2026-11-16T11:10:00Z",
+                                        "operationName": {"value": "op2"},
+                                        "status": {"value": "Failed"}
+                                    }],
+                                    "nextLink": "https://evil.other.example/steal"
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if rest.contains("eventtypes/management/values") {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "value": [{
+                                        "eventTimestamp": "2026-11-16T11:20:00Z",
+                                        "operationName": {"value": "op1"},
+                                        "status": {"value": "Succeeded"}
+                                    }],
+                                    "nextLink": p2
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if rest.contains("Microsoft.Compute/locations/") && rest.contains("/usages") {
+                            return (StatusCode::OK, json!({"value": []}).to_string());
+                        }
+                        (StatusCode::NOT_FOUND, String::new())
+                    }
+                }),
+            );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "SECRET".into(),
+                session_token: None,
+            },
+        )?;
+        let settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "azure".into(),
+            config: Map::from_iter([
+                (
+                    "tenantId".into(),
+                    json!("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+                ),
+                ("clientId".into(), json!("client-id-1")),
+            ]),
+            secrets: Map::from_iter([("clientSecret".into(), json!("client-secret-1"))]),
+        };
+        let at = DateTime::parse_from_rfc3339("2026-11-16T12:00:00Z")?.with_timezone(&Utc);
+        let budget = || ReadBudget::new(30, Duration::from_secs(20));
+        let mut secs = Vec::new();
+
+        // 1. 429 retry succeeds on describe
+        let retry_vm = format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/retry-vm");
+        let r_ok = read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud describe {retry_vm}"), None)?,
+            &budget(),
+            at,
+            &mut secs,
+        )
+        .await;
+        assert!(r_ok.is_ok());
+
+        // 2. Non-object JSON 200 -> error
+        let bad_vm = format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/bad-json-vm");
+        assert!(read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud describe {bad_vm}"), None)?,
+            &budget(),
+            at,
+            &mut secs
+        )
+        .await
+        .is_err());
+
+        // 3. 403 permission error
+        let denied_vm = format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/denied-vm");
+        assert!(read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud describe {denied_vm}"), None)?,
+            &budget(),
+            at,
+            &mut secs
+        )
+        .await
+        .is_err());
+
+        // 4. Resource Graph empty -> NotFound
+        let gone_sa = format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/gone-acct");
+        assert!(matches!(
+            read(
+                &clouds,
+                &settings,
+                &azure_target(&format!("cloud describe {gone_sa}"), None)?,
+                &budget(),
+                at,
+                &mut secs
+            )
+            .await,
+            Err(LiveReadFailure::NotFound(_))
+        ));
+
+        // 5. Activity log pagination across 2 pages stopping at foreign nextLink
+        let ev = read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud recent-events {retry_vm} --hours 1"), None)?,
+            &budget(),
+            at,
+            &mut secs,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(ev.contains("op1") && ev.contains("op2"));
+
+        // 6. quota-usage via Resource Graph location (valid westus2 vs invalid global!)
+        let ok_sa = format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/ok-acct");
+        let q_ok = read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud quota-usage {ok_sa}"), None)?,
+            &budget(),
+            at,
+            &mut secs,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(q_ok.contains("westus2"));
+
+        let global_sa = format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/global-acct");
+        assert!(matches!(
+            read(
+                &clouds,
+                &settings,
+                &azure_target(&format!("cloud quota-usage {global_sa}"), None)?,
+                &budget(),
+                at,
+                &mut secs
+            )
+            .await,
+            Err(LiveReadFailure::Refused(_))
+        ));
+
+        // 7. read-logs empty result & 404 NotFound
+        let empty_logs = read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud read-logs {retry_vm} --minutes 1"), None)?,
+            &budget(),
+            at,
+            &mut secs,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(empty_logs.contains("none in the last 1 minute"));
+
+        let missing_la = format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/missing-la");
+        assert!(matches!(
+            read(
+                &clouds,
+                &settings,
+                &azure_target(&format!("cloud read-logs {missing_la}"), None)?,
+                &budget(),
+                at,
+                &mut secs
+            )
+            .await,
+            Err(LiveReadFailure::NotFound(_))
+        ));
+
+        srv.abort();
+        Ok(())
+    }
 }

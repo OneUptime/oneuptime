@@ -1574,6 +1574,7 @@ mod tests {
     use axum::routing::any;
     use axum::Router;
     use tokio::net::TcpListener;
+    use uuid::Uuid;
 
     fn time(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text)
@@ -1797,6 +1798,305 @@ mod tests {
                 .map(String::as_str),
             Some("web-prod-01")
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn aws_read_coverage_push_full_account_and_organization_flows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helpers: is_stopping, refused, settings_for_account, read_pair
+        assert!(is_stopping(&ReadError::BudgetSpent));
+        assert!(is_stopping(&ReadError::Cloud(CloudError {
+            message: "denied".into(),
+            kind: FailureKind::Permission,
+            status: Some(403),
+            body: String::new(),
+        })));
+        assert!(refused(&ReadError::Cloud(CloudError {
+            message: "auth".into(),
+            kind: FailureKind::Authentication,
+            status: Some(401),
+            body: String::new(),
+        }))
+        .is_some());
+        assert!(refused(&ReadError::BudgetSpent).is_none());
+
+        // Local mock covering:
+        // - STS AssumeRole (rejecting probe ExternalId, succeeding for project ExternalId; failing for acct 222222222222 with 403 and 333333333333 with 500)
+        // - STS GetCallerIdentity
+        // - CloudWatch ListMetrics (us-east-1 EC2 + custom metric + split; eu-west-1 unreachable 401 -> unreachable_regions warning)
+        // - CloudWatch GetMetricData (points + unit probe learning + partial failure on us-west-2)
+        // - ResourceGroupsTaggingAPI GetResources (403 AccessDenied -> NAME_TAGS_REFUSED_WARNING)
+        let proj_id = Uuid::nil();
+        let expected_ext = crate::cloud_savings::aws::external_id_for_project(&proj_id.to_string());
+        let expected_ext_srv = expected_ext.clone();
+
+        let app = Router::new().route(
+            "/{*rest}",
+            any(
+                move |axum::extract::Path(rest): axum::extract::Path<String>,
+                      headers: HeaderMap,
+                      body: axum::body::Bytes| {
+                    let ext = expected_ext_srv.clone();
+                    async move {
+                        let target = headers
+                            .get("x-amz-target")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        let body_s = String::from_utf8_lossy(&body);
+                        if rest.contains("/sts/") {
+                            if body_s.contains("Action=GetCallerIdentity") {
+                                return (
+                                    StatusCode::OK,
+                                    "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>111111111111</Account></GetCallerIdentityResult></GetCallerIdentityResponse>".to_string(),
+                                );
+                            }
+                            if body_s.contains("Action=AssumeRole") {
+                                if body_s.contains("222222222222") {
+                                    return (
+                                        StatusCode::FORBIDDEN,
+                                        "<ErrorResponse><Error><Code>AccessDenied</Code><Message>No role</Message></Error></ErrorResponse>".to_string(),
+                                    );
+                                }
+                                if body_s.contains("333333333333") {
+                                    return (
+                                        StatusCode::INTERNAL_SERVER_ERROR,
+                                        "<ErrorResponse><Error><Code>InternalFailure</Code><Message>Transient STS error</Message></Error></ErrorResponse>".to_string(),
+                                    );
+                                }
+                                if !body_s.contains(&ext) {
+                                    return (
+                                        StatusCode::FORBIDDEN,
+                                        "<ErrorResponse><Error><Code>AccessDenied</Code><Message>ExternalId mismatch</Message></Error></ErrorResponse>".to_string(),
+                                    );
+                                }
+                                return (
+                                    StatusCode::OK,
+                                    "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIAOK</AccessKeyId><SecretAccessKey>SECRETOK</SecretAccessKey><SessionToken>TOKOK</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>".to_string(),
+                                );
+                            }
+                        }
+                        if target.contains("ResourceGroupsTaggingAPI") {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                json!({"__type": "AccessDeniedException", "message": "tag:GetResources denied"}).to_string(),
+                            );
+                        }
+                        if rest.contains("eu-west-1") {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                json!({"__type": "UnrecognizedClientException", "message": "Region not opted in"}).to_string(),
+                            );
+                        }
+                        if target.contains("ListMetrics") {
+                            if body_s.contains("\"AWS/EC2\"")
+                                && (body_s.contains("CPUUtilization")
+                                    || body_s.contains("CustomOwn")
+                                    || body_s.contains("CustomType"))
+                            {
+                                return (
+                                    StatusCode::OK,
+                                    json!({
+                                        "Metrics": [
+                                            {
+                                                "Namespace": "AWS/EC2",
+                                                "MetricName": "CPUUtilization",
+                                                "Dimensions": [
+                                                    { "Name": "InstanceId", "Value": "i-0000000000000001" }
+                                                ]
+                                            },
+                                            {
+                                                "Namespace": "AWS/EC2",
+                                                "MetricName": "CustomType",
+                                                "Dimensions": [
+                                                    { "Name": "InstanceId", "Value": "i-0000000000000001" }
+                                                ]
+                                            }
+                                        ]
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                            return (StatusCode::OK, json!({"Metrics": []}).to_string());
+                        }
+                        if target.contains("GetMetricData") {
+                            let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                            let queries = parsed
+                                .get("MetricDataQueries")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            let results: Vec<Value> = queries
+                                .iter()
+                                .filter_map(|q| {
+                                    let id = q.get("Id")?.as_str()?;
+                                    let unit = q
+                                        .pointer("/MetricStat/Unit")
+                                        .and_then(Value::as_str);
+                                    if unit.is_some() && unit != Some("Percent") {
+                                        return Some(json!({
+                                            "Id": id,
+                                            "Timestamps": [],
+                                            "Values": []
+                                        }));
+                                    }
+                                    Some(json!({
+                                        "Id": id,
+                                        "Timestamps": [1_766_051_700.0],
+                                        "Values": [37.5]
+                                    }))
+                                })
+                                .collect();
+                            return (
+                                StatusCode::OK,
+                                json!({ "MetricDataResults": results }).to_string(),
+                            );
+                        }
+                        (StatusCode::OK, "{}".to_string())
+                    }
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let keys = AwsKeys {
+            access_key_id: "AKIAEXAMPLE".into(),
+            secret_access_key: "SECRETEXAMPLE".into(),
+            session_token: None,
+        };
+        let clouds = Clouds::local(&base, keys)?;
+        let now = time("2026-12-18T10:05:00Z");
+
+        let single_settings = ConnectionSettings {
+            project_id: proj_id,
+            connection_id: Uuid::nil(),
+            provider: "aws".into(),
+            config: Map::from_iter([
+                (
+                    "roleArn".into(),
+                    json!("arn:aws:iam::111111111111:role/OneUptimeRead"),
+                ),
+                ("regions".into(), json!("us-east-1,eu-west-1")),
+            ]),
+            secrets: Map::new(),
+        };
+        let added = vec![
+            CloudAddedMetric {
+                key: "k-type".into(),
+                provider: "aws".into(),
+                scope: "resourceType".into(),
+                resource_type: "AWS::EC2::Instance".into(),
+                cloud_resource_id: None,
+                azure_resource_id: None,
+                account_id: Some("111111111111".into()),
+                region: Some("us-east-1".into()),
+                dimensions: None,
+                resource_labels: None,
+                namespace: Some("AWS/EC2".into()),
+                name: "CustomType".into(),
+                aggregation: "Average".into(),
+                grain: None,
+                unit: String::new(),
+                split_by: None,
+                resource_label_keys: None,
+                added_at: "2026-12-01T00:00:00Z".into(),
+                added_by_user_id: None,
+            },
+            CloudAddedMetric {
+                key: "k-own".into(),
+                provider: "aws".into(),
+                scope: "resource".into(),
+                resource_type: "AWS::EC2::Instance".into(),
+                cloud_resource_id: Some("res-1".into()),
+                azure_resource_id: None,
+                account_id: Some("111111111111".into()),
+                region: Some("us-east-1".into()),
+                dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+                    name: "InstanceId".into(),
+                    value: "i-0000000000000001".into(),
+                }]),
+                resource_labels: None,
+                namespace: Some("AWS/EC2".into()),
+                name: "CustomOwn".into(),
+                aggregation: "Average".into(),
+                grain: None,
+                unit: String::new(),
+                split_by: None,
+                resource_label_keys: None,
+                added_at: "2026-12-01T00:00:00Z".into(),
+                added_by_user_id: None,
+            },
+        ];
+
+        // 1. Single-account read_aws with unreachable eu-west-1 warning, unit probe learning, and name_tags 403 warning
+        let budget = ReadBudget::new(400, std::time::Duration::from_secs(10));
+        let res = read_aws(AwsReadAsk {
+            clouds: &clouds,
+            settings: &single_settings,
+            state: &Map::new(),
+            service_name: "aws-prod",
+            connection_id: "conn-aws",
+            now,
+            budget: &budget,
+            added_metrics: &added,
+            aws_stream_coverage: None,
+            aws_streamed_reading_sources: Some(&HashSet::new()),
+        })
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(res.accounts, vec!["111111111111"]);
+        assert!(!res.resources.is_empty());
+        assert!(res.points_written >= 1);
+        assert!(res.warnings.iter().any(|w| w.contains("eu-west-1")));
+        assert!(res.warnings.iter().any(|w| w == NAME_TAGS_REFUSED_WARNING));
+
+        // 2. Organization-mode read_aws: 1 ok account, 1 403 missing role warning, 1 500 error warning, org limit warning
+        let mut org_settings = single_settings.clone();
+        org_settings
+            .config
+            .insert("readScope".into(), json!("organization"));
+        org_settings
+            .config
+            .insert("regions".into(), json!("us-east-1"));
+        let org_state = Map::from_iter([
+            (
+                "organizationListedAt".into(),
+                json!("2026-12-18T09:00:00.000Z"),
+            ),
+            (
+                "organizationAccounts".into(),
+                json!([
+                    {"id": "111111111111", "name": "Prod"},
+                    {"id": "222222222222", "name": "Unready"},
+                    {"id": "333333333333", "name": ""}
+                ]),
+            ),
+            ("organizationAccountCount".into(), json!(200)),
+        ]);
+        let org_budget = ReadBudget::new(500, std::time::Duration::from_secs(10));
+        let org_res = read_aws(AwsReadAsk {
+            clouds: &clouds,
+            settings: &org_settings,
+            state: &org_state,
+            service_name: "aws-org",
+            connection_id: "conn-org",
+            now,
+            budget: &org_budget,
+            added_metrics: &[],
+            aws_stream_coverage: None,
+            aws_streamed_reading_sources: None,
+        })
+        .await
+        .map_err(|e| e.message)?;
+        assert!(org_res.accounts.contains(&"111111111111".to_string()));
+        assert!(org_res.warnings.iter().any(|w| w.contains("StackSet")));
+        assert!(org_res.warnings.iter().any(|w| w.contains("333333333333")));
+
+        srv.abort();
         Ok(())
     }
 }

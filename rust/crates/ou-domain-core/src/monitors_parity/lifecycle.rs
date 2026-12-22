@@ -1296,4 +1296,291 @@ mod tests {
         assert_eq!(alert_timelines, 1);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn monitor_lifecycle_validators_and_hooks_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. parse_series_open_records_request validation branches
+        let valid_mid = Uuid::new_v4().to_string();
+        let empty = Map::new();
+        assert!(parse_series_open_records_request(&empty).is_err());
+        assert!(parse_series_open_records_request(
+            json!({"monitorId": valid_mid, "kind": "Bogus", "fingerprints": ["a"]})
+                .as_object()
+                .ok_or("obj")?
+        )
+        .is_err());
+        assert!(parse_series_open_records_request(
+            json!({"monitorId": valid_mid, "kind": "Incident"})
+                .as_object()
+                .ok_or("obj")?
+        )
+        .is_err());
+        let too_many_fps: Vec<String> = (0..101).map(|i| format!("fp-{i}")).collect();
+        assert!(parse_series_open_records_request(
+            json!({"monitorId": valid_mid, "kind": "Alert", "fingerprints": too_many_fps})
+                .as_object()
+                .ok_or("obj")?
+        )
+        .is_err());
+        assert!(parse_series_open_records_request(
+            json!({"monitorId": valid_mid, "kind": "Alert", "fingerprints": [123]})
+                .as_object()
+                .ok_or("obj")?
+        )
+        .is_err());
+        assert!(parse_series_open_records_request(
+            json!({"monitorId": valid_mid, "kind": "Alert", "fingerprints": [""]})
+                .as_object()
+                .ok_or("obj")?
+        )
+        .is_err());
+        let (parsed_mid, parsed_kind, parsed_fps) = parse_series_open_records_request(
+            json!({"monitorId": valid_mid, "kind": "Incident", "fingerprints": ["fp-1"]})
+                .as_object()
+                .ok_or("obj")?,
+        )?;
+        assert_eq!(parsed_mid, valid_mid);
+        assert_eq!(parsed_kind, "Incident");
+        assert_eq!(parsed_fps, vec!["fp-1"]);
+
+        // 2. parse_list_telemetry_monitor_ids validation branches
+        assert!(parse_list_telemetry_monitor_ids(&empty).is_err());
+        let too_many_ids: Vec<String> = (0..101).map(|_| Uuid::new_v4().to_string()).collect();
+        assert!(parse_list_telemetry_monitor_ids(
+            json!({"monitorIds": too_many_ids})
+                .as_object()
+                .ok_or("obj")?
+        )
+        .is_err());
+        assert!(parse_list_telemetry_monitor_ids(
+            json!({"monitorIds": [42]}).as_object().ok_or("obj")?
+        )
+        .is_err());
+        assert!(parse_list_telemetry_monitor_ids(
+            json!({"monitorIds": ["not-a-uuid"]})
+                .as_object()
+                .ok_or("obj")?
+        )
+        .is_err());
+        let ids_ok = parse_list_telemetry_monitor_ids(
+            json!({"monitorIds": [valid_mid]})
+                .as_object()
+                .ok_or("obj")?,
+        )?;
+        assert_eq!(ids_ok, vec![valid_mid]);
+
+        // 3. PG MonitorLifecycleHooks on_before_update + on_update_success (disable, archive, criteria removed, template removed)
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let mut cfg = ou_db_pg::PgServiceConfig::default();
+        register_monitor_lifecycle_hooks(&mut cfg.hooks)?;
+        let service = PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            cfg,
+        );
+        let mon_table = find_table("Monitor").ok_or("Monitor table")?;
+
+        let pid = Uuid::new_v4();
+        let mid_dis = Uuid::new_v4();
+        let mid_steps = Uuid::new_v4();
+        let inc_created = Uuid::new_v4();
+        let inc_resolved = Uuid::new_v4();
+        let inc_sev = Uuid::new_v4();
+        let inc_dis = Uuid::new_v4();
+        let inc_steps = Uuid::new_v4();
+        let inc_tpl = Uuid::new_v4();
+
+        let steps_with_two = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": {
+                        "id": "step-1",
+                        "monitorCriteria": {
+                            "_type": "MonitorCriteria",
+                            "value": {
+                                "monitorCriteriaInstanceArray": [
+                                    {
+                                        "_type": "MonitorCriteriaInstance",
+                                        "value": {
+                                            "id": "crit-a",
+                                            "createIncidents": true,
+                                            "incidents": [{
+                                                "id": "tpl-a",
+                                                "autoResolveIncident": true
+                                            }, {
+                                                "id": "tpl-b",
+                                                "autoResolveIncident": true
+                                            }]
+                                        }
+                                    },
+                                    {
+                                        "_type": "MonitorCriteriaInstance",
+                                        "value": {
+                                            "id": "crit-b",
+                                            "createIncidents": true,
+                                            "incidents": [{
+                                                "id": "tpl-c",
+                                                "autoResolveIncident": true
+                                            }]
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }]
+            }
+        });
+        let steps_after_removal = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": {
+                        "id": "step-1",
+                        "monitorCriteria": {
+                            "_type": "MonitorCriteria",
+                            "value": {
+                                "monitorCriteriaInstanceArray": [{
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "id": "crit-a",
+                                        "createIncidents": true,
+                                        "incidents": [{
+                                            "id": "tpl-a",
+                                            "autoResolveIncident": true
+                                        }]
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }]
+            }
+        });
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'LC Hooks', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("lch-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "order", "isCreatedState", "isResolvedState", "color", "version", "createdAt", "updatedAt")
+               VALUES ($1, $3, 'Created', 'c', 1, TRUE, FALSE, '#ff0000', 1, NOW(), NOW()),
+                      ($2, $3, 'Resolved', 'r', 2, FALSE, TRUE, '#00ff00', 1, NOW(), NOW())"#,
+        )
+        .bind(inc_created)
+        .bind(inc_resolved)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'High', 'high', '#ff0000', 1, 1, NOW(), NOW())"#,
+        )
+        .bind(inc_sev)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let mon_status_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "isOperationalState", "priority", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Operational', 'op', '#00ff00', TRUE, 1, 1, NOW(), NOW())"#,
+        )
+        .bind(mon_status_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        for (mid, slug) in [(mid_dis, "m-dis"), (mid_steps, "m-steps")] {
+            sqlx::query(
+                r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps", "disableActiveMonitoring", "isArchived", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $3, 'Website', $4, $5, FALSE, FALSE, 1, NOW(), NOW())"#,
+            )
+            .bind(mid)
+            .bind(pid)
+            .bind(slug)
+            .bind(mon_status_id)
+            .bind(&steps_with_two)
+            .execute(&pool)
+            .await?;
+        }
+
+        for (iid, slug, mid, cid, tid) in [
+            (inc_dis, "inc-dis", mid_dis, "crit-a", "tpl-a"),
+            (inc_steps, "inc-steps", mid_steps, "crit-b", "tpl-c"),
+            (inc_tpl, "inc-tpl", mid_steps, "crit-a", "tpl-b"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "createdCriteriaId", "createdIncidentTemplateId", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $3, $4, $5, $6, $7, 1, NOW(), NOW())"#,
+            )
+            .bind(iid)
+            .bind(pid)
+            .bind(slug)
+            .bind(inc_created)
+            .bind(inc_sev)
+            .bind(cid)
+            .bind(tid)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#,
+            )
+            .bind(iid)
+            .bind(mid)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Disable mid_dis -> triggers newly_disabled auto-resolve
+        let mut upd_dis = Map::new();
+        upd_dis.insert("disableActiveMonitoring".into(), json!(true));
+        service
+            .update_one_by_id(mon_table, mid_dis, upd_dis, None, &InteractionProps::root())
+            .await?;
+
+        // Remove crit-b & tpl-b from mid_steps -> triggers removed_criteria AND removed_templates auto-resolve
+        let mut upd_steps = Map::new();
+        upd_steps.insert("monitorSteps".into(), steps_after_removal);
+        service
+            .update_one_by_id(
+                mon_table,
+                mid_steps,
+                upd_steps,
+                None,
+                &InteractionProps::root(),
+            )
+            .await?;
+
+        // Archive mid_steps -> exercises newly_archived branch
+        let mut upd_arch = Map::new();
+        upd_arch.insert("isArchived".into(), json!(true));
+        service
+            .update_one_by_id(
+                mon_table,
+                mid_steps,
+                upd_arch,
+                None,
+                &InteractionProps::root(),
+            )
+            .await?;
+
+        let resolved_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "IncidentStateTimeline" WHERE "projectId" = $1"#,
+        )
+        .bind(pid)
+        .fetch_one(&pool)
+        .await?;
+        assert!(resolved_count >= 3);
+        Ok(())
+    }
 }

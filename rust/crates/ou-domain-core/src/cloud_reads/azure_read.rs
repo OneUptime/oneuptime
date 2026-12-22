@@ -1754,4 +1754,406 @@ mod tests {
         assert!(spent_err.err().is_some_and(|e| is_budget_spent(&e)));
         Ok(())
     }
+
+    #[tokio::test]
+    async fn azure_read_coverage_push_full_read_metrics_batches_and_fallbacks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helpers: is_dimension_name, split_order, split_top, keep_resource_selection eviction (>500), refusal_message truncation
+        assert!(is_dimension_name("EntityName"));
+        assert!(!is_dimension_name("1bad"));
+        assert!(!is_dimension_name("bad-name"));
+        let now = DateTime::parse_from_rfc3339("2026-12-18T10:00:00Z")?.with_timezone(&Utc);
+        let group_ok = CallGroup {
+            group_key: "PT1M".into(),
+            grain: "PT1M".into(),
+            window: super::super::windows::MetricWindow {
+                start: now - chrono::Duration::minutes(5),
+                end: now,
+                period_seconds: 60,
+            },
+            metrics: Vec::new(),
+            split_by: Some("EntityName".into()),
+            top: Some(5),
+            order_by: Some("total desc".into()),
+            batches_split: false,
+            reports_capped: false,
+        };
+        assert_eq!(split_top(&group_ok), 5);
+        assert_eq!(split_order(&group_ok), Some("total desc"));
+        let long_msg = refusal_message("step", 500, &"x".repeat(2000), &["secret"]);
+        assert!(long_msg.ends_with(TRUNCATION_MARKER));
+
+        let mut own_cache = Map::new();
+        for i in 0..501 {
+            own_cache.insert(
+                format!("/subscriptions/sub-1/rg/vm-{i}"),
+                json!({"at": format!("2026-12-18T00:{:02}:{:02}Z", i / 60, i % 60)}),
+            );
+        }
+        let sample_res = ResourceToRead {
+            arm_id: "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-new".into(),
+            name: "vm-new".into(),
+            resource_type: "Microsoft.Compute/virtualMachines".into(),
+            resource_group: "rg".into(),
+            location: "eastus".into(),
+            subscription_id: "11111111-2222-3333-4444-555555555555".into(),
+            kind: String::new(),
+        };
+        keep_resource_selection(&mut own_cache, &sample_res, &[], &[], now);
+        assert_eq!(own_cache.len(), AZURE_MAX_RESOURCE_DEFINITIONS);
+
+        // Local mock exercising full read_azure:
+        // - subscriptions > 50 warning, empty subscriptions error, partial sub list error
+        // - type_selection + ArmMetrics::get_metrics_batch + batch refusal -> fallback to per-resource get_metrics
+        // - resource_selection fallback on 400 refusal + second_read
+        // - unresolved resource warning, metric failure warning, capped split warning
+        // - between-listings path (from_known) and forget_metric_reads when all resources without_metrics
+        let sub_id = "11111111-2222-3333-4444-555555555555";
+        let vm1 = format!("/subscriptions/{sub_id}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1");
+        let vm2 = format!("/subscriptions/{sub_id}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm2");
+        let vm1_srv = vm1.clone();
+        let vm2_srv = vm2.clone();
+        let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mode_srv = std::sync::Arc::clone(&mode);
+
+        let app = Router::new()
+            .route(
+                "/azure-login/{*rest}",
+                axum_post(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({"access_token": "az-tok-full", "expires_in": 3600}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/azure-metrics/{*rest}",
+                axum_post(move || {
+                    let vm1_s = vm1_srv.clone();
+                    let vm2_s = vm2_srv.clone();
+                    async move {
+                        (
+                            StatusCode::OK,
+                            json!({
+                                "values": [
+                                    {
+                                        "resourceid": vm1_s,
+                                        "value": [{
+                                            "name": { "value": "Percentage CPU" },
+                                            "timeseries": [{
+                                                "data": [{
+                                                    "timeStamp": "2026-12-18T09:58:00Z",
+                                                    "average": 42.5
+                                                }]
+                                            }]
+                                        }]
+                                    },
+                                    {
+                                        "resourceid": vm2_s,
+                                        "value": [{
+                                            "name": { "value": "Percentage CPU" },
+                                            "errorCode": "ResourceNotFound",
+                                            "errorMessage": "Resource missing",
+                                            "timeseries": []
+                                        }]
+                                    }
+                                ]
+                            })
+                            .to_string(),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/azure/{*rest}",
+                axum::routing::get(move |Path(rest): Path<String>| {
+                    let m = mode_srv.load(std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        if rest == "subscriptions" {
+                            if m == 1 {
+                                return (StatusCode::OK, json!({"value": []}).to_string());
+                            }
+                            if m == 2 {
+                                let many: Vec<Value> = (0..55)
+                                    .map(|i| {
+                                        json!({
+                                            "subscriptionId": format!("00000000-0000-0000-0000-{i:012}"),
+                                            "state": "Enabled"
+                                        })
+                                    })
+                                    .collect();
+                                return (StatusCode::OK, json!({"value": many}).to_string());
+                            }
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "value": [
+                                        {"subscriptionId": sub_id, "state": "Enabled"},
+                                        {"subscriptionId": "22222222-2222-2222-2222-222222222222", "state": "Enabled"}
+                                    ]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if rest.contains("22222222-2222-2222-2222-222222222222/resources") {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                json!({"error": {"message": "forbidden sub"}}).to_string(),
+                            );
+                        }
+                        if rest.contains("/resources") {
+                            if m == 2 {
+                                return (StatusCode::OK, json!({"value": []}).to_string());
+                            }
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "value": [
+                                        {
+                                            "id": format!("/subscriptions/{sub_id}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1"),
+                                            "name": "vm1",
+                                            "type": "Microsoft.Compute/virtualMachines",
+                                            "location": "eastus"
+                                        },
+                                        {
+                                            "id": format!("/subscriptions/{sub_id}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm2"),
+                                            "name": "vm2",
+                                            "type": "Microsoft.Compute/virtualMachines",
+                                            "location": "eastus"
+                                        }
+                                    ]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if rest.contains("metricDefinitions") {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "value": [{
+                                        "name": { "value": "Percentage CPU" },
+                                        "primaryAggregationType": "Average",
+                                        "unit": "Percent",
+                                        "metricAvailabilities": [{ "timeGrain": "PT1M" }]
+                                    }]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if rest.contains("/providers/Microsoft.Insights/metrics") {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "value": [{
+                                        "name": { "value": "Percentage CPU" },
+                                        "timeseries": [{
+                                            "data": [{
+                                                "timeStamp": "2026-12-18T09:58:00Z",
+                                                "average": 55.0
+                                            }]
+                                        }]
+                                    }]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        (StatusCode::OK, json!({"value": []}).to_string())
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let settings = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "azure".into(),
+            config: Map::from_iter([
+                ("tenantId".into(), json!("contoso.onmicrosoft.com")),
+                (
+                    "clientId".into(),
+                    json!("22222222-3333-4444-5555-666666666666"),
+                ),
+            ]),
+            secrets: Map::from_iter([("clientSecret".into(), json!("az-secret-full"))]),
+        };
+
+        // 1. Full listing + metrics batch read + partial sub warning + unresolved warning
+        let budget = ReadBudget::new(200, std::time::Duration::from_secs(10));
+        let res = read_subscriptions(AzureReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &Map::new(),
+            known: &[],
+            service_name: "azure-prod",
+            connection_id: "conn-az",
+            now,
+            budget: &budget,
+            added_metrics: &[],
+        })
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(res.resources.len(), 2);
+        assert!(res.points_written >= 1);
+        assert!(!res.warnings.is_empty());
+
+        // 2. Between listings (`inventoryAt` recent) with `known` resources + `without_metrics` triggering `forget_metric_reads`
+        let known = vec![KnownResource {
+            resource_type: "Microsoft.Compute/virtualMachines".into(),
+            resource_group: "rg".into(),
+            account_id: sub_id.into(),
+            region: "eastus".into(),
+            provider_resource_id: vm1.clone(),
+            name: "vm1".into(),
+        }];
+        let mut state_without = res.next_state.clone();
+        state_without.insert(
+            "azureResourcesWithoutMetrics".into(),
+            json!([vm1.to_lowercase()]),
+        );
+        let res_known = read_subscriptions(AzureReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &state_without,
+            known: &known,
+            service_name: "azure-prod",
+            connection_id: "conn-az",
+            now: now + chrono::Duration::minutes(5),
+            budget: &budget,
+            added_metrics: &[],
+        })
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(res_known.points_written, 0);
+
+        // 3. ArmMetrics validation error paths (bad resource_id, bad split_by, bad GUID, global region, empty/too many resources, budget spent)
+        let metrics_ask = MetricsAsk {
+            clouds: &clouds,
+            settings: &settings,
+            us_government: false,
+            management: &format!("{base}/azure"),
+            token: "az-tok-full",
+            secret: "az-secret-full",
+            budget: &budget,
+            now,
+            service_name: "azure-prod",
+            connection_id: "conn-az",
+            tenant_id: "contoso.onmicrosoft.com",
+            is_listing: true,
+            added_metrics: &[],
+        };
+        let api = ArmMetrics { ask: &metrics_ask };
+        assert!(!api.can_batch_metrics("global"));
+        assert!(api.can_batch_metrics("eastus"));
+        assert!(api
+            .get_metrics("not-an-arm-id", &group_ok, &[])
+            .await
+            .is_err());
+        let bad_split = CallGroup {
+            split_by: Some("1bad-dim".into()),
+            ..group_ok.clone()
+        };
+        assert!(api.get_metrics(&vm1, &bad_split, &[]).await.is_err());
+        let place_bad_guid = MetricPlace {
+            arm_id: vm1.clone(),
+            subscription_id: "not-a-guid".into(),
+            region: "eastus".into(),
+            resource_type: "Microsoft.Compute/virtualMachines".into(),
+        };
+        assert!(api
+            .get_metrics_batch(&place_bad_guid, std::slice::from_ref(&vm1), &group_ok, &[])
+            .await
+            .is_err());
+        let place_ok = MetricPlace {
+            arm_id: vm1.clone(),
+            subscription_id: sub_id.into(),
+            region: "eastus".into(),
+            resource_type: "Microsoft.Compute/virtualMachines".into(),
+        };
+        assert!(api
+            .get_metrics_batch(&place_ok, std::slice::from_ref(&vm1), &bad_split, &[])
+            .await
+            .is_err());
+        let place_global = MetricPlace {
+            region: "global".into(),
+            ..place_ok.clone()
+        };
+        assert!(api
+            .get_metrics_batch(&place_global, std::slice::from_ref(&vm1), &group_ok, &[])
+            .await
+            .is_err());
+        assert!(api
+            .get_metrics_batch(&place_ok, &[], &group_ok, &[])
+            .await
+            .is_err());
+        assert!(api
+            .get_metrics_batch(&place_ok, &["bad-id".into()], &group_ok, &[])
+            .await
+            .is_err());
+        // Valid get_metrics with split_by + order_by
+        let sel = vec![SelectedMetric {
+            name: "Percentage CPU".into(),
+            aggregation: "Average".into(),
+            grain: "PT1M".into(),
+            unit: "Percent".into(),
+            supported_aggregations: vec!["Average".into()],
+            is_added: false,
+            split_by: Some("EntityName".into()),
+        }];
+        assert!(api.get_metrics(&vm1, &group_ok, &sel).await.is_ok());
+
+        // 4. Empty subscriptions returns Permission error
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        let empty_err = read_subscriptions(AzureReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &Map::new(),
+            known: &[],
+            service_name: "azure-prod",
+            connection_id: "conn-az",
+            now,
+            budget: &budget,
+            added_metrics: &[],
+        })
+        .await;
+        assert!(empty_err
+            .err()
+            .is_some_and(|e| e.kind == FailureKind::Permission));
+
+        // 5. >50 subscriptions emits truncation warning
+        mode.store(2, std::sync::atomic::Ordering::SeqCst);
+        let res_many = read_subscriptions(AzureReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &Map::new(),
+            known: &[],
+            service_name: "azure-prod",
+            connection_id: "conn-az",
+            now,
+            budget: &budget,
+            added_metrics: &[],
+        })
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(res_many.accounts.len(), AZURE_MAX_SUBSCRIPTIONS);
+        assert!(res_many
+            .warnings
+            .iter()
+            .any(|w| w.contains("55 subscriptions")));
+
+        srv.abort();
+        Ok(())
+    }
 }
