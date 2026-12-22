@@ -195,6 +195,9 @@ pub(super) fn is_private_only_ssrf_block(
     if policy.allowlist.iter().any(|e| e.matches_host(bare_host)) {
         return false;
     }
+    if resolved_ips.is_empty() {
+        return is_private_hostname(bare_host);
+    }
     let mut saw_private = false;
     for &ip in resolved_ips {
         if policy.allowlist.iter().any(|e| e.matches_ip(ip)) {
@@ -328,6 +331,74 @@ pub(crate) async fn validate_target_host(
     TargetHostCheck::Allowed(ips)
 }
 
+fn map_ssrf_validation_error(
+    err: SsrfError,
+    policy: &SsrfPolicy,
+    bare_host: &str,
+    resolved_ips: &[IpAddr],
+    private_network_hint: Option<&str>,
+    target_label: &str,
+) -> AttemptFailure {
+    let (mut msg, refusal) = match err {
+        SsrfError::Blocked(msg) => {
+            // For a literal IP address, preserve the guard's exact refusal wording
+            // (`Monitor target host <ip> is not allowed: <reason>.`) even under
+            // `opaque_errors: true`, matching Node `DataSourceEgressGuard.assertHostnameAllowed`
+            // and `ProbeExecution.spec.ts:397`.
+            if let Ok(ip) = bare_host.parse::<IpAddr>() {
+                if let Some(exact) = format_literal_ip_refusal(
+                    target_label,
+                    ip,
+                    policy.allow_private_networks,
+                    private_network_hint,
+                ) {
+                    (exact, Refusal::Unreachable)
+                } else {
+                    (msg, Refusal::Unreachable)
+                }
+            } else {
+                (msg, Refusal::Unreachable)
+            }
+        }
+        SsrfError::ResolutionFailed(msg) => (msg, Refusal::Unreachable),
+        SsrfError::DisallowedProtocol(msg) | SsrfError::InvalidUrl(msg) => {
+            (msg, Refusal::InvalidTarget)
+        }
+    };
+    // Append private-network hint for syntactic private hostnames (zero DNS info leaked)
+    // or post-DNS private-IP blocks when opaque_errors is off. Under `opaque_errors: true`,
+    // keep post-DNS private-IP failures identical to NXDOMAIN so tenants cannot distinguish
+    // existing internal DNS names from non-existent ones.
+    let allow_hostname_hint = is_private_hostname(bare_host) || !policy.opaque_errors;
+    if refusal == Refusal::Unreachable
+        && bare_host.parse::<IpAddr>().is_err()
+        && allow_hostname_hint
+        && is_private_only_ssrf_block(policy, bare_host, resolved_ips)
+    {
+        if let Some(hint) = private_network_hint.filter(|h| !h.is_empty()) {
+            msg.push_str(hint);
+        }
+    }
+    let (error_code, error_description) = match refusal {
+        Refusal::InvalidTarget => (
+            "INVALID_TARGET",
+            format!(
+                "The monitor's target is not a valid HTTP or HTTPS destination, so no request was attempted. {msg}"
+            ),
+        ),
+        Refusal::Unreachable => ("TARGET_UNREACHABLE", DESC_TARGET_UNREACHABLE.to_string()),
+    };
+    AttemptFailure {
+        phase: RequestFailedPhase::TargetResolution,
+        error_code: Some(error_code.to_string()),
+        failure_cause: msg.clone(),
+        error_description,
+        raw_error_message: Some(msg),
+        is_timeout: false,
+        refusal: Some(refusal),
+    }
+}
+
 /// Resolves `raw_url`'s host and holds its addresses to `policy`, which a refusal names
 /// `target_label`. Answers the URL, the addresses approved, and how long the lookup took.
 pub(crate) async fn resolve_and_validate_ssrf(
@@ -335,6 +406,24 @@ pub(crate) async fn resolve_and_validate_ssrf(
     policy: &SsrfPolicy,
     private_network_hint: Option<&str>,
     target_label: &str,
+) -> Result<(Url, Vec<IpAddr>, Option<f64>), AttemptFailure> {
+    resolve_and_validate_ssrf_with_resolver(
+        raw_url,
+        policy,
+        private_network_hint,
+        target_label,
+        &SystemResolver,
+    )
+    .await
+}
+
+/// Same as [`resolve_and_validate_ssrf`] using an injectable [`HostResolver`].
+pub(crate) async fn resolve_and_validate_ssrf_with_resolver(
+    raw_url: &str,
+    policy: &SsrfPolicy,
+    private_network_hint: Option<&str>,
+    target_label: &str,
+    resolver: &dyn HostResolver,
 ) -> Result<(Url, Vec<IpAddr>, Option<f64>), AttemptFailure> {
     let parsed = Url::parse(raw_url).map_err(|e| {
         let msg = format!("invalid URL '{raw_url}': {e}");
@@ -367,100 +456,69 @@ pub(crate) async fn resolve_and_validate_ssrf(
     })?;
     let bare_host = host.trim_start_matches('[').trim_end_matches(']');
 
-    let (resolved_ips, dns_ms) = if let Ok(ip) = bare_host.parse::<IpAddr>() {
-        (vec![ip], None)
-    } else {
-        let port = parsed.port_or_known_default().unwrap_or(80);
-        let dns_start = Instant::now();
-        let addrs = lookup_host((bare_host, port)).await.map_err(|_| {
-            if policy.opaque_errors {
-                let msg = "Target could not be reached.".to_string();
-                AttemptFailure {
-                    phase: RequestFailedPhase::TargetResolution,
-                    error_code: Some("TARGET_UNREACHABLE".to_string()),
-                    failure_cause: msg.clone(),
-                    error_description: DESC_TARGET_UNREACHABLE.to_string(),
-                    raw_error_message: Some(msg),
-                    is_timeout: false,
-                    refusal: None,
-                }
-            } else {
-                let raw = format!("getaddrinfo ENOTFOUND {bare_host}");
-                AttemptFailure {
-                    phase: RequestFailedPhase::DnsResolution,
-                    error_code: Some("ENOTFOUND".to_string()),
-                    failure_cause: "Cannot Find Host.".to_string(),
-                    error_description: DESC_DNS_RESOLUTION_FAILED.to_string(),
-                    raw_error_message: Some(raw),
-                    is_timeout: false,
-                    refusal: None,
-                }
+    // Validate URL scheme, forbidden/private hostnames, and literal IP addresses BEFORE
+    // issuing any DNS lookup (closes disallowed-scheme DNS leaks and internal-hostname probes).
+    let validated = policy.validate_url(raw_url).map_err(|err| {
+        map_ssrf_validation_error(
+            err,
+            policy,
+            bare_host,
+            &[],
+            private_network_hint,
+            target_label,
+        )
+    })?;
+
+    if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        return Ok((validated, vec![ip], None));
+    }
+
+    let port = validated.port_or_known_default().unwrap_or(80);
+    let dns_start = Instant::now();
+    let addrs = resolver.lookup(bare_host, port).await.map_err(|_| {
+        if policy.opaque_errors {
+            let msg = "Target could not be reached.".to_string();
+            AttemptFailure {
+                phase: RequestFailedPhase::TargetResolution,
+                error_code: Some("TARGET_UNREACHABLE".to_string()),
+                failure_cause: msg.clone(),
+                error_description: DESC_TARGET_UNREACHABLE.to_string(),
+                raw_error_message: Some(msg),
+                is_timeout: false,
+                // Share Refusal::Unreachable with post-DNS policy refusals so retry count
+                // cannot leak whether an internal hostname exists in DNS.
+                refusal: Some(Refusal::Unreachable),
             }
-        })?;
-        let elapsed = dns_start.elapsed().as_secs_f64() * 1000.0;
-        let ips: Vec<IpAddr> = addrs.map(|sa| sa.ip()).collect();
-        (ips, Some(elapsed))
-    };
+        } else {
+            let raw = format!("getaddrinfo ENOTFOUND {bare_host}");
+            AttemptFailure {
+                phase: RequestFailedPhase::DnsResolution,
+                error_code: Some("ENOTFOUND".to_string()),
+                failure_cause: "Cannot Find Host.".to_string(),
+                error_description: DESC_DNS_RESOLUTION_FAILED.to_string(),
+                raw_error_message: Some(raw),
+                is_timeout: false,
+                refusal: None,
+            }
+        }
+    })?;
+    let elapsed = dns_start.elapsed().as_secs_f64() * 1000.0;
+    let resolved_ips: Vec<IpAddr> = addrs.into_iter().map(|sa| sa.ip()).collect();
 
     let validated = policy
         .validate_url_and_ips(raw_url, &resolved_ips)
         .map_err(|err| {
-            let (mut msg, refusal) = match err {
-                SsrfError::Blocked(msg) => {
-                    // For a literal IP address, preserve the guard's exact refusal wording
-                    // (`Monitor target host <ip> is not allowed: <reason>.`) even under
-                    // `opaque_errors: true`, matching Node `DataSourceEgressGuard.assertHostnameAllowed`
-                    // and `ProbeExecution.spec.ts:397`.
-                    if let Ok(ip) = bare_host.parse::<IpAddr>() {
-                        if let Some(exact) = format_literal_ip_refusal(
-                            target_label,
-                            ip,
-                            policy.allow_private_networks,
-                            private_network_hint,
-                        ) {
-                            (exact, Refusal::Unreachable)
-                        } else {
-                            (msg, Refusal::Unreachable)
-                        }
-                    } else {
-                        (msg, Refusal::Unreachable)
-                    }
-                }
-                SsrfError::ResolutionFailed(msg) => (msg, Refusal::Unreachable),
-                SsrfError::DisallowedProtocol(msg) | SsrfError::InvalidUrl(msg) => {
-                    (msg, Refusal::InvalidTarget)
-                }
-            };
-            // Append private-network hint for hostname-based blocks (literal IPs already have it).
-            if refusal == Refusal::Unreachable
-                && bare_host.parse::<IpAddr>().is_err()
-                && is_private_only_ssrf_block(policy, bare_host, &resolved_ips)
-            {
-                if let Some(hint) = private_network_hint.filter(|h| !h.is_empty()) {
-                    msg.push_str(hint);
-                }
-            }
-            let (error_code, error_description) = match refusal {
-                Refusal::InvalidTarget => (
-                    "INVALID_TARGET",
-                    format!(
-                        "The monitor's target is not a valid HTTP or HTTPS destination, so no request was attempted. {msg}"
-                    ),
-                ),
-                Refusal::Unreachable => ("TARGET_UNREACHABLE", DESC_TARGET_UNREACHABLE.to_string()),
-            };
-            AttemptFailure {
-                phase: RequestFailedPhase::TargetResolution,
-                error_code: Some(error_code.to_string()),
-                failure_cause: msg.clone(),
-                error_description,
-                raw_error_message: Some(msg),
-                is_timeout: false,
-                refusal: Some(refusal),
-            }
+            map_ssrf_validation_error(
+                err,
+                policy,
+                bare_host,
+                &resolved_ips,
+                private_network_hint,
+                target_label,
+            )
         })?;
 
-    Ok((validated, resolved_ips, dns_ms))
+    Ok((validated, resolved_ips, Some(elapsed)))
 }
 
 /// Reads an answer's body, up to `max_bytes`.

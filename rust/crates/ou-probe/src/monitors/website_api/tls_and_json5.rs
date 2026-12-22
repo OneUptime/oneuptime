@@ -141,6 +141,38 @@ pub(super) fn build_classifying_tls_config(
     Ok(config)
 }
 
+/// Maximum PBKDF2 iterations accepted when decrypting PKCS#8 encrypted mTLS client keys
+/// (prevents unbounded CPU exhaustion on shared global probes while covering OWASP/OpenSSL defaults).
+pub(super) const MAX_PBKDF2_ITERATIONS: u32 = 1_000_000;
+
+pub(super) async fn load_client_identity_async(
+    cert_pem: Option<&str>,
+    key_pem: Option<&str>,
+    passphrase: Option<&str>,
+) -> Result<Option<ParsedClientIdentity>, String> {
+    let cert_owned = cert_pem
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let key_owned = key_pem
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let (Some(cert_str), Some(key_str)) = (cert_owned, key_owned) else {
+        return Ok(None);
+    };
+    let pass_owned = passphrase.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        load_client_identity(
+            Some(cert_str.as_str()),
+            Some(key_str.as_str()),
+            pass_owned.as_deref(),
+        )
+    })
+    .await
+    .map_err(|err| format!("Failed to parse TLS client identity: {err}"))?
+}
+
 pub(super) fn load_client_identity(
     cert_pem: Option<&str>,
     key_pem: Option<&str>,
@@ -523,7 +555,7 @@ pub(super) fn decrypt_pkcs8_encrypted_pem(
         return Err("Invalid PBKDF2 iterationCount.".to_string());
     }
     let iterations = der_uint(iter_bytes)?;
-    if iterations == 0 || iterations > 10_000_000 {
+    if iterations == 0 || iterations > MAX_PBKDF2_ITERATIONS {
         return Err("PBKDF2 iteration count out of safe bounds.".to_string());
     }
 

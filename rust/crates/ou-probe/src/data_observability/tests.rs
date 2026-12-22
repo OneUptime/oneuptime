@@ -39,7 +39,24 @@ fn validates_probe_connection_variables_with_node_rules() {
     assert!(!is_valid_probe_connection_variable("ONEUPTIME_URL"));
     assert!(!is_valid_probe_connection_variable("HTTP_PROXY"));
     assert!(!is_valid_probe_connection_variable("HTTPS_PROXY"));
+    assert!(!is_valid_probe_connection_variable("ALL_PROXY"));
+    assert!(!is_valid_probe_connection_variable("NO_PROXY"));
+    assert!(!is_valid_probe_connection_variable("SSL_CERT_FILE"));
+    assert!(!is_valid_probe_connection_variable("SSL_CERT_DIR"));
+    assert!(!is_valid_probe_connection_variable("RUST_BACKTRACE"));
     assert!(!is_valid_probe_connection_variable("NODE_EXTRA_CA_CERTS"));
+    assert!(!is_valid_probe_connection_variable("AWS_SECRET_ACCESS_KEY"));
+    assert!(!is_valid_probe_connection_variable("AWS_SESSION_TOKEN"));
+    assert!(!is_valid_probe_connection_variable("AZURE_CLIENT_SECRET"));
+    assert!(!is_valid_probe_connection_variable("GCP_SERVICE_ACCOUNT"));
+    assert!(!is_valid_probe_connection_variable(
+        "GOOGLE_APPLICATION_CREDENTIALS"
+    ));
+    assert!(!is_valid_probe_connection_variable(
+        "KUBERNETES_SERVICE_HOST"
+    ));
+    assert!(!is_valid_probe_connection_variable("LD_LIBRARY_PATH"));
+    assert!(!is_valid_probe_connection_variable("PATH"));
 }
 
 #[test]
