@@ -94,34 +94,20 @@ pub(super) async fn move_network_device_monitor_collection_to_devices(
     let mut monitor_ids: Vec<Uuid> = Vec::new();
 
     loop {
-        let rows = match after_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "projectId", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "monitorType" = 'Network Device'
-                     AND "deletedAt" IS NULL
-                     AND "_id" > $2
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(LARGE_PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "projectId", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "monitorType" = 'Network Device'
-                     AND "deletedAt" IS NULL
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(LARGE_PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "monitorSteps"
+               FROM "Monitor"
+               WHERE "monitorType" = 'Network Device'
+                 AND "deletedAt" IS NULL
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC
+               LIMIT $1"#,
+        )
+        .bind(LARGE_PAGE_SIZE)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let page_len = rows.len();
         let mut last_id = None;
@@ -345,27 +331,17 @@ async fn fetch_active_project_ids(pool: &PgPool) -> Result<Vec<Uuid>, String> {
     let mut after_id: Option<Uuid> = None;
     let mut projects = Vec::new();
     loop {
-        let page: Vec<Uuid> = match after_id {
-            Some(cursor) => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "Project"
-                   WHERE "deletedAt" IS NULL AND "_id" > $2
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(LARGE_PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "Project"
-                   WHERE "deletedAt" IS NULL
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(LARGE_PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let page: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "Project"
+               WHERE "deletedAt" IS NULL
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(LARGE_PAGE_SIZE)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
         let len = page.len();
         let last = page.last().copied();
         projects.extend(page);
@@ -455,38 +431,22 @@ async fn backfill_site_types_for_project(
     let mut after_site_id: Option<Uuid> = None;
     let mut any_site_failed = false;
     loop {
-        let site_rows = match after_site_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "siteType"
-                   FROM "NetworkSite"
-                   WHERE "projectId" = $1
-                     AND "networkSiteTypeId" IS NULL
-                     AND "deletedAt" IS NULL
-                     AND "_id" > $3
-                   ORDER BY "_id" ASC
-                   LIMIT $2"#,
-            )
-            .bind(project_id)
-            .bind(SITE_PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "siteType"
-                   FROM "NetworkSite"
-                   WHERE "projectId" = $1
-                     AND "networkSiteTypeId" IS NULL
-                     AND "deletedAt" IS NULL
-                   ORDER BY "_id" ASC
-                   LIMIT $2"#,
-            )
-            .bind(project_id)
-            .bind(SITE_PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let site_rows = sqlx::query(
+            r#"SELECT "_id", "siteType"
+               FROM "NetworkSite"
+               WHERE "projectId" = $1
+                 AND "networkSiteTypeId" IS NULL
+                 AND "deletedAt" IS NULL
+                 AND ($3::uuid IS NULL OR "_id" > $3::uuid)
+               ORDER BY "_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(project_id)
+        .bind(SITE_PAGE_SIZE)
+        .bind(after_site_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let len = site_rows.len();
         let mut last_id = None;
@@ -753,31 +713,20 @@ async fn backfill_site_type_parents_for_project(
     let mut site_type_by_site_id: HashMap<Uuid, Option<Uuid>> = HashMap::new();
     let mut after_site_id: Option<Uuid> = None;
     loop {
-        let rows = match after_site_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "networkSiteTypeId", "parentSiteId"
-                   FROM "NetworkSite"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "_id" > $3
-                   ORDER BY "_id" ASC LIMIT $2"#,
-            )
-            .bind(project_id)
-            .bind(SITE_PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "networkSiteTypeId", "parentSiteId"
-                   FROM "NetworkSite"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                   ORDER BY "_id" ASC LIMIT $2"#,
-            )
-            .bind(project_id)
-            .bind(SITE_PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "networkSiteTypeId", "parentSiteId"
+               FROM "NetworkSite"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND ($3::uuid IS NULL OR "_id" > $3::uuid)
+               ORDER BY "_id" ASC LIMIT $2"#,
+        )
+        .bind(project_id)
+        .bind(SITE_PAGE_SIZE)
+        .bind(after_site_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
         let len = rows.len();
         let mut last = None;
         for row in rows {
@@ -1219,41 +1168,22 @@ pub(super) async fn backfill_network_device_roles(pool: &PgPool) -> Result<(), S
         let mut next_order = max_order.saturating_add(1).max(1);
         let mut after_device_id: Option<Uuid> = None;
         loop {
-            let rows = match after_device_id {
-                Some(cursor) => {
-                    sqlx::query(
-                        r#"SELECT "_id", "deviceRole"
-                       FROM "NetworkDevice"
-                       WHERE "projectId" = $1
-                         AND "networkDeviceRoleId" IS NULL
-                         AND "deletedAt" IS NULL
-                         AND "_id" > $3
-                       ORDER BY "_id" ASC
-                       LIMIT $2"#,
-                    )
-                    .bind(project_id)
-                    .bind(SITE_PAGE_SIZE)
-                    .bind(cursor)
-                    .fetch_all(pool)
-                    .await
-                }
-                None => {
-                    sqlx::query(
-                        r#"SELECT "_id", "deviceRole"
-                       FROM "NetworkDevice"
-                       WHERE "projectId" = $1
-                         AND "networkDeviceRoleId" IS NULL
-                         AND "deletedAt" IS NULL
-                       ORDER BY "_id" ASC
-                       LIMIT $2"#,
-                    )
-                    .bind(project_id)
-                    .bind(SITE_PAGE_SIZE)
-                    .fetch_all(pool)
-                    .await
-                }
-            };
-            let rows = match rows {
+            let rows = match sqlx::query(
+                r#"SELECT "_id", "deviceRole"
+                   FROM "NetworkDevice"
+                   WHERE "projectId" = $1
+                     AND "networkDeviceRoleId" IS NULL
+                     AND "deletedAt" IS NULL
+                     AND ($3::uuid IS NULL OR "_id" > $3::uuid)
+                   ORDER BY "_id" ASC
+                   LIMIT $2"#,
+            )
+            .bind(project_id)
+            .bind(SITE_PAGE_SIZE)
+            .bind(after_device_id)
+            .fetch_all(pool)
+            .await
+            {
                 Ok(rows) => rows,
                 Err(err) => {
                     tracing::error!(
@@ -1359,29 +1289,18 @@ pub(super) async fn normalize_network_device_monitoring_method(
     let mut updated: u64 = 0;
 
     loop {
-        let rows = match after_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "monitoringMethod"
-                   FROM "NetworkDevice"
-                   WHERE "deletedAt" IS NULL AND "_id" > $2
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(SITE_PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "monitoringMethod"
-                   FROM "NetworkDevice"
-                   WHERE "deletedAt" IS NULL
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(SITE_PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "monitoringMethod"
+               FROM "NetworkDevice"
+               WHERE "deletedAt" IS NULL
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(SITE_PAGE_SIZE)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let len = rows.len();
         let mut last = None;

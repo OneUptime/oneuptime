@@ -194,39 +194,23 @@ pub(super) async fn archive_hosts_registered_from_non_host_telemetry(
     let mut cleared_runtime_count: u64 = 0;
 
     loop {
-        let rows = match cursor {
-            Some(after) => sqlx::query(
-                r#"SELECT "_id", "projectId", "hostIdentifier", "isArchived",
-                          "createdByUserId", "collectorInstanceUid", "collectorRegisteredAt",
-                          "kubernetesClusterId", "readingsUpdatedAt", "cpuCores",
-                          "totalMemoryBytes", "processCount", "containerRuntime",
-                          "dockerHostId", "runtimeName"
-                   FROM "Host"
-                   WHERE "deletedAt" IS NULL AND "_id" > $2
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(after)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "projectId", "hostIdentifier", "isArchived",
-                          "createdByUserId", "collectorInstanceUid", "collectorRegisteredAt",
-                          "kubernetesClusterId", "readingsUpdatedAt", "cpuCores",
-                          "totalMemoryBytes", "processCount", "containerRuntime",
-                          "dockerHostId", "runtimeName"
-                   FROM "Host"
-                   WHERE "deletedAt" IS NULL
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "hostIdentifier", "isArchived",
+                      "createdByUserId", "collectorInstanceUid", "collectorRegisteredAt",
+                      "kubernetesClusterId", "readingsUpdatedAt", "cpuCores",
+                      "totalMemoryBytes", "processCount", "containerRuntime",
+                      "dockerHostId", "runtimeName"
+               FROM "Host"
+               WHERE "deletedAt" IS NULL
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC
+               LIMIT $1"#,
+        )
+        .bind(PAGE_SIZE)
+        .bind(cursor)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         if rows.is_empty() {
             break;

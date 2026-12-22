@@ -241,20 +241,12 @@ pub(super) async fn rewrite_feed_attachment_links(pool: &PgPool) -> Result<(), S
 
     for &table in FEED_TABLES {
         let mut after_id: Option<Uuid> = None;
-        let select_with_cursor = format!(
+        let select_sql = format!(
             r#"SELECT "_id", "projectId", "feedInfoInMarkdown"
                FROM "{table}"
                WHERE "deletedAt" IS NULL
                  AND "feedInfoInMarkdown" ILIKE '%/attachment/%'
-                 AND "_id" > $2
-               ORDER BY "_id" ASC
-               LIMIT $1"#
-        );
-        let select_first = format!(
-            r#"SELECT "_id", "projectId", "feedInfoInMarkdown"
-               FROM "{table}"
-               WHERE "deletedAt" IS NULL
-                 AND "feedInfoInMarkdown" ILIKE '%/attachment/%'
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
                ORDER BY "_id" ASC
                LIMIT $1"#
         );
@@ -267,19 +259,12 @@ pub(super) async fn rewrite_feed_attachment_links(pool: &PgPool) -> Result<(), S
         );
 
         loop {
-            let rows = match after_id {
-                Some(cursor) => sqlx::query(sqlx::AssertSqlSafe(select_with_cursor.as_str()))
-                    .bind(PAGE_SIZE)
-                    .bind(cursor)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(error_text)?,
-                None => sqlx::query(sqlx::AssertSqlSafe(select_first.as_str()))
-                    .bind(PAGE_SIZE)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(error_text)?,
-            };
+            let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
+                .bind(PAGE_SIZE)
+                .bind(after_id)
+                .fetch_all(pool)
+                .await
+                .map_err(error_text)?;
 
             let page_len = rows.len();
             let mut last_id = None;
@@ -600,21 +585,12 @@ pub(super) async fn record_approvers_asked_about_waiting_public_notes(
 
     for source in WAITING_NOTE_SOURCES {
         let mut after_id: Option<Uuid> = None;
-        let select_first = format!(
+        let select_sql = format!(
             r#"SELECT "_id", "projectId", "isPublished", "approvalStatus", "approval"
                FROM "{}"
                WHERE "deletedAt" IS NULL
                  AND ("isPublished" = false OR "approvalStatus" = 'WaitingForApproval')
-               ORDER BY "_id" ASC
-               LIMIT $1"#,
-            source.table
-        );
-        let select_cursor = format!(
-            r#"SELECT "_id", "projectId", "isPublished", "approvalStatus", "approval"
-               FROM "{}"
-               WHERE "deletedAt" IS NULL
-                 AND ("isPublished" = false OR "approvalStatus" = 'WaitingForApproval')
-                 AND "_id" > $2
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
                ORDER BY "_id" ASC
                LIMIT $1"#,
             source.table
@@ -632,19 +608,12 @@ pub(super) async fn record_approvers_asked_about_waiting_public_notes(
         );
 
         loop {
-            let rows = match after_id {
-                Some(cursor) => sqlx::query(sqlx::AssertSqlSafe(select_cursor.as_str()))
-                    .bind(PAGE_SIZE)
-                    .bind(cursor)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(error_text)?,
-                None => sqlx::query(sqlx::AssertSqlSafe(select_first.as_str()))
-                    .bind(PAGE_SIZE)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(error_text)?,
-            };
+            let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
+                .bind(PAGE_SIZE)
+                .bind(after_id)
+                .fetch_all(pool)
+                .await
+                .map_err(error_text)?;
 
             let page_len = rows.len();
             let mut last_id = None;
@@ -972,32 +941,19 @@ pub(super) async fn move_legacy_snmp_v3_auth_to_columns(pool: &PgPool) -> Result
     let mut cleared_only: u64 = 0;
 
     loop {
-        let rows = match after_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "snmpV3Auth", "snmpV3Username"
-                   FROM "NetworkDevice"
-                   WHERE "snmpV3Auth" IS NOT NULL
-                     AND "_id" > $2
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(SNMP_PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "snmpV3Auth", "snmpV3Username"
-                   FROM "NetworkDevice"
-                   WHERE "snmpV3Auth" IS NOT NULL
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(SNMP_PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "snmpV3Auth", "snmpV3Username"
+               FROM "NetworkDevice"
+               WHERE "snmpV3Auth" IS NOT NULL
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC
+               LIMIT $1"#,
+        )
+        .bind(SNMP_PAGE_SIZE)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let page_len = rows.len();
         let mut last_id = None;

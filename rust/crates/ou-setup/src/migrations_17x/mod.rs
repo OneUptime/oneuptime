@@ -5,6 +5,8 @@
 
 mod audit_record_names;
 mod clickhouse;
+#[cfg(test)]
+mod migrations_17x_tests;
 mod postgres_devices;
 mod postgres_oncall;
 pub(crate) mod postgres_simple;

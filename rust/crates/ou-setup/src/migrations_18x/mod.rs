@@ -3,6 +3,8 @@
 //! the Rust release without an intermediate Node `18.7.x` hop.
 
 pub mod clickhouse;
+#[cfg(test)]
+pub(crate) mod migrations_18x_tests;
 mod postgres_dashboards;
 mod postgres_hosts;
 pub(crate) mod postgres_simple;

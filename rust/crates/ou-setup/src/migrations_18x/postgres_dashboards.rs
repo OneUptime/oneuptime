@@ -877,36 +877,21 @@ async fn collect_dashboards_containing(
 ) -> Result<(), String> {
     let mut cursor: Option<Uuid> = None;
     loop {
-        let ids: Vec<Uuid> = match cursor {
-            Some(after) => sqlx::query_scalar(
-                r#"SELECT "_id"
-                   FROM "Dashboard"
-                   WHERE "deletedAt" IS NULL
-                     AND "dashboardViewConfig" @> $1::jsonb
-                     AND "_id" > $3
-                   ORDER BY "_id" ASC
-                   LIMIT $2"#,
-            )
-            .bind(containment)
-            .bind(PAGE_SIZE)
-            .bind(after)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query_scalar(
-                r#"SELECT "_id"
-                   FROM "Dashboard"
-                   WHERE "deletedAt" IS NULL
-                     AND "dashboardViewConfig" @> $1::jsonb
-                   ORDER BY "_id" ASC
-                   LIMIT $2"#,
-            )
-            .bind(containment)
-            .bind(PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id"
+               FROM "Dashboard"
+               WHERE "deletedAt" IS NULL
+                 AND "dashboardViewConfig" @> $1::jsonb
+                 AND ($3::uuid IS NULL OR "_id" > $3::uuid)
+               ORDER BY "_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(containment)
+        .bind(PAGE_SIZE)
+        .bind(cursor)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let page_len = ids.len();
         for id in &ids {

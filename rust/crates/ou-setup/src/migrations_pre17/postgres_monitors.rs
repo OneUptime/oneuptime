@@ -298,14 +298,10 @@ pub(super) async fn add_missing_ids_to_monitor_steps(pool: &PgPool) -> Result<()
     let mut updated: u64 = 0;
     for table in ["MonitorTemplate", "Monitor"] {
         let mut after_id: Option<Uuid> = None;
-        let select_first = format!(
+        let select_sql = format!(
             r#"SELECT "_id", "monitorSteps" FROM "{table}"
                WHERE "monitorSteps" IS NOT NULL
-               ORDER BY "_id" ASC LIMIT $1"#
-        );
-        let select_cursor = format!(
-            r#"SELECT "_id", "monitorSteps" FROM "{table}"
-               WHERE "monitorSteps" IS NOT NULL AND "_id" > $2
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
                ORDER BY "_id" ASC LIMIT $1"#
         );
         let update_sql = format!(
@@ -315,19 +311,12 @@ pub(super) async fn add_missing_ids_to_monitor_steps(pool: &PgPool) -> Result<()
         );
 
         loop {
-            let rows = match after_id {
-                Some(cursor) => sqlx::query(sqlx::AssertSqlSafe(select_cursor.as_str()))
-                    .bind(PAGE_SIZE)
-                    .bind(cursor)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(error_text)?,
-                None => sqlx::query(sqlx::AssertSqlSafe(select_first.as_str()))
-                    .bind(PAGE_SIZE)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(error_text)?,
-            };
+            let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
+                .bind(PAGE_SIZE)
+                .bind(after_id)
+                .fetch_all(pool)
+                .await
+                .map_err(error_text)?;
 
             let len = rows.len();
             let mut last = None;
@@ -479,17 +468,11 @@ pub(super) async fn fill_synthetic_monitor_browsers_and_screen_sizes(
     let mut updated: u64 = 0;
     for table in ["MonitorTemplate", "Monitor"] {
         let mut after_id: Option<Uuid> = None;
-        let select_first = format!(
+        let select_sql = format!(
             r#"SELECT "_id", "monitorSteps" FROM "{table}"
                WHERE "monitorType" = 'Synthetic Monitor'
                  AND "monitorSteps" IS NOT NULL
-               ORDER BY "_id" ASC LIMIT $1"#
-        );
-        let select_cursor = format!(
-            r#"SELECT "_id", "monitorSteps" FROM "{table}"
-               WHERE "monitorType" = 'Synthetic Monitor'
-                 AND "monitorSteps" IS NOT NULL
-                 AND "_id" > $2
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
                ORDER BY "_id" ASC LIMIT $1"#
         );
         let update_sql = format!(
@@ -499,19 +482,12 @@ pub(super) async fn fill_synthetic_monitor_browsers_and_screen_sizes(
         );
 
         loop {
-            let rows = match after_id {
-                Some(cursor) => sqlx::query(sqlx::AssertSqlSafe(select_cursor.as_str()))
-                    .bind(PAGE_SIZE)
-                    .bind(cursor)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(error_text)?,
-                None => sqlx::query(sqlx::AssertSqlSafe(select_first.as_str()))
-                    .bind(PAGE_SIZE)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(error_text)?,
-            };
+            let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
+                .bind(PAGE_SIZE)
+                .bind(after_id)
+                .fetch_all(pool)
+                .await
+                .map_err(error_text)?;
 
             let len = rows.len();
             let mut last = None;
@@ -711,36 +687,21 @@ pub(super) async fn bind_infrastructure_monitor_steps(pool: &PgPool) -> Result<(
     let mut bound: u64 = 0;
 
     loop {
-        let rows = match after_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "projectId", "monitorType", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "monitorSteps" IS NOT NULL
-                     AND "monitorType" = ANY($2::text[])
-                     AND "_id" > $3
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(&monitor_types)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "projectId", "monitorType", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "monitorSteps" IS NOT NULL
-                     AND "monitorType" = ANY($2::text[])
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(&monitor_types)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "monitorType", "monitorSteps"
+               FROM "Monitor"
+               WHERE "monitorSteps" IS NOT NULL
+                 AND "monitorType" = ANY($2::text[])
+                 AND ($3::uuid IS NULL OR "_id" > $3::uuid)
+               ORDER BY "_id" ASC
+               LIMIT $1"#,
+        )
+        .bind(PAGE_SIZE)
+        .bind(&monitor_types)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let len = rows.len();
         let mut last = None;
@@ -1158,36 +1119,21 @@ pub(super) async fn restore_namespace_metric_monitor_totals(pool: &PgPool) -> Re
     let mut moved: usize = 0;
 
     loop {
-        let rows = match after_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "projectId", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "monitorSteps" IS NOT NULL
-                     AND "monitorType" = 'Metrics'
-                     AND "monitorSteps"::text LIKE $2
-                     AND "_id" > $3
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(NAMES_AZURE_RESOURCE_LIKE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "projectId", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "monitorSteps" IS NOT NULL
-                     AND "monitorType" = 'Metrics'
-                     AND "monitorSteps"::text LIKE $2
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(NAMES_AZURE_RESOURCE_LIKE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "monitorSteps"
+               FROM "Monitor"
+               WHERE "monitorSteps" IS NOT NULL
+                 AND "monitorType" = 'Metrics'
+                 AND "monitorSteps"::text LIKE $2
+                 AND ($3::uuid IS NULL OR "_id" > $3::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(PAGE_SIZE)
+        .bind(NAMES_AZURE_RESOURCE_LIKE)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let len = rows.len();
         let mut last = None;
@@ -1286,66 +1232,34 @@ pub(super) async fn backfill_network_endpoint_coarse_last_seen_at(
         let mut attempt = 0usize;
         let (read, written, last_id): (i32, i32, Option<Uuid>) = loop {
             attempt += 1;
-            let res = match after_id {
-                Some(cursor) => {
-                    sqlx::query_as::<_, (i32, i32, Option<Uuid>)>(
-                        r#"WITH "page" AS (
-                           SELECT "_id"
-                           FROM "NetworkEndpoint"
-                           WHERE "deletedAt" IS NULL
-                             AND "coarseLastSeenAt" IS NULL
-                             AND "lastSeenAt" IS NOT NULL
-                             AND "_id" > $2
-                           ORDER BY "_id" ASC
-                           LIMIT $1
-                       ),
-                       "written" AS (
-                           UPDATE "NetworkEndpoint" AS e
-                           SET "coarseLastSeenAt" = e."lastSeenAt"
-                           FROM "page" AS p
-                           WHERE e."_id" = p."_id"
-                             AND e."coarseLastSeenAt" IS NULL
-                           RETURNING e."_id"
-                       )
-                       SELECT
-                           (SELECT COUNT(*) FROM "page")::int,
-                           (SELECT COUNT(*) FROM "written")::int,
-                           (SELECT p."_id" FROM "page" AS p ORDER BY p."_id" DESC LIMIT 1)"#,
-                    )
-                    .bind(LARGE_PAGE_SIZE)
-                    .bind(cursor)
-                    .fetch_one(pool)
-                    .await
-                }
-                None => {
-                    sqlx::query_as::<_, (i32, i32, Option<Uuid>)>(
-                        r#"WITH "page" AS (
-                           SELECT "_id"
-                           FROM "NetworkEndpoint"
-                           WHERE "deletedAt" IS NULL
-                             AND "coarseLastSeenAt" IS NULL
-                             AND "lastSeenAt" IS NOT NULL
-                           ORDER BY "_id" ASC
-                           LIMIT $1
-                       ),
-                       "written" AS (
-                           UPDATE "NetworkEndpoint" AS e
-                           SET "coarseLastSeenAt" = e."lastSeenAt"
-                           FROM "page" AS p
-                           WHERE e."_id" = p."_id"
-                             AND e."coarseLastSeenAt" IS NULL
-                           RETURNING e."_id"
-                       )
-                       SELECT
-                           (SELECT COUNT(*) FROM "page")::int,
-                           (SELECT COUNT(*) FROM "written")::int,
-                           (SELECT p."_id" FROM "page" AS p ORDER BY p."_id" DESC LIMIT 1)"#,
-                    )
-                    .bind(LARGE_PAGE_SIZE)
-                    .fetch_one(pool)
-                    .await
-                }
-            };
+            let res = sqlx::query_as::<_, (i32, i32, Option<Uuid>)>(
+                r#"WITH "page" AS (
+                       SELECT "_id"
+                       FROM "NetworkEndpoint"
+                       WHERE "deletedAt" IS NULL
+                         AND "coarseLastSeenAt" IS NULL
+                         AND "lastSeenAt" IS NOT NULL
+                         AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+                       ORDER BY "_id" ASC
+                       LIMIT $1
+                   ),
+                   "written" AS (
+                       UPDATE "NetworkEndpoint" AS e
+                       SET "coarseLastSeenAt" = e."lastSeenAt"
+                       FROM "page" AS p
+                       WHERE e."_id" = p."_id"
+                         AND e."coarseLastSeenAt" IS NULL
+                       RETURNING e."_id"
+                   )
+                   SELECT
+                       (SELECT COUNT(*) FROM "page")::int,
+                       (SELECT COUNT(*) FROM "written")::int,
+                       (SELECT p."_id" FROM "page" AS p ORDER BY p."_id" DESC LIMIT 1)"#,
+            )
+            .bind(LARGE_PAGE_SIZE)
+            .bind(after_id)
+            .fetch_one(pool)
+            .await;
             match res {
                 Ok(v) => break v,
                 Err(err) if attempt < COARSE_LAST_SEEN_PAGE_ATTEMPTS => {
@@ -1413,23 +1327,16 @@ pub(super) async fn backfill_monitor_first_measured_at(pool: &PgPool) -> Result<
     let mut stamped: u64 = 0;
 
     loop {
-        let ids: Vec<Uuid> = match after_id {
-            Some(cursor) => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "Monitor" WHERE "_id" > $2 ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => {
-                sqlx::query_scalar(r#"SELECT "_id" FROM "Monitor" ORDER BY "_id" ASC LIMIT $1"#)
-                    .bind(PAGE_SIZE)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(error_text)?
-            }
-        };
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "Monitor"
+               WHERE ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(PAGE_SIZE)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         if ids.is_empty() {
             break;
@@ -1522,23 +1429,16 @@ pub(super) async fn backfill_monitor_first_measured_at_for_uptime_history(
     let mut stamped: u64 = 0;
 
     loop {
-        let ids: Vec<Uuid> = match after_id {
-            Some(cursor) => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "Monitor" WHERE "_id" > $2 ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => {
-                sqlx::query_scalar(r#"SELECT "_id" FROM "Monitor" ORDER BY "_id" ASC LIMIT $1"#)
-                    .bind(PAGE_SIZE)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(error_text)?
-            }
-        };
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "Monitor"
+               WHERE ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(PAGE_SIZE)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         if ids.is_empty() {
             break;
