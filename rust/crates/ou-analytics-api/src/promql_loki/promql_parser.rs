@@ -35,8 +35,23 @@ pub struct VectorSelector {
     pub metric_name: Option<String>,
     /// Label matchers.
     pub matchers: Vec<LabelMatcher>,
-    /// Optional `offset` duration in milliseconds.
+    /// Optional `offset` duration in milliseconds (signed; negative offsets look forward).
     pub offset_ms: i64,
+}
+
+/// `@` modifier pinned timestamp (`@ 1700000000`, `@ start()`, `@ end()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AtModifier {
+    Start,
+    End,
+    TimestampMs(i64),
+}
+
+/// Internal vector selector carrying `@` modifier metadata alongside `VectorSelector`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RichVectorSelector {
+    pub(super) selector: VectorSelector,
+    pub(super) at: Option<AtModifier>,
 }
 
 /// Maximum query_range resolution points per timeseries (Prometheus standard cap).
@@ -203,6 +218,93 @@ pub enum PromExpr {
     },
 }
 
+/// Full internal PromQL AST supporting `@` modifiers, subqueries, and signed offsets
+/// while keeping the public `PromExpr` enum 100% source-compatible for external callers.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum RichPromExpr {
+    Number(f64),
+    String(String),
+    VectorSelector(RichVectorSelector),
+    MatrixSelector {
+        selector: RichVectorSelector,
+        range_ms: i64,
+    },
+    Subquery {
+        expr: Box<RichPromExpr>,
+        range_ms: i64,
+        step_ms: Option<i64>,
+        offset_ms: i64,
+        at: Option<AtModifier>,
+    },
+    Call {
+        name: String,
+        args: Vec<RichPromExpr>,
+    },
+    Aggregation {
+        op: PromAggOp,
+        grouping: Option<Grouping>,
+        param: Option<Box<RichPromExpr>>,
+        expr: Box<RichPromExpr>,
+    },
+    UnaryNeg(Box<RichPromExpr>),
+    Binary {
+        op: BinaryOp,
+        return_bool: bool,
+        matching: Option<Box<VectorMatching>>,
+        lhs: Box<RichPromExpr>,
+        rhs: Box<RichPromExpr>,
+    },
+}
+
+impl RichPromExpr {
+    fn into_public(self) -> Result<PromExpr, String> {
+        match self {
+            Self::Number(n) => Ok(PromExpr::Number(n)),
+            Self::String(s) => Ok(PromExpr::String(s)),
+            Self::VectorSelector(vs) => Ok(PromExpr::VectorSelector(vs.selector)),
+            Self::MatrixSelector { selector, range_ms } => Ok(PromExpr::MatrixSelector {
+                selector: selector.selector,
+                range_ms,
+            }),
+            Self::Subquery { .. } => {
+                Err("subquery expressions are supported via PromQL query evaluation".to_string())
+            }
+            Self::Call { name, args } => Ok(PromExpr::Call {
+                name,
+                args: args
+                    .into_iter()
+                    .map(Self::into_public)
+                    .collect::<Result<Vec<_>, _>>()?,
+            }),
+            Self::Aggregation {
+                op,
+                grouping,
+                param,
+                expr,
+            } => Ok(PromExpr::Aggregation {
+                op,
+                grouping,
+                param: param.map(|p| p.into_public().map(Box::new)).transpose()?,
+                expr: Box::new(expr.into_public()?),
+            }),
+            Self::UnaryNeg(inner) => Ok(PromExpr::UnaryNeg(Box::new(inner.into_public()?))),
+            Self::Binary {
+                op,
+                return_bool,
+                matching,
+                lhs,
+                rhs,
+            } => Ok(PromExpr::Binary {
+                op,
+                return_bool,
+                matching,
+                lhs: Box::new(lhs.into_public()?),
+                rhs: Box::new(rhs.into_public()?),
+            }),
+        }
+    }
+}
+
 /// Parses a PromQL/LogQL duration string (`15s`, `5m`, `1h30m`, `500ms`, `7d`, `2w`, `1y`) into ms.
 pub fn parse_duration_ms(raw: &str) -> Result<i64, String> {
     let trimmed = raw.trim();
@@ -252,10 +354,11 @@ pub fn parse_duration_ms(raw: &str) -> Result<i64, String> {
     Ok(total_ms)
 }
 
-/// Parses a PromQL expression string into a `PromExpr` AST.
-pub fn parse_promql(input: &str) -> Result<PromExpr, String> {
+/// Parses a PromQL expression string into the full internal `RichPromExpr` AST
+/// (supporting `@` modifiers, subqueries, and negative offsets).
+pub(super) fn parse_promql_rich(input: &str) -> Result<RichPromExpr, String> {
     let mut parser = PromParser::new(input);
-    let expr = parser.parse_expr()?;
+    let expr = parser.parse_rich_expr()?;
     parser.skip_ws();
     if !parser.is_eof() {
         return Err(format!(
@@ -264,6 +367,11 @@ pub fn parse_promql(input: &str) -> Result<PromExpr, String> {
         ));
     }
     Ok(expr)
+}
+
+/// Parses a PromQL expression string into a `PromExpr` AST.
+pub fn parse_promql(input: &str) -> Result<PromExpr, String> {
+    parse_promql_rich(input)?.into_public()
 }
 
 /// How deep a PromQL expression may nest: in parentheses, calls,
@@ -330,12 +438,24 @@ impl<'a> PromParser<'a> {
     }
 
     pub(super) fn skip_ws(&mut self) {
-        while let Some(ch) = self.rest().chars().next() {
-            if ch.is_whitespace() {
-                self.pos += ch.len_utf8();
-            } else {
-                break;
+        loop {
+            while let Some(ch) = self.rest().chars().next() {
+                if ch.is_whitespace() {
+                    self.pos += ch.len_utf8();
+                } else {
+                    break;
+                }
             }
+            if self.rest().starts_with('#') {
+                while let Some(ch) = self.rest().chars().next() {
+                    self.pos += ch.len_utf8();
+                    if ch == '\n' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            break;
         }
     }
 
@@ -478,15 +598,15 @@ impl<'a> PromParser<'a> {
         None
     }
 
-    pub(super) fn parse_expr(&mut self) -> Result<PromExpr, String> {
+    pub(super) fn parse_rich_expr(&mut self) -> Result<RichPromExpr, String> {
         self.descend()?;
-        let res = self.parse_expr_prec(1);
+        let res = self.parse_rich_expr_prec(1);
         self.depth -= 1;
         res
     }
 
-    pub(super) fn parse_expr_prec(&mut self, min_prec: u8) -> Result<PromExpr, String> {
-        let mut lhs = self.parse_unary()?;
+    fn parse_rich_expr_prec(&mut self, min_prec: u8) -> Result<RichPromExpr, String> {
+        let mut lhs = self.parse_rich_unary()?;
         let mut height = self.height;
         while let Some((op, prec, right_assoc, op_len)) = self.peek_binary_op() {
             if prec < min_prec {
@@ -501,14 +621,14 @@ impl<'a> PromParser<'a> {
             let matching = self.try_parse_vector_matching()?.map(Box::new);
             let rhs = if right_assoc {
                 self.descend()?;
-                let r = self.parse_expr_prec(prec);
+                let r = self.parse_rich_expr_prec(prec);
                 self.depth -= 1;
                 r?
             } else {
-                self.parse_expr_prec(prec + 1)?
+                self.parse_rich_expr_prec(prec + 1)?
             };
             height = self.over(height)?;
-            lhs = PromExpr::Binary {
+            lhs = RichPromExpr::Binary {
                 op,
                 return_bool,
                 matching,
@@ -520,7 +640,7 @@ impl<'a> PromParser<'a> {
         Ok(lhs)
     }
 
-    pub(super) fn parse_unary(&mut self) -> Result<PromExpr, String> {
+    fn parse_rich_unary(&mut self) -> Result<RichPromExpr, String> {
         let mut negs = 0usize;
         loop {
             if self.consume_str("-") {
@@ -534,64 +654,78 @@ impl<'a> PromParser<'a> {
                 break;
             }
         }
-        let mut expr = self.parse_primary()?;
+        let mut expr = self.parse_rich_primary()?;
         let mut height = self.height;
         for _ in 0..negs {
             height += 1;
             if height > MAX_PROMQL_DEPTH {
                 return Err(PROMQL_TOO_DEEP.to_string());
             }
-            expr = PromExpr::UnaryNeg(Box::new(expr));
+            expr = RichPromExpr::UnaryNeg(Box::new(expr));
         }
         self.height = height;
         Ok(expr)
     }
 
-    pub(super) fn parse_primary(&mut self) -> Result<PromExpr, String> {
+    fn parse_rich_primary(&mut self) -> Result<RichPromExpr, String> {
         // A leaf, unless what is read below holds more.
         self.height = 1;
         let Some(ch) = self.peek_char() else {
             return Err("unexpected end of PromQL expression".to_string());
         };
-        if ch == '(' {
+        let base = if ch == '(' {
             self.pos += 1;
-            let inner = self.parse_expr()?;
+            let inner = self.parse_rich_expr()?;
             if !self.consume_str(")") {
                 return Err("expected ')' in PromQL expression".to_string());
             }
-            return Ok(inner);
-        }
-        if ch == '"' || ch == '\'' {
-            return Ok(PromExpr::String(self.parse_quoted_string()?));
-        }
-        if ch.is_ascii_digit() || ch == '.' {
-            return self.parse_number();
-        }
-        if ch == '{' {
+            inner
+        } else if ch == '"' || ch == '\'' || ch == '`' {
+            RichPromExpr::String(self.parse_quoted_string()?)
+        } else if ch.is_ascii_digit() || ch == '.' {
+            RichPromExpr::Number(self.parse_number_f64()?)
+        } else if ch == '{' {
             let matchers = self.parse_label_matchers()?;
-            return self.parse_selector_suffix(VectorSelector::named_by_matchers(matchers));
-        }
-
-        let ident = self.parse_ident()?;
-        if let Some(agg_op) = parse_agg_op(&ident) {
-            // Only treat as aggregation when followed by `(` or `by`/`without`.
-            let saved = self.pos;
-            let is_agg = self.peek_char() == Some('(')
-                || self.consume_keyword("by")
-                || self.consume_keyword("without");
-            self.pos = saved;
-            if is_agg {
-                return self.parse_aggregation(agg_op);
+            RichPromExpr::VectorSelector(RichVectorSelector {
+                selector: VectorSelector::named_by_matchers(matchers),
+                at: None,
+            })
+        } else {
+            let ident = self.parse_ident()?;
+            if ident.eq_ignore_ascii_case("inf") && !matches!(self.peek_char(), Some('(' | '{')) {
+                RichPromExpr::Number(f64::INFINITY)
+            } else if ident.eq_ignore_ascii_case("nan")
+                && !matches!(self.peek_char(), Some('(' | '{'))
+            {
+                RichPromExpr::Number(f64::NAN)
+            } else if let Some(agg_op) = parse_agg_op(&ident) {
+                // Only treat as aggregation when followed by `(` or `by`/`without`.
+                let saved = self.pos;
+                let is_agg = self.peek_char() == Some('(')
+                    || self.consume_keyword("by")
+                    || self.consume_keyword("without");
+                self.pos = saved;
+                if is_agg {
+                    self.parse_rich_aggregation(agg_op)?
+                } else {
+                    self.parse_ident_or_call(ident)?
+                }
+            } else {
+                self.parse_ident_or_call(ident)?
             }
-        }
+        };
 
+        self.parse_rich_postfix(base)
+    }
+
+    fn parse_ident_or_call(&mut self, ident: String) -> Result<RichPromExpr, String> {
         self.skip_ws();
         if self.consume_str("(") {
             let mut args = Vec::new();
             let mut height = 0;
             if !self.consume_str(")") {
                 loop {
-                    args.push(self.parse_expr()?);
+                    args.push(self.parse_rich_expr()?);
                     height = height.max(self.height);
                     if self.consume_str(",") {
                         continue;
@@ -604,7 +738,7 @@ impl<'a> PromParser<'a> {
             }
             self.height = height;
             self.height = self.over(0)?;
-            return Ok(PromExpr::Call { name: ident, args });
+            return Ok(RichPromExpr::Call { name: ident, args });
         }
 
         let matchers = if self.peek_char() == Some('{') {
@@ -612,67 +746,192 @@ impl<'a> PromParser<'a> {
         } else {
             Vec::new()
         };
-        let sel = VectorSelector {
-            metric_name: Some(ident),
-            matchers,
-            offset_ms: 0,
-        };
-        self.parse_selector_suffix(sel)
+        Ok(RichPromExpr::VectorSelector(RichVectorSelector {
+            selector: VectorSelector {
+                metric_name: Some(ident),
+                matchers,
+                offset_ms: 0,
+            },
+            at: None,
+        }))
     }
 
-    pub(super) fn parse_selector_suffix(
-        &mut self,
-        mut sel: VectorSelector,
-    ) -> Result<PromExpr, String> {
-        self.skip_ws();
-        let range_ms = if self.consume_str("[") {
-            let start = self.pos;
-            while let Some(c) = self.rest().chars().next() {
-                if c == ']' {
-                    break;
+    /// Parses postfix `[range]`, `[range:step]`, `offset [-]dur`, and `@ ts|start()|end()`
+    /// modifiers in any valid Prometheus 3 order.
+    fn parse_rich_postfix(&mut self, mut expr: RichPromExpr) -> Result<RichPromExpr, String> {
+        let mut offset_written = false;
+        let mut at_written = false;
+        loop {
+            self.skip_ws();
+            if self.consume_str("[") {
+                let start = self.pos;
+                while let Some(c) = self.rest().chars().next() {
+                    if c == ']' {
+                        break;
+                    }
+                    self.pos += c.len_utf8();
                 }
-                self.pos += c.len_utf8();
-            }
-            let dur_str = &self.src[start..self.pos];
-            if !self.consume_str("]") {
-                return Err("unclosed '[' in matrix selector".to_string());
-            }
-            Some(parse_duration_ms(dur_str)?)
-        } else {
-            None
-        };
+                let inner = self.src[start..self.pos].trim();
+                if !self.consume_str("]") {
+                    return Err("unclosed '[' in matrix selector or subquery".to_string());
+                }
+                if let Some((range_raw, step_raw)) = inner.split_once(':') {
+                    let range_ms = parse_duration_ms(range_raw)?;
+                    if range_ms <= 0 {
+                        return Err("subquery range must be longer than zero".to_string());
+                    }
+                    let step_trimmed = step_raw.trim();
+                    let step_ms = if step_trimmed.is_empty() {
+                        None
+                    } else {
+                        let ms = parse_duration_ms(step_trimmed)?;
+                        if ms <= 0 {
+                            return Err("subquery step must be longer than zero".to_string());
+                        }
+                        Some(ms)
+                    };
+                    self.height = self.over(0)?;
+                    expr = RichPromExpr::Subquery {
+                        expr: Box::new(expr),
+                        range_ms,
+                        step_ms,
+                        offset_ms: 0,
+                        at: None,
+                    };
+                    offset_written = false;
+                    at_written = false;
+                    continue;
+                }
 
-        // Optional `offset <dur>`
-        let saved = self.pos;
-        if let Ok(kw) = self.parse_ident() {
-            if kw.eq_ignore_ascii_case("offset") {
+                let range_ms = parse_duration_ms(inner)?;
+                if range_ms <= 0 {
+                    return Err("range selector duration must be longer than zero".to_string());
+                }
+                if offset_written {
+                    return Err(
+                        "Write the offset after the range: up[5m] offset 1h, not up offset 1h[5m]."
+                            .to_string(),
+                    );
+                }
+                if at_written {
+                    return Err(
+                        "Write @ after the range: up[5m] @ 1700000000, not up @ 1700000000[5m]."
+                            .to_string(),
+                    );
+                }
+                let RichPromExpr::VectorSelector(sel) = expr else {
+                    return Err(
+                        "a range like [5m] only goes after a selector; for an expression write a subquery [5m:1m]"
+                            .to_string(),
+                    );
+                };
+                expr = RichPromExpr::MatrixSelector {
+                    selector: sel,
+                    range_ms,
+                };
+                continue;
+            }
+
+            if self.consume_keyword("offset") {
+                if offset_written {
+                    return Err("offset modifier specified more than once".to_string());
+                }
+                self.skip_ws();
+                let sign: i64 = if self.consume_str("-") {
+                    -1
+                } else {
+                    let _ = self.consume_str("+");
+                    1
+                };
                 self.skip_ws();
                 let dur_start = self.pos;
                 while let Some(c) = self.rest().chars().next() {
-                    if c.is_ascii_alphanumeric() {
+                    if c.is_ascii_alphanumeric() || c == '.' {
                         self.pos += c.len_utf8();
                     } else {
                         break;
                     }
                 }
-                sel.offset_ms = parse_duration_ms(&self.src[dur_start..self.pos])?;
-            } else {
-                self.pos = saved;
+                let raw_ms = parse_duration_ms(&self.src[dur_start..self.pos])?;
+                let signed_ms = sign.saturating_mul(raw_ms);
+                match &mut expr {
+                    RichPromExpr::VectorSelector(vs) => vs.selector.offset_ms = signed_ms,
+                    RichPromExpr::MatrixSelector { selector, .. } => {
+                        selector.selector.offset_ms = signed_ms;
+                    }
+                    RichPromExpr::Subquery { offset_ms, .. } => *offset_ms = signed_ms,
+                    _ => {
+                        return Err(
+                            "offset modifier is only allowed on a selector, range, or subquery"
+                                .to_string(),
+                        );
+                    }
+                }
+                offset_written = true;
+                continue;
             }
+
+            if self.consume_str("@") {
+                if at_written {
+                    return Err("@ modifier specified more than once".to_string());
+                }
+                let at_val = self.parse_at_modifier()?;
+                match &mut expr {
+                    RichPromExpr::VectorSelector(vs) => vs.at = Some(at_val),
+                    RichPromExpr::MatrixSelector { selector, .. } => selector.at = Some(at_val),
+                    RichPromExpr::Subquery { at, .. } => *at = Some(at_val),
+                    _ => {
+                        return Err(
+                            "@ modifier is only allowed on a selector, range, or subquery"
+                                .to_string(),
+                        );
+                    }
+                }
+                at_written = true;
+                continue;
+            }
+
+            return Ok(expr);
+        }
+    }
+
+    fn parse_at_modifier(&mut self) -> Result<AtModifier, String> {
+        self.skip_ws();
+        let saved = self.pos;
+        if let Ok(ident) = self.parse_ident() {
+            if ident.eq_ignore_ascii_case("start") && self.consume_str("(") {
+                if !self.consume_str(")") {
+                    return Err("expected ')' after '@ start('".to_string());
+                }
+                return Ok(AtModifier::Start);
+            }
+            if ident.eq_ignore_ascii_case("end") && self.consume_str("(") {
+                if !self.consume_str(")") {
+                    return Err("expected ')' after '@ end('".to_string());
+                }
+                return Ok(AtModifier::End);
+            }
+            self.pos = saved;
         } else {
             self.pos = saved;
         }
 
-        match range_ms {
-            Some(ms) => Ok(PromExpr::MatrixSelector {
-                selector: sel,
-                range_ms: ms,
-            }),
-            None => Ok(PromExpr::VectorSelector(sel)),
+        let sign = if self.consume_str("-") {
+            -1.0
+        } else {
+            let _ = self.consume_str("+");
+            1.0
+        };
+        let secs = sign * self.parse_number_f64()?;
+        if !secs.is_finite() {
+            return Err(
+                "timestamp after '@' must be a finite Unix timestamp in seconds".to_string(),
+            );
         }
+        Ok(AtModifier::TimestampMs((secs * 1000.0).round() as i64))
     }
 
-    pub(super) fn parse_aggregation(&mut self, op: PromAggOp) -> Result<PromExpr, String> {
+    fn parse_rich_aggregation(&mut self, op: PromAggOp) -> Result<RichPromExpr, String> {
         let mut grouping = self.try_parse_grouping()?;
         if !self.consume_str("(") {
             return Err("expected '(' after aggregation operator".to_string());
@@ -682,16 +941,16 @@ impl<'a> PromParser<'a> {
             PromAggOp::Topk | PromAggOp::Bottomk | PromAggOp::Quantile | PromAggOp::CountValues
         );
         let (param, expr) = if needs_param {
-            let p = self.parse_expr()?;
+            let p = self.parse_rich_expr()?;
             if !self.consume_str(",") {
                 return Err(format!(
                     "expected ',' after parameter in {op:?} aggregation"
                 ));
             }
-            let e = self.parse_expr()?;
+            let e = self.parse_rich_expr()?;
             (Some(Box::new(p)), e)
         } else {
-            (None, self.parse_expr()?)
+            (None, self.parse_rich_expr()?)
         };
         if !self.consume_str(")") {
             return Err("expected ')' closing aggregation expression".to_string());
@@ -701,7 +960,7 @@ impl<'a> PromParser<'a> {
             grouping = self.try_parse_grouping()?;
         }
         self.height = height;
-        Ok(PromExpr::Aggregation {
+        Ok(RichPromExpr::Aggregation {
             op,
             grouping,
             param,
@@ -843,7 +1102,7 @@ impl<'a> PromParser<'a> {
         Ok(self.src[start..self.pos].to_string())
     }
 
-    pub(super) fn parse_number(&mut self) -> Result<PromExpr, String> {
+    pub(super) fn parse_number_f64(&mut self) -> Result<f64, String> {
         self.skip_ws();
         let start = self.pos;
         while let Some(ch) = self.rest().chars().next() {
@@ -860,10 +1119,12 @@ impl<'a> PromParser<'a> {
             }
         }
         let text = &self.src[start..self.pos];
-        let num = text
-            .parse::<f64>()
-            .map_err(|_| format!("invalid numeric literal {text:?}"))?;
-        Ok(PromExpr::Number(num))
+        text.parse::<f64>()
+            .map_err(|_| format!("invalid numeric literal {text:?}"))
+    }
+
+    pub(super) fn parse_number(&mut self) -> Result<PromExpr, String> {
+        Ok(PromExpr::Number(self.parse_number_f64()?))
     }
 }
 

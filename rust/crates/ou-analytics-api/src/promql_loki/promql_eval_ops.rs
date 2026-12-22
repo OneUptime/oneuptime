@@ -4,18 +4,6 @@ use super::*;
 use regex_automata::util::captures::Captures;
 use regex_automata::PatternID;
 
-pub(super) fn is_scalar_expr(expr: &PromExpr) -> bool {
-    match expr {
-        PromExpr::Number(_) => true,
-        PromExpr::UnaryNeg(inner) => is_scalar_expr(inner),
-        PromExpr::Call { name, .. } => {
-            matches!(name.to_ascii_lowercase().as_str(), "scalar" | "time")
-        }
-        PromExpr::Binary { lhs, rhs, .. } => is_scalar_expr(lhs) && is_scalar_expr(rhs),
-        _ => false,
-    }
-}
-
 pub(super) fn absent_labels_from_selector(selector: &VectorSelector) -> LabelMap {
     let mut labels = BTreeMap::new();
     for m in &selector.matchers {
@@ -188,6 +176,13 @@ pub(super) fn compute_range_fn(
         "min_over_time" => window.iter().map(|p| p.value).reduce(f64::min),
         "max_over_time" => window.iter().map(|p| p.value).reduce(f64::max),
         "last_over_time" => window.last().map(|p| p.value),
+        "present_over_time" => Some(1.0),
+        "mad_over_time" => {
+            let mut vals: Vec<f64> = window.iter().map(|p| p.value).collect();
+            let median = sample_quantile(0.5, &mut vals)?;
+            let mut devs: Vec<f64> = vals.into_iter().map(|v| (v - median).abs()).collect();
+            sample_quantile(0.5, &mut devs)
+        }
         "stdvar_over_time" | "stddev_over_time" => {
             let n = window.len() as f64;
             let mean = window.iter().map(|p| p.value).sum::<f64>() / n;
@@ -917,6 +912,204 @@ pub(super) fn interpolate_buckets(phi: f64, buckets: &[(f64, f64)]) -> Option<f6
     buckets.last().map(|b| b.0)
 }
 
+/// Prometheus `holt_winters` / `double_exponential_smoothing` recurrence
+/// (`PromQLFunctionEvaluators.ts:1032-1046`).
+pub(super) fn compute_holt_winters(
+    window: &[&SamplePoint],
+    smoothing: f64,
+    trend: f64,
+) -> Option<f64> {
+    if window.len() < 2 {
+        return None;
+    }
+    let mut prev_smoothed = 0.0_f64;
+    let mut smoothed = window[0].value;
+    let mut slope = window[1].value - window[0].value;
+    for (idx, pt) in window.iter().enumerate().skip(1) {
+        let scaled = smoothing * pt.value;
+        if idx > 1 {
+            slope = trend * (smoothed - prev_smoothed) + (1.0 - trend) * slope;
+        }
+        let carried = (1.0 - smoothing) * (smoothed + slope);
+        prev_smoothed = smoothed;
+        smoothed = scaled + carried;
+    }
+    Some(smoothed)
+}
+
+/// Splits `text` into alternating runs of ASCII digits and non-digits for natural sorting
+/// (`PromQLLabelOrder.ts` / `facette/natsort`).
+fn natsort_chunks(text: &str) -> Vec<&str> {
+    let mut chunks = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let is_digit = bytes[i].is_ascii_digit();
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() == is_digit {
+            i += 1;
+        }
+        chunks.push(&text[start..i]);
+    }
+    chunks
+}
+
+/// Natural-order label value comparison (`PromQLLabelOrder.ts`).
+pub(super) fn compare_natural_label_values(a: &str, b: &str) -> std::cmp::Ordering {
+    if a == b {
+        return std::cmp::Ordering::Equal;
+    }
+    let chunks_a = natsort_chunks(a);
+    let chunks_b = natsort_chunks(b);
+    for (ca, cb) in chunks_a.iter().zip(chunks_b.iter()) {
+        if ca == cb {
+            continue;
+        }
+        if let (Ok(na), Ok(nb)) = (ca.parse::<i64>(), cb.parse::<i64>()) {
+            match na.cmp(&nb) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            }
+        }
+        return ca.cmp(cb);
+    }
+    match chunks_a.len().cmp(&chunks_b.len()) {
+        std::cmp::Ordering::Equal => a.cmp(b),
+        ord => ord,
+    }
+}
+
+/// Compares two full label sets lexicographically by sorted `(name, value)` pairs
+/// (`labels.Compare`).
+pub(super) fn compare_label_maps(a: &LabelMap, b: &LabelMap) -> std::cmp::Ordering {
+    for ((ka, va), (kb, vb)) in a.iter().zip(b.iter()) {
+        match ka.cmp(kb) {
+            std::cmp::Ordering::Equal => match va.cmp(vb) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            },
+            ord => return ord,
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// Sorts evaluated series by the listed label names in natural order (falling back
+/// to full label-set order), matching Prometheus `sort_by_label` / `sort_by_label_desc`.
+pub(super) fn sort_series_by_labels(
+    series: &mut [EvalSeries],
+    label_names: &[String],
+    descending: bool,
+) {
+    series.sort_by(|a, b| {
+        for lbl in label_names {
+            let va = a.labels.get(lbl).map(String::as_str).unwrap_or("");
+            let vb = b.labels.get(lbl).map(String::as_str).unwrap_or("");
+            let ord = compare_natural_label_values(va, vb);
+            if ord != std::cmp::Ordering::Equal {
+                return if descending { ord.reverse() } else { ord };
+            }
+        }
+        let tie = compare_label_maps(&a.labels, &b.labels);
+        if descending {
+            tie.reverse()
+        } else {
+            tie
+        }
+    });
+}
+
+/// Checks for duplicate output label sets at any timestamp, returning a Prometheus
+/// execution error (`422`) when two series collide (`assertUniqueLabelSets`).
+pub(super) fn assert_unique_series_labels(series: &[EvalSeries]) -> Result<(), PromEvalError> {
+    let mut seen: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    for s in series {
+        let sig = labels_signature(&s.labels);
+        for p in &s.samples {
+            if !seen.entry(p.ts_ms).or_default().insert(sig.clone()) {
+                return Err(PromEvalError::Execution(format!(
+                    "two series in the result have the same labels ({})",
+                    format_labels_brief(&s.labels)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn format_labels_brief(labels: &LabelMap) -> String {
+    let parts: Vec<String> = labels.iter().map(|(k, v)| format!("{k}={v:?}")).collect();
+    format!("{{{}}}", parts.join(", "))
+}
+
+/// Checked binary operation wrapper raising `PromEvalError::Execution` (HTTP 422) on
+/// many-to-many collisions without `group_left`/`group_right` or duplicate output labels.
+pub(super) fn eval_binary_op_checked(
+    op: BinaryOp,
+    return_bool: bool,
+    matching: Option<&VectorMatching>,
+    left: Vec<EvalSeries>,
+    lhs_is_scalar: bool,
+    right: Vec<EvalSeries>,
+    rhs_is_scalar: bool,
+) -> Result<Vec<EvalSeries>, PromEvalError> {
+    if !lhs_is_scalar
+        && !rhs_is_scalar
+        && !matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Unless)
+    {
+        let cardinality = matching
+            .map(|m| &m.cardinality)
+            .unwrap_or(&MatchCardinality::OneToOne);
+        match cardinality {
+            MatchCardinality::OneToOne => {
+                check_no_duplicate_match_group(&left, matching, "left")?;
+                check_no_duplicate_match_group(&right, matching, "right")?;
+            }
+            MatchCardinality::ManyToOne(_) => {
+                check_no_duplicate_match_group(&right, matching, "right")?;
+            }
+            MatchCardinality::OneToMany(_) => {
+                check_no_duplicate_match_group(&left, matching, "left")?;
+            }
+        }
+    }
+    let out = eval_binary_op(
+        op,
+        return_bool,
+        matching,
+        left,
+        lhs_is_scalar,
+        right,
+        rhs_is_scalar,
+    );
+    if !lhs_is_scalar
+        && !rhs_is_scalar
+        && !matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Unless)
+    {
+        assert_unique_series_labels(&out)?;
+    }
+    Ok(out)
+}
+
+fn check_no_duplicate_match_group(
+    series: &[EvalSeries],
+    matching: Option<&VectorMatching>,
+    side: &str,
+) -> Result<(), PromEvalError> {
+    let mut seen: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    for s in series {
+        let sig = match_signature(&s.labels, matching);
+        for p in &s.samples {
+            if !seen.entry(p.ts_ms).or_default().insert(sig.clone()) {
+                return Err(PromEvalError::Execution(format!(
+                    "found duplicate series for the match group on the {side}-hand side; many-to-many matching not allowed without group_left/group_right"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -936,24 +1129,7 @@ mod tests {
     }
 
     #[test]
-    fn scalar_absent_label_replace_quantile_and_regression_cover_all_branches() {
-        assert!(is_scalar_expr(&PromExpr::Number(1.0)));
-        assert!(is_scalar_expr(&PromExpr::UnaryNeg(Box::new(
-            PromExpr::Number(2.0)
-        ))));
-        assert!(is_scalar_expr(&PromExpr::Call {
-            name: "time".to_string(),
-            args: vec![],
-        }));
-        assert!(is_scalar_expr(&PromExpr::Binary {
-            op: BinaryOp::Add,
-            lhs: Box::new(PromExpr::Number(1.0)),
-            rhs: Box::new(PromExpr::Number(2.0)),
-            return_bool: false,
-            matching: None,
-        }));
-        assert!(!is_scalar_expr(&PromExpr::String("x".to_string())));
-
+    fn absent_label_replace_quantile_and_regression_cover_all_branches() {
         let sel = VectorSelector {
             metric_name: Some("up".to_string()),
             matchers: vec![

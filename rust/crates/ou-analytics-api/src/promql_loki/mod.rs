@@ -1,25 +1,15 @@
 //! Recursive-descent PromQL (`/prometheus/api/v1/*`) and LogQL
 //! (`/loki/loki/api/v1/*`) query parsers, parameterized ClickHouse translators,
-//! evaluators, and Axum HTTP routers (`PrometheusAPI.ts`, `LokiAPI.ts`).
-//!
-//! The routes, and the refusals of a caller, are Node's. The engine is this
-//! port's own, not a port of Node's (`Utils/PromQL`, `Utils/LogQL`):
-//! - its grammar is a subset (no set operators, subqueries or `@`);
-//! - its parse errors are worded its own way;
-//! - a query it cannot evaluate, or a ClickHouse failure, is answered 500 in
-//!   the API's envelope, where Node answers its `execution` errors 422 and
-//!   passes other failures to its error handler;
-//! - an instant query always answers a vector, where Node answers a range
-//!   selector with a matrix.
-//!
-//! Porting Node's engine is follow-up work.
+//! evaluators, answer cache, and Axum HTTP routers (`PrometheusAPI.ts`, `LokiAPI.ts`).
 
+mod answer_cache;
 mod loki;
 mod prom_http;
 mod promql_eval;
 mod promql_eval_ops;
 mod promql_parser;
 
+use answer_cache::*;
 pub use loki::*;
 use prom_http::*;
 pub use promql_eval::*;
