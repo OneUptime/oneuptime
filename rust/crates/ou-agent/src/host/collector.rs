@@ -636,9 +636,25 @@ $procs = @(try {
   }
 } catch {})
 $uptime = [uint64]0
+$bootTime = [uint64]0
 if ($null -ne $os -and $null -ne $os.LastBootUpTime) {
   $secs = ((Get-Date) - $os.LastBootUpTime).TotalSeconds
   if ($secs -gt 0) { $uptime = [uint64]$secs }
+  try {
+    $bt = ([DateTimeOffset]$os.LastBootUpTime).ToUnixTimeSeconds()
+    if ($bt -gt 0) { $bootTime = [uint64]$bt }
+  } catch {}
+}
+$hostId = ''
+try {
+  $mg = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid -ErrorAction Stop).MachineGuid
+  if ($null -ne $mg) { $hostId = ([string]$mg).Trim() }
+} catch {}
+if ([string]::IsNullOrWhiteSpace($hostId)) {
+  try {
+    $csp = Get-CimInstance Win32_ComputerSystemProduct -ErrorAction Stop
+    if ($null -ne $csp -and $null -ne $csp.UUID) { $hostId = ([string]$csp.UUID).Trim() }
+  } catch {}
 }
 $memTotal = if ($null -ne $os -and $null -ne $os.TotalVisibleMemorySize) { [uint64]$os.TotalVisibleMemorySize * 1024 } else { [uint64]0 }
 $memFree = if ($null -ne $os -and $null -ne $os.FreePhysicalMemory) { [uint64]$os.FreePhysicalMemory * 1024 } else { [uint64]0 }
@@ -652,10 +668,12 @@ if ($memTotal -eq 0) {
 }
 @{
   hostname = $env:COMPUTERNAME
+  hostId = $hostId
   platform = 'windows'
   platformVersion = if ($null -ne $os -and $null -ne $os.Version) { [string]$os.Version } else { [Environment]::OSVersion.Version.ToString() }
   kernelVersion = if ($null -ne $os -and $null -ne $os.BuildNumber) { [string]$os.BuildNumber } else { [string][Environment]::OSVersion.Version.Build }
   uptimeSeconds = $uptime
+  bootTime = $bootTime
   cpu = @{ percentUsed = $load; cores = $cores }
   memory = @{ total = $memTotal; free = $memFree }
   disks = $disks
@@ -761,6 +779,29 @@ pub(super) fn collect_bsd_report(
     let kernel_version = run_text_cmd("uname", &["-r"])
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
+    let host_id = if cfg!(target_os = "freebsd") {
+        fs::read_to_string("/etc/hostid")
+            .ok()
+            .and_then(|s| parse_host_id_text(&s))
+            .or_else(|| {
+                run_text_cmd("sysctl", &["-n", "kern.hostuuid"])
+                    .and_then(|s| parse_host_id_text(&s))
+            })
+    } else {
+        run_text_cmd("sysctl", &["-n", "hw.uuid"])
+            .and_then(|s| parse_host_id_text(&s))
+            .or_else(|| {
+                fs::read_to_string("/etc/hostid")
+                    .ok()
+                    .and_then(|s| parse_host_id_text(&s))
+            })
+    }
+    .or_else(|| {
+        fs::read_to_string("/etc/machine-id")
+            .ok()
+            .and_then(|s| parse_host_id_text(&s))
+    })
+    .unwrap_or_default();
     let os_name = std::env::consts::OS.to_string();
     let host_metrics = Some(HostMetrics {
         platform: os_name.clone(),
@@ -771,7 +812,7 @@ pub(super) fn collect_bsd_report(
         os: os_name,
         uptime_seconds,
         boot_time,
-        host_id: String::new(),
+        host_id,
         virtualization_system: String::new(),
         virtualization_role: String::new(),
         num_processes: proc_count,
@@ -844,6 +885,13 @@ pub(super) fn collect_macos_report(
             MAX_REPORTED_PROCESSES,
         ))
     };
+    let now_secs = Utc::now().timestamp().max(0) as u64;
+    let (boot_time, uptime_seconds) = run_text_cmd("sysctl", &["-n", "kern.boottime"])
+        .and_then(|s| parse_bsd_boottime(&s, now_secs))
+        .unwrap_or((0, 0));
+    let host_id = run_text_cmd("ioreg", &["-rd1", "-c", "IOPlatformExpertDevice"])
+        .and_then(|s| parse_macos_platform_uuid(&s))
+        .unwrap_or_default();
     let platform_version = run_text_cmd("sw_vers", &["-productVersion"])
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
@@ -857,9 +905,9 @@ pub(super) fn collect_macos_report(
         kernel_version,
         kernel_arch: std::env::consts::ARCH.to_string(),
         os: "darwin".to_string(),
-        uptime_seconds: 0,
-        boot_time: 0,
-        host_id: String::new(),
+        uptime_seconds,
+        boot_time,
+        host_id,
         virtualization_system: String::new(),
         virtualization_role: String::new(),
         num_processes: proc_count,

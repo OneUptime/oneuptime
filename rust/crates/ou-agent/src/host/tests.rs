@@ -1312,5 +1312,68 @@ fn windows_metrics_probe_handles_bom_warning_lines_single_disk_and_encoded_ps_co
     let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
     let decoded = String::from_utf16(&units)?;
     assert_eq!(decoded, WINDOWS_METRICS_PS_SCRIPT);
+    assert!(WINDOWS_METRICS_PS_SCRIPT.contains("MachineGuid"));
+    assert!(WINDOWS_METRICS_PS_SCRIPT.contains("hostId = $hostId"));
+    assert!(WINDOWS_METRICS_PS_SCRIPT.contains("bootTime = $bootTime"));
+    Ok(())
+}
+
+#[test]
+fn non_linux_host_id_and_macos_boottime_parsers_extract_stable_identity() -> TestResult {
+    // macOS IOPlatformUUID from `ioreg -rd1 -c IOPlatformExpertDevice`
+    let ioreg_sample = r#"
++-o Root  <class IORegistryEntry, id 0x100000100, retain 30>
+  +-o Mac15,6  <class IOPlatformExpertDevice, id 0x100000110, registered, matched, active>
+    {
+      "model" = <"Mac15,6">
+      "IOPlatformUUID" = "A1B2C3D4-E5F6-4789-ABCD-EF0123456789"
+      "IOPlatformSerialNumber" = "C02XYZ123456"
+    }
+"#;
+    assert_eq!(
+        parse_macos_platform_uuid(ioreg_sample).as_deref(),
+        Some("A1B2C3D4-E5F6-4789-ABCD-EF0123456789")
+    );
+    assert_eq!(
+        parse_macos_platform_uuid(
+            "\"IOPlatformUUID\" = \"00000000-0000-0000-0000-000000000000\"\n"
+        ),
+        None
+    );
+    assert_eq!(parse_macos_platform_uuid("no uuid here"), None);
+
+    // macOS `sysctl -n kern.boottime` shares the BSD `{ sec = ..., usec = ... }` format.
+    assert_eq!(
+        parse_bsd_boottime(
+            "{ sec = 1735000000, usec = 987654 } Tue Dec 24 00:26:40 2024\n",
+            1735007200
+        ),
+        Some((1735000000, 7200))
+    );
+
+    // FreeBSD / OpenBSD host_id text normalization
+    assert_eq!(
+        parse_host_id_text("  550e8400-e29b-41d4-a716-446655440000\n").as_deref(),
+        Some("550e8400-e29b-41d4-a716-446655440000")
+    );
+    assert_eq!(
+        parse_host_id_text("00000000-0000-0000-0000-000000000000\n"),
+        None
+    );
+    assert_eq!(parse_host_id_text("   \n"), None);
+
+    // Windows CIM snapshot extracts MachineGuid `hostId` and `bootTime`, ignoring zero UUID.
+    let win_with_id = r#"{"hostname":"win-app-01","hostId":"9f8c7b6a-5d4e-4321-89ab-cdef01234567","platform":"windows","platformVersion":"10.0.26100","kernelVersion":"26100","uptimeSeconds":3600,"bootTime":1735000000,"cpu":{"percentUsed":5.0,"cores":4},"memory":{"total":8589934592,"free":4294967296},"disks":[],"processes":[]}"#;
+    let (_, metrics, _) =
+        parse_windows_cim_snapshot(win_with_id).ok_or("expected windows snapshot")?;
+    let hm = metrics.host_metrics.ok_or("host_metrics")?;
+    assert_eq!(hm.host_id, "9f8c7b6a-5d4e-4321-89ab-cdef01234567");
+    assert_eq!(hm.uptime_seconds, 3600);
+    assert_eq!(hm.boot_time, 1_735_000_000);
+
+    let win_zero_id = r#"{"hostname":"win-app-02","hostId":"00000000-0000-0000-0000-000000000000","platform":"windows","uptimeSeconds":10,"cpu":{"percentUsed":1.0,"cores":2},"memory":{"total":1024,"free":512},"disks":[],"processes":[]}"#;
+    let (_, zero_metrics, _) =
+        parse_windows_cim_snapshot(win_zero_id).ok_or("expected windows snapshot")?;
+    assert_eq!(zero_metrics.host_metrics.ok_or("host_metrics")?.host_id, "");
     Ok(())
 }

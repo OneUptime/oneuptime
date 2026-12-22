@@ -142,10 +142,20 @@ const RESERVED_ENV_PREFIXES: &[&str] = &[
     "REGISTER_PROBE_",
     "HTTP_PROXY",
     "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_",
+    "RUST_",
     "NODE_",
+    "AWS_",
+    "AZURE_",
+    "GCP_",
+    "GOOGLE_",
+    "KUBERNETES_",
+    "LD_",
 ];
 
-const RESERVED_ENV_NAMES: &[&str] = &["REGISTER_PROBE_KEY", "ONEUPTIME_SECRET"];
+const RESERVED_ENV_NAMES: &[&str] = &["REGISTER_PROBE_KEY", "ONEUPTIME_SECRET", "PATH"];
 
 const SKIPPED_SQL_TYPES: &[&str] = &[
     // PostgreSQL

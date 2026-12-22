@@ -593,6 +593,9 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
     ) -> Result<Value, FeedStoreError> {
         let now = Utc::now();
         let canonical_host = host_name.trim().to_ascii_lowercase();
+        if canonical_host.is_empty() {
+            return Ok(json!({ "hostName": host_name, "sessions": [] }));
+        }
 
         let host_id: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT "_id" FROM "Host"
@@ -842,5 +845,27 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             "hostName": host_name,
             "sessions": sessions,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn exchange_android_log_sessions_short_circuits_empty_host_name_before_db_query(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Connect lazily to an unreachable port so any SQL query attempt fails immediately.
+        let pool = PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1:1/postgres")?;
+        let store = PgSecondaryFeedStore::new(pool);
+        let project_id = Uuid::new_v4().to_string();
+
+        for raw_host in ["", "   ", "\t\n"] {
+            let resp = store
+                .exchange_android_log_sessions(&project_id, raw_host, &json!({}))
+                .await?;
+            assert_eq!(resp, json!({ "hostName": raw_host, "sessions": [] }));
+        }
+        Ok(())
     }
 }

@@ -3,7 +3,7 @@
 //! HEAD-to-GET fallback, bounded response reading, and `HttpPhaseTimings`.
 
 use crate::monitors::check_budget::cap_attempt_timeout;
-use crate::monitors::network::HostResolver;
+use crate::monitors::network::{HostResolver, SystemResolver};
 use crate::monitors::revocation::{
     check_certificate_revocation, describe_revocation, RevocationEgress,
     DEFAULT_REVOCATION_CHECK_TIMEOUT,
@@ -47,10 +47,10 @@ use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::lookup_host;
 use url::{form_urlencoded, Url};
 
 mod ssrf_and_errors;
@@ -316,9 +316,73 @@ pub enum Refusal {
 /// Executes a `WebsiteMonitor` or `ApiMonitor` check with full SSRF validation,
 /// DNS pinning, TOTP expansion + redaction, redirect handling, and phase timings.
 pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMonitorOutcome {
+    execute_http_monitor_with_identity_loader(config, || {
+        load_client_identity_async(
+            config.tls_client_certificate.as_deref(),
+            config.tls_client_key.as_deref(),
+            config.tls_client_key_passphrase.as_deref(),
+        )
+    })
+    .await
+}
+
+async fn execute_http_monitor_with_identity_loader<F, Fut>(
+    config: &HttpMonitorRequestConfig,
+    load_identity: F,
+) -> HttpMonitorOutcome
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Option<ParsedClientIdentity>, String>>,
+{
     let mut totp = TotpCodeIssuer::new(config.totp_secrets.clone());
     let mut attempts = Vec::new();
     let mut attempt_idx = 1u32;
+
+    // Pre-parse and decrypt any mTLS client identity ONCE per monitor step on the blocking pool
+    // (outside the retry loop) so PBKDF2 key decryption never stalls async worker threads or
+    // repeats on retries.
+    let identity_start = Instant::now();
+    let identity_attempted_at = Utc::now();
+    let parsed_client_identity = match load_identity().await {
+        Ok(identity) => identity,
+        Err(msg) => {
+            let elapsed_ms = identity_start.elapsed().as_secs_f64() * 1000.0;
+            let received_at = Utc::now();
+            let redacted_cause = totp.redact_str(&msg);
+            let redacted_desc = totp.redact_str(&format!(
+                "TLS client certificate configuration is invalid. {msg}"
+            ));
+            let redacted_raw = Some(redacted_cause.clone());
+            attempts.push(ProbeAttempt {
+                attempt_number: 1,
+                attempted_at: identity_attempted_at,
+                response_received_at: received_at,
+                response_time_in_ms: Some(elapsed_ms),
+                response_code: None,
+                is_online: false,
+                failure_cause: Some(redacted_cause.clone()),
+            });
+            return HttpMonitorOutcome {
+                is_online: false,
+                is_timeout: false,
+                response_time_in_ms: elapsed_ms,
+                response_code: None,
+                response_headers: BTreeMap::new(),
+                response_body: None,
+                http_timings: None,
+                failure_cause: redacted_cause,
+                request_failed_details: Some(RequestFailedDetails {
+                    failed_phase: RequestFailedPhase::TlsHandshake,
+                    error_code: Some("TLS_CLIENT_AUTH_INVALID".to_string()),
+                    error_description: redacted_desc,
+                    raw_error_message: redacted_raw,
+                }),
+                probe_attempts: attempts,
+                total_attempts: 1,
+                refusal: Some(Refusal::InvalidTarget),
+            };
+        }
+    };
 
     loop {
         let attempted_at = Utc::now();
@@ -326,7 +390,9 @@ pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMoni
         let attempt_start = Instant::now();
         // The attempt's timeout, or what is left of its check's time budget when that is less.
         let timeout = cap_attempt_timeout(config.timeout, Duration::ZERO);
-        let outcome = run_single_http_attempt(config, timeout, &mut totp).await;
+        let outcome =
+            run_single_http_attempt(config, timeout, &mut totp, parsed_client_identity.as_ref())
+                .await;
         let waited_delta_ms = totp.waited_in_ms().saturating_sub(waited_before_ms);
         let elapsed_ms =
             (attempt_start.elapsed().as_secs_f64() * 1000.0 - waited_delta_ms as f64).max(0.0);
@@ -662,7 +728,6 @@ struct PreparedHttpAttempt {
     expanded_url: String,
     req_headers: HeaderMap,
     body_bytes: Option<Bytes>,
-    parsed_client_identity: Option<ParsedClientIdentity>,
 }
 
 async fn prepare_http_attempt_request(
@@ -776,28 +841,10 @@ async fn prepare_http_attempt_request(
         default_content_type,
     );
 
-    // Pre-parse mTLS client identity (if configured) before opening any socket so bad PEM or
-    // wrong passphrase fails immediately without retrying or silently dropping mTLS.
-    let parsed_client_identity = load_client_identity(
-        config.tls_client_certificate.as_deref(),
-        config.tls_client_key.as_deref(),
-        config.tls_client_key_passphrase.as_deref(),
-    )
-    .map_err(|msg| AttemptFailure {
-        phase: RequestFailedPhase::TlsHandshake,
-        error_code: Some("TLS_CLIENT_AUTH_INVALID".to_string()),
-        failure_cause: msg.clone(),
-        error_description: format!("TLS client certificate configuration is invalid. {msg}"),
-        raw_error_message: Some(msg),
-        is_timeout: false,
-        refusal: Some(Refusal::InvalidTarget),
-    })?;
-
     Ok(PreparedHttpAttempt {
         expanded_url,
         req_headers,
         body_bytes,
-        parsed_client_identity,
     })
 }
 
@@ -892,12 +939,12 @@ async fn run_single_http_attempt(
     config: &HttpMonitorRequestConfig,
     timeout: Duration,
     totp: &mut TotpCodeIssuer,
+    parsed_client_identity: Option<&ParsedClientIdentity>,
 ) -> Result<HttpMonitorOutcome, AttemptFailure> {
     let PreparedHttpAttempt {
         expanded_url,
         req_headers,
         body_bytes,
-        parsed_client_identity,
     } = prepare_http_attempt_request(config, totp).await?;
 
     let initial_url_str = expanded_url.clone();
@@ -943,7 +990,7 @@ async fn run_single_http_attempt(
                 .as_ref()
                 .is_some_and(|orig| same_hostname(orig, &validated_url));
         let hop_client_identity = if include_client_identity {
-            parsed_client_identity.as_ref()
+            parsed_client_identity
         } else {
             None
         };

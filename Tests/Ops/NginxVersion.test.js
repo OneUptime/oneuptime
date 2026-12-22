@@ -61,15 +61,12 @@ const FIRST_FIXED = Object.freeze(["1.30.9", "1.31.11"]);
 
 /*
  * Iron Bank's nginx-alpine on Repo1 (dsop/opensource/nginx/1.30/nginx-alpine)
- * was still at 1.30.3 on 2026-11-19, and no Alpine nginx on Iron Bank had the
- * fixes yet. So the Iron Bank ingress stays on it until Iron Bank publishes
- * one, which #9844 tracks. Once BASE_TAG reaches FIRST_FIXED, this suite
- * fails until this is null.
+ * published 1.30.9 (Alpine 3.24, covering every CVE fixed in FIRST_FIXED
+ * 1.30.7), so the Iron Bank ingress is no longer waiting on Iron Bank (#9844,
+ * #16432). Set this to `{ tag, issue }` only if nginx publishes a newer
+ * advisory before Iron Bank publishes a patched release.
  */
-const IRON_BANK_NGINX_WAITING = Object.freeze({
-  tag: "1.30.3",
-  issue: "https://github.com/OneUptime/oneuptime/issues/9844",
-});
+const IRON_BANK_NGINX_WAITING = null;
 
 /*
  * An nginx image pinned to an exact release, however its reference is
@@ -362,6 +359,13 @@ describe("Iron Bank's nginx", () => {
 
   test("is on the ingress's nginx line", () => {
     expect(lineOf(baseTag)).toBe(lineOf(ingress.version));
+  });
+
+  test("does not lag the release ingress's nginx patch version unless waiting on Iron Bank", () => {
+    if (IRON_BANK_NGINX_WAITING !== null) {
+      return;
+    }
+    expect(compareVersions(baseTag, ingress.version)).toBeGreaterThanOrEqual(0);
   });
 
   test("fixes nginx's published vulnerabilities, or waits for Iron Bank with an issue that tracks it", () => {

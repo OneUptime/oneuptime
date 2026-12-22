@@ -30,6 +30,23 @@ fn validates_env_var_names_and_normalizes_allowed_values() {
     assert!(!is_valid_probe_connection_variable("PROBE_KEY"));
     assert!(!is_valid_probe_connection_variable("REGISTER_PROBE_KEY"));
     assert!(!is_valid_probe_connection_variable("ONEUPTIME_SECRET"));
+    assert!(!is_valid_probe_connection_variable("ALL_PROXY"));
+    assert!(!is_valid_probe_connection_variable("NO_PROXY"));
+    assert!(!is_valid_probe_connection_variable("SSL_CERT_FILE"));
+    assert!(!is_valid_probe_connection_variable("SSL_CERT_DIR"));
+    assert!(!is_valid_probe_connection_variable("RUST_LOG"));
+    assert!(!is_valid_probe_connection_variable("AWS_SECRET_ACCESS_KEY"));
+    assert!(!is_valid_probe_connection_variable("AWS_SESSION_TOKEN"));
+    assert!(!is_valid_probe_connection_variable("AZURE_CLIENT_SECRET"));
+    assert!(!is_valid_probe_connection_variable("GCP_PROJECT"));
+    assert!(!is_valid_probe_connection_variable(
+        "GOOGLE_APPLICATION_CREDENTIALS"
+    ));
+    assert!(!is_valid_probe_connection_variable(
+        "KUBERNETES_SERVICE_HOST"
+    ));
+    assert!(!is_valid_probe_connection_variable("LD_PRELOAD"));
+    assert!(!is_valid_probe_connection_variable("PATH"));
     assert!(!is_valid_probe_connection_variable("1DB"));
     assert!(!is_valid_probe_connection_variable("DB-URL"));
 

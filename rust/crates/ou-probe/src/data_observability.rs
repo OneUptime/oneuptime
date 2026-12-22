@@ -133,46 +133,17 @@ pub const DATA_OBSERVABILITY_ENGINES: &[&str] = &[
     "dataverse",
 ];
 
-/// Reserved probe/runtime prefixes that Data Security & Data Observability may never read.
-const RESERVED_ENV_PREFIXES: &[&str] = &[
-    "PROBE_",
-    "ONEUPTIME_",
-    "REGISTER_PROBE_",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NODE_",
-];
-
-/// Exact forbidden environment variable names matching `DataSecurityProbeScan.ts`.
-const RESERVED_ENV_NAMES: &[&str] = &["REGISTER_PROBE_KEY", "ONEUPTIME_SECRET"];
-
 /// Validates that a server-provided environment variable name is strictly safe to read
-/// (`isValidProbeConnectionVariable` in `DataSecurityProbeScan.ts` plus probe-runtime guards).
+/// (`isValidProbeConnectionVariable` in `DataSecurityProbeScan.ts` plus probe-runtime and
+/// ambient cloud/Kubernetes credential guards).
 ///
 /// Rules:
 /// - Matches `^[A-Z_][A-Z0-9_]{0,63}$` (1..=64 ASCII uppercase / digits / underscores).
-/// - Must not be `PROBE_*`, `REGISTER_PROBE_*`, `ONEUPTIME_*`, `HTTP_PROXY*`, `HTTPS_PROXY*`,
-///   `NODE_*`, `REGISTER_PROBE_KEY`, or `ONEUPTIME_SECRET`.
+/// - Rejects probe runtime, proxy (`HTTP_PROXY*`, `HTTPS_PROXY*`, `ALL_PROXY*`, `NO_PROXY*`),
+///   TLS/runtime (`SSL_CERT_*`, `RUST_*`, `NODE_*`, `LD_*`, `PATH`), and ambient cloud/cluster
+///   credential prefixes (`AWS_*`, `AZURE_*`, `GCP_*`, `GOOGLE_*`, `KUBERNETES_*`).
 pub fn is_valid_probe_connection_variable(name: &str) -> bool {
-    if name.is_empty() || name.len() > MAX_CONNECTION_VARIABLE_LENGTH {
-        return false;
-    }
-    let bytes = name.as_bytes();
-    if !(bytes[0].is_ascii_uppercase() || bytes[0] == b'_') {
-        return false;
-    }
-    if !bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
-    {
-        return false;
-    }
-    if RESERVED_ENV_NAMES.contains(&name) {
-        return false;
-    }
-    !RESERVED_ENV_PREFIXES
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
+    crate::data_security::is_valid_probe_connection_variable(name)
 }
 
 /// Maps a `DataStoreKind` string to its Data Observability collector engine

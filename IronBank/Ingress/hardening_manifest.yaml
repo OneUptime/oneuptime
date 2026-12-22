@@ -17,7 +17,7 @@ tags:
 # to the next nginx 1.30 release of it on Repo1.
 args:
   BASE_IMAGE: "opensource/nginx/nginx-alpine"
-  BASE_TAG: "1.30.3"
+  BASE_TAG: "1.30.9"
 
 # Only the labels Iron Bank's schema allows, in printable ASCII. The
 # Dockerfile sets the release's other labels.

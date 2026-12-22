@@ -23,7 +23,7 @@
 
 ARG BASE_REGISTRY=registry1.dso.mil
 ARG BASE_IMAGE=ironbank/opensource/nginx/nginx-alpine
-ARG BASE_TAG=1.30.3
+ARG BASE_TAG=1.30.9
 
 # The release, a resource of hardening_manifest.yaml: Iron Bank's pipeline
 # pulls it by digest and gives it this name before it builds.

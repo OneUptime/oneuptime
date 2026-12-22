@@ -583,22 +583,26 @@ pub fn check_window_coverage(
     }
 }
 
-/// Distinguishes whether an over-time evaluation judged actual series samples (`Data`)
-/// or hit an empty/uncovered window (`NoData`) so callers like Server `Is Online` can
-/// exempt themselves from `NoDataPolicy::Ignore` and fall through to silence measurement.
+/// Distinguishes whether an over-time evaluation judged actual series samples (`Data`),
+/// hit an empty/uncovered window (`NoData`), or encountered a backend query failure (`Error`)
+/// so callers like Server `Is Online` can exempt themselves from `NoDataPolicy::Ignore`
+/// without confusing ClickHouse errors for healthy no-data windows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverTimeOutcome {
     /// Window had sufficient data and produced this match result (`Some(finding)` or `None`).
     Data(Option<String>),
     /// Window had no data (or insufficient coverage/samples); payload is the `NoDataPolicy` result.
     NoData(Option<String>),
+    /// Reading historical series from the backing store (e.g. ClickHouse) failed.
+    Error(String),
 }
 
 impl OverTimeOutcome {
-    /// Collapses the outcome into the finding string (`Some` if met, `None` if not met).
+    /// Collapses the outcome into the finding string (`Some` if met, `None` if not met or errored).
     pub fn into_option(self) -> Option<String> {
         match self {
             Self::Data(v) | Self::NoData(v) => v,
+            Self::Error(_) => None,
         }
     }
 }
@@ -717,8 +721,15 @@ pub async fn evaluate_over_time_filter_detailed(
             {
                 Ok(a) => a,
                 Err(err) => {
-                    tracing::debug!(error = %err, "evaluate_over_time aggregate read failed");
-                    return OverTimeOutcome::NoData(None);
+                    tracing::warn!(
+                        project_id = %project_id,
+                        monitor_id = %monitor_id,
+                        metric_name = %metric_name,
+                        evaluate_over_time_type = %effective_type,
+                        error = %err,
+                        "evaluate_over_time aggregate ClickHouse query failed"
+                    );
+                    return OverTimeOutcome::Error(err);
                 }
             };
             if agg.sample_count == 0 {
@@ -765,8 +776,15 @@ pub async fn evaluate_over_time_filter_detailed(
             {
                 Ok(s) => s,
                 Err(err) => {
-                    tracing::debug!(error = %err, "evaluate_over_time sample read failed");
-                    return OverTimeOutcome::NoData(None);
+                    tracing::warn!(
+                        project_id = %project_id,
+                        monitor_id = %monitor_id,
+                        metric_name = %metric_name,
+                        evaluate_over_time_type = %effective_type,
+                        error = %err,
+                        "evaluate_over_time sample ClickHouse query failed"
+                    );
+                    return OverTimeOutcome::Error(err);
                 }
             };
             if samples.is_empty() {
@@ -904,8 +922,15 @@ async fn evaluate_over_time_counted(
     {
         Ok(s) => s,
         Err(err) => {
-            tracing::debug!(error = %err, "counted window read failed");
-            return OverTimeOutcome::NoData(None);
+            tracing::warn!(
+                project_id = %project_id,
+                monitor_id = %monitor_id,
+                metric_name = %metric_name,
+                evaluate_over_time_type = %effective_type,
+                error = %err,
+                "evaluate_over_time counted ClickHouse query failed"
+            );
+            return OverTimeOutcome::Error(err);
         }
     };
     if samples.is_empty() {
@@ -999,7 +1024,17 @@ async fn evaluate_over_time_previous_check(
         .await
     {
         Ok(s) => s,
-        Err(_) => return OverTimeOutcome::NoData(None),
+        Err(err) => {
+            tracing::warn!(
+                project_id = %project_id,
+                monitor_id = %monitor_id,
+                metric_name = %metric_name,
+                evaluate_over_time_type = "Previous Check",
+                error = %err,
+                "evaluate_over_time previous-check ClickHouse query failed"
+            );
+            return OverTimeOutcome::Error(err);
+        }
     };
     let has_node_change = opts.contains_key("changeType") || opts.contains_key("changeValue");
     let is_percentage = if has_node_change {
@@ -1372,7 +1407,13 @@ pub async fn judge_match_history_window(
     {
         Ok(rows) => rows,
         Err(err) => {
-            tracing::debug!(error = %err, "match history read failed");
+            tracing::warn!(
+                project_id = %project_id,
+                monitor_id = %monitor_id,
+                filter_key = %filter_key,
+                error = %err,
+                "match history ClickHouse query failed"
+            );
             return None;
         }
     };
@@ -1865,6 +1906,7 @@ fn json_f64(v: Option<&Value>) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::criteria::{judge_step_async, AsyncJudgeContext, JudgedMonitor, NotJudged};
 
     #[tokio::test]
     async fn evaluates_over_time_average_all_values_and_windowed_expiry() {
@@ -2089,5 +2131,185 @@ mod tests {
             5
         )
         .is_some());
+    }
+
+    #[derive(Debug)]
+    struct ErrorSeriesReader {
+        message: String,
+    }
+
+    #[async_trait]
+    impl MonitorSeriesReader for ErrorSeriesReader {
+        async fn read_window_aggregate(
+            &self,
+            _project_id: Uuid,
+            _monitor_id: Uuid,
+            _metric_name: &str,
+            _window_start: DateTime<Utc>,
+            _window_end: DateTime<Utc>,
+            _step_scope: Option<&MonitorStepSeriesScope>,
+            _percentile: Option<f64>,
+            _extra_attributes: &[(String, String)],
+        ) -> Result<WindowAggregate, String> {
+            Err(self.message.clone())
+        }
+
+        async fn read_window_samples(
+            &self,
+            _project_id: Uuid,
+            _monitor_id: Uuid,
+            _metric_name: &str,
+            _window_start: DateTime<Utc>,
+            _window_end: DateTime<Utc>,
+            _step_scope: Option<&MonitorStepSeriesScope>,
+            _extra_attributes: &[(String, String)],
+        ) -> Result<Vec<SeriesSample>, String> {
+            Err(self.message.clone())
+        }
+
+        async fn record_match_history(
+            &self,
+            _project_id: Uuid,
+            _monitor_id: Uuid,
+            _probe_id: Option<Uuid>,
+            _monitor_step_id: Option<&str>,
+            _checks: &[(String, bool, DateTime<Utc>)],
+        ) -> Result<(), String> {
+            Err(self.message.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn clickhouse_query_errors_surface_as_over_time_error_and_prevent_silent_fallthrough(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let failing = ErrorSeriesReader {
+            message: "clickhouse connection timed out".to_string(),
+        };
+        let healthy_empty = InMemoryMonitorSeriesReader::default();
+        let pid = Uuid::new_v4();
+        let mid = Uuid::new_v4();
+        let now = Utc::now();
+
+        let prev_filter_val = json!({
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 50,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+                "timeValueInMinutes": 10,
+                "evaluateOverTimeType": "Previous Check",
+                "changeType": "Percentage",
+                "changeValue": 25
+            }
+        });
+        let prev_filter = prev_filter_val
+            .as_object()
+            .ok_or("expected JSON object filter")?;
+
+        // Healthy empty window returns NoData(None), while ClickHouse failure surfaces Error(msg).
+        let empty_outcome = evaluate_over_time_filter_detailed(
+            &healthy_empty,
+            pid,
+            mid,
+            prev_filter,
+            None,
+            None,
+            &[],
+            now,
+        )
+        .await;
+        assert_eq!(empty_outcome, OverTimeOutcome::NoData(None));
+
+        let err_outcome = evaluate_over_time_filter_detailed(
+            &failing,
+            pid,
+            mid,
+            prev_filter,
+            None,
+            None,
+            &[],
+            now,
+        )
+        .await;
+        assert_eq!(
+            err_outcome,
+            OverTimeOutcome::Error("clickhouse connection timed out".to_string())
+        );
+
+        // In judge_step_async, a ClickHouse failure on an over-time criteria must surface
+        // Err(NotJudged) rather than silently falling through to a subsequent "Online" criteria.
+        let step = json!({
+            "id": "step-1",
+            "monitorCriteria": {
+                "value": {
+                    "monitorCriteriaInstanceArray": [
+                        {
+                            "value": {
+                                "id": "crit-change-over-time",
+                                "name": "Latency spike vs previous check",
+                                "filterCondition": "All",
+                                "changeMonitorStatus": true,
+                                "monitorStatusId": "00000000-0000-0000-0000-000000000002",
+                                "filters": [prev_filter_val]
+                            }
+                        },
+                        {
+                            "value": {
+                                "id": "crit-online-fallback",
+                                "name": "Online",
+                                "filterCondition": "All",
+                                "changeMonitorStatus": true,
+                                "monitorStatusId": "00000000-0000-0000-0000-000000000001",
+                                "filters": [
+                                    {
+                                        "checkOn": "Is Online",
+                                        "filterType": "True"
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        let monitor_steps =
+            json!({ "value": { "monitorStepsInstanceArray": [{ "value": step.clone() }] } });
+        let ctx = AsyncJudgeContext {
+            monitor: JudgedMonitor {
+                monitor_type: "API",
+                now,
+            },
+            project_id: pid,
+            monitor_id: mid,
+            probe_id: None,
+            monitoring_interval: Some("* * * * *"),
+            monitor_steps: &monitor_steps,
+            keep_response_content: false,
+            series_reader: Some(&failing),
+            criteria_in_effect: None,
+            receiving_coverage: None,
+        };
+        let response = json!({
+            "isOnline": true,
+            "responseTimeInMs": 450.0,
+            "responseCode": 200
+        });
+        let step_obj = step.as_object().ok_or("expected JSON object step")?;
+        let res = judge_step_async(&ctx, step_obj, &response).await;
+        match res {
+            Err(NotJudged(msg)) => {
+                assert!(
+                    msg.contains("clickhouse connection timed out"),
+                    "unexpected NotJudged reason: {msg}"
+                );
+            }
+            Ok(other) => {
+                return Err(format!(
+                    "expected Err(NotJudged) on ClickHouse failure, got Ok({other:?})"
+                )
+                .into());
+            }
+        }
+        Ok(())
     }
 }

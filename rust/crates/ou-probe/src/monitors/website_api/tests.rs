@@ -2,7 +2,8 @@ use super::*;
 use crate::config::private_network_refusal_hint;
 use crate::monitors::totp::TotpAlgorithm;
 use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
-use crate::test_support::{joined, serve, serve_raw_http};
+use crate::test_support::{joined, self_signed_localhost_leaf, serve, serve_raw_http};
+use async_trait::async_trait;
 use axum::{
     body::Bytes as AxumBytes,
     http::{header, HeaderMap as AxumHeaders, HeaderValue},
@@ -10,9 +11,12 @@ use axum::{
     routing::{get, head, post},
     Json, Router,
 };
+use base64::engine::general_purpose::STANDARD;
 use ou_http_kit::AllowlistEntry;
 use serde_json::json;
+use std::io::ErrorKind;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::net::lookup_host;
 
 fn loopback_allowlist_policy() -> SsrfPolicy {
     SsrfPolicy {
@@ -1599,6 +1603,313 @@ async fn duplicate_response_headers_are_joined_with_comma_space(
             .get("cache-control")
             .map(String::as_str),
         Some("no-cache, no-store")
+    );
+    Ok(())
+}
+
+#[derive(Debug)]
+struct CountingResolver {
+    lookups: Arc<AtomicUsize>,
+    result: Result<Vec<SocketAddr>, String>,
+}
+
+#[async_trait]
+impl HostResolver for CountingResolver {
+    async fn lookup(&self, _host: &str, _port: u16) -> Result<Vec<SocketAddr>, std::io::Error> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        self.result
+            .clone()
+            .map_err(|msg| std::io::Error::new(ErrorKind::NotFound, msg))
+    }
+}
+
+#[tokio::test]
+async fn pre_dns_validation_blocks_disallowed_schemes_and_internal_hosts_with_zero_dns_lookups(
+) -> Result<(), crate::test_support::BoxError> {
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let resolver = CountingResolver {
+        lookups: Arc::clone(&lookups),
+        result: Ok(vec![SocketAddr::from(([93, 184, 216, 34], 80))]),
+    };
+    let opaque_policy = SsrfPolicy {
+        allow_private_networks: false,
+        opaque_errors: true,
+        ..SsrfPolicy::default()
+    };
+
+    // Disallowed schemes must be refused with InvalidTarget and zero DNS queries.
+    for raw_url in [
+        "ftp://example.com/resource",
+        "gopher://metadata.google.internal/",
+        "file:///etc/passwd",
+    ] {
+        let err = match resolve_and_validate_ssrf_with_resolver(
+            raw_url,
+            &opaque_policy,
+            None,
+            MONITOR_TARGET_LABEL,
+            &resolver,
+        )
+        .await
+        {
+            Ok(ok) => return Err(format!("expected refusal for {raw_url}, got {ok:?}").into()),
+            Err(err) => err,
+        };
+        assert_eq!(err.error_code.as_deref(), Some("INVALID_TARGET"));
+        assert_eq!(err.refusal, Some(Refusal::InvalidTarget));
+    }
+
+    // Forbidden and cluster-private hostnames must be refused with Unreachable and zero DNS queries.
+    for raw_url in [
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://localhost/admin",
+        "http://instance-data.ec2.internal/",
+        "http://api.default.svc.cluster.local/health",
+        "http://metrics.monitoring.svc/metrics",
+        "http://redis/",
+    ] {
+        let err = match resolve_and_validate_ssrf_with_resolver(
+            raw_url,
+            &opaque_policy,
+            None,
+            MONITOR_TARGET_LABEL,
+            &resolver,
+        )
+        .await
+        {
+            Ok(ok) => return Err(format!("expected refusal for {raw_url}, got {ok:?}").into()),
+            Err(err) => err,
+        };
+        assert_eq!(err.error_code.as_deref(), Some("TARGET_UNREACHABLE"));
+        assert_eq!(err.refusal, Some(Refusal::Unreachable));
+    }
+
+    assert_eq!(
+        lookups.load(Ordering::SeqCst),
+        0,
+        "disallowed schemes and forbidden/private hostnames must never trigger DNS lookups"
+    );
+
+    // Under opaque_errors=true, NXDOMAIN and DNS-resolved private IP must produce the
+    // exact same Refusal::Unreachable + opaque message so neither wording nor retry count
+    // leaks internal DNS existence.
+    let nxdomain_resolver = CountingResolver {
+        lookups: Arc::clone(&lookups),
+        result: Err("NXDOMAIN".to_string()),
+    };
+    let private_ip_resolver = CountingResolver {
+        lookups: Arc::clone(&lookups),
+        result: Ok(vec![SocketAddr::from(([10, 42, 0, 9], 443))]),
+    };
+    let nx_err = match resolve_and_validate_ssrf_with_resolver(
+        "https://missing.corp.example.com/",
+        &opaque_policy,
+        Some(" Use a private probe."),
+        MONITOR_TARGET_LABEL,
+        &nxdomain_resolver,
+    )
+    .await
+    {
+        Ok(_) => return Err("expected NXDOMAIN refusal".into()),
+        Err(err) => err,
+    };
+    let priv_err = match resolve_and_validate_ssrf_with_resolver(
+        "https://existing.corp.example.com/",
+        &opaque_policy,
+        Some(" Use a private probe."),
+        MONITOR_TARGET_LABEL,
+        &private_ip_resolver,
+    )
+    .await
+    {
+        Ok(_) => return Err("expected private IP refusal".into()),
+        Err(err) => err,
+    };
+    assert_eq!(nx_err.refusal, Some(Refusal::Unreachable));
+    assert_eq!(priv_err.refusal, Some(Refusal::Unreachable));
+    assert_eq!(nx_err.error_code, priv_err.error_code);
+    assert_eq!(nx_err.failure_cause, "Target could not be reached.");
+    assert_eq!(priv_err.failure_cause, "Target could not be reached.");
+
+    // End-to-end execute_http_monitor with retries=2 must perform exactly 1 attempt for both
+    // forbidden/private names and NXDOMAIN under opaque_errors=true (no retry-count oracle).
+    for url in [
+        "ftp://example.com/",
+        "http://metadata.google.internal/",
+        "http://foo.cluster.local/",
+        "http://redis/",
+        "http://definitely-nonexistent-r2-t8-07.invalid./",
+    ] {
+        let mut cfg = HttpMonitorRequestConfig::website(url, false, opaque_policy.clone());
+        cfg.retries = 2;
+        cfg.retry_delay = Duration::from_millis(1);
+        let out = execute_http_monitor(&cfg).await;
+        assert!(!out.is_online);
+        assert_eq!(
+            out.probe_attempts.len(),
+            1,
+            "expected 1 attempt (0 retries) for {url}, got {}",
+            out.probe_attempts.len()
+        );
+        assert_eq!(out.total_attempts, 1);
+    }
+
+    Ok(())
+}
+
+fn der_tlv_test(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    if body.len() < 0x80 {
+        out.push(body.len() as u8);
+    } else if body.len() <= 0xff {
+        out.push(0x81);
+        out.push(body.len() as u8);
+    } else {
+        out.push(0x82);
+        out.push((body.len() >> 8) as u8);
+        out.push((body.len() & 0xff) as u8);
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+fn build_pkcs8_pbes2_pem_with_iterations(iterations: u32) -> String {
+    const OID_PBES2: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d];
+    const OID_PBKDF2: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0c];
+    const OID_HMAC_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x09];
+    const OID_AES256_CBC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a];
+
+    let iter_be = iterations.to_be_bytes();
+    let iter_trimmed = iter_be
+        .iter()
+        .position(|&b| b != 0)
+        .map_or(&iter_be[3..], |idx| &iter_be[idx..]);
+    let mut iter_der = Vec::with_capacity(iter_trimmed.len() + 1);
+    if iter_trimmed.first().is_some_and(|&b| b & 0x80 != 0) {
+        iter_der.push(0x00);
+    }
+    iter_der.extend_from_slice(iter_trimmed);
+
+    let mut pbkdf2_inner = Vec::new();
+    pbkdf2_inner.extend_from_slice(&der_tlv_test(0x04, b"12345678"));
+    pbkdf2_inner.extend_from_slice(&der_tlv_test(0x02, &iter_der));
+    pbkdf2_inner.extend_from_slice(&der_tlv_test(0x02, &[32]));
+    pbkdf2_inner.extend_from_slice(&der_tlv_test(0x30, &der_tlv_test(0x06, OID_HMAC_SHA256)));
+
+    let mut kdf_seq = der_tlv_test(0x06, OID_PBKDF2);
+    kdf_seq.extend_from_slice(&der_tlv_test(0x30, &pbkdf2_inner));
+
+    let mut enc_seq = der_tlv_test(0x06, OID_AES256_CBC);
+    enc_seq.extend_from_slice(&der_tlv_test(0x04, &[0u8; 16]));
+
+    let mut pbes2_params = der_tlv_test(0x30, &kdf_seq);
+    pbes2_params.extend_from_slice(&der_tlv_test(0x30, &enc_seq));
+
+    let mut alg_id = der_tlv_test(0x06, OID_PBES2);
+    alg_id.extend_from_slice(&der_tlv_test(0x30, &pbes2_params));
+
+    let mut top = der_tlv_test(0x30, &alg_id);
+    top.extend_from_slice(&der_tlv_test(0x04, &[0u8; 16]));
+    let der = der_tlv_test(0x30, &top);
+    format!(
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\n{}\n-----END ENCRYPTED PRIVATE KEY-----\n",
+        STANDARD.encode(&der)
+    )
+}
+
+#[tokio::test]
+async fn mtls_pkcs8_pbkdf2_iteration_cap_and_hoisted_spawn_blocking_across_retries(
+) -> Result<(), crate::test_support::BoxError> {
+    // Iterations above MAX_PBKDF2_ITERATIONS (1_000_000) must be rejected immediately.
+    let excessive_pem = build_pkcs8_pbes2_pem_with_iterations(MAX_PBKDF2_ITERATIONS + 1);
+    let err = match decrypt_pkcs8_encrypted_pem(&excessive_pem, "secret") {
+        Ok(_) => return Err("expected excessive PBKDF2 iterations to be rejected".into()),
+        Err(err) => err,
+    };
+    assert!(
+        err.contains("out of safe bounds"),
+        "unexpected error: {err}"
+    );
+
+    // Client identity decryption runs once across retries and offloads to Tokio's blocking pool.
+    let (cert_der, key_der) = self_signed_localhost_leaf()?;
+    let cert_pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        STANDARD.encode(&cert_der)
+    );
+    let key_pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(key_der.secret_der())
+    );
+
+    let req_calls = Arc::new(AtomicUsize::new(0));
+    let req_calls_srv = Arc::clone(&req_calls);
+    let app = Router::new().route(
+        "/flaky-mtls",
+        get(move || {
+            let n = req_calls_srv.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n < 2 {
+                    (StatusCode::SERVICE_UNAVAILABLE, "retry-me")
+                } else {
+                    (StatusCode::OK, "ok")
+                }
+            }
+        }),
+    );
+    let addr = serve(app).await?;
+
+    let mut cfg = HttpMonitorRequestConfig::website(
+        format!("http://{addr}/flaky-mtls"),
+        false,
+        loopback_allowlist_policy(),
+    );
+    cfg.retries = 2;
+    cfg.retry_delay = Duration::from_millis(1);
+    cfg.tls_client_certificate = Some(cert_pem.clone());
+    cfg.tls_client_key = Some(key_pem.clone());
+
+    let identity_loads = Arc::new(AtomicUsize::new(0));
+    let identity_loads_cb = Arc::clone(&identity_loads);
+    let out = execute_http_monitor_with_identity_loader(&cfg, || {
+        identity_loads_cb.fetch_add(1, Ordering::SeqCst);
+        load_client_identity_async(
+            cfg.tls_client_certificate.as_deref(),
+            cfg.tls_client_key.as_deref(),
+            cfg.tls_client_key_passphrase.as_deref(),
+        )
+    })
+    .await;
+    assert!(out.is_online, "{}", out.failure_cause);
+    assert_eq!(out.total_attempts, 3);
+    assert_eq!(req_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        identity_loads.load(Ordering::SeqCst),
+        1,
+        "client identity must be parsed/decrypted once per monitor step, not once per retry"
+    );
+
+    // Invalid mTLS key must fail immediately on attempt 1 without retrying.
+    let mut bad_cfg = HttpMonitorRequestConfig::website(
+        format!("http://{addr}/flaky-mtls"),
+        false,
+        loopback_allowlist_policy(),
+    );
+    bad_cfg.retries = 2;
+    bad_cfg.retry_delay = Duration::from_millis(1);
+    bad_cfg.tls_client_certificate = Some(cert_pem);
+    bad_cfg.tls_client_key = Some(excessive_pem);
+    bad_cfg.tls_client_key_passphrase = Some("secret".to_string());
+    let bad_out = execute_http_monitor(&bad_cfg).await;
+    assert!(!bad_out.is_online);
+    assert_eq!(bad_out.total_attempts, 1);
+    assert_eq!(bad_out.refusal, Some(Refusal::InvalidTarget));
+    assert_eq!(
+        bad_out
+            .request_failed_details
+            .as_ref()
+            .and_then(|d| d.error_code.as_deref()),
+        Some("TLS_CLIENT_AUTH_INVALID")
     );
     Ok(())
 }
