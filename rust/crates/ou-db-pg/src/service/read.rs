@@ -21,6 +21,18 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+pub(super) struct ReadRowsRequest<'a> {
+    pub(super) table: &'static PgTableDescriptor,
+    pub(super) branches: Vec<ScopedQueryBranch>,
+    pub(super) raw_select: Option<&'a Map<String, Value>>,
+    pub(super) raw_sort: Option<&'a Map<String, Value>>,
+    pub(super) sort_keys: Option<&'a [String]>,
+    pub(super) page: (u64, u32),
+    pub(super) props: &'a InteractionProps,
+    pub(super) include_deleted: bool,
+    pub(super) use_read_replica: bool,
+}
+
 impl PgService {
     /// Queries paginated rows with full RBAC, `PagedFind`, decryption, M2M hydration,
     /// per-record column withholding, and retired column null backfill.
@@ -126,17 +138,17 @@ impl PgService {
             .should_use_replica(props, table.table_name, false)
             .await;
         let (mut rows, plan) = self
-            .read_rows_with_sort_keys(
+            .read_rows(ReadRowsRequest {
                 table,
-                narrowed(rbac_res.branches, &find_by.narrowed_by),
-                select,
-                sort,
-                find_by.sort_keys.as_deref(),
-                (find_by.skip, find_by.limit),
+                branches: narrowed(rbac_res.branches, &find_by.narrowed_by),
+                raw_select: select,
+                raw_sort: sort,
+                sort_keys: find_by.sort_keys.as_deref(),
+                page: (find_by.skip, find_by.limit),
                 props,
-                find_by.include_deleted,
-                use_replica,
-            )
+                include_deleted: find_by.include_deleted,
+                use_read_replica: use_replica,
+            })
             .await?;
 
         // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
@@ -166,45 +178,21 @@ impl PgService {
 
     /// The rows `branches` reach, a page of them, with the related records `raw_select`
     /// selects, decrypted, and with retired columns backfilled as `null`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn read_rows(
         &self,
-        table: &'static PgTableDescriptor,
-        branches: Vec<ScopedQueryBranch>,
-        raw_select: Option<&Map<String, Value>>,
-        raw_sort: Option<&Map<String, Value>>,
-        page: (u64, u32),
-        props: &InteractionProps,
-        include_deleted: bool,
-        use_read_replica: bool,
+        req: ReadRowsRequest<'_>,
     ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
-        self.read_rows_with_sort_keys(
+        let ReadRowsRequest {
             table,
             branches,
             raw_select,
             raw_sort,
-            None,
-            page,
+            sort_keys,
+            page: (skip, limit),
             props,
             include_deleted,
             use_read_replica,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn read_rows_with_sort_keys(
-        &self,
-        table: &'static PgTableDescriptor,
-        branches: Vec<ScopedQueryBranch>,
-        raw_select: Option<&Map<String, Value>>,
-        raw_sort: Option<&Map<String, Value>>,
-        sort_keys: Option<&[String]>,
-        (skip, limit): (u64, u32),
-        props: &InteractionProps,
-        include_deleted: bool,
-        use_read_replica: bool,
-    ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
+        } = req;
         let plan = compile_paged_find_with_sort_keys(
             table,
             &branches,
@@ -378,16 +366,17 @@ impl PgService {
             select.insert("_id".to_string(), Value::Bool(true));
             let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
             let (rows, _) = self
-                .read_rows(
-                    target,
-                    vec![branch],
-                    Some(&select),
-                    None,
-                    (0, limit),
-                    &unhooked_root(),
-                    true,
-                    false,
-                )
+                .read_rows(ReadRowsRequest {
+                    table: target,
+                    branches: vec![branch],
+                    raw_select: Some(&select),
+                    raw_sort: None,
+                    sort_keys: None,
+                    page: (0, limit),
+                    props: &unhooked_root(),
+                    include_deleted: true,
+                    use_read_replica: false,
+                })
                 .await?;
             Ok(rows.iter().filter_map(|row| id_in(row, "_id")).collect())
         })
@@ -426,16 +415,17 @@ impl PgService {
                 .and_then(Value::as_object);
             let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
             let (rows, _) = self
-                .read_rows(
-                    target,
-                    vec![branch],
-                    select,
-                    None,
-                    (0, limit),
-                    &root,
-                    false,
-                    false,
-                )
+                .read_rows(ReadRowsRequest {
+                    table: target,
+                    branches: vec![branch],
+                    raw_select: select,
+                    raw_sort: None,
+                    sort_keys: None,
+                    page: (0, limit),
+                    props: &root,
+                    include_deleted: false,
+                    use_read_replica: false,
+                })
                 .await?;
             Ok(rows
                 .into_iter()
@@ -661,16 +651,17 @@ impl PgService {
         let mut select = Map::new();
         select.insert("_id".to_string(), Value::Bool(true));
         let (rows, _) = self
-            .read_rows(
+            .read_rows(ReadRowsRequest {
                 table,
-                branches.to_vec(),
-                Some(&select),
-                None,
+                branches: branches.to_vec(),
+                raw_select: Some(&select),
+                raw_sort: None,
+                sort_keys: None,
                 page,
                 props,
                 include_deleted,
-                false,
-            )
+                use_read_replica: false,
+            })
             .await?;
         Ok(rows
             .iter()
@@ -866,16 +857,17 @@ impl PgService {
         let mut select = select.clone();
         select.insert("_id".to_string(), Value::Bool(true));
         let (rows, _) = self
-            .read_rows(
+            .read_rows(ReadRowsRequest {
                 table,
                 branches,
-                Some(&select),
-                None,
+                raw_select: Some(&select),
+                raw_sort: None,
+                sort_keys: None,
                 page,
                 props,
                 include_deleted,
-                false,
-            )
+                use_read_replica: false,
+            })
             .await?;
         Ok(rows)
     }

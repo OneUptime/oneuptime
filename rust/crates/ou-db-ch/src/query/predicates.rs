@@ -330,18 +330,35 @@ impl<'a> StatementGenerator<'a> {
                 stmt.push_sql(" AND ");
                 self.append_bound_watchlist(stmt, &expr, obj, is_arr)
             }
-            K::EqualTo | K::EqualToOrNull | K::NotEqual | K::NotEqualOrNull => {
-                self.append_equality_operator(stmt, col, kind, raw_val, is_arr, is_txt, table_alias)
-            }
+            K::EqualTo | K::EqualToOrNull | K::NotEqual | K::NotEqualOrNull => self
+                .append_equality_operator(
+                    stmt,
+                    ColumnEqualityOp {
+                        col,
+                        kind,
+                        raw_val,
+                        is_arr,
+                        is_txt,
+                        table_alias,
+                    },
+                ),
             K::GreaterThan
             | K::GreaterThanOrEqual
             | K::LessThan
             | K::LessThanOrEqual
             | K::GreaterThanOrNull
             | K::LessThanOrNull
-            | K::InBetween => {
-                self.append_range_operator(stmt, col, kind, op_type, raw_val, obj, table_alias)
-            }
+            | K::InBetween => self.append_range_operator(
+                stmt,
+                ColumnRangeOp {
+                    col,
+                    kind,
+                    op_type,
+                    raw_val,
+                    obj,
+                    table_alias,
+                },
+            ),
             K::Includes | K::IncludesAll | K::IncludesNone | K::IncludesNoneOrNull => {
                 self.append_membership_operator(stmt, col, kind, raw_val, is_arr, table_alias)
             }
@@ -370,17 +387,19 @@ impl<'a> StatementGenerator<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn append_equality_operator(
         &self,
         stmt: &mut Statement,
-        col: &ChColumnDescriptor,
-        kind: QueryOperatorKind,
-        raw_val: &Value,
-        is_arr: bool,
-        is_txt: bool,
-        table_alias: Option<&str>,
+        op: ColumnEqualityOp<'_>,
     ) -> Result<(), ClickHouseError> {
+        let ColumnEqualityOp {
+            col,
+            kind,
+            raw_val,
+            is_arr,
+            is_txt,
+            table_alias,
+        } = op;
         use QueryOperatorKind as K;
         match kind {
             K::EqualTo => {
@@ -482,17 +501,19 @@ impl<'a> StatementGenerator<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn append_range_operator(
         &self,
         stmt: &mut Statement,
-        col: &ChColumnDescriptor,
-        kind: QueryOperatorKind,
-        op_type: &str,
-        raw_val: &Value,
-        obj: &Map<String, Value>,
-        table_alias: Option<&str>,
+        op: ColumnRangeOp<'_>,
     ) -> Result<(), ClickHouseError> {
+        let ColumnRangeOp {
+            col,
+            kind,
+            op_type,
+            raw_val,
+            obj,
+            table_alias,
+        } = op;
         use QueryOperatorKind as K;
         match kind {
             K::GreaterThan | K::GreaterThanOrEqual | K::LessThan | K::LessThanOrEqual => {
@@ -869,12 +890,14 @@ impl<'a> StatementGenerator<'a> {
                 if is_query_operator(map_entry) {
                     return self.append_map_operator_entry(
                         stmt,
-                        col,
-                        map_key,
-                        op_type,
-                        obj,
-                        has_attribute_keys,
-                        table_alias,
+                        MapOperatorEntry {
+                            col,
+                            map_key,
+                            op_type,
+                            obj,
+                            has_attribute_keys,
+                            table_alias,
+                        },
                     );
                 }
             }
@@ -901,17 +924,19 @@ impl<'a> StatementGenerator<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn append_map_operator_entry(
         &self,
         stmt: &mut Statement,
-        col: &ChColumnDescriptor,
-        map_key: &str,
-        op_type: &str,
-        obj: &Map<String, Value>,
-        has_attribute_keys: bool,
-        table_alias: Option<&str>,
+        entry: MapOperatorEntry<'_>,
     ) -> Result<(), ClickHouseError> {
+        let MapOperatorEntry {
+            col,
+            map_key,
+            op_type,
+            obj,
+            has_attribute_keys,
+            table_alias,
+        } = entry;
         let raw_val = obj.get("value").unwrap_or(&Value::Null);
         match op_type {
             "OnWatchlist" | "NotOnWatchlist" => Err(ClickHouseError::BadQuery(
@@ -971,13 +996,15 @@ impl<'a> StatementGenerator<'a> {
             "GreaterThan" | "GreaterThanOrEqual" | "LessThan" | "LessThanOrEqual" | "InBetween" => {
                 append_map_numeric_operator(
                     stmt,
-                    col.key,
-                    map_key,
-                    op_type,
-                    raw_val,
-                    obj,
-                    has_attribute_keys,
-                    table_alias,
+                    MapNumericOperator {
+                        col_key: col.key,
+                        map_key,
+                        op_type,
+                        raw_val,
+                        obj,
+                        has_attribute_keys,
+                        table_alias,
+                    },
                 )
             }
             "Includes" | "IncludesNone" | "IncludesNoneOrNull" => append_map_membership(
@@ -1174,17 +1201,56 @@ fn append_map_equality(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ColumnEqualityOp<'a> {
+    col: &'a ChColumnDescriptor,
+    kind: QueryOperatorKind,
+    raw_val: &'a Value,
+    is_arr: bool,
+    is_txt: bool,
+    table_alias: Option<&'a str>,
+}
+
+struct ColumnRangeOp<'a> {
+    col: &'a ChColumnDescriptor,
+    kind: QueryOperatorKind,
+    op_type: &'a str,
+    raw_val: &'a Value,
+    obj: &'a Map<String, Value>,
+    table_alias: Option<&'a str>,
+}
+
+struct MapOperatorEntry<'a> {
+    col: &'a ChColumnDescriptor,
+    map_key: &'a str,
+    op_type: &'a str,
+    obj: &'a Map<String, Value>,
+    has_attribute_keys: bool,
+    table_alias: Option<&'a str>,
+}
+
+struct MapNumericOperator<'a> {
+    col_key: &'a str,
+    map_key: &'a str,
+    op_type: &'a str,
+    raw_val: &'a Value,
+    obj: &'a Map<String, Value>,
+    has_attribute_keys: bool,
+    table_alias: Option<&'a str>,
+}
+
 fn append_map_numeric_operator(
     stmt: &mut Statement,
-    col_key: &str,
-    map_key: &str,
-    op_type: &str,
-    raw_val: &Value,
-    obj: &Map<String, Value>,
-    has_attribute_keys: bool,
-    table_alias: Option<&str>,
+    op: MapNumericOperator<'_>,
 ) -> Result<(), ClickHouseError> {
+    let MapNumericOperator {
+        col_key,
+        map_key,
+        op_type,
+        raw_val,
+        obj,
+        has_attribute_keys,
+        table_alias,
+    } = op;
     // InBetween and the OrNull forms are read as their
     // names say. Node has no branch for them on a map key:
     // it compares the key's value with the operator's text

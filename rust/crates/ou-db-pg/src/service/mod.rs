@@ -833,16 +833,17 @@ impl PgService {
                 };
                 let limit = u32::try_from(unknown.len()).unwrap_or(u32::MAX);
                 let (found, _) = self
-                    .read_rows(
+                    .read_rows(read::ReadRowsRequest {
                         table,
-                        vec![branch],
-                        Some(&select),
-                        None,
-                        (0, limit),
-                        &InteractionProps::root(),
-                        true,
-                        false,
-                    )
+                        branches: vec![branch],
+                        raw_select: Some(&select),
+                        raw_sort: None,
+                        sort_keys: None,
+                        page: (0, limit),
+                        props: &InteractionProps::root(),
+                        include_deleted: true,
+                        use_read_replica: false,
+                    })
                     .await?;
                 for row in &found {
                     if let (Some(id), Some(tenant)) =

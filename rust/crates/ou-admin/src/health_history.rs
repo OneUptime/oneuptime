@@ -886,19 +886,30 @@ fn change_fields(value: Option<&Value>) -> Vec<Value> {
         .collect()
 }
 
-/// One change as the API answers it (`InstanceChange`), or none when its
-/// kind is none of [`CHANGE_KINDS`] (`toChange`).
-#[allow(clippy::too_many_arguments)]
-fn change_answer(
+struct InstanceChangeInput<'a> {
     id: Uuid,
-    kind: &str,
+    kind: &'a str,
     occurred_at: DateTime<Utc>,
     app_version: Option<String>,
     actor_user_id: Option<Uuid>,
     actor_name: Option<String>,
     summary: Option<String>,
-    metadata: &Value,
-) -> Option<Value> {
+    metadata: &'a Value,
+}
+
+/// One change as the API answers it (`InstanceChange`), or none when its
+/// kind is none of [`CHANGE_KINDS`] (`toChange`).
+fn change_answer(input: InstanceChangeInput<'_>) -> Option<Value> {
+    let InstanceChangeInput {
+        id,
+        kind,
+        occurred_at,
+        app_version,
+        actor_user_id,
+        actor_name,
+        summary,
+        metadata,
+    } = input;
     if !CHANGE_KINDS.contains(&kind) {
         return None;
     }
@@ -1046,16 +1057,16 @@ pub async fn read_changes(
         .into_iter()
         .filter_map(|event| {
             let actor_name = event.actor_user_id.and_then(|id| names.get(&id).cloned());
-            change_answer(
-                event.id,
-                &event.kind,
-                event.occurred_at,
-                event.app_version,
-                event.actor_user_id,
+            change_answer(InstanceChangeInput {
+                id: event.id,
+                kind: &event.kind,
+                occurred_at: event.occurred_at,
+                app_version: event.app_version,
+                actor_user_id: event.actor_user_id,
                 actor_name,
-                event.summary,
-                &event.metadata,
-            )
+                summary: event.summary,
+                metadata: &event.metadata,
+            })
         })
         .collect()
 }
@@ -1728,16 +1739,16 @@ mod tests {
             "migrationCount": 5.7,
             "credential": "",
         });
-        let change = change_answer(
+        let change = change_answer(InstanceChangeInput {
             id,
-            "version-changed",
-            at("2026-12-16T10:00:00Z")?,
-            Some("18.8.0".to_string()),
-            None,
-            None,
-            Some("Updated".to_string()),
-            &metadata,
-        )
+            kind: "version-changed",
+            occurred_at: at("2026-12-16T10:00:00Z")?,
+            app_version: Some("18.8.0".to_string()),
+            actor_user_id: None,
+            actor_name: None,
+            summary: Some("Updated".to_string()),
+            metadata: &metadata,
+        })
         .ok_or("a change")?;
         assert_eq!(change["id"], id.to_string());
         assert_eq!(change["at"], "2026-12-16T10:00:00.000Z");
@@ -1753,16 +1764,16 @@ mod tests {
         assert_eq!(change["credential"], Value::Null);
         assert_eq!(change["actorName"], Value::Null);
         assert_eq!(change["summary"], "Updated");
-        assert!(change_answer(
+        assert!(change_answer(InstanceChangeInput {
             id,
-            "something-else",
-            Utc::now(),
-            None,
-            None,
-            None,
-            None,
-            &metadata
-        )
+            kind: "something-else",
+            occurred_at: Utc::now(),
+            app_version: None,
+            actor_user_id: None,
+            actor_name: None,
+            summary: None,
+            metadata: &metadata,
+        })
         .is_none());
         Ok(())
     }

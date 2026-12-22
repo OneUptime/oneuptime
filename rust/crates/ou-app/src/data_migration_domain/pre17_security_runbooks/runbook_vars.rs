@@ -385,14 +385,25 @@ fn collect_needed_credential_ids(rbs: &[(Uuid, Value)]) -> HashSet<Uuid> {
     cred_ids_needed
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn move_project_credentials(
-    pool: &PgPool,
+struct ProjectCredentialContext<'a> {
+    pool: &'a PgPool,
     project_id: Uuid,
+    encryption_secret: &'a str,
+    previous_encryption_secret: Option<&'a str>,
+}
+
+struct CredentialMigrationMeta<'a> {
+    cname: &'a str,
+    base: &'a str,
+    desc: &'a str,
+    created_by: Option<Uuid>,
+    runners: &'a [Uuid],
+}
+
+async fn move_project_credentials(
+    ctx: &ProjectCredentialContext<'_>,
     cid_vec: &[Uuid],
     has_cred_runner_table: bool,
-    encryption_secret: &str,
-    previous_encryption_secret: Option<&str>,
     names: &mut VariableNameAllocator,
 ) -> Result<
     (
@@ -401,6 +412,9 @@ async fn move_project_credentials(
     ),
     String,
 > {
+    let ProjectCredentialContext {
+        pool, project_id, ..
+    } = *ctx;
     let mut ssh_creds: HashMap<Uuid, MovedSshCredential> = HashMap::new();
     let mut k8s_creds: HashMap<Uuid, MovedK8sCredential> = HashMap::new();
 
@@ -459,39 +473,19 @@ async fn move_project_credentials(
             truncate_chars(&cname, 200)
         );
 
+        let meta = CredentialMigrationMeta {
+            cname: &cname,
+            base: &base,
+            desc: &desc,
+            created_by,
+            runners,
+        };
         if ctype == "SSH" {
-            if let Some(moved) = move_ssh_credential(
-                pool,
-                &cred,
-                project_id,
-                &base,
-                &desc,
-                created_by,
-                runners,
-                encryption_secret,
-                previous_encryption_secret,
-                names,
-            )
-            .await
-            {
+            if let Some(moved) = move_ssh_credential(ctx, &cred, &meta, names).await {
                 ssh_creds.insert(cid, moved);
             }
         } else if ctype == "Kubernetes" {
-            if let Some(moved) = move_k8s_credential(
-                pool,
-                &cred,
-                project_id,
-                &cname,
-                &base,
-                &desc,
-                created_by,
-                runners,
-                encryption_secret,
-                previous_encryption_secret,
-                names,
-            )
-            .await
-            {
+            if let Some(moved) = move_k8s_credential(ctx, &cred, &meta, names).await {
                 k8s_creds.insert(cid, moved);
             }
         }
@@ -500,19 +494,25 @@ async fn move_project_credentials(
     Ok((ssh_creds, k8s_creds))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn move_ssh_credential(
-    pool: &PgPool,
+    ctx: &ProjectCredentialContext<'_>,
     cred: &sqlx::postgres::PgRow,
-    project_id: Uuid,
-    base: &str,
-    desc: &str,
-    created_by: Option<Uuid>,
-    runners: &[Uuid],
-    encryption_secret: &str,
-    previous_encryption_secret: Option<&str>,
+    meta: &CredentialMigrationMeta<'_>,
     names: &mut VariableNameAllocator,
 ) -> Option<MovedSshCredential> {
+    let ProjectCredentialContext {
+        pool,
+        project_id,
+        encryption_secret,
+        previous_encryption_secret,
+    } = *ctx;
+    let CredentialMigrationMeta {
+        base,
+        desc,
+        created_by,
+        runners,
+        ..
+    } = *meta;
     let host = cred
         .try_get::<Option<String>, _>("sshHostname")
         .ok()
@@ -616,20 +616,25 @@ async fn move_ssh_credential(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn move_k8s_credential(
-    pool: &PgPool,
+    ctx: &ProjectCredentialContext<'_>,
     cred: &sqlx::postgres::PgRow,
-    project_id: Uuid,
-    cname: &str,
-    base: &str,
-    desc: &str,
-    created_by: Option<Uuid>,
-    runners: &[Uuid],
-    encryption_secret: &str,
-    previous_encryption_secret: Option<&str>,
+    meta: &CredentialMigrationMeta<'_>,
     names: &mut VariableNameAllocator,
 ) -> Option<MovedK8sCredential> {
+    let ProjectCredentialContext {
+        pool,
+        project_id,
+        encryption_secret,
+        previous_encryption_secret,
+    } = *ctx;
+    let CredentialMigrationMeta {
+        cname,
+        base,
+        desc,
+        created_by,
+        runners,
+    } = *meta;
     let api_url = cred
         .try_get::<Option<String>, _>("kubernetesApiServerUrl")
         .ok()
@@ -1017,16 +1022,13 @@ pub(super) async fn move_runbook_secrets_and_credentials_to_variables(
 
         let (ssh_creds, k8s_creds) = if has_cred_table && !cred_ids_needed.is_empty() {
             let cid_vec: Vec<Uuid> = cred_ids_needed.into_iter().collect();
-            move_project_credentials(
+            let ctx = ProjectCredentialContext {
                 pool,
                 project_id,
-                &cid_vec,
-                has_cred_runner_table,
                 encryption_secret,
                 previous_encryption_secret,
-                &mut names,
-            )
-            .await?
+            };
+            move_project_credentials(&ctx, &cid_vec, has_cred_runner_table, &mut names).await?
         } else {
             (HashMap::new(), HashMap::new())
         };

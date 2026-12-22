@@ -15,6 +15,17 @@ use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+struct UniqueConflictQuery<'a> {
+    table: &'static PgTableDescriptor,
+    column: &'a str,
+    target_raw: &'a str,
+    target_norm: &'a str,
+    is_text_like: bool,
+    scope_vals: &'a [(&'a str, Option<String>)],
+    exclude_id: Option<Uuid>,
+    has_archived: bool,
+}
+
 impl PgService {
     /// Enforces `@UniqueColumnBy`, `@UniqueColumnsTogether`, and `@UniqueNameWhenRequired`
     /// (`Project.requireUniqueNames`) for a create or single-row update (`#14405` Finding 1).
@@ -60,16 +71,16 @@ impl PgService {
             }
 
             if let Some((archived_conflict, holder_id)) = self
-                .find_unique_column_conflict(
+                .find_unique_column_conflict(&UniqueConflictQuery {
                     table,
-                    spec.column,
-                    &target_text,
-                    &target_norm,
+                    column: spec.column,
+                    target_raw: &target_text,
+                    target_norm: &target_norm,
                     is_text_like,
-                    &scope_vals,
+                    scope_vals: &scope_vals,
                     exclude_id,
                     has_archived,
-                )
+                })
                 .await?
             {
                 if spec.column == "name" {
@@ -329,18 +340,20 @@ impl PgService {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn find_unique_column_conflict(
         &self,
-        table: &'static PgTableDescriptor,
-        column: &str,
-        target_raw: &str,
-        target_norm: &str,
-        is_text_like: bool,
-        scope_vals: &[(&str, Option<String>)],
-        exclude_id: Option<Uuid>,
-        has_archived: bool,
+        query: &UniqueConflictQuery<'_>,
     ) -> Result<Option<(bool, Option<String>)>, DbError> {
+        let UniqueConflictQuery {
+            table,
+            column,
+            target_raw,
+            target_norm,
+            is_text_like,
+            scope_vals,
+            exclude_id,
+            has_archived,
+        } = *query;
         if let Some(pool) = self.executor.primary_pool() {
             let tbl = quote_table_ident(table.table_name)?;
             let col_q = quote_ident(column)?;

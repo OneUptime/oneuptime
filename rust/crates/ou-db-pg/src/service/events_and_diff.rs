@@ -16,6 +16,16 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
 
+pub(super) struct RowUpdateDiffRequest<'a> {
+    pub(super) table: &'static PgTableDescriptor,
+    pub(super) id: Uuid,
+    pub(super) before: &'a UpdateDiffSnapshot,
+    pub(super) spec: &'a UpdateWriteSpec<'a>,
+    pub(super) stored_patch: &'a PgRow,
+    pub(super) heard_only_where_watched: bool,
+    pub(super) need_workflow_payload: bool,
+}
+
 impl PgService {
     pub(super) async fn emit_post_write_events(
         &self,
@@ -334,17 +344,19 @@ impl PgService {
         UpdateDiffSnapshot { state, m2m_before }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn compute_row_update_changes(
         &self,
-        table: &'static PgTableDescriptor,
-        id: Uuid,
-        before: &UpdateDiffSnapshot,
-        spec: &UpdateWriteSpec<'_>,
-        stored_patch: &PgRow,
-        heard_only_where_watched: bool,
-        need_workflow_payload: bool,
+        req: RowUpdateDiffRequest<'_>,
     ) -> Option<RowUpdateChange> {
+        let RowUpdateDiffRequest {
+            table,
+            id,
+            before,
+            spec,
+            stored_patch,
+            heard_only_where_watched,
+            need_workflow_payload,
+        } = req;
         let mut changed_scalar_cols: Vec<String> = Vec::new();
         let mut row_sql_after_values: PgRow = Map::new();
 

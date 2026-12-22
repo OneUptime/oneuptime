@@ -20,6 +20,16 @@ use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+struct AfterCreateInsert<'a> {
+    ctx: HookContext<'a>,
+    hooks: Option<&'a dyn ModelHooks>,
+    on_create: &'a mut OnCreate,
+    persisted: PgRow,
+    record_id_uuid: Uuid,
+    is_owned_by_creator_first: bool,
+    props: &'a InteractionProps,
+}
+
 impl PgService {
     /// Creates a new record through the complete OneUptime write pipeline:
     /// client `_id` guard -> `CreatePermission` -> `on_before_create` -> ID gen (v7/v4) ->
@@ -392,15 +402,15 @@ impl PgService {
             .mark_write(&props, table.table_name, &record_tenants)
             .await;
 
-        self.after_create_insert(
+        self.after_create_insert(AfterCreateInsert {
             ctx,
             hooks,
             on_create,
             persisted,
-            record_id,
+            record_id_uuid: record_id,
             is_owned_by_creator_first,
-            &props,
-        )
+            props: &props,
+        })
         .await
     }
 
@@ -489,17 +499,19 @@ impl PgService {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn after_create_insert(
         &self,
-        ctx: HookContext<'_>,
-        hooks: Option<&dyn ModelHooks>,
-        on_create: &mut OnCreate,
-        mut persisted: PgRow,
-        record_id_uuid: Uuid,
-        is_owned_by_creator_first: bool,
-        props: &InteractionProps,
+        req: AfterCreateInsert<'_>,
     ) -> Result<CreateResult, DbError> {
+        let AfterCreateInsert {
+            ctx,
+            hooks,
+            on_create,
+            mut persisted,
+            record_id_uuid,
+            is_owned_by_creator_first,
+            props,
+        } = req;
         let table = ctx.table;
         // Decrypt for caller & hooks
         self.decrypt_row(table, &mut persisted);

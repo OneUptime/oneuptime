@@ -110,7 +110,7 @@ pub fn state_with_providers<C>(
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    let state = Arc::new(core_state(
+    let state = Arc::new(core_state(CoreStateInputs {
         app,
         env,
         datastores,
@@ -122,31 +122,45 @@ where
         ai_service,
         events,
         token_signing_key,
-    ));
+    }));
     // OneUptime AI reads a cloud account live through the clouds this state reaches.
     crate::cloud_live_reads::install(&state, datastores.postgres.clone());
     state
 }
 
-/// [`state_with_providers`]'s state before it is shared, for a caller that wires one more
-/// part into it first.
-#[allow(clippy::too_many_arguments)]
-fn core_state<C>(
-    app: &AppConfig,
-    env: &EnvSource,
-    datastores: &Datastores,
-    database: &AppDatabase,
-    edition: &Edition,
+struct CoreStateInputs<'a, C> {
+    app: &'a AppConfig,
+    env: &'a EnvSource,
+    datastores: &'a Datastores,
+    database: &'a AppDatabase,
+    edition: &'a Edition,
     auth: Arc<dyn AuthResolver>,
     cache: Arc<C>,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     ai_service: Option<Arc<AiService>>,
     events: Option<Arc<dyn ClosedLoopEventPublisher>>,
-    token_signing_key: Option<&str>,
-) -> CoreDomainState
+    token_signing_key: Option<&'a str>,
+}
+
+/// [`state_with_providers`]'s state before it is shared, for a caller that wires one more
+/// part into it first.
+fn core_state<C>(inputs: CoreStateInputs<'_, C>) -> CoreDomainState
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
+    let CoreStateInputs {
+        app,
+        env,
+        datastores,
+        database,
+        edition,
+        auth,
+        cache,
+        billing_provider,
+        ai_service,
+        events,
+        token_signing_key,
+    } = inputs;
     let encryption_secret = keys::encryption_secret(env);
     let previous = env.previous_encryption_secret();
     let mut store = PgCoreStore::new(datastores.postgres.clone())
@@ -318,21 +332,21 @@ pub fn router_with_providers<C>(
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    let mut state = core_state(
-        context.config,
-        context.env,
-        context.datastores,
-        context.database,
-        context.edition,
+    let mut state = core_state(CoreStateInputs {
+        app: context.config,
+        env: context.env,
+        datastores: context.datastores,
+        database: context.database,
+        edition: context.edition,
         auth,
         cache,
         billing_provider,
         ai_service,
-        context
+        events: context
             .mcp_broadcaster
             .map(|broadcaster| crate::ai_events::publisher(Arc::clone(broadcaster))),
-        Some(context.signing_key.active_key()),
-    );
+        token_signing_key: Some(context.signing_key.active_key()),
+    });
     state.cloud_savings_code_tasks = code_tasks.map(|code| {
         Arc::new(crate::savings_code_tasks::SavingsCode(code))
             as Arc<dyn ou_domain_core::cloud_savings::code_fix::SavingsCodeTasks>

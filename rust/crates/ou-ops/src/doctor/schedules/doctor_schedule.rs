@@ -118,17 +118,28 @@ pub fn scheduled_every_of(text: &str) -> Option<u32> {
     None
 }
 
-#[allow(clippy::too_many_arguments)]
-fn doctor_schedule_files_of(
-    folder: &str,
-    node: &str,
-    path_value: &str,
-    docker_settings: &[(String, String)],
-    home: &str,
-    user: &str,
-    every: &str,
+struct DoctorScheduleFilesInput<'a> {
+    folder: &'a str,
+    node: &'a str,
+    path_value: &'a str,
+    docker_settings: &'a [(String, String)],
+    home: &'a str,
+    user: &'a str,
+    every: &'a str,
     every_minutes: u32,
-) -> ScheduleFiles {
+}
+
+fn doctor_schedule_files_of(input: &DoctorScheduleFilesInput<'_>) -> ScheduleFiles {
+    let DoctorScheduleFilesInput {
+        folder,
+        node,
+        path_value,
+        docker_settings,
+        home,
+        user,
+        every,
+        every_minutes,
+    } = *input;
     let written_for =
         format!("# Written by npm start for {folder}, from DOCTOR_SCHEDULE in its config.env.");
     let rewritten = "# npm start writes it again: change that setting, and run npm start.";
@@ -819,16 +830,17 @@ pub fn schedule_doctor(
             is_schedulable_value(val).then(|| ((*name).to_string(), val.to_string()))
         })
         .collect();
-    let files = doctor_schedule_files_of(
-        &folder_str,
-        &node_bin,
-        &schedule_path_of(&node_bin, docker.as_deref()),
-        &docker_settings,
-        effects.home(),
-        effects.user(),
-        &every,
+    let schedule_path = schedule_path_of(&node_bin, docker.as_deref());
+    let files = doctor_schedule_files_of(&DoctorScheduleFilesInput {
+        folder: &folder_str,
+        node: &node_bin,
+        path_value: &schedule_path,
+        docker_settings: &docker_settings,
+        home: effects.home(),
+        user: effects.user(),
+        every: &every,
         every_minutes,
-    );
+    });
     let runs = every_words_of(every_minutes);
 
     let ctx = DoctorInstallContext {

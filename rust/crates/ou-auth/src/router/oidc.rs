@@ -320,21 +320,23 @@ pub(super) async fn sign_in_with_project_oidc(
     );
     complete_project_sso_login(
         state,
-        project_id,
-        provider_id,
-        &provider.name,
-        "oidc",
-        PROJECT_OIDC,
-        &provider.default_team_ids,
-        &outcome.email,
-        outcome.name.as_deref(),
-        None,
-        headers,
-        meta,
-        None,
-        stored.is_mobile.then_some(stored.mobile_flow_id.as_deref()),
-        provider_sign_in,
-        sign_in_again,
+        ProjectSsoCompletion {
+            project_id,
+            provider_id,
+            provider_name: &provider.name,
+            kind: "oidc",
+            provider_type: PROJECT_OIDC,
+            default_team_ids: &provider.default_team_ids,
+            email: &outcome.email,
+            name: outcome.name.as_deref(),
+            object_id: None,
+            headers,
+            meta,
+            relay_state: None,
+            oidc_mobile_flow: stored.is_mobile.then_some(stored.mobile_flow_id.as_deref()),
+            provider_sign_in,
+            sign_in_again,
+        },
     )
     .await
 }
@@ -513,19 +515,21 @@ pub(super) async fn sign_in_with_global_oidc(
         oidc_sign_in_for_sign_out(&provider, GLOBAL_OIDC, provider_id, &outcome, is_mobile);
     complete_global_sso_login(
         state,
-        provider_id,
-        &provider.name,
-        GLOBAL_OIDC,
-        provider.disable_sign_up_with_sso,
-        &provider.global_attachments,
-        &outcome.email,
-        outcome.name.as_deref(),
-        headers,
-        meta,
-        None,
-        is_mobile.then_some(stored.mobile_flow_id.as_deref()),
-        provider_sign_in,
-        sign_in_again,
+        GlobalSsoCompletion {
+            provider_id,
+            provider_name: &provider.name,
+            provider_type: GLOBAL_OIDC,
+            disable_sign_up_with_sso: provider.disable_sign_up_with_sso,
+            attachments: &provider.global_attachments,
+            email: &outcome.email,
+            name: outcome.name.as_deref(),
+            headers,
+            meta,
+            relay_state: None,
+            oidc_mobile_flow: is_mobile.then_some(stored.mobile_flow_id.as_deref()),
+            provider_sign_in,
+            sign_in_again,
+        },
     )
     .await
 }
@@ -890,25 +894,45 @@ pub(super) fn oidc_sign_in_for_sign_out(
     .map(ProviderSignIn::Oidc)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct ProjectSsoCompletion<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) provider_id: &'a str,
+    pub(super) provider_name: &'a str,
+    pub(super) kind: &'a str,
+    pub(super) provider_type: &'a str,
+    pub(super) default_team_ids: &'a [String],
+    pub(super) email: &'a str,
+    pub(super) name: Option<&'a str>,
+    pub(super) object_id: Option<&'a str>,
+    pub(super) headers: &'a HeaderMap,
+    pub(super) meta: &'a RequestMeta,
+    pub(super) relay_state: Option<&'a str>,
+    pub(super) oidc_mobile_flow: Option<Option<&'a str>>,
+    pub(super) provider_sign_in: Option<ProviderSignIn>,
+    pub(super) sign_in_again: Option<SessionSignInAgain>,
+}
+
 pub(super) async fn complete_project_sso_login(
     state: &IdentityAppState,
-    project_id: &str,
-    provider_id: &str,
-    provider_name: &str,
-    kind: &str,
-    provider_type: &str,
-    default_team_ids: &[String],
-    email: &str,
-    name: Option<&str>,
-    object_id: Option<&str>,
-    headers: &HeaderMap,
-    meta: &RequestMeta,
-    relay_state: Option<&str>,
-    oidc_mobile_flow: Option<Option<&str>>,
-    provider_sign_in: Option<ProviderSignIn>,
-    sign_in_again: Option<SessionSignInAgain>,
+    completion: ProjectSsoCompletion<'_>,
 ) -> Result<Response, AuthError> {
+    let ProjectSsoCompletion {
+        project_id,
+        provider_id,
+        provider_name,
+        kind,
+        provider_type,
+        default_team_ids,
+        email,
+        name,
+        object_id,
+        headers,
+        meta,
+        relay_state,
+        oidc_mobile_flow,
+        provider_sign_in,
+        sign_in_again,
+    } = completion;
     let is_mobile = is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow);
     // A sign-in the provider vouched for that OneUptime refuses, for the audit log of every
     // project the account's person is a member of (issue #6788), after the answer. The provider
@@ -1176,23 +1200,41 @@ pub(super) async fn complete_project_sso_login(
     redirect_with_cookies(&dashboard, &cookies)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct GlobalSsoCompletion<'a> {
+    pub(super) provider_id: &'a str,
+    pub(super) provider_name: &'a str,
+    pub(super) provider_type: &'a str,
+    pub(super) disable_sign_up_with_sso: bool,
+    pub(super) attachments: &'a [crate::saml::GlobalSsoAttachment],
+    pub(super) email: &'a str,
+    pub(super) name: Option<&'a str>,
+    pub(super) headers: &'a HeaderMap,
+    pub(super) meta: &'a RequestMeta,
+    pub(super) relay_state: Option<&'a str>,
+    pub(super) oidc_mobile_flow: Option<Option<&'a str>>,
+    pub(super) provider_sign_in: Option<ProviderSignIn>,
+    pub(super) sign_in_again: Option<SessionSignInAgain>,
+}
+
 pub(super) async fn complete_global_sso_login(
     state: &IdentityAppState,
-    provider_id: &str,
-    provider_name: &str,
-    provider_type: &str,
-    disable_sign_up_with_sso: bool,
-    attachments: &[crate::saml::GlobalSsoAttachment],
-    email: &str,
-    name: Option<&str>,
-    headers: &HeaderMap,
-    meta: &RequestMeta,
-    relay_state: Option<&str>,
-    oidc_mobile_flow: Option<Option<&str>>,
-    provider_sign_in: Option<ProviderSignIn>,
-    sign_in_again: Option<SessionSignInAgain>,
+    completion: GlobalSsoCompletion<'_>,
 ) -> Result<Response, AuthError> {
+    let GlobalSsoCompletion {
+        provider_id,
+        provider_name,
+        provider_type,
+        disable_sign_up_with_sso,
+        attachments,
+        email,
+        name,
+        headers,
+        meta,
+        relay_state,
+        oidc_mobile_flow,
+        provider_sign_in,
+        sign_in_again,
+    } = completion;
     let is_mobile = is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow);
     // A sign-in the provider vouched for that OneUptime refuses, for the audit log of every
     // project the account's person is a member of (issue #6788), after the answer. The server's

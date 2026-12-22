@@ -235,13 +235,15 @@ pub(super) async fn provider_callback(
     );
     let answer = provider_callback_answer(
         state,
-        headers,
-        meta,
-        query,
-        provider,
-        &client,
-        decoded_state,
-        attribution,
+        SocialCallbackContext {
+            headers,
+            meta,
+            query,
+            provider,
+            client: &client,
+            decoded_state,
+            attribution,
+        },
     );
     let protocol = meta.cookie_protocol;
     let spent = [
@@ -261,22 +263,34 @@ pub(super) async fn provider_callback(
     attach_cookies(answer.await, &spent)
 }
 
+pub(super) struct SocialCallbackContext<'a> {
+    pub(super) headers: &'a HeaderMap,
+    pub(super) meta: &'a RequestMeta,
+    pub(super) query: &'a HashMap<String, String>,
+    pub(super) provider: &'a SocialProvider,
+    pub(super) client: &'a ProviderClient<'a>,
+    pub(super) decoded_state: Option<OidcStateCookiePayload>,
+    pub(super) attribution: Option<SignUpAttribution>,
+}
+
 /// The callback's answer for a provider this server offers, in Node's
 /// order: SSO, a sign-in the visitor cancelled, one whose state is not
 /// this browser's, the provider's answer, then the account. What went
 /// wrong with the provider is logged; the visitor is told the provider's
 /// own words for what they can act on, and "please try again" otherwise.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn provider_callback_answer(
     state: &IdentityAppState,
-    headers: &HeaderMap,
-    meta: &RequestMeta,
-    query: &HashMap<String, String>,
-    provider: &SocialProvider,
-    client: &ProviderClient<'_>,
-    decoded_state: Option<OidcStateCookiePayload>,
-    attribution: Option<SignUpAttribution>,
+    ctx: SocialCallbackContext<'_>,
 ) -> Response {
+    let SocialCallbackContext {
+        headers,
+        meta,
+        query,
+        provider,
+        client,
+        decoded_state,
+        attribution,
+    } = ctx;
     let name = provider.name;
     let is_mobile = decoded_state.as_ref().is_some_and(|s| s.is_mobile);
     let mobile_flow_id = decoded_state
@@ -338,15 +352,17 @@ pub(super) async fn provider_callback_answer(
         .map(|requested_at| judge_sign_in_again(requested_at, auth_time, now));
     finish_social_provider_sign_in(
         state,
-        provider,
-        &email,
-        person.as_deref(),
-        headers,
-        meta,
-        attribution.as_ref(),
-        is_mobile,
-        mobile_flow_id.as_deref(),
-        sign_in_again,
+        SocialSignInFinish {
+            provider,
+            email: &email,
+            name: person.as_deref(),
+            headers,
+            meta,
+            attribution: attribution.as_ref(),
+            is_mobile,
+            mobile_flow_id: mobile_flow_id.as_deref(),
+            sign_in_again,
+        },
     )
     .await
     .unwrap_or_else(|error| {
@@ -523,19 +539,33 @@ pub(super) async fn exchange_provider_code_for_claims(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct SocialSignInFinish<'a> {
+    pub(super) provider: &'a SocialProvider,
+    pub(super) email: &'a str,
+    pub(super) name: Option<&'a str>,
+    pub(super) headers: &'a HeaderMap,
+    pub(super) meta: &'a RequestMeta,
+    pub(super) attribution: Option<&'a SignUpAttribution>,
+    pub(super) is_mobile: bool,
+    pub(super) mobile_flow_id: Option<&'a str>,
+    pub(super) sign_in_again: Option<SessionSignInAgain>,
+}
+
 pub(super) async fn finish_social_provider_sign_in(
     state: &IdentityAppState,
-    provider: &SocialProvider,
-    email: &str,
-    name: Option<&str>,
-    headers: &HeaderMap,
-    meta: &RequestMeta,
-    attribution: Option<&SignUpAttribution>,
-    is_mobile: bool,
-    mobile_flow_id: Option<&str>,
-    sign_in_again: Option<SessionSignInAgain>,
+    finish: SocialSignInFinish<'_>,
 ) -> Result<Response, AuthError> {
+    let SocialSignInFinish {
+        provider,
+        email,
+        name,
+        headers,
+        meta,
+        attribution,
+        is_mobile,
+        mobile_flow_id,
+        sign_in_again,
+    } = finish;
     let provider_name = provider.name;
     let settings = state.store.get_global_settings().await?;
     let existing = state.store.find_user_by_email(email).await?;
