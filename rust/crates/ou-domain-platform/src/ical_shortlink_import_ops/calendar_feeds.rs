@@ -1195,7 +1195,56 @@ pub(super) fn build_feed_status_json(
     status
 }
 
-pub(super) async fn rotate_or_mint_feed(
+fn new_calendar_feed_record(
+    kind: CalendarFeedKind,
+    project_id: &str,
+    user_id: Option<&str>,
+    schedule_id: Option<&str>,
+    calendar_name: &str,
+    encryption_secret: &str,
+    now: DateTime<Utc>,
+) -> CalendarFeedRecord {
+    let plaintext = mint_calendar_feed_token();
+    let new_hash = hash_calendar_feed_token(&plaintext);
+    let hint = calendar_token_hint(&plaintext);
+    let encrypted = ou_crypto::encrypt(&plaintext, encryption_secret);
+    CalendarFeedRecord {
+        id: Uuid::new_v4().to_string(),
+        kind,
+        project_id: project_id.to_string(),
+        user_id: user_id.map(ToString::to_string),
+        schedule_id: schedule_id.map(ToString::to_string),
+        calendar_name: calendar_name.to_string(),
+        is_enabled: true,
+        plan_enabled: true,
+        owner_is_project_member: true,
+        include_covering_shifts: true,
+        include_coverage_gaps: false,
+        minimum_gap_minutes: 60,
+        rotate_when_member_leaves: false,
+        encrypted_token: encrypted,
+        token_hash: new_hash,
+        token_hint: hint,
+        rotated_at: now,
+        previous_token_hash: None,
+        previous_token_expires_at: None,
+        past_days: DEFAULT_ON_CALL_PAST_DAYS,
+        future_days: DEFAULT_ON_CALL_FUTURE_DAYS,
+        refresh_interval: "PT1H".to_string(),
+        last_modified: now,
+        fetch_count: 0,
+        last_fetched_at: None,
+        last_fetched_client: None,
+        last_render_truncated: false,
+        simulate_render_error: false,
+        simulate_render_delay_ms: 0,
+    }
+}
+
+/// Publishes a shared calendar feed if none exists yet, or re-enables an existing feed
+/// without rotating its live token (`R2-T3-12` / `#16393`). Purges cached bodies when
+/// re-enabling an existing feed (preserving shared schedule segments when minting a brand-new feed).
+pub(super) async fn publish_or_enable_feed(
     state: &PlatformDomainState,
     kind: CalendarFeedKind,
     project_id: &str,
@@ -1204,58 +1253,113 @@ pub(super) async fn rotate_or_mint_feed(
     calendar_name: &str,
 ) -> StoreResult<CalendarFeedRecord> {
     let now = state.config.now();
-    let plaintext = mint_calendar_feed_token();
-    let new_hash = hash_calendar_feed_token(&plaintext);
-    let hint = calendar_token_hint(&plaintext);
-    let encrypted = ou_crypto::encrypt(&plaintext, &state.config.encryption_secret);
-
     let feed = if let Some(mut existing) = state
         .store
         .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
         .await?
     {
+        if !existing.is_enabled {
+            existing.is_enabled = true;
+            existing.last_modified = now;
+            state.store.upsert_calendar_feed(existing.clone()).await?;
+        }
+        state.calendar_feed_cache.clear_in_process_state();
+        existing
+    } else {
+        let created = new_calendar_feed_record(
+            kind,
+            project_id,
+            user_id,
+            schedule_id,
+            calendar_name,
+            &state.config.encryption_secret,
+            now,
+        );
+        state.store.upsert_calendar_feed(created.clone()).await?;
+        created
+    };
+    Ok(feed)
+}
+
+/// Rotates an existing shared calendar feed's token, returning `404 NotFound` when the feed
+/// has not been published yet (`R2-T3-12` / `#16393`). Always purges cached bodies.
+pub(super) async fn rotate_existing_feed(
+    state: &PlatformDomainState,
+    kind: CalendarFeedKind,
+    project_id: &str,
+    user_id: Option<&str>,
+    schedule_id: Option<&str>,
+    not_found_message: &str,
+) -> Result<CalendarFeedRecord, PlatformError> {
+    let Some(mut existing) = state
+        .store
+        .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
+        .await?
+    else {
+        return Err(PlatformError::NotFound(not_found_message.to_string()));
+    };
+    let now = state.config.now();
+    let plaintext = mint_calendar_feed_token();
+    let new_hash = hash_calendar_feed_token(&plaintext);
+    let hint = calendar_token_hint(&plaintext);
+    let encrypted = ou_crypto::encrypt(&plaintext, &state.config.encryption_secret);
+    existing.previous_token_hash = Some(existing.token_hash.clone());
+    existing.previous_token_expires_at = Some(now + Duration::days(PREVIOUS_TOKEN_GRACE_DAYS));
+    existing.token_hash = new_hash;
+    existing.token_hint = hint;
+    existing.encrypted_token = encrypted;
+    existing.rotated_at = now;
+    existing.last_modified = now;
+    state.store.upsert_calendar_feed(existing.clone()).await?;
+    state.calendar_feed_cache.clear_in_process_state();
+    Ok(existing)
+}
+
+async fn rotate_or_mint_feed(
+    state: &PlatformDomainState,
+    kind: CalendarFeedKind,
+    project_id: &str,
+    user_id: Option<&str>,
+    schedule_id: Option<&str>,
+    calendar_name: &str,
+) -> StoreResult<CalendarFeedRecord> {
+    let now = state.config.now();
+    let (feed, rotated_existing) = if let Some(mut existing) = state
+        .store
+        .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
+        .await?
+    {
+        let plaintext = mint_calendar_feed_token();
+        let new_hash = hash_calendar_feed_token(&plaintext);
+        let hint = calendar_token_hint(&plaintext);
+        let encrypted = ou_crypto::encrypt(&plaintext, &state.config.encryption_secret);
         existing.previous_token_hash = Some(existing.token_hash.clone());
         existing.previous_token_expires_at = Some(now + Duration::days(PREVIOUS_TOKEN_GRACE_DAYS));
         existing.token_hash = new_hash;
         existing.token_hint = hint;
         existing.encrypted_token = encrypted;
         existing.rotated_at = now;
+        existing.last_modified = now;
         existing.is_enabled = true;
-        existing
+        (existing, true)
     } else {
-        CalendarFeedRecord {
-            id: Uuid::new_v4().to_string(),
-            kind,
-            project_id: project_id.to_string(),
-            user_id: user_id.map(ToString::to_string),
-            schedule_id: schedule_id.map(ToString::to_string),
-            calendar_name: calendar_name.to_string(),
-            is_enabled: true,
-            plan_enabled: true,
-            owner_is_project_member: true,
-            include_covering_shifts: true,
-            include_coverage_gaps: false,
-            minimum_gap_minutes: 60,
-            rotate_when_member_leaves: false,
-            encrypted_token: encrypted,
-            token_hash: new_hash,
-            token_hint: hint,
-            rotated_at: now,
-            previous_token_hash: None,
-            previous_token_expires_at: None,
-            past_days: DEFAULT_ON_CALL_PAST_DAYS,
-            future_days: DEFAULT_ON_CALL_FUTURE_DAYS,
-            refresh_interval: "PT1H".to_string(),
-            last_modified: now,
-            fetch_count: 0,
-            last_fetched_at: None,
-            last_fetched_client: None,
-            last_render_truncated: false,
-            simulate_render_error: false,
-            simulate_render_delay_ms: 0,
-        }
+        (
+            new_calendar_feed_record(
+                kind,
+                project_id,
+                user_id,
+                schedule_id,
+                calendar_name,
+                &state.config.encryption_secret,
+                now,
+            ),
+            false,
+        )
     };
     state.store.upsert_calendar_feed(feed.clone()).await?;
+    if rotated_existing {
+        state.calendar_feed_cache.clear_in_process_state();
+    }
     Ok(feed)
 }
 

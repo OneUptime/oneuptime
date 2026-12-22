@@ -20,6 +20,7 @@ use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{find_table, DatabaseRequestType, PgRow};
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
+use sqlx::Row;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -498,6 +499,64 @@ async fn get_slo_as_caller(
     state.store.get_slo(project_id, trimmed).await
 }
 
+/// Looks up the project's most-severe and least-severe non-archived `AlertSeverity` names
+/// matching Node's `pickSloRecommendedAlertSeverities`.
+async fn lookup_recommended_alert_severity_names(
+    state: &PlatformDomainState,
+    project_id: &str,
+) -> Result<(Option<String>, Option<String>), PlatformError> {
+    let (Some(pool), Ok(project_uuid)) =
+        (state.store.pg_pool(), Uuid::parse_str(project_id.trim()))
+    else {
+        return Ok((None, None));
+    };
+    let rows = sqlx::query(
+        r#"SELECT "name", "order"
+           FROM "AlertSeverity"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND COALESCE("isArchived", FALSE) = FALSE
+           ORDER BY "order" ASC NULLS LAST, "createdAt" ASC"#,
+    )
+    .bind(project_uuid)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| {
+        PlatformError::Internal(format!("Failed reading project alert severities: {err}"))
+    })?;
+    let mut most_severe: Option<String> = None;
+    let mut least_severe_ordered: Option<String> = None;
+    for row in rows {
+        let name: Option<String> = row
+            .try_get::<Option<String>, _>("name")
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let order: Option<i16> = row.try_get::<Option<i16>, _>("order").ok().flatten();
+        if most_severe.is_none() {
+            most_severe.clone_from(&name);
+        }
+        if order.is_some() {
+            least_severe_ordered = name;
+        }
+    }
+    let least_severe = least_severe_ordered.or_else(|| most_severe.clone());
+    Ok((most_severe, least_severe))
+}
+
+fn severity_name_for_rule<'a>(
+    rule: &RecommendedBurnRateRule,
+    most_severe: Option<&'a str>,
+    least_severe: Option<&'a str>,
+) -> Option<&'a str> {
+    if rule.alert_severity == "LeastSevere" {
+        least_severe
+    } else {
+        most_severe
+    }
+}
+
 pub(super) async fn recommended_rules_handler(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -515,15 +574,18 @@ pub(super) async fn recommended_rules_handler(
         .await?
         .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
     let existing = state.store.list_burn_rate_rules(&slo.id).await?;
-    let recommended = recommended_burn_rate_rules(slo.window_type, slo.window_days);
     let missing = missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
+    let (most_sev, least_sev) =
+        lookup_recommended_alert_severity_names(&state, &project_id).await?;
+    let rules: Vec<Value> = missing
+        .iter()
+        .map(|r| {
+            let sev_name = severity_name_for_rule(r, most_sev.as_deref(), least_sev.as_deref());
+            recommended_burn_rate_rule_to_json(r, sev_name, None)
+        })
+        .collect();
 
-    Ok(Json(json!({
-        "serviceLevelObjectiveId": slo.id,
-        "recommended": recommended,
-        "missing": missing,
-        "existingCount": existing.len(),
-    })))
+    Ok(Json(json!({ "rules": rules })))
 }
 
 pub(super) async fn add_recommended_rules_handler(
@@ -554,10 +616,16 @@ pub(super) async fn add_recommended_rules_handler(
 
     let existing = state.store.list_burn_rate_rules(&slo.id).await?;
     let missing = missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
-    let created: Vec<SloBurnRateRuleRecord> = missing
-        .into_iter()
-        .map(|r| SloBurnRateRuleRecord {
-            id: Uuid::new_v4().to_string(),
+    let (most_sev, least_sev) =
+        lookup_recommended_alert_severity_names(&state, &project_id).await?;
+    let mut created_records = Vec::with_capacity(missing.len());
+    let mut rules_json = Vec::with_capacity(missing.len());
+    for r in missing {
+        let id = Uuid::new_v4().to_string();
+        let sev_name = severity_name_for_rule(&r, most_sev.as_deref(), least_sev.as_deref());
+        rules_json.push(recommended_burn_rate_rule_to_json(&r, sev_name, Some(&id)));
+        created_records.push(SloBurnRateRuleRecord {
+            id,
             slo_id: slo.id.clone(),
             project_id: project_id.clone(),
             name: r.name,
@@ -568,16 +636,13 @@ pub(super) async fn add_recommended_rules_handler(
             refire_suppression_minutes: r.refire_suppression_minutes,
             alert_severity: r.alert_severity,
             is_enabled: true,
-        })
-        .collect();
-    let added_count = created.len();
-    state.store.add_burn_rate_rules(created.clone()).await?;
+        });
+    }
+    if !created_records.is_empty() {
+        state.store.add_burn_rate_rules(created_records).await?;
+    }
 
-    Ok(Json(json!({
-        "serviceLevelObjectiveId": slo.id,
-        "addedCount": added_count,
-        "added": created,
-    })))
+    Ok(Json(json!({ "rules": rules_json })))
 }
 
 pub(super) async fn bulk_recommended_rules_handler(
@@ -593,6 +658,8 @@ pub(super) async fn bulk_recommended_rules_handler(
         SLO_RECOMMENDED_RULES_READ_REFUSAL,
     )?;
     let slo_ids = read_bulk_slo_ids(&body)?;
+    let (most_sev, least_sev) =
+        lookup_recommended_alert_severity_names(&state, &project_id).await?;
     let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
         let slo = match get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id, None)
@@ -613,10 +680,17 @@ pub(super) async fn bulk_recommended_rules_handler(
         } else {
             "Missing"
         };
+        let rules: Vec<Value> = missing
+            .iter()
+            .map(|r| {
+                let sev_name = severity_name_for_rule(r, most_sev.as_deref(), least_sev.as_deref());
+                recommended_burn_rate_rule_to_json(r, sev_name, None)
+            })
+            .collect();
         results.push(json!({
             "serviceLevelObjectiveId": slo_id,
             "status": status,
-            "rules": missing,
+            "rules": rules,
             "message": null,
         }));
     }
@@ -638,6 +712,8 @@ pub(super) async fn bulk_add_recommended_rules_handler(
         SLO_RECOMMENDED_RULES_CREATE_REFUSAL,
     )?;
     let slo_ids = read_bulk_slo_ids(&body)?;
+    let (most_sev, least_sev) =
+        lookup_recommended_alert_severity_names(&state, &project_id).await?;
     let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
         let slo = match get_slo_as_caller(
@@ -658,37 +734,42 @@ pub(super) async fn bulk_add_recommended_rules_handler(
             Err(err) => return Err(err),
         };
         let existing = state.store.list_burn_rate_rules(&slo.id).await?;
-        let created: Vec<SloBurnRateRuleRecord> =
-            missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing)
-                .into_iter()
-                .map(|r| SloBurnRateRuleRecord {
-                    id: Uuid::new_v4().to_string(),
-                    slo_id: slo.id.clone(),
-                    project_id: project_id.clone(),
-                    name: r.name,
-                    budget_percentage: r.budget_percentage,
-                    burn_rate_threshold: r.burn_rate_threshold,
-                    long_window_in_minutes: r.long_window_in_minutes,
-                    short_window_in_minutes: r.short_window_in_minutes,
-                    refire_suppression_minutes: r.refire_suppression_minutes,
-                    alert_severity: r.alert_severity,
-                    is_enabled: true,
-                })
-                .collect();
-        let status = if created.is_empty() {
+        let missing =
+            missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
+        let mut created_records = Vec::with_capacity(missing.len());
+        let mut rules_json = Vec::with_capacity(missing.len());
+        for r in missing {
+            let id = Uuid::new_v4().to_string();
+            let sev_name = severity_name_for_rule(&r, most_sev.as_deref(), least_sev.as_deref());
+            rules_json.push(recommended_burn_rate_rule_to_json(&r, sev_name, Some(&id)));
+            created_records.push(SloBurnRateRuleRecord {
+                id,
+                slo_id: slo.id.clone(),
+                project_id: project_id.clone(),
+                name: r.name,
+                budget_percentage: r.budget_percentage,
+                burn_rate_threshold: r.burn_rate_threshold,
+                long_window_in_minutes: r.long_window_in_minutes,
+                short_window_in_minutes: r.short_window_in_minutes,
+                refire_suppression_minutes: r.refire_suppression_minutes,
+                alert_severity: r.alert_severity,
+                is_enabled: true,
+            });
+        }
+        let status = if created_records.is_empty() {
             "NothingMissing"
         } else {
             "Added"
         };
+        if !created_records.is_empty() {
+            state.store.add_burn_rate_rules(created_records).await?;
+        }
         results.push(json!({
             "serviceLevelObjectiveId": slo_id,
             "status": status,
-            "rules": created,
+            "rules": rules_json,
             "message": null,
         }));
-        if !created.is_empty() {
-            state.store.add_burn_rate_rules(created).await?;
-        }
     }
     Ok(Json(json!({ "results": results })))
 }
@@ -710,15 +791,14 @@ pub(super) async fn recommended_policy_handler(
         .await?
         .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
     let existing = state.store.list_policy_tiers(&slo.id).await?;
-    let recommended = recommended_policy_tiers();
-    let missing = missing_recommended_policy_tiers(&existing);
+    let standing = slo_recommended_policy_standing(&existing);
+    let tiers: Vec<Value> = standing
+        .missing_tiers
+        .iter()
+        .map(|t| recommended_policy_tier_to_json(t, None))
+        .collect();
 
-    Ok(Json(json!({
-        "serviceLevelObjectiveId": slo.id,
-        "recommended": recommended,
-        "missing": missing,
-        "existingCount": existing.len(),
-    })))
+    Ok(Json(json!({ "tiers": tiers })))
 }
 
 pub(super) async fn add_recommended_policy_handler(
@@ -748,27 +828,27 @@ pub(super) async fn add_recommended_policy_handler(
     .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
 
     let existing = state.store.list_policy_tiers(&slo.id).await?;
-    let missing = missing_recommended_policy_tiers(&existing);
-    let created: Vec<SloErrorBudgetPolicyTierRecord> = missing
-        .into_iter()
-        .map(|t| SloErrorBudgetPolicyTierRecord {
-            id: Uuid::new_v4().to_string(),
+    let standing = slo_recommended_policy_standing(&existing);
+    let mut created_records = Vec::with_capacity(standing.missing_tiers.len());
+    let mut tiers_json = Vec::with_capacity(standing.missing_tiers.len());
+    for t in standing.missing_tiers {
+        let id = Uuid::new_v4().to_string();
+        tiers_json.push(recommended_policy_tier_to_json(&t, Some(&id)));
+        created_records.push(SloErrorBudgetPolicyTierRecord {
+            id,
             slo_id: slo.id.clone(),
             project_id: project_id.clone(),
             name: t.name,
             threshold_percentage: t.threshold_percentage,
             what_we_do: t.what_we_do,
             freezes_deployments: t.freezes_deployments,
-        })
-        .collect();
-    let added_count = created.len();
-    state.store.add_policy_tiers(created.clone()).await?;
+        });
+    }
+    if !created_records.is_empty() {
+        state.store.add_policy_tiers(created_records).await?;
+    }
 
-    Ok(Json(json!({
-        "serviceLevelObjectiveId": slo.id,
-        "addedCount": added_count,
-        "added": created,
-    })))
+    Ok(Json(json!({ "tiers": tiers_json })))
 }
 
 pub(super) async fn bulk_recommended_policy_handler(
@@ -797,16 +877,23 @@ pub(super) async fn bulk_recommended_policy_handler(
             Err(err) => return Err(err),
         };
         let existing = state.store.list_policy_tiers(&slo.id).await?;
-        let missing = missing_recommended_policy_tiers(&existing);
-        let status = if missing.is_empty() {
-            "NothingMissing"
-        } else {
-            "Missing"
+        let standing = slo_recommended_policy_standing(&existing);
+        let (status, tiers): (&str, Vec<Value>) = match standing.state {
+            SloRecommendedPolicyState::OwnPolicy => ("OwnPolicy", Vec::new()),
+            SloRecommendedPolicyState::Complete => ("NothingMissing", Vec::new()),
+            SloRecommendedPolicyState::None | SloRecommendedPolicyState::Partial => (
+                "Missing",
+                standing
+                    .missing_tiers
+                    .iter()
+                    .map(|t| recommended_policy_tier_to_json(t, None))
+                    .collect(),
+            ),
         };
         results.push(json!({
             "serviceLevelObjectiveId": slo_id,
             "status": status,
-            "tiers": missing,
+            "tiers": tiers,
             "message": null,
         }));
     }
@@ -848,33 +935,50 @@ pub(super) async fn bulk_add_recommended_policy_handler(
             Err(err) => return Err(err),
         };
         let existing = state.store.list_policy_tiers(&slo.id).await?;
-        let created: Vec<SloErrorBudgetPolicyTierRecord> =
-            missing_recommended_policy_tiers(&existing)
-                .into_iter()
-                .map(|t| SloErrorBudgetPolicyTierRecord {
-                    id: Uuid::new_v4().to_string(),
-                    slo_id: slo.id.clone(),
-                    project_id: project_id.clone(),
-                    name: t.name,
-                    threshold_percentage: t.threshold_percentage,
-                    what_we_do: t.what_we_do,
-                    freezes_deployments: t.freezes_deployments,
-                })
-                .collect();
-        let status = if created.is_empty() {
+        let standing = slo_recommended_policy_standing(&existing);
+        if !is_slo_recommended_policy_offered(standing.state) {
+            let status = if standing.state == SloRecommendedPolicyState::OwnPolicy {
+                "OwnPolicy"
+            } else {
+                "NothingMissing"
+            };
+            results.push(json!({
+                "serviceLevelObjectiveId": slo_id,
+                "status": status,
+                "tiers": [],
+                "message": null,
+            }));
+            continue;
+        }
+        let mut created_records = Vec::with_capacity(standing.missing_tiers.len());
+        let mut tiers_json = Vec::with_capacity(standing.missing_tiers.len());
+        for t in standing.missing_tiers {
+            let id = Uuid::new_v4().to_string();
+            tiers_json.push(recommended_policy_tier_to_json(&t, Some(&id)));
+            created_records.push(SloErrorBudgetPolicyTierRecord {
+                id,
+                slo_id: slo.id.clone(),
+                project_id: project_id.clone(),
+                name: t.name,
+                threshold_percentage: t.threshold_percentage,
+                what_we_do: t.what_we_do,
+                freezes_deployments: t.freezes_deployments,
+            });
+        }
+        let status = if created_records.is_empty() {
             "NothingMissing"
         } else {
             "Added"
         };
+        if !created_records.is_empty() {
+            state.store.add_policy_tiers(created_records).await?;
+        }
         results.push(json!({
             "serviceLevelObjectiveId": slo_id,
             "status": status,
-            "tiers": created,
+            "tiers": tiers_json,
             "message": null,
         }));
-        if !created.is_empty() {
-            state.store.add_policy_tiers(created).await?;
-        }
     }
     Ok(Json(json!({ "results": results })))
 }

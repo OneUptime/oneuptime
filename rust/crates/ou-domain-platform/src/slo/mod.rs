@@ -18,7 +18,7 @@ use chrono::{
 };
 use ou_tz::Tz;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 
 // ============================================================================
@@ -199,6 +199,30 @@ pub struct RecommendedPolicyTier {
     pub what_we_do: String,
     /// Whether this tier freezes deployments (`true` for `Budget exhausted`).
     pub freezes_deployments: bool,
+}
+
+/// Where an SLO's existing error budget policy stands relative to OneUptime's
+/// recommended policy (`SloRecommendedPolicyState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SloRecommendedPolicyState {
+    /// The SLO has no policy tiers yet.
+    None,
+    /// Every existing tier corresponds to a recommended tier, and at least one is missing.
+    Partial,
+    /// Every recommended tier is already present (regardless of any extra custom tiers).
+    Complete,
+    /// The SLO has at least one custom team-defined tier and is missing a recommended tier.
+    OwnPolicy,
+}
+
+/// Evaluation of an SLO's standing against OneUptime's recommended error budget policy
+/// (`SloRecommendedPolicyStanding`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SloRecommendedPolicyStanding {
+    /// Standing classification (`None`, `Partial`, `Complete`, or `OwnPolicy`).
+    pub state: SloRecommendedPolicyState,
+    /// Recommended tiers not yet present on the SLO, in recommended order.
+    pub missing_tiers: Vec<RecommendedPolicyTier>,
 }
 
 /// Deploy gate evaluation result preserving `deploymentsFrozenAt` across consecutive freezing tiers.
@@ -1198,6 +1222,95 @@ pub fn missing_recommended_policy_tiers(
         .collect()
 }
 
+/// Returns `true` when `tier` corresponds to one of OneUptime's recommended policy tiers
+/// (matching either a recommended tier's name or its threshold, matching Node's
+/// `isSloRecommendedPolicyTier`).
+pub fn is_slo_recommended_policy_tier(tier: &SloErrorBudgetPolicyTierRecord) -> bool {
+    recommended_policy_tiers().iter().any(|rec| {
+        tier.name.trim().eq_ignore_ascii_case(rec.name.trim())
+            || (tier.threshold_percentage - rec.threshold_percentage).abs() < 1e-9
+    })
+}
+
+/// Classifies where an SLO's error budget policy stands against OneUptime's recommended
+/// policy (`getSloRecommendedPolicyStanding`):
+/// - `None`: no existing tiers (offer all 3)
+/// - `Complete`: all 3 recommended tiers already present
+/// - `Partial`: every existing tier corresponds to a recommended tier, some missing
+/// - `OwnPolicy`: at least one custom team tier exists and some recommended tier is missing
+pub fn slo_recommended_policy_standing(
+    existing: &[SloErrorBudgetPolicyTierRecord],
+) -> SloRecommendedPolicyStanding {
+    let missing_tiers = missing_recommended_policy_tiers(existing);
+    if existing.is_empty() {
+        return SloRecommendedPolicyStanding {
+            state: SloRecommendedPolicyState::None,
+            missing_tiers,
+        };
+    }
+    if missing_tiers.is_empty() {
+        return SloRecommendedPolicyStanding {
+            state: SloRecommendedPolicyState::Complete,
+            missing_tiers: Vec::new(),
+        };
+    }
+    let state = if existing.iter().all(is_slo_recommended_policy_tier) {
+        SloRecommendedPolicyState::Partial
+    } else {
+        SloRecommendedPolicyState::OwnPolicy
+    };
+    SloRecommendedPolicyStanding {
+        state,
+        missing_tiers,
+    }
+}
+
+/// Whether bulk "Use the recommended policy" should offer/add missing tiers for an SLO
+/// (`isSloRecommendedPolicyOffered`): `None` and `Partial` only; never `OwnPolicy` or `Complete`.
+pub fn is_slo_recommended_policy_offered(state: SloRecommendedPolicyState) -> bool {
+    matches!(
+        state,
+        SloRecommendedPolicyState::None | SloRecommendedPolicyState::Partial
+    )
+}
+
+/// Serializes a recommended burn-rate rule into Node's `sloRecommendedBurnRateRuleToJSON` wire shape.
+pub fn recommended_burn_rate_rule_to_json(
+    rule: &RecommendedBurnRateRule,
+    alert_severity_name: Option<&str>,
+    id: Option<&str>,
+) -> Value {
+    let mut obj = json!({
+        "name": rule.name,
+        "budgetPercentage": rule.budget_percentage,
+        "burnRateThreshold": rule.burn_rate_threshold,
+        "longWindowInMinutes": rule.long_window_in_minutes,
+        "shortWindowInMinutes": rule.short_window_in_minutes,
+        "refireSuppressionMinutes": rule.refire_suppression_minutes,
+        "alertSeverity": rule.alert_severity,
+        "alertSeverityName": alert_severity_name,
+    });
+    if let (Some(id), Some(map)) = (id.filter(|s| !s.is_empty()), obj.as_object_mut()) {
+        map.insert("id".to_string(), Value::String(id.to_string()));
+    }
+    obj
+}
+
+/// Serializes a recommended error budget policy tier into Node's `sloRecommendedPolicyTierToJSON`
+/// wire shape.
+pub fn recommended_policy_tier_to_json(tier: &RecommendedPolicyTier, id: Option<&str>) -> Value {
+    let mut obj = json!({
+        "name": tier.name,
+        "thresholdPercentage": tier.threshold_percentage,
+        "whatWeDo": tier.what_we_do,
+        "freezesDeployments": tier.freezes_deployments,
+    });
+    if let (Some(id), Some(map)) = (id.filter(|s| !s.is_empty()), obj.as_object_mut()) {
+        map.insert("id".to_string(), Value::String(id.to_string()));
+    }
+    obj
+}
+
 /// Parses and validates release check options merged from query parameters and optional JSON body.
 pub fn parse_release_check_options(
     input: &Map<String, Value>,
@@ -1440,5 +1553,91 @@ pub fn decide_release_check(
             "The last {window_label} burned the error budget at {:.2}x, within the {:.2}x this check allows{sli_suffix}.",
             measurement.burn_rate, options.max_burn_rate
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tier_record(name: &str, threshold: f64, freezes: bool) -> SloErrorBudgetPolicyTierRecord {
+        SloErrorBudgetPolicyTierRecord {
+            id: "tier-1".to_string(),
+            slo_id: "slo-1".to_string(),
+            project_id: "proj-1".to_string(),
+            name: name.to_string(),
+            threshold_percentage: threshold,
+            what_we_do: "Team agreement".to_string(),
+            freezes_deployments: freezes,
+        }
+    }
+
+    #[test]
+    fn policy_standing_classifies_none_partial_complete_and_own_policy() {
+        let none = slo_recommended_policy_standing(&[]);
+        assert_eq!(none.state, SloRecommendedPolicyState::None);
+        assert_eq!(none.missing_tiers.len(), 3);
+        assert!(is_slo_recommended_policy_offered(none.state));
+
+        // Partial: existing tiers match recommended name (even with moved threshold) or threshold (even renamed).
+        let partial = slo_recommended_policy_standing(&[
+            tier_record("Caution", 60.0, false),
+            tier_record("Slow Down", 25.0, false),
+        ]);
+        assert_eq!(partial.state, SloRecommendedPolicyState::Partial);
+        assert_eq!(partial.missing_tiers.len(), 1);
+        assert_eq!(partial.missing_tiers[0].name, "Budget exhausted");
+        assert!(is_slo_recommended_policy_offered(partial.state));
+
+        // OwnPolicy: custom thresholds/names (e.g., 30% and 10%) -> not offered in bulk!
+        let own = slo_recommended_policy_standing(&[
+            tier_record("Team Warning", 30.0, false),
+            tier_record("Team Stop", 10.0, true),
+        ]);
+        assert_eq!(own.state, SloRecommendedPolicyState::OwnPolicy);
+        assert!(!is_slo_recommended_policy_offered(own.state));
+
+        // Mixed recommended + custom while missing a recommended tier -> still OwnPolicy.
+        let mixed = slo_recommended_policy_standing(&[
+            tier_record("Caution", 50.0, false),
+            tier_record("Team Stop", 10.0, true),
+        ]);
+        assert_eq!(mixed.state, SloRecommendedPolicyState::OwnPolicy);
+        assert!(!is_slo_recommended_policy_offered(mixed.state));
+
+        // Complete: all 3 recommended tiers present, even alongside an extra custom tier.
+        let complete = slo_recommended_policy_standing(&[
+            tier_record("Caution", 50.0, false),
+            tier_record("Reliability first", 25.0, false),
+            tier_record("Budget exhausted", 0.0, true),
+            tier_record("Extra", 10.0, false),
+        ]);
+        assert_eq!(complete.state, SloRecommendedPolicyState::Complete);
+        assert!(complete.missing_tiers.is_empty());
+        assert!(!is_slo_recommended_policy_offered(complete.state));
+    }
+
+    #[test]
+    fn recommended_json_serializers_match_node_wire_schema() {
+        let rules = recommended_burn_rate_rules(SloWindowType::Rolling, Some(30));
+        let preview = recommended_burn_rate_rule_to_json(&rules[0], Some("Critical"), None);
+        assert_eq!(preview["name"], json!("Fast burn"));
+        assert_eq!(preview["alertSeverity"], json!("MostSevere"));
+        assert_eq!(preview["alertSeverityName"], json!("Critical"));
+        assert!(preview.get("id").is_none());
+
+        let added = recommended_burn_rate_rule_to_json(&rules[0], None, Some("rule-123"));
+        assert_eq!(added["id"], json!("rule-123"));
+        assert_eq!(added["alertSeverityName"], Value::Null);
+
+        let tiers = recommended_policy_tiers();
+        let preview_tier = recommended_policy_tier_to_json(&tiers[2], None);
+        assert_eq!(preview_tier["name"], json!("Budget exhausted"));
+        assert_eq!(preview_tier["thresholdPercentage"], json!(0.0));
+        assert_eq!(preview_tier["freezesDeployments"], json!(true));
+        assert!(preview_tier.get("id").is_none());
+
+        let added_tier = recommended_policy_tier_to_json(&tiers[2], Some("tier-999"));
+        assert_eq!(added_tier["id"], json!("tier-999"));
     }
 }

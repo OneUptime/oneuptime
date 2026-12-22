@@ -14,14 +14,16 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret};
+use ou_crypto::{constant_time_eq_bytes, decrypt_with_rotation, encrypt as encrypt_secret};
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
+use parking_lot::Mutex as SyncMutex;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -224,6 +226,117 @@ pub(super) fn parse_json_body(body: &Bytes) -> Value {
 
 pub(crate) fn json_error_response(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "message": message.into() }))).into_response()
+}
+
+fn db_error_response(context: &str, err: &sqlx::Error) -> Response {
+    tracing::error!(error = %err, "{context}");
+    json_error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Internal database error.",
+    )
+}
+
+/// Percent-encodes a single URL path segment so untrusted values (e.g., Mattermost `team_id`
+/// or user email addresses containing `/`, `?`, `#`, `%`, `@`, `+`) cannot alter URL path
+/// structure or inject query parameters (`R2-T3-13` / `#16394`).
+fn encode_path_segment(segment: &str) -> String {
+    utf8_percent_encode(segment, NON_ALPHANUMERIC).to_string()
+}
+
+const MATRIX_SEEN_TXN_CAP: usize = 5_000;
+
+static MATRIX_SEEN_TRANSACTIONS: LazyLock<SyncMutex<(HashSet<String>, VecDeque<String>)>> =
+    LazyLock::new(|| SyncMutex::new((HashSet::new(), VecDeque::new())));
+
+fn record_matrix_txn_if_new(dedup_key: &str) -> bool {
+    let mut guard = MATRIX_SEEN_TRANSACTIONS.lock();
+    let (set, order) = &mut *guard;
+    if set.contains(dedup_key) {
+        return false;
+    }
+    if order.len() >= MATRIX_SEEN_TXN_CAP {
+        if let Some(oldest) = order.pop_front() {
+            set.remove(&oldest);
+        }
+    }
+    let owned = dedup_key.to_string();
+    set.insert(owned.clone());
+    order.push_back(owned);
+    true
+}
+
+/// Extracts Matrix Appservice `hs_token` from `Authorization: Bearer <token>` or `?access_token=`.
+fn extract_matrix_hs_token(headers: &HeaderMap, query: &HashMap<String, String>) -> Option<String> {
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if auth.len() >= 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
+            let token = auth[7..].trim();
+            if !token.is_empty() {
+                return Some(token.to_string());
+            }
+        }
+    }
+    query
+        .get("access_token")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn parse_matrix_appservice_config(
+    state: &PlatformDomainState,
+    raw_token: &str,
+) -> (Option<String>, String) {
+    let dec = decrypt_platform_secret(state, raw_token);
+    let parsed = serde_json::from_str::<Value>(dec.trim()).ok();
+    let hs_token = parsed
+        .as_ref()
+        .and_then(|v| v.get("appserviceHsToken").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let bot_user_id = parsed
+        .as_ref()
+        .and_then(|v| v.get("botUserId").and_then(Value::as_str))
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    (hs_token, bot_user_id)
+}
+
+/// Verifies Matrix Appservice `hs_token` in constant time (`MatrixActions.verifyHsToken`).
+fn verify_matrix_hs_token(
+    provided: Option<&str>,
+    expected: Option<&str>,
+) -> Result<(), (StatusCode, &'static str, &'static str)> {
+    let Some(expected) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "M_FORBIDDEN",
+            "Matrix Appservice commands are not enabled for this project.",
+        ));
+    };
+    let Some(provided) = provided.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "M_MISSING_TOKEN",
+            "Missing Appservice hs_token.",
+        ));
+    };
+    if !constant_time_eq_bytes(provided.as_bytes(), expected.as_bytes()) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "M_FORBIDDEN",
+            "Invalid Appservice hs_token.",
+        ));
+    }
+    Ok(())
+}
+
+fn matrix_error_response(status: StatusCode, errcode: &str, error: &str) -> Response {
+    (status, Json(json!({ "errcode": errcode, "error": error }))).into_response()
 }
 
 pub(super) fn extract_project_and_user_from_headers(
@@ -519,7 +632,7 @@ pub(super) async fn teams_list_channels(
     let Some(pool) = state.store.pg_pool() else {
         return Json(json!({ "channels": [] })).into_response();
     };
-    let tenant_id: Option<String> = sqlx::query_scalar(
+    let tenant_id: Option<String> = match sqlx::query_scalar(
         r#"SELECT "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC LIMIT 1"#,
@@ -527,8 +640,12 @@ pub(super) async fn teams_list_channels(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(val) => val,
+        Err(err) => {
+            return db_error_response("Failed reading Microsoft Teams tenant connection.", &err);
+        }
+    };
     let (Some(tid), Some(cid), Some(csec)) = (
         tenant_id,
         state.teams_connect.client_id.clone(),
@@ -567,7 +684,7 @@ pub(super) async fn teams_list_chats(
     let Some(pool) = state.store.pg_pool() else {
         return Json(json!({ "chats": [] })).into_response();
     };
-    let misc: Option<Value> = sqlx::query_scalar(
+    let misc: Option<Value> = match sqlx::query_scalar(
         r#"SELECT "miscData" FROM "WorkspaceProjectAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC LIMIT 1"#,
@@ -575,8 +692,10 @@ pub(super) async fn teams_list_chats(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(val) => val,
+        Err(err) => return db_error_response("Failed reading Microsoft Teams chats.", &err),
+    };
     let chats = misc
         .and_then(|m| m.get("availableChats").cloned())
         .unwrap_or_else(|| json!([]));
@@ -611,7 +730,7 @@ pub(super) async fn teams_test_channel(
     let Some(pool) = state.store.pg_pool() else {
         return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
     };
-    let row: Option<(String, Value)> = sqlx::query_as(
+    let row: Option<(String, Value)> = match sqlx::query_as(
         r#"SELECT "workspaceProjectId", COALESCE("miscData", '{}'::jsonb)
            FROM "WorkspaceProjectAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
@@ -620,8 +739,12 @@ pub(super) async fn teams_test_channel(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(val) => val,
+        Err(err) => {
+            return db_error_response("Failed reading Microsoft Teams connection for test.", &err);
+        }
+    };
     let (Some((tenant_id, misc)), Some(cid), Some(csec)) = (
         row,
         state.teams_connect.client_id.clone(),
@@ -765,16 +888,31 @@ pub(super) async fn matrix_connect(
         }
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
     };
-    let conn_json = json!({
+    let mut conn_obj = json!({
         "homeserverUrl": homeserver_url,
         "accessToken": access_token,
         "botUserId": bot_user_id,
-    })
-    .to_string();
+    });
+    let appservice_hs_token = payload
+        .get("appserviceHsToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let appservice_configured = appservice_hs_token.is_some();
+    if let Some(hs_token) = appservice_hs_token {
+        if let Some(map) = conn_obj.as_object_mut() {
+            map.insert(
+                "appserviceHsToken".to_string(),
+                Value::String(hs_token.to_string()),
+            );
+        }
+    }
+    let conn_json = conn_obj.to_string();
     let encrypted = encrypt_secret(&conn_json, &state.config.encryption_secret);
     let misc = json!({
         "homeserverUrl": homeserver_url,
         "botUserId": bot_user_id,
+        "appserviceConfigured": appservice_configured,
     });
     if let Some(pool) = state.store.pg_pool() {
         if let Err(err) = upsert_workspace_project_token(
@@ -794,14 +932,105 @@ pub(super) async fn matrix_connect(
         "connected": true,
         "homeserverUrl": homeserver_url,
         "botUserId": bot_user_id,
+        "appserviceConfigured": appservice_configured,
     }))
     .into_response()
 }
 
 pub(super) async fn matrix_appservice_transaction(
-    Path((_project_id, _txn_id)): Path<(String, String)>,
+    State(state): State<Arc<PlatformDomainState>>,
+    Path((raw_project_id, txn_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> Response {
-    Json(json!({})).into_response()
+    let raw_project_id = raw_project_id.trim();
+    let txn_id = txn_id.trim();
+    if raw_project_id.is_empty() || txn_id.is_empty() {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Project ID and transaction ID are required.",
+        );
+    }
+    let Ok(project_id) = Uuid::parse_str(raw_project_id) else {
+        return json_error_response(StatusCode::BAD_REQUEST, "Invalid project ID.");
+    };
+    let Some(pool) = state.store.pg_pool() else {
+        return matrix_error_response(
+            StatusCode::FORBIDDEN,
+            "M_FORBIDDEN",
+            "Matrix is not connected to this project.",
+        );
+    };
+    let raw_token: Option<String> = match sqlx::query_scalar(
+        r#"SELECT "authToken"
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Matrix' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(row) => row,
+        Err(err) => {
+            return db_error_response(
+                "Failed reading Matrix connection for appservice transaction.",
+                &err,
+            );
+        }
+    };
+    let Some(raw_token) = raw_token.filter(|s| !s.trim().is_empty()) else {
+        return matrix_error_response(
+            StatusCode::FORBIDDEN,
+            "M_FORBIDDEN",
+            "Matrix is not connected to this project.",
+        );
+    };
+    let (expected_hs_token, bot_user_id) = parse_matrix_appservice_config(&state, &raw_token);
+    let provided_hs_token = extract_matrix_hs_token(&headers, &query);
+    if let Err((status, errcode, message)) =
+        verify_matrix_hs_token(provided_hs_token.as_deref(), expected_hs_token.as_deref())
+    {
+        return matrix_error_response(status, errcode, message);
+    }
+
+    let dedup_key = format!("{project_id}:{txn_id}");
+    if !record_matrix_txn_if_new(&dedup_key) {
+        return Json(json!({
+            "processed": 0,
+            "executed": 0,
+            "duplicate": true,
+        }))
+        .into_response();
+    }
+
+    let payload = parse_json_body(&body);
+    let events = payload
+        .get("events")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut processed = 0usize;
+    for event in events {
+        let Some(room_id) = event.get("room_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(sender) = event.get("sender").and_then(Value::as_str) else {
+            continue;
+        };
+        if !room_id.starts_with('!') || (!bot_user_id.is_empty() && sender == bot_user_id) {
+            continue;
+        }
+        processed += 1;
+    }
+
+    Json(json!({
+        "processed": processed,
+        "executed": 0,
+        "duplicate": false,
+    }))
+    .into_response()
 }
 
 // ---------- Mattermost Connect / Settings / Channels / Interactive ----------
@@ -1044,7 +1273,7 @@ pub(super) async fn mattermost_connected_teams(
         Ok(ids) => ids,
         Err(resp) => return resp,
     };
-    let rows = sqlx::query(
+    let rows = match sqlx::query(
         r#"SELECT "_id", "workspaceProjectId", COALESCE("miscData", '{}'::jsonb) AS "miscData"
            FROM "WorkspaceProjectAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
@@ -1053,7 +1282,10 @@ pub(super) async fn mattermost_connected_teams(
     .bind(project_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(rows) => rows,
+        Err(err) => return db_error_response("Failed listing Mattermost connected teams.", &err),
+    };
     let teams: Vec<Value> = rows
         .into_iter()
         .map(|row| {
@@ -1095,7 +1327,7 @@ pub(super) async fn mattermost_set_default_team(
     else {
         return json_error_response(StatusCode::BAD_REQUEST, "teamId is required.");
     };
-    let _ = sqlx::query(
+    if let Err(err) = sqlx::query(
         r#"UPDATE "WorkspaceProjectAuthToken"
            SET "miscData" = COALESCE("miscData", '{}'::jsonb) || jsonb_build_object('isDefault', ("workspaceProjectId" = $2)),
                "updatedAt" = NOW()
@@ -1104,7 +1336,10 @@ pub(super) async fn mattermost_set_default_team(
     .bind(project_id)
     .bind(team_id)
     .execute(pool)
-    .await;
+    .await
+    {
+        return db_error_response("Failed updating Mattermost default team.", &err);
+    }
     Json(json!({ "success": true, "teamId": team_id })).into_response()
 }
 
@@ -1123,7 +1358,7 @@ pub(super) async fn mattermost_list_channels(
         Ok(ids) => ids,
         Err(resp) => return resp,
     };
-    let row: Option<(String, Value)> = sqlx::query_as(
+    let row: Option<(String, Value)> = match sqlx::query_as(
         r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
            FROM "WorkspaceProjectAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
@@ -1133,8 +1368,12 @@ pub(super) async fn mattermost_list_channels(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(val) => val,
+        Err(err) => {
+            return db_error_response("Failed reading Mattermost connection for channels.", &err);
+        }
+    };
     let Some((server_url, access_token, team_id, _)) =
         row.and_then(|(tok, misc)| parse_mattermost_connection(&state, &tok, &misc))
     else {
@@ -1144,7 +1383,8 @@ pub(super) async fn mattermost_list_channels(
         );
     };
     let policy = webhook_ssrf_policy_from_process_env();
-    let url = format!("{server_url}/api/v4/teams/{team_id}/channels?per_page=200");
+    let encoded_team_id = encode_path_segment(&team_id);
+    let url = format!("{server_url}/api/v4/teams/{encoded_team_id}/channels?per_page=200");
     match pinned_json_call(&policy, Method::GET, &url, Some(&access_token), None, None).await {
         Ok((st, val)) if st.is_success() => {
             let channels: Vec<Value> = val
@@ -1196,7 +1436,7 @@ pub(super) async fn mattermost_test_channel(
     else {
         return json_error_response(StatusCode::BAD_REQUEST, "channelId is required.");
     };
-    let row: Option<(String, Value)> = sqlx::query_as(
+    let row: Option<(String, Value)> = match sqlx::query_as(
         r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
            FROM "WorkspaceProjectAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
@@ -1206,8 +1446,12 @@ pub(super) async fn mattermost_test_channel(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(val) => val,
+        Err(err) => {
+            return db_error_response("Failed reading Mattermost connection for test post.", &err);
+        }
+    };
     let Some((server_url, access_token, _, _)) =
         row.and_then(|(tok, misc)| parse_mattermost_connection(&state, &tok, &misc))
     else {
@@ -1258,15 +1502,19 @@ pub(super) async fn mattermost_account_suggestion(
         Ok(ids) => ids,
         Err(resp) => return resp,
     };
-    let email: Option<String> = sqlx::query_scalar(
+    let email: Option<String> = match sqlx::query_scalar(
         r#"SELECT "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(user_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
-    let row: Option<(String, Value)> = sqlx::query_as(
+    {
+        Ok(val) => val,
+        Err(err) => {
+            return db_error_response("Failed reading user email for Mattermost suggestion.", &err);
+        }
+    };
+    let row: Option<(String, Value)> = match sqlx::query_as(
         r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
            FROM "WorkspaceProjectAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
@@ -1275,14 +1523,19 @@ pub(super) async fn mattermost_account_suggestion(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(val) => val,
+        Err(err) => {
+            return db_error_response("Failed reading Mattermost connection for suggestion.", &err);
+        }
+    };
     if let (Some(email_str), Some((server_url, access_token, _, _))) = (
         email,
         row.and_then(|(tok, misc)| parse_mattermost_connection(&state, &tok, &misc)),
     ) {
         let policy = webhook_ssrf_policy_from_process_env();
-        let url = format!("{server_url}/api/v4/users/email/{email_str}");
+        let encoded_email = encode_path_segment(&email_str);
+        let url = format!("{server_url}/api/v4/users/email/{encoded_email}");
         if let Ok((st, val)) =
             pinned_json_call(&policy, Method::GET, &url, Some(&access_token), None, None).await
         {
@@ -1501,7 +1754,7 @@ pub(super) async fn video_call_zoom_transcript_reconnect(
         Ok(ids) => ids,
         Err(resp) => return resp,
     };
-    let rows = sqlx::query(
+    let rows = match sqlx::query(
         r#"SELECT "_id", "name", "connectedAccount", "secrets"
            FROM "VideoCallConnection"
            WHERE "projectId" = $1
@@ -1512,7 +1765,15 @@ pub(super) async fn video_call_zoom_transcript_reconnect(
     .bind(project_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            return db_error_response(
+                "Failed reading Zoom connections for transcript reconnect check.",
+                &err,
+            );
+        }
+    };
 
     let mut needs_reconnect: Vec<Value> = Vec::new();
     for row in rows {
@@ -1659,6 +1920,56 @@ mod tests {
             ))
         );
         assert_eq!(parse_mattermost_connection(&st, "", &json!({})), None);
+
+        // Path segment encoding and Matrix Appservice hs_token helpers (#16394 / R2-T3-13).
+        assert_eq!(
+            encode_path_segment("team/../../admin?x=1#frag"),
+            "team%2F%2E%2E%2F%2E%2E%2Fadmin%3Fx%3D1%23frag"
+        );
+        assert_eq!(
+            encode_path_segment("alice+ops@acme.test"),
+            "alice%2Bops%40acme%2Etest"
+        );
+
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("bearer my-hs-token"),
+        );
+        assert_eq!(
+            extract_matrix_hs_token(&hdrs, &HashMap::new()).as_deref(),
+            Some("my-hs-token")
+        );
+        let q = HashMap::from([("access_token".to_string(), "query-hs-token".to_string())]);
+        assert_eq!(
+            extract_matrix_hs_token(&HeaderMap::new(), &q).as_deref(),
+            Some("query-hs-token")
+        );
+        assert_eq!(
+            verify_matrix_hs_token(Some("tok"), None),
+            Err((
+                StatusCode::FORBIDDEN,
+                "M_FORBIDDEN",
+                "Matrix Appservice commands are not enabled for this project.",
+            ))
+        );
+        assert_eq!(
+            verify_matrix_hs_token(None, Some("tok")),
+            Err((
+                StatusCode::UNAUTHORIZED,
+                "M_MISSING_TOKEN",
+                "Missing Appservice hs_token.",
+            ))
+        );
+        assert_eq!(
+            verify_matrix_hs_token(Some("wrong"), Some("tok")),
+            Err((
+                StatusCode::FORBIDDEN,
+                "M_FORBIDDEN",
+                "Invalid Appservice hs_token.",
+            ))
+        );
+        assert_eq!(verify_matrix_hs_token(Some("tok"), Some("tok")), Ok(()));
     }
 
     #[tokio::test]
@@ -2238,16 +2549,81 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         assert!(!loc.contains("error="), "unexpected error redirect: {loc}");
+        // Appservice transaction fails closed with 403 M_FORBIDDEN when appserviceHsToken is unset.
+        let (st, _, j) = call_route(
+            &app,
+            Method::PUT,
+            &format!("/api/matrix/appservice/{project_id}/transactions/t-no-hs"),
+            &[],
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{j}");
+        assert_eq!(j["errcode"], json!("M_FORBIDDEN"));
+
+        // Reconnect Matrix with appserviceHsToken -> enforces constant-time hs_token auth & txn dedup.
+        let (st, _, j) = call_route(
+            &app,
+            Method::POST,
+            "/api/matrix/connect",
+            &owner_hdrs,
+            Some(json!({
+                "homeserverUrl": mock_base,
+                "accessToken": "good-matrix",
+                "appserviceHsToken": "hs-secret-token-123"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{j}");
         let (st, _, j) = call_route(
             &app,
             Method::PUT,
             &format!("/api/matrix/appservice/{project_id}/transactions/t1"),
             &[],
-            Some(json!({})),
+            Some(json!({"events": []})),
         )
         .await?;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(j, json!({}));
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{j}");
+        assert_eq!(j["errcode"], json!("M_MISSING_TOKEN"));
+        let (st, _, j) = call_route(
+            &app,
+            Method::PUT,
+            &format!("/api/matrix/appservice/{project_id}/transactions/t1"),
+            &[("authorization", "Bearer wrong-hs-token")],
+            Some(json!({"events": []})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{j}");
+        assert_eq!(j["errcode"], json!("M_FORBIDDEN"));
+        let (st, _, j) = call_route(
+            &app,
+            Method::PUT,
+            &format!("/api/matrix/appservice/{project_id}/transactions/t1"),
+            &[("authorization", "Bearer hs-secret-token-123")],
+            Some(json!({
+                "events": [
+                    { "room_id": "!ops:matrix.test", "sender": "@alice:matrix.test", "type": "m.room.message" },
+                    { "room_id": "!ops:matrix.test", "sender": "@bot:matrix.test", "type": "m.room.message" }
+                ]
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{j}");
+        assert_eq!(
+            j,
+            json!({"processed": 1, "executed": 0, "duplicate": false})
+        );
+        // Replay of the same txnId with ?access_token= reports duplicate: true.
+        let (st, _, j) = call_route(
+            &app,
+            Method::PUT,
+            &format!("/api/matrix/appservice/{project_id}/transactions/t1?access_token=hs-secret-token-123"),
+            &[],
+            Some(json!({"events": []})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{j}");
+        assert_eq!(j, json!({"processed": 0, "executed": 0, "duplicate": true}));
 
         // 4. Mattermost routes: list_teams, connect, connected_teams, set_default_team, list_channels, test_channel, account_suggestion, sign_in_link, interactive, dialog
         let (st, _, _) = call_route(
