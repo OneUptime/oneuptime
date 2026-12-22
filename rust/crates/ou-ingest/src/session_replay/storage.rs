@@ -1,6 +1,7 @@
 //! Blob offload and ClickHouse persistence for session replay chunks.
 
 use super::*;
+use ou_config::EnvSource;
 use std::borrow::Cow;
 
 // ============================================================================
@@ -95,6 +96,37 @@ impl SessionReplayChunkStorage {
             .map_err(|error| error.to_string())
     }
 
+    /// Reads `SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE` from `env`,
+    /// defaulting to [`MAX_SESSION_REPLAY_CHUNKS_PER_PROJECT_PER_MINUTE`].
+    pub fn max_chunks_per_minute_from_env(env: &EnvSource) -> i64 {
+        let mut warnings = Vec::new();
+        env.parse_int(
+            "SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE",
+            MAX_SESSION_REPLAY_CHUNKS_PER_PROJECT_PER_MINUTE,
+            Some(1),
+            None,
+            &mut warnings,
+        )
+    }
+
+    /// Creates a `SessionReplayChunkStorage` offloading chunks `> 64 KiB` (or all
+    /// chunks when `offload_all_chunks` is true), reading settings from `env`.
+    pub fn from_env(
+        blob_store: BlobStore,
+        ingest_buffer: Arc<dyn IngestBuffer>,
+        offload_all_chunks: bool,
+        env: &EnvSource,
+    ) -> Self {
+        Self {
+            blob_store,
+            ingest_buffer,
+            offload_threshold_bytes: BLOB_OFFLOAD_THRESHOLD_BYTES,
+            offload_all_chunks,
+            max_chunks_per_minute: Self::max_chunks_per_minute_from_env(env),
+            memo: Arc::new(Mutex::new(SessionReplayRuntimeMemo::default())),
+        }
+    }
+
     /// Creates a `SessionReplayChunkStorage` offloading chunks `> 64 KiB` (or all
     /// chunks when `offload_all_chunks` is true).
     pub fn new(
@@ -102,20 +134,8 @@ impl SessionReplayChunkStorage {
         ingest_buffer: Arc<dyn IngestBuffer>,
         offload_all_chunks: bool,
     ) -> Self {
-        let max_chunks_per_minute =
-            std::env::var("SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE")
-                .ok()
-                .and_then(|v| v.trim().parse::<i64>().ok())
-                .filter(|&v| v > 0)
-                .unwrap_or(MAX_SESSION_REPLAY_CHUNKS_PER_PROJECT_PER_MINUTE);
-        Self {
-            blob_store,
-            ingest_buffer,
-            offload_threshold_bytes: BLOB_OFFLOAD_THRESHOLD_BYTES,
-            offload_all_chunks,
-            max_chunks_per_minute,
-            memo: Arc::new(Mutex::new(SessionReplayRuntimeMemo::default())),
-        }
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        Self::from_env(blob_store, ingest_buffer, offload_all_chunks, &env)
     }
 
     /// Sets a custom byte threshold for `ou-blob` offload.
@@ -1668,6 +1688,38 @@ mod tests {
         let stored_sp = String::from_utf8(blob.get(key_sp).await?.to_vec())?;
         assert!(stored_sp.contains("\"type\":4"));
 
+        Ok(())
+    }
+
+    #[test]
+    fn max_chunks_per_minute_reads_isolated_env_source() -> Result<(), Box<dyn std::error::Error>> {
+        let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+        let buffer = Arc::new(MemoryIngestBuffer::default());
+        let default_storage = SessionReplayChunkStorage::from_env(
+            blob.clone(),
+            buffer.clone(),
+            false,
+            &EnvSource::new(),
+        );
+        assert_eq!(
+            default_storage.max_chunks_per_minute,
+            MAX_SESSION_REPLAY_CHUNKS_PER_PROJECT_PER_MINUTE
+        );
+        let custom_env =
+            EnvSource::from_pairs([("SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE", "4321")]);
+        let custom_storage =
+            SessionReplayChunkStorage::from_env(blob.clone(), buffer.clone(), false, &custom_env);
+        assert_eq!(custom_storage.max_chunks_per_minute, 4321);
+        for invalid in ["0", "-5", "abc"] {
+            let bad = EnvSource::from_pairs([(
+                "SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE",
+                invalid,
+            )]);
+            assert_eq!(
+                SessionReplayChunkStorage::max_chunks_per_minute_from_env(&bad),
+                MAX_SESSION_REPLAY_CHUNKS_PER_PROJECT_PER_MINUTE
+            );
+        }
         Ok(())
     }
 }

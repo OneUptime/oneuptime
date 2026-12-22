@@ -10,6 +10,7 @@
 //! exception.
 
 use chrono::{DateTime, Utc};
+use ou_config::EnvSource;
 use ou_db_ch::gzip_decompress_bounded;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -32,11 +33,13 @@ pub const DEFAULT_MAX_BYTES_PER_RESOLVE: usize = 512 * 1024 * 1024;
 /// [`DEFAULT_MAX_BYTES_PER_RESOLVE`] (Node's `parsePositiveIntegerFromEnv`). The Dashboard's
 /// resolves and what OneUptime AI and Code are told of an exception read the same budget.
 pub fn max_bytes_per_resolve() -> usize {
-    max_bytes_per_resolve_of(
-        std::env::var("SOURCE_MAP_MAX_BYTES_PER_RESOLVE")
-            .ok()
-            .as_deref(),
-    )
+    let env = EnvSource::from_process_env().unwrap_or_default();
+    max_bytes_per_resolve_from_env(&env)
+}
+
+/// Reads `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` from `env` ([`max_bytes_per_resolve`]).
+pub fn max_bytes_per_resolve_from_env(env: &EnvSource) -> usize {
+    max_bytes_per_resolve_of(env.get("SOURCE_MAP_MAX_BYTES_PER_RESOLVE"))
 }
 
 /// The budget `value` sets ([`max_bytes_per_resolve`]).
@@ -1327,6 +1330,24 @@ mod tests {
             DEFAULT_MAX_BYTES_PER_RESOLVE
         );
         assert_eq!(max_bytes_per_resolve_of(Some(" 4096 ")), 4096);
+        assert_eq!(
+            max_bytes_per_resolve_from_env(&EnvSource::new()),
+            DEFAULT_MAX_BYTES_PER_RESOLVE
+        );
+        assert_eq!(
+            max_bytes_per_resolve_from_env(&EnvSource::from_pairs([(
+                "SOURCE_MAP_MAX_BYTES_PER_RESOLVE",
+                "1048576"
+            )])),
+            1_048_576
+        );
+        assert_eq!(
+            max_bytes_per_resolve_from_env(&EnvSource::from_pairs([(
+                "SOURCE_MAP_MAX_BYTES_PER_RESOLVE",
+                "0"
+            )])),
+            DEFAULT_MAX_BYTES_PER_RESOLVE
+        );
         assert!(max_bytes_per_resolve() > 0);
 
         let sanitized = sanitize_minified_stack_frames(&[

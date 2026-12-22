@@ -979,11 +979,7 @@ pub(crate) async fn rum_replay_ingest_status(
     let requested_apps = rum_application_id.as_ref().map(|id| vec![id.clone()]);
     let app_filter = read_scope.to_service_filter(requested_apps.as_deref(), None);
 
-    let daily_byte_limit: u64 = std::env::var("SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|&v| v > 0)
-        .unwrap_or(DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY);
+    let daily_byte_limit = state.session_replay_daily_byte_limit();
 
     let mut cfg =
         load_ingest_app_config(&state, &project_id, rum_application_id.as_deref()).await?;
