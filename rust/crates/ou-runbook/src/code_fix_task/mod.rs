@@ -463,36 +463,38 @@ pub enum PushedChange {
 ///   Runner, with the token it pushed with, and recorded;
 /// - a Git repository gets the pushed branch, and the log says where to open the pull
 ///   request from it.
-#[allow(clippy::too_many_arguments)]
-async fn finish_pushed_change(
-    run: &CodeFixTaskRun<'_>,
-    repo: &CodeFixRepositorySpec,
-    token: &CodeFixRepositoryToken,
-    head_branch: &str,
-    base_branch: &str,
+struct PushedChangeSpec<'a> {
+    repo: &'a CodeFixRepositorySpec,
+    token: &'a CodeFixRepositoryToken,
+    head_branch: &'a str,
+    base_branch: &'a str,
     title: String,
     body: String,
-    work: &PushedWork,
+    work: &'a PushedWork,
+}
+
+async fn finish_pushed_change(
+    run: &CodeFixTaskRun<'_>,
+    spec: PushedChangeSpec<'_>,
 ) -> Result<PushedChange, String> {
-    if !token.has_pull_requests() {
-        let pushed = PushedBranch::create(token, head_branch, base_branch);
+    if !spec.token.has_pull_requests() {
+        let pushed = PushedBranch::create(spec.token, spec.head_branch, spec.base_branch);
         run.log.info(run.hide(pushed.describe()));
         return Ok(PushedChange::Branch(pushed));
     }
-    let opened = if token.server_opens_pull_request {
-        ask_to_open_pull_request(run, repo, head_branch, base_branch, title, body, work).await?
-    } else {
-        open_and_record_pull_request(
+    let opened = if spec.token.server_opens_pull_request {
+        ask_to_open_pull_request(
             run,
-            repo,
-            token,
-            head_branch,
-            base_branch,
-            title,
-            body,
-            work,
+            spec.repo,
+            spec.head_branch,
+            spec.base_branch,
+            spec.title,
+            spec.body,
+            spec.work,
         )
         .await?
+    } else {
+        open_and_record_pull_request(run, spec).await?
     };
     Ok(PushedChange::PullRequest(opened))
 }
@@ -501,17 +503,19 @@ async fn finish_pushed_change(
 /// Runner reaches, with the token it pushed with, and records it
 /// ([`open_and_record_on_code_host`]). A record that failed is kept for the run's
 /// Completed report.
-#[allow(clippy::too_many_arguments)]
 async fn open_and_record_pull_request(
     run: &CodeFixTaskRun<'_>,
-    repo: &CodeFixRepositorySpec,
-    token: &CodeFixRepositoryToken,
-    head_branch: &str,
-    base_branch: &str,
-    title: String,
-    body: String,
-    work: &PushedWork,
+    spec: PushedChangeSpec<'_>,
 ) -> Result<OpenedPullRequest, String> {
+    let PushedChangeSpec {
+        repo,
+        token,
+        head_branch,
+        base_branch,
+        title,
+        body,
+        work,
+    } = spec;
     let Some(code_host) = token.code_host.as_ref() else {
         return Err(format!(
             "The change is on branch {head_branch}, but OneUptime did not say it opens its {}, and this Runner opens none on GitHub itself.",
@@ -846,13 +850,15 @@ async fn process_subject_repository(
     );
     let change = finish_pushed_change(
         run,
-        repo,
-        &token,
-        &branch,
-        &cloned.base_branch,
-        pr_meta.title,
-        body,
-        &work,
+        PushedChangeSpec {
+            repo,
+            token: &token,
+            head_branch: &branch,
+            base_branch: &cloned.base_branch,
+            title: pr_meta.title,
+            body,
+            work: &work,
+        },
     )
     .await?;
     if let PushedChange::PullRequest(opened) = &change {

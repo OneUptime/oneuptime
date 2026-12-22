@@ -321,7 +321,6 @@ impl CodeFixBackendClient {
     /// record on `record-pull-request`, each with what that route reads: a Completed report
     /// carries them for the server to record then (Node's `unrecordedPullRequests`).
     /// `outcome` is what the turn ended with, for the task's conversation.
-    #[allow(clippy::too_many_arguments)]
     pub async fn update_task_status_report(
         &self,
         task_id: &str,
