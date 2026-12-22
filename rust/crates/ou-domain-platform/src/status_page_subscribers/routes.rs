@@ -391,7 +391,14 @@ pub(super) async fn create_from_sign_up(
     // `onCreateSuccess`: replace stale rows, dispatch confirmation or welcome message,
     // and emit audit, workflow (`on-create`), and realtime (`create`) hooks.
     for old_id in replaced_ids {
-        let _ = state.store.soft_delete_subscriber(&old_id).await;
+        if let Err(err) = state.store.soft_delete_subscriber(&old_id).await {
+            tracing::warn!(
+                subscriber_id = %old_id,
+                status_page_id = %page.id,
+                error = %err,
+                "Failed to soft-delete replaced unconfirmed status page subscriber."
+            );
+        }
     }
 
     send_new_subscriber_messages(state, &full, &policy, true).await;
@@ -935,14 +942,14 @@ pub(super) async fn perform_atomic_unsubscribe(
     state: &PlatformDomainState,
     sub: &StatusPageSubscriberFull,
     source: &str,
-) -> Result<bool, PlatformError> {
+) -> Result<Option<DateTime<Utc>>, PlatformError> {
     let now = state.config.now();
     let Some(outcome) = state
         .store
         .atomic_unsubscribe_subscriber(&sub.record.status_page_id, &sub.record.id, now)
         .await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
 
     let mut fields = Map::new();
@@ -967,7 +974,7 @@ pub(super) async fn perform_atomic_unsubscribe(
         notify_team_of_unsubscribe(state, sub, source, now).await;
     }
 
-    Ok(true)
+    Ok(Some(now))
 }
 
 /// How long the team is told only once about one subscriber unsubscribing
@@ -1335,8 +1342,12 @@ pub(crate) async fn update_subscription(
     }
 
     if wants_unsub == Some(true) && !sub.record.is_unsubscribed {
-        perform_atomic_unsubscribe(&state, &sub, "manage-subscription").await?;
+        let unsubscribed_at =
+            perform_atomic_unsubscribe(&state, &sub, "manage-subscription").await?;
         sub.record.is_unsubscribed = true;
+        if let Some(at) = unsubscribed_at {
+            sub.unsubscribed_at = Some(at);
+        }
     } else if let Some(unsub) = wants_unsub {
         sub.record.is_unsubscribed = unsub;
         if !unsub {
@@ -1345,8 +1356,8 @@ pub(crate) async fn update_subscription(
         updated_fields.insert("isUnsubscribed".to_string(), json!(unsub));
     }
 
-    state.store.upsert_subscriber_full(sub.clone()).await?;
     if !updated_fields.is_empty() {
+        state.store.upsert_subscriber_full(sub.clone()).await?;
         emit_subscriber_hooks(
             &state,
             SubscriberHookEvent {

@@ -1372,3 +1372,158 @@ async fn text_message_per_ip_ipv6_fail_closed_and_form_follow_up_limits() -> Tes
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn r2_t3_11_update_subscription_preserves_unsubscribed_at_and_never_resurrects_soft_deleted_subscriber(
+) -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let config = PlatformConfig::default();
+    let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = Arc::new(PlatformDomainState::with_components(
+        config,
+        Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    ));
+    let router = common::router(Arc::clone(&state));
+
+    let project_id = Uuid::new_v4();
+    let page_id = Uuid::new_v4();
+    let resource_id = Uuid::new_v4();
+    let sub_id = Uuid::new_v4();
+    let token = "b".repeat(64);
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Acme', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (
+               "_id", "version", "projectId", "name", "slug",
+               "isPublicStatusPage", "isArchived", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Acme Status', $3, true, false, NOW(), NOW())"#,
+    )
+    .bind(page_id)
+    .bind(project_id)
+    .bind(format!("sp-{}", page_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" (
+               "_id", "version", "projectId", "statusPageId", "displayName", "order",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, 'API', 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(resource_id)
+    .bind(project_id)
+    .bind(page_id)
+    .execute(&pool)
+    .await?;
+
+    let initial_sub = StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+        id: sub_id.to_string(),
+        status_page_id: page_id.to_string(),
+        project_id: project_id.to_string(),
+        subscriber_email: Some("reader@acme.test".to_string()),
+        unsubscribe_token: token.clone(),
+        is_confirmed: true,
+        is_unsubscribed: false,
+        subscribed_resource_ids: Vec::new(),
+    });
+    pg_store.upsert_subscriber_full(initial_sub.clone()).await?;
+
+    let update_path = format!("/api/status-page/update-subscription/{page_id}/{sub_id}/{token}");
+
+    // 1. PUT { "isUnsubscribed": true } MUST preserve non-null unsubscribedAt in PostgreSQL.
+    let resp1 = send_json(
+        &router,
+        Method::PUT,
+        &update_path,
+        &[],
+        &json!({ "isUnsubscribed": true }),
+    )
+    .await?;
+    assert_eq!(resp1.status, StatusCode::OK);
+    let (is_unsub_1, unsub_at_1): (bool, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "isUnsubscribed", "unsubscribedAt" FROM "StatusPageSubscriber" WHERE "_id" = $1"#,
+    )
+    .bind(sub_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(is_unsub_1);
+    assert!(
+        unsub_at_1.is_some(),
+        "unsubscribedAt must remain non-null after PUT isUnsubscribed=true"
+    );
+
+    // 2. Re-subscribe clears unsubscribedAt; then simultaneous isUnsubscribed=true + resources
+    //    preserves non-null unsubscribedAt AND updates resource subscriptions!
+    let resp_resub = send_json(
+        &router,
+        Method::PUT,
+        &update_path,
+        &[],
+        &json!({ "isUnsubscribed": false }),
+    )
+    .await?;
+    assert_eq!(resp_resub.status, StatusCode::OK);
+    let unsub_at_cleared: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "unsubscribedAt" FROM "StatusPageSubscriber" WHERE "_id" = $1"#,
+    )
+    .bind(sub_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(unsub_at_cleared.is_none());
+
+    let resp_both = send_json(
+        &router,
+        Method::PUT,
+        &update_path,
+        &[],
+        &json!({
+            "isUnsubscribed": true,
+            "subscribedResourceIds": [resource_id.to_string()],
+        }),
+    )
+    .await?;
+    assert_eq!(resp_both.status, StatusCode::OK);
+    let (is_unsub_2, unsub_at_2): (bool, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "isUnsubscribed", "unsubscribedAt" FROM "StatusPageSubscriber" WHERE "_id" = $1"#,
+    )
+    .bind(sub_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(is_unsub_2);
+    assert!(
+        unsub_at_2.is_some(),
+        "unsubscribedAt must remain non-null when combined with preference update"
+    );
+
+    // 3. Soft-delete followed by stale upsert MUST NOT resurrect the soft-deleted subscriber!
+    pg_store.soft_delete_subscriber(&sub_id.to_string()).await?;
+    pg_store.upsert_subscriber_full(initial_sub).await?;
+    let deleted_at: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "deletedAt" FROM "StatusPageSubscriber" WHERE "_id" = $1"#)
+            .bind(sub_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        deleted_at.is_some(),
+        "stale upsert must NOT clear deletedAt or resurrect a soft-deleted subscriber"
+    );
+    assert!(pg_store
+        .get_subscriber_full(&sub_id.to_string())
+        .await?
+        .is_none());
+
+    pool.close().await;
+    drop(db);
+    Ok(())
+}
