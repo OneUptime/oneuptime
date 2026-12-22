@@ -386,6 +386,27 @@ describe(WORKFLOW, () => {
     }
   });
 
+  test("sets up Docker Buildx before mirroring on marketplaces that build images", () => {
+    for (const name of ["azure-push", "google-cloud-push"]) {
+      const steps = jobs[name].steps;
+      const buildx = steps.findIndex((step) => {
+        return (step.uses || "").startsWith("docker/setup-buildx-action@");
+      });
+      const mirror = steps.findIndex((step) => {
+        return (step.run || "").includes("mirror-images.sh");
+      });
+      expect({
+        job: name,
+        hasBuildx: buildx > -1,
+        beforeMirror: buildx < mirror,
+      }).toEqual({
+        job: name,
+        hasBuildx: true,
+        beforeMirror: true,
+      });
+    }
+  });
+
   test("runs only scripts that exist", () => {
     const text = read(WORKFLOW);
     const scripts = new Set(text.match(/HelmChart\/[A-Za-z/_.-]+\.(?:py|sh)/g));

@@ -28,11 +28,13 @@ Every edition is the public chart (HelmChart/Public/oneuptime) with:
       aws           the chart, ready for `helm package` and `helm push` to
                     the Marketplace ECR repository;
       azure         the CNAB layout container-package-app builds: manifest.yaml,
-                    createUIDefinition.json, mainTemplate.json and the chart;
+                    createUIDefinition.json, mainTemplate.json, the chart, and
+                    the build context of each image built rather than copied
+                    (BUILT_IMAGES);
       google-cloud  the deployer image's build context: Dockerfile,
                     schema.yaml, the chart with its Application resource, and
                     the tester; and the build context of each image Google
-                    gets built rather than copied (GOOGLE_CLOUD_BUILT_IMAGES).
+                    gets built rather than copied (BUILT_IMAGES).
 
 It also writes images.json: each image's source and where it goes, for
 mirror-images.sh, and the build context of an image built rather than
@@ -101,12 +103,32 @@ DOUBLE_QUOTED: re.Pattern = re.compile(r'^"((?:[^"\\]|\\.)*)"')
 # Azure fills these in when it installs the extension; the chart ships placeholders.
 AZURE_PLACEHOLDER: str = "DONOTMODIFY"
 
-# The images of the Google Cloud edition built rather than copied, by key: each FROM its
-# source, with google-cloud/<key>.Dockerfile, which build.py puts in the edition's <key>/
-# directory (mirror-images.sh builds it). Google's vulnerability scan refuses the official
-# PostgreSQL image: it steps down from root with gosu, and every gosu release is built with a
-# Go toolchain whose standard library the scan flags (gosu 1.19 and 1.20: Go 1.24.6).
-GOOGLE_CLOUD_BUILT_IMAGES: Tuple[str, ...] = ("postgres",)
+# Third-party Alpine datastore images whose upstream layers can ship OS
+# packages (busybox, zlib, openssl) behind Alpine's latest security fixes.
+ALPINE_UPGRADED_IMAGES: Tuple[str, ...] = ("postgres", "clickhouse", "valkey")
+
+# Per-marketplace images built FROM their source with Docker Buildx instead of
+# copied with crane (by image key -> Dockerfile). build.py puts each Dockerfile
+# in <out>/<Dockerfile stem>/Dockerfile and records that stem in images.json's
+# "build" field for mirror-images.sh:
+#
+#   - azure: postgres, clickhouse and valkey use alpine-upgrade.Dockerfile
+#     (`apk upgrade --no-cache`) so stale upstream Alpine OS packages do not
+#     fail Microsoft Partner Center's 400.3.2 vulnerability scan;
+#   - google-cloud: postgres uses google-cloud/postgres.Dockerfile (which both
+#     runs `apk upgrade --no-cache` and replaces gosu with Alpine's C su-exec,
+#     since Google's scan flags gosu's Go standard library); clickhouse and
+#     valkey use alpine-upgrade.Dockerfile.
+BUILT_IMAGES: Dict[str, Dict[str, Path]] = {
+    "azure": {
+        key: HERE / "alpine-upgrade.Dockerfile" for key in ALPINE_UPGRADED_IMAGES
+    },
+    "google-cloud": {
+        "postgres": HERE / "google-cloud" / "postgres.Dockerfile",
+        "clickhouse": HERE / "alpine-upgrade.Dockerfile",
+        "valkey": HERE / "alpine-upgrade.Dockerfile",
+    },
+}
 
 # Google's deployer hands Helm every property of schema.yaml as a value, the app's name and
 # namespace among them; the chart reads neither, but its schema, closed at its root, must take them.
@@ -501,8 +523,9 @@ def plan_images(
     Where each image goes in the marketplace's registry. OneUptime's images
     are tagged with the release; third-party images keep their own version,
     except on Google Cloud, which needs every image of a release tagged with
-    it (and with its track, major.minor), and gets some built rather than
-    copied (GOOGLE_CLOUD_BUILT_IMAGES: the entry names its build context).
+    it (and with its track, major.minor). Images listed in BUILT_IMAGES for
+    the marketplace get a "build" context so mirror-images.sh builds them
+    FROM their source rather than copying them as-is.
     """
     images: Dict[str, Any] = load_json(HERE / "images.json")["images"]
     track: str = ".".join(version.split(".")[:2])
@@ -541,8 +564,9 @@ def plan_images(
             "extraTags": extra_tags,
         }
 
-        if marketplace == "google-cloud" and key in GOOGLE_CLOUD_BUILT_IMAGES:
-            entry["build"] = key
+        built_dockerfile: Optional[Path] = BUILT_IMAGES.get(marketplace, {}).get(key)
+        if built_dockerfile is not None:
+            entry["build"] = built_dockerfile.stem
 
         plan.append(entry)
 
@@ -665,6 +689,27 @@ def build_aws(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[str
     return plan
 
 
+def write_build_contexts(
+    marketplace: str, out: Path, plan: List[Dict[str, Any]]
+) -> None:
+    """Copies each built image's Dockerfile into <out>/<context>/Dockerfile."""
+    dockerfiles: Dict[str, Path] = BUILT_IMAGES.get(marketplace, {})
+    written: Set[str] = set()
+
+    for entry in plan:
+        if "build" not in entry:
+            continue
+
+        context_name: str = entry["build"]
+        if context_name in written:
+            continue
+
+        context: Path = out / context_name
+        context.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(dockerfiles[entry["key"]], context / "Dockerfile")
+        written.add(context_name)
+
+
 def build_azure(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[str, Any]]:
     chart: Path = out / "oneuptime"
     copy_chart(chart, version)
@@ -711,6 +756,7 @@ def build_azure(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[s
         .replace("{namespace}", edition["namespace"])
     )
     (out / "manifest.yaml").write_text(manifest, encoding="utf-8")
+    write_build_contexts("azure", out, plan)
 
     return plan
 
@@ -769,11 +815,7 @@ def build_google_cloud(
         encoding="utf-8",
     )
 
-    for entry in plan:
-        if "build" in entry:
-            context: Path = out / entry["build"]
-            context.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(google / f"{entry['build']}.Dockerfile", context / "Dockerfile")
+    write_build_contexts("google-cloud", out, plan)
 
     # Only the tester's template: in a verification run (mpdev verify, Google's review) the
     # deployer lays the tester's files over the chart's, so a Chart.yaml would replace the chart's.
