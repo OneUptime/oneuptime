@@ -9,8 +9,10 @@
 //!   process-only `/status/live`).
 
 mod calendar_feeds;
+mod calendar_feeds_rbac;
 
 use self::calendar_feeds::*;
+use self::calendar_feeds_rbac::*;
 use crate::state::{CachedHealthOutcome, PlatformDomainState, ShortLinkRecord};
 use crate::{assert_authenticated_project_member, assert_can_write, PlatformError, RequestHeaders};
 use axum::extract::{Path, State};
