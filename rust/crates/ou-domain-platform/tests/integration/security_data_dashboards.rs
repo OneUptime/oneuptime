@@ -1586,13 +1586,43 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send(
             &router,
             Method::POST,
             "/api/security-blocklist-feed/missing/revoke-secret",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            &format!(
+                "/api/security-blocklist-feed/{}/rotate-secret",
+                Uuid::new_v4()
+            ),
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            &format!(
+                "/api/security-blocklist-feed/{}/revoke-secret",
+                Uuid::new_v4()
+            ),
             &auth,
             None
         )

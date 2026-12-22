@@ -269,7 +269,51 @@ pub async fn hand_to_people(
     ai_name: &str,
     now: DateTime<Utc>,
 ) -> Result<bool, String> {
-    let updated = sqlx::query(
+    hand_to_people_inner(
+        pool, service, project_id, case_id, reason, by_user_id, ai_name, now, false,
+    )
+    .await
+}
+
+/// Takes a case over from OneUptime AI on behalf of a person (`SecurityCaseResponseDecisions.takeOver`).
+/// Only transitions cases where OneUptime AI is actively working (`Working` or `WaitingForPeople`)
+/// and the case is not closed; returns `Ok(false)` otherwise so the route answers 400.
+pub async fn take_over_case(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    case_id: Uuid,
+    by_user_id: Option<Uuid>,
+    ai_name: &str,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    hand_to_people_inner(
+        pool,
+        service,
+        project_id,
+        case_id,
+        "TakenOver",
+        by_user_id,
+        ai_name,
+        now,
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn hand_to_people_inner(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    case_id: Uuid,
+    reason: &str,
+    by_user_id: Option<Uuid>,
+    ai_name: &str,
+    now: DateTime<Utc>,
+    require_active_ai: bool,
+) -> Result<bool, String> {
+    let sql = if require_active_ai {
         r#"UPDATE "SecurityCase"
            SET "aiResponseState" = 'HandedToPeople',
                "aiHandOffReason" = $1,
@@ -278,29 +322,44 @@ pub async fn hand_to_people(
                "version" = "version" + 1
            WHERE "_id" = $3
              AND "projectId" = $4
-             AND ("aiResponseState" IS NULL OR "aiResponseState" <> 'HandedToPeople')
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(reason)
-    .bind(now)
-    .bind(case_id)
-    .bind(project_id)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("could not hand security case {case_id} to people: {e}"))?;
+             AND "closedAt" IS NULL
+             AND "aiResponseState" IN ('Working', 'WaitingForPeople')
+             AND "deletedAt" IS NULL"#
+    } else {
+        r#"UPDATE "SecurityCase"
+           SET "aiResponseState" = 'HandedToPeople',
+               "aiHandOffReason" = $1,
+               "aiNextLookAt" = NULL,
+               "updatedAt" = $2,
+               "version" = "version" + 1
+           WHERE "_id" = $3
+             AND "projectId" = $4
+             AND "closedAt" IS NULL
+             AND ("aiResponseState" IS NULL OR "aiResponseState" NOT IN ('HandedToPeople', 'Finished'))
+             AND "deletedAt" IS NULL"#
+    };
+    let updated = sqlx::query(sql)
+        .bind(reason)
+        .bind(now)
+        .bind(case_id)
+        .bind(project_id)
+        .execute(pool)
+        .await
+        .map_err(|e| format!("could not hand security case {case_id} to people: {e}"))?;
 
     if updated.rows_affected() == 0 {
         return Ok(false);
     }
 
     // Record the hand-off action row.
+    let decided_at = by_user_id.map(|_| now);
     if let Err(error) = sqlx::query(
         r#"INSERT INTO "SecurityCaseAiAction" (
                "_id", "createdAt", "updatedAt", "version",
                "projectId", "securityCaseId", "kind", "status", "reason",
-               "handOffReason", "doneAt", "decidedByUserId"
+               "handOffReason", "stepKey", "doneAt", "decidedByUserId", "decidedAt"
            )
-           VALUES ($1, $2, $2, 1, $3, $4, 'HandToPeople', 'Done', 'HandedOff', $5, $2, $6)"#,
+           VALUES ($1, $2, $2, 1, $3, $4, 'HandToPeople', 'Done', 'HandedOff', $5, 'hand-to-people', $2, $6, $7)"#,
     )
     .bind(Uuid::new_v4())
     .bind(now)
@@ -308,6 +367,7 @@ pub async fn hand_to_people(
     .bind(case_id)
     .bind(reason)
     .bind(by_user_id)
+    .bind(decided_at)
     .execute(pool)
     .await
     {

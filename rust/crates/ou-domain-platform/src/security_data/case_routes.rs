@@ -1,13 +1,20 @@
 //! SecurityCaseAPI overview, incident declaration, AI triage/response, and evidence handlers.
 
-use super::*;
+use super::case_ai_views::{
+    read_case_ai_response_pg, read_case_ai_triage_pg, rerun_case_ai_triage_evidence_pg,
+};
+use super::case_overview::{
+    build_calendar_window, empty_ai_measures_json, empty_riskiest_entities_json,
+    load_pg_security_case_overview, resolve_overview_timezone, PgOverviewRequest,
+    OVERVIEW_CASE_WINDOW_DAYS, OVERVIEW_DETECTION_WINDOW_DAYS,
+};
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::file_response::attachment_response;
+use crate::security_case_ai_hold::{end_hold, AiHoldOutcome};
+use crate::security_case_ai_response::take_over_case;
 use crate::security_case_incident_links::{
     declare_incident_for_case, DeclareIncidentError, DeclareIncidentForCase,
 };
-use crate::security_case_ingest::SOURCE_DETECTION_RULE;
-use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
 use crate::state::{PlatformDomainState, StoredFile};
 use crate::{
     assert_authenticated_project_principal, assert_can_write, assert_table_permission,
@@ -16,7 +23,7 @@ use crate::{
 use axum::extract::{Path, State};
 use axum::response::Response;
 use axum::Json;
-use chrono::{DateTime, Duration, Utc};
+use chrono::Utc;
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
@@ -30,7 +37,6 @@ use ou_domain_incidents::hooks::{
 use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -38,493 +44,12 @@ use uuid::Uuid;
 /// (`SecurityCaseEvidenceAPI.EVIDENCE_FILE_NOT_FOUND_MESSAGE`).
 const EVIDENCE_FILE_NOT_FOUND_MESSAGE: &str = "Evidence not found";
 
-struct OverviewTaxonomy {
-    open_status_ids: HashSet<String>,
-    critical_priority_ids: HashSet<String>,
-    high_priority_ids: HashSet<String>,
-    open_by_status: BTreeMap<String, u64>,
-    open_by_priority: BTreeMap<String, u64>,
-    statuses_json: Vec<Value>,
-    priorities_json: Vec<Value>,
-}
-
-async fn load_overview_taxonomy(
-    pool: &PgPool,
-    project_uuid: Uuid,
-) -> Result<OverviewTaxonomy, PlatformError> {
-    let status_rows = sqlx::query(
-        r#"SELECT "_id", "name", "slug", "color", "order",
-                  "isNewStatus", "isAcknowledgedStatus", "isContainedStatus", "isClosedStatus"
-           FROM "SecurityCaseStatus"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isArchived" = FALSE
-           ORDER BY "order" ASC, "_id" ASC"#,
-    )
-    .bind(project_uuid)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-    let priority_rows = sqlx::query(
-        r#"SELECT "_id", "name", "slug", "color", "order",
-                  "isCriticalPriority", "isHighPriority", "isMediumPriority",
-                  "isLowPriority", "isInformationalPriority"
-           FROM "SecurityCasePriority"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isArchived" = FALSE
-           ORDER BY "order" ASC, "_id" ASC"#,
-    )
-    .bind(project_uuid)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-    let mut open_status_ids = HashSet::new();
-    let mut critical_priority_ids = HashSet::new();
-    let mut high_priority_ids = HashSet::new();
-    let mut open_by_status: BTreeMap<String, u64> = BTreeMap::new();
-    let mut open_by_priority: BTreeMap<String, u64> = BTreeMap::new();
-    let mut statuses_json = Vec::with_capacity(status_rows.len());
-    let mut priorities_json = Vec::with_capacity(priority_rows.len());
-
-    for r in &status_rows {
-        let sid: Uuid = r
-            .try_get("_id")
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
-        let sid_str = sid.to_string();
-        let is_closed: bool = r.try_get("isClosedStatus").unwrap_or(false);
-        if !is_closed {
-            open_status_ids.insert(sid_str.clone());
-            open_by_status.insert(sid_str.clone(), 0);
-        }
-        statuses_json.push(json!({
-            "_id": sid_str,
-            "name": r.try_get::<String, _>("name").unwrap_or_default(),
-            "slug": r.try_get::<String, _>("slug").unwrap_or_default(),
-            "color": r.try_get::<String, _>("color").unwrap_or_else(|_| "#3b82f6".to_string()),
-            "order": r.try_get::<i16, _>("order").unwrap_or(0),
-            "isNewStatus": r.try_get::<bool, _>("isNewStatus").unwrap_or(false),
-            "isAcknowledgedStatus": r.try_get::<bool, _>("isAcknowledgedStatus").unwrap_or(false),
-            "isContainedStatus": r.try_get::<bool, _>("isContainedStatus").unwrap_or(false),
-            "isClosedStatus": is_closed,
-        }));
-    }
-
-    for r in &priority_rows {
-        let pid: Uuid = r
-            .try_get("_id")
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
-        let pid_str = pid.to_string();
-        let is_crit: bool = r.try_get("isCriticalPriority").unwrap_or(false);
-        let is_high: bool = r.try_get("isHighPriority").unwrap_or(false);
-        if is_crit {
-            critical_priority_ids.insert(pid_str.clone());
-        }
-        if is_high {
-            high_priority_ids.insert(pid_str.clone());
-        }
-        open_by_priority.insert(pid_str.clone(), 0);
-        priorities_json.push(json!({
-            "_id": pid_str,
-            "name": r.try_get::<String, _>("name").unwrap_or_default(),
-            "slug": r.try_get::<String, _>("slug").unwrap_or_default(),
-            "color": r.try_get::<String, _>("color").unwrap_or_else(|_| "#f59e0b".to_string()),
-            "order": r.try_get::<i16, _>("order").unwrap_or(0),
-            "isCriticalPriority": is_crit,
-            "isHighPriority": is_high,
-            "isMediumPriority": r.try_get::<bool, _>("isMediumPriority").unwrap_or(false),
-            "isLowPriority": r.try_get::<bool, _>("isLowPriority").unwrap_or(false),
-            "isInformationalPriority": r.try_get::<bool, _>("isInformationalPriority").unwrap_or(false),
-        }));
-    }
-
-    Ok(OverviewTaxonomy {
-        open_status_ids,
-        critical_priority_ids,
-        high_priority_ids,
-        open_by_status,
-        open_by_priority,
-        statuses_json,
-        priorities_json,
-    })
-}
-
-struct OverviewCaseStats {
-    total_cases: usize,
-    open_cases_count: u64,
-    unassigned_open: u64,
-    my_open: u64,
-    critical_open: u64,
-    high_open: u64,
-    cases_opened_in_window: u64,
-    cases_closed_in_window: u64,
-    verdicts_in_window: BTreeMap<String, u64>,
-    ack_mins: Vec<f64>,
-    contain_mins: Vec<f64>,
-    close_mins: Vec<f64>,
-    tactic_counts: BTreeMap<String, u64>,
-    cases_per_day: BTreeMap<String, (u64, BTreeMap<String, u64>)>,
-    ai_took_count: u64,
-    ai_closed_count: u64,
-}
-
-async fn load_overview_case_stats(
-    pool: &PgPool,
-    project_uuid: Uuid,
-    caller_user_id: Option<&str>,
-    now: DateTime<Utc>,
-    case_window_start: DateTime<Utc>,
-    case_day_keys: &[String],
-    taxonomy: &mut OverviewTaxonomy,
-) -> Result<OverviewCaseStats, PlatformError> {
-    let case_rows = sqlx::query(
-        r#"SELECT "_id", "createdAt", "securityCaseStatusId", "securityCasePriorityId",
-                  "verdict", "assignedToUserId", "assignedToTeamId",
-                  "acknowledgedAt", "containedAt", "closedAt", "mitreTactics",
-                  "aiTookCaseAt", "aiClosedAt"
-           FROM "SecurityCase"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC
-           LIMIT 5000"#,
-    )
-    .bind(project_uuid)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-    let mut stats = OverviewCaseStats {
-        total_cases: case_rows.len(),
-        open_cases_count: 0,
-        unassigned_open: 0,
-        my_open: 0,
-        critical_open: 0,
-        high_open: 0,
-        cases_opened_in_window: 0,
-        cases_closed_in_window: 0,
-        verdicts_in_window: BTreeMap::new(),
-        ack_mins: Vec::new(),
-        contain_mins: Vec::new(),
-        close_mins: Vec::new(),
-        tactic_counts: BTreeMap::new(),
-        cases_per_day: case_day_keys
-            .iter()
-            .map(|d| (d.clone(), (0u64, BTreeMap::new())))
-            .collect(),
-        ai_took_count: 0,
-        ai_closed_count: 0,
-    };
-
-    for r in &case_rows {
-        let created_at: DateTime<Utc> = r.try_get("createdAt").unwrap_or(now);
-        let st_id: String = r
-            .try_get::<Uuid, _>("securityCaseStatusId")
-            .map(|u| u.to_string())
-            .unwrap_or_default();
-        let pr_id: String = r
-            .try_get::<Uuid, _>("securityCasePriorityId")
-            .map(|u| u.to_string())
-            .unwrap_or_default();
-        let assigned_user: Option<String> = r
-            .try_get::<Option<Uuid>, _>("assignedToUserId")
-            .ok()
-            .flatten()
-            .map(|u| u.to_string());
-        let assigned_team: Option<Uuid> = r
-            .try_get::<Option<Uuid>, _>("assignedToTeamId")
-            .ok()
-            .flatten();
-        let ack_at: Option<DateTime<Utc>> = r.try_get("acknowledgedAt").ok().flatten();
-        let contain_at: Option<DateTime<Utc>> = r.try_get("containedAt").ok().flatten();
-        let closed_at: Option<DateTime<Utc>> = r.try_get("closedAt").ok().flatten();
-        let verdict: Option<String> = r.try_get("verdict").ok().flatten();
-        let ai_took: Option<DateTime<Utc>> = r.try_get("aiTookCaseAt").ok().flatten();
-        let ai_closed: Option<DateTime<Utc>> = r.try_get("aiClosedAt").ok().flatten();
-
-        let is_open = closed_at.is_none()
-            && (taxonomy.open_status_ids.is_empty() || taxonomy.open_status_ids.contains(&st_id));
-        if is_open {
-            stats.open_cases_count += 1;
-            if assigned_user.is_none() && assigned_team.is_none() {
-                stats.unassigned_open += 1;
-            }
-            if caller_user_id.is_some() && assigned_user.as_deref() == caller_user_id {
-                stats.my_open += 1;
-            }
-            *taxonomy.open_by_status.entry(st_id.clone()).or_insert(0) += 1;
-            *taxonomy.open_by_priority.entry(pr_id.clone()).or_insert(0) += 1;
-            if taxonomy.critical_priority_ids.contains(&pr_id) {
-                stats.critical_open += 1;
-            } else if taxonomy.high_priority_ids.contains(&pr_id) {
-                stats.high_open += 1;
-            }
-        }
-
-        if created_at >= case_window_start {
-            stats.cases_opened_in_window += 1;
-            if closed_at.is_some() {
-                stats.cases_closed_in_window += 1;
-            }
-            if let Some(v) = verdict.filter(|s| !s.trim().is_empty()) {
-                *stats.verdicts_in_window.entry(v).or_insert(0) += 1;
-            }
-            if let Some(a) = ack_at {
-                stats
-                    .ack_mins
-                    .push(((a - created_at).num_milliseconds().max(0) as f64) / 60_000.0);
-            }
-            if let Some(c) = contain_at {
-                stats
-                    .contain_mins
-                    .push(((c - created_at).num_milliseconds().max(0) as f64) / 60_000.0);
-            }
-            if let Some(cl) = closed_at {
-                stats
-                    .close_mins
-                    .push(((cl - created_at).num_milliseconds().max(0) as f64) / 60_000.0);
-            }
-            if ai_took.is_some() {
-                stats.ai_took_count += 1;
-            }
-            if ai_closed.is_some() {
-                stats.ai_closed_count += 1;
-            }
-            let day = created_at.format("%Y-%m-%d").to_string();
-            if let Some(entry) = stats.cases_per_day.get_mut(&day) {
-                entry.0 += 1;
-                *entry.1.entry(pr_id.clone()).or_insert(0) += 1;
-            }
-            if let Ok(Some(Value::Array(tactics))) = r.try_get::<Option<Value>, _>("mitreTactics") {
-                for t in tactics
-                    .into_iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                {
-                    *stats.tactic_counts.entry(t).or_insert(0) += 1;
-                }
-            }
-        }
-    }
-
-    Ok(stats)
-}
-
-struct PgSecurityCaseOverviewInput<'a> {
-    pool: &'a PgPool,
-    project_id: &'a str,
-    project_uuid: Uuid,
-    caller_user_id: Option<&'a str>,
-    now: DateTime<Utc>,
-    case_window_days: i64,
-    detection_window_days: i64,
-    case_day_keys: &'a [String],
-    detection_day_keys: &'a [String],
-}
-
-async fn load_pg_security_case_overview(
-    input: &PgSecurityCaseOverviewInput<'_>,
-) -> Result<Value, PlatformError> {
-    let pool = input.pool;
-    let project_id = input.project_id;
-    let project_uuid = input.project_uuid;
-    let caller_user_id = input.caller_user_id;
-    let now = input.now;
-    let case_window_days = input.case_window_days;
-    let detection_window_days = input.detection_window_days;
-    let case_day_keys = input.case_day_keys;
-    let detection_day_keys = input.detection_day_keys;
-    let case_window_start = now - Duration::days(case_window_days - 1);
-    let detection_window_start = now - Duration::days(detection_window_days - 1);
-
-    let mut taxonomy = load_overview_taxonomy(pool, project_uuid).await?;
-    let stats = load_overview_case_stats(
-        pool,
-        project_uuid,
-        caller_user_id,
-        now,
-        case_window_start,
-        case_day_keys,
-        &mut taxonomy,
-    )
-    .await?;
-
-    let det_rows = sqlx::query(
-        r#"SELECT "firstSeenAt", "createdAt", "source", "ruleName", "detectionRuleId"
-           FROM "SecurityDetection"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-             AND COALESCE("firstSeenAt", "createdAt") >= $2
-           ORDER BY COALESCE("firstSeenAt", "createdAt") DESC
-           LIMIT 5000"#,
-    )
-    .bind(project_uuid)
-    .bind(detection_window_start)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let mut det_per_day: BTreeMap<String, (u64, BTreeMap<String, u64>)> = detection_day_keys
-        .iter()
-        .map(|d| (d.clone(), (0u64, BTreeMap::new())))
-        .collect();
-    let mut rule_counts: BTreeMap<String, (String, Option<String>, u64)> = BTreeMap::new();
-    for d in &det_rows {
-        let ts: DateTime<Utc> = d
-            .try_get::<Option<DateTime<Utc>>, _>("firstSeenAt")
-            .ok()
-            .flatten()
-            .or_else(|| d.try_get::<DateTime<Utc>, _>("createdAt").ok())
-            .unwrap_or(now);
-        let src = normalize_overview_detection_source(
-            d.try_get::<Option<String>, _>("source").ok().flatten(),
-        );
-        let day = ts.format("%Y-%m-%d").to_string();
-        if let Some(bucket) = det_per_day.get_mut(&day) {
-            bucket.0 += 1;
-            *bucket.1.entry(src).or_insert(0) += 1;
-        }
-        if let Ok(Some(rname)) = d.try_get::<Option<String>, _>("ruleName") {
-            let trimmed = rname.trim();
-            if !trimmed.is_empty() {
-                let rid = d
-                    .try_get::<Option<Uuid>, _>("detectionRuleId")
-                    .ok()
-                    .flatten()
-                    .map(|u| u.to_string());
-                let key = rid.clone().unwrap_or_else(|| format!("name:{trimmed}"));
-                let entry = rule_counts
-                    .entry(key)
-                    .or_insert_with(|| (trimmed.to_string(), rid, 0));
-                entry.2 += 1;
-            }
-        }
-    }
-
-    let waiting_runs: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "SecurityPlaybookRun"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-             AND "status" = 'Waiting for Approval'"#,
-    )
-    .bind(project_uuid)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-
-    let risk_rows = sqlx::query(
-        r#"SELECT "entityType", "entityValue", "riskScore", "contributorCount"
-           FROM "SecurityEntityRisk"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "riskScore" > 0
-           ORDER BY "riskScore" DESC, "updatedAt" DESC
-           LIMIT 10"#,
-    )
-    .bind(project_uuid)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let riskiest: Vec<Value> = risk_rows
-        .iter()
-        .map(|r| {
-            json!({
-                "entityType": r.try_get::<String, _>("entityType").unwrap_or_default(),
-                "entityValue": r.try_get::<String, _>("entityValue").unwrap_or_default(),
-                "riskScore": r.try_get::<i32, _>("riskScore").unwrap_or(0),
-                "contributorCount": r.try_get::<i32, _>("contributorCount").unwrap_or(0),
-            })
-        })
-        .collect();
-
-    let mean = |vals: &[f64]| -> Option<f64> {
-        if vals.is_empty() {
-            None
-        } else {
-            Some(vals.iter().sum::<f64>() / vals.len() as f64)
-        }
-    };
-
-    let mut top_rules: Vec<Value> = rule_counts
-        .into_values()
-        .map(|(rule_name, rid, count)| {
-            json!({ "ruleName": rule_name, "detectionRuleId": rid, "count": count })
-        })
-        .collect();
-    top_rules.sort_by(|a, b| {
-        let cb = b.get("count").and_then(Value::as_u64).unwrap_or(0);
-        let ca = a.get("count").and_then(Value::as_u64).unwrap_or(0);
-        cb.cmp(&ca)
-    });
-    top_rules.truncate(10);
-
-    let mut top_tactics: Vec<Value> = stats
-        .tactic_counts
-        .into_iter()
-        .map(|(tactic_id, count)| json!({ "tacticId": tactic_id, "count": count }))
-        .collect();
-    top_tactics.sort_by(|a, b| {
-        let cb = b.get("count").and_then(Value::as_u64).unwrap_or(0);
-        let ca = a.get("count").and_then(Value::as_u64).unwrap_or(0);
-        cb.cmp(&ca)
-    });
-    top_tactics.truncate(10);
-
-    let cases_opened_per_day: Vec<Value> = case_day_keys
-        .iter()
-        .map(|d| {
-            let (total, by_key) = stats.cases_per_day.get(d).cloned().unwrap_or_default();
-            json!({ "day": d, "total": total, "byKey": by_key })
-        })
-        .collect();
-    let detections_per_day: Vec<Value> = detection_day_keys
-        .iter()
-        .map(|d| {
-            let (total, by_key) = det_per_day.get(d).cloned().unwrap_or_default();
-            json!({ "day": d, "total": total, "byKey": by_key })
-        })
-        .collect();
-
-    Ok(json!({
-        "projectId": project_id,
-        "generatedAt": now.to_rfc3339(),
-        "caseWindowInDays": case_window_days,
-        "detectionWindowInDays": detection_window_days,
-        "myOpenCases": stats.my_open,
-        "runsWaitingForApproval": waiting_runs,
-        "isTruncated": stats.total_cases >= 5000 || det_rows.len() >= 5000,
-        "totalCases": stats.total_cases,
-        "metrics": {
-            "openCases": stats.open_cases_count,
-            "unassignedOpenCases": stats.unassigned_open,
-            "openByPriority": taxonomy.open_by_priority,
-            "openByStatus": taxonomy.open_by_status,
-            "criticalOpenCases": stats.critical_open,
-            "highOpenCases": stats.high_open,
-            "casesOpenedInWindow": stats.cases_opened_in_window,
-            "casesClosedInWindow": stats.cases_closed_in_window,
-            "verdictsInWindow": stats.verdicts_in_window,
-            "meanTimeToAcknowledgeInMinutes": mean(&stats.ack_mins),
-            "meanTimeToContainInMinutes": mean(&stats.contain_mins),
-            "meanTimeToCloseInMinutes": mean(&stats.close_mins),
-            "casesOpenedPerDay": cases_opened_per_day,
-            "detectionsPerDay": detections_per_day,
-            "detectionsInWindow": det_rows.len(),
-            "topRules": top_rules,
-            "topTactics": top_tactics,
-        },
-        "aiMeasures": {
-            "casesTaken": stats.ai_took_count,
-            "casesClosed": stats.ai_closed_count,
-            "actionsAsked": 0,
-            "actionsDecided": 0,
-            "actionsUndone": 0,
-        },
-        "riskiestEntities": {
-            "entities": riskiest,
-        },
-        "priorities": taxonomy.priorities_json,
-        "statuses": taxonomy.statuses_json,
-    }))
-}
-
 /// Computes Security > Overview metrics matching Node's `SecurityCaseAPI.ts:1586` &
-/// `SecurityOverviewMetrics.ts` (`#14475` Finding 8).
+/// `SecurityOverviewMetrics.ts` (`#14475` Finding 8, `#16398`).
 pub(super) async fn security_case_overview(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
+    body: Option<Json<Value>>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     assert_table_permission(
@@ -535,38 +60,27 @@ pub(super) async fn security_case_overview(
     )?;
 
     let now = state.config.now();
-    const CASE_WINDOW_DAYS: i64 = 30;
-    const DETECTION_WINDOW_DAYS: i64 = 14;
-
-    let build_days = |days: i64| -> Vec<String> {
-        (0..days)
-            .map(|offset| {
-                (now - Duration::days(days - 1 - offset))
-                    .format("%Y-%m-%d")
-                    .to_string()
-            })
-            .collect()
-    };
-    let case_day_keys = build_days(CASE_WINDOW_DAYS);
-    let detection_day_keys = build_days(DETECTION_WINDOW_DAYS);
+    let tz = resolve_overview_timezone(body.as_ref().map(|b| &b.0));
 
     if let (Some(pool), Ok(project_uuid)) =
         (state.store.pg_pool(), Uuid::parse_str(project_id.trim()))
     {
-        let payload = load_pg_security_case_overview(&PgSecurityCaseOverviewInput {
+        let payload = load_pg_security_case_overview(&PgOverviewRequest {
+            state: &state,
             pool,
+            headers: &headers,
             project_id: &project_id,
             project_uuid,
             caller_user_id: principal.user_id.as_deref(),
             now,
-            case_window_days: CASE_WINDOW_DAYS,
-            detection_window_days: DETECTION_WINDOW_DAYS,
-            case_day_keys: &case_day_keys,
-            detection_day_keys: &detection_day_keys,
+            tz,
         })
         .await?;
         return Ok(Json(payload));
     }
+
+    let (case_day_keys, _) = build_calendar_window(now, OVERVIEW_CASE_WINDOW_DAYS, tz);
+    let (detection_day_keys, _) = build_calendar_window(now, OVERVIEW_DETECTION_WINDOW_DAYS, tz);
 
     // In-memory store fallback (unit tests): still return the full Node overview shape.
     let cases = state.store.list_security_cases(&project_id).await?;
@@ -586,8 +100,8 @@ pub(super) async fn security_case_overview(
     Ok(Json(json!({
         "projectId": project_id,
         "generatedAt": now.to_rfc3339(),
-        "caseWindowInDays": CASE_WINDOW_DAYS,
-        "detectionWindowInDays": DETECTION_WINDOW_DAYS,
+        "caseWindowInDays": OVERVIEW_CASE_WINDOW_DAYS,
+        "detectionWindowInDays": OVERVIEW_DETECTION_WINDOW_DAYS,
         "myOpenCases": 0,
         "runsWaitingForApproval": 0,
         "isTruncated": false,
@@ -612,14 +126,8 @@ pub(super) async fn security_case_overview(
             "topRules": [],
             "topTactics": [],
         },
-        "aiMeasures": {
-            "casesTaken": 0,
-            "casesClosed": 0,
-            "actionsAsked": 0,
-            "actionsDecided": 0,
-            "actionsUndone": 0,
-        },
-        "riskiestEntities": { "entities": [] },
+        "aiMeasures": empty_ai_measures_json(),
+        "riskiestEntities": empty_riskiest_entities_json(),
         "priorities": [],
         "statuses": [],
     })))
@@ -865,6 +373,16 @@ pub(super) async fn security_case_ai_triage(
         DatabaseRequestType::Read,
         READING_CASE_TRIAGE_REFUSED,
     )?;
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+        let payload =
+            read_case_ai_triage_pg(&state, pool, &headers, &project_id, project_uuid, case_uuid)
+                .await?;
+        return Ok(Json(payload));
+    }
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -873,6 +391,13 @@ pub(super) async fn security_case_ai_triage(
     Ok(Json(json!({
         "caseId": case.id,
         "status": case.ai_triage_status,
+        "run": null,
+        "steps": [],
+        "isReportPending": false,
+        "finishedWithoutReport": false,
+        "evidence": [],
+        "notStartedReason": null,
+        "isAutomaticTriageOn": false,
     })))
 }
 
@@ -1010,6 +535,7 @@ pub(super) async fn security_case_ai_triage_evidence(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(case_id): Path<String>,
+    body: Option<Json<Value>>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     assert_table_permission(
@@ -1018,6 +544,24 @@ pub(super) async fn security_case_ai_triage_evidence(
         DatabaseRequestType::Read,
         READING_CASE_TRIAGE_REFUSED,
     )?;
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+        let payload_body = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+        let payload = rerun_case_ai_triage_evidence_pg(
+            &state,
+            pool,
+            &headers,
+            &project_id,
+            project_uuid,
+            case_uuid,
+            &payload_body,
+        )
+        .await?;
+        return Ok(Json(payload));
+    }
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1042,6 +586,16 @@ pub(super) async fn security_case_ai_response(
         DatabaseRequestType::Read,
         "Reading what OneUptime AI did on a case takes a Security role, or Project Owner or Project Admin.",
     )?;
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+        let payload =
+            read_case_ai_response_pg(&state, pool, &headers, &project_id, project_uuid, case_uuid)
+                .await?;
+        return Ok(Json(payload));
+    }
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1050,7 +604,24 @@ pub(super) async fn security_case_ai_response(
     Ok(Json(json!({
         "caseId": case.id,
         "status": case.ai_response_status,
-        "actions": case.ai_response_actions,
+        "isOn": false,
+        "modes": {
+            "Case": "Off",
+            "Edge": "Off",
+            "Accounts": "Off",
+            "Hosts": "Off",
+            "Code": "Off",
+            "Close": "Off",
+        },
+        "state": null,
+        "handOffReason": null,
+        "tookCaseAt": null,
+        "nextLookAt": null,
+        "closedAt": null,
+        "run": null,
+        "actions": [],
+        "notStartedReason": null,
+        "hold": null,
     })))
 }
 
@@ -1115,8 +686,9 @@ pub(super) async fn security_case_ai_response_start(
     ))
 }
 
-/// Hands a case from AI back to people using a single targeted `UPDATE` (`HandedToPeople`)
-/// and releases any active AI hold — NEVER rewrites evidence or AI action logs (`#14475`).
+/// Hands a case from AI back to people via `security_case_ai_response::take_over_case`
+/// (`aiHandOffReason = 'TakenOver'`, gated on active AI state `'Working'`/`'WaitingForPeople'`,
+/// returning 400 when AI is not working the case) (`#14475`, `#16399`).
 pub(super) async fn security_case_ai_response_take_over(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -1149,39 +721,23 @@ pub(super) async fn security_case_ai_response_take_over(
             .user_id
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok());
-        let res = sqlx::query(
-            r#"UPDATE "SecurityCase"
-               SET "aiResponseState" = 'HandedToPeople',
-                   "aiHandOffReason" = COALESCE("aiHandOffReason", 'TakenOverByPerson'),
-                   "aiHoldEndedAt" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN NOW() ELSE "aiHoldEndedAt" END,
-                   "aiHoldOutcome" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN 'TakenOver' ELSE "aiHoldOutcome" END,
-                   "aiHoldEndedByUserId" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN COALESCE("aiHoldEndedByUserId", $3) ELSE "aiHoldEndedByUserId" END,
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(case_uuid)
-        .bind(project_uuid)
-        .bind(actor_user_id)
-        .execute(pool)
-        .await
-        .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-        if res.rows_affected() == 0 {
-            return Err(PlatformError::NotFound(
-                "This case could not be found.".to_string(),
-            ));
-        }
-
-        write_case_feed_pg(
+        let is_taken_over = take_over_case(
             pool,
+            &service,
             project_uuid,
             case_uuid,
-            "AiHandedToPeople",
-            "A team member took over this case from OneUptime AI.",
             actor_user_id,
+            "OneUptime AI",
+            state.config.now(),
         )
-        .await;
+        .await
+        .map_err(PlatformError::Internal)?;
+
+        if !is_taken_over {
+            return Err(PlatformError::BadData(
+                "OneUptime AI is not working this case.".to_string(),
+            ));
+        }
 
         return Ok(Json(json!({
             "caseId": case_id,
@@ -1201,9 +757,8 @@ pub(super) async fn security_case_ai_response_take_over(
     ))
 }
 
-/// Ends any AI hold on the case, hands it to people (`HandedToPeople`), resumes waiting
-/// playbook runs, and queues a security case notification (`SecurityCases:SendNotification`)
-/// — using targeted SQL only so evidence and AI logs are never touched (`#14475` Findings 2 & 5).
+/// Ends an active AI hold on the case via `security_case_ai_hold::end_hold` (`PageNow`),
+/// returning 400 when the case is not currently held (`#14475`, `#16399`).
 pub(super) async fn security_case_ai_response_page_now(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -1236,88 +791,28 @@ pub(super) async fn security_case_ai_response_page_now(
             .user_id
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok());
-        let updated = sqlx::query(
-            r#"UPDATE "SecurityCase"
-               SET "aiResponseState" = 'HandedToPeople',
-                   "aiHandOffReason" = 'TakenOver',
-                   "aiHoldEndedAt" = COALESCE("aiHoldEndedAt", NOW()),
-                   "aiHoldOutcome" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN 'PageNow' ELSE COALESCE("aiHoldOutcome", 'PageNow') END,
-                   "aiHoldEndedByUserId" = COALESCE("aiHoldEndedByUserId", $3),
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        let is_paged = end_hold(
+            pool,
+            &service,
+            project_uuid,
+            case_uuid,
+            AiHoldOutcome::PageNow,
+            actor_user_id,
+            false,
+            state.config.now(),
         )
-        .bind(case_uuid)
-        .bind(project_uuid)
-        .bind(actor_user_id)
-        .execute(pool)
-        .await
-        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+        .await;
 
-        if updated.rows_affected() == 0 {
-            return Err(PlatformError::NotFound(
-                "This case could not be found.".to_string(),
+        if !is_paged {
+            return Err(PlatformError::BadData(
+                "OneUptime AI is not holding this case's alerts any more, so there is nobody left to alert."
+                    .to_string(),
             ));
         }
 
-        // Release any playbook runs waiting on OneUptime AI and enqueue them to run now.
-        let resumed_runs: Vec<Uuid> = sqlx::query_scalar(
-            r#"UPDATE "SecurityPlaybookRun"
-               SET "status" = 'Queued', "updatedAt" = NOW(), "version" = "version" + 1
-               WHERE "projectId" = $1
-                 AND "securityCaseId" = $2
-                 AND "status" = 'Waiting for OneUptime AI'
-                 AND "deletedAt" IS NULL
-               RETURNING "_id""#,
-        )
-        .bind(project_uuid)
-        .bind(case_uuid)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        for run_id in &resumed_runs {
-            enqueue_platform_worker_job(
-                pool,
-                RUN_PLAYBOOK_JOB_NAME,
-                json!({ "projectId": project_id, "runId": run_id.to_string() }),
-                Some(format!("security-playbook-run-{run_id}")),
-            )
-            .await;
-        }
-
-        // Enqueue security case notification so responsible team members are actually alerted
-        // (`SecurityCaseNotifications.aiHoldEnded` -> kind `PriorityReached`).
-        let mut notify_payload = json!({
-            "projectId": project_id,
-            "securityCaseId": case_id,
-            "kind": "PriorityReached",
-        });
-        if let Some(uid) = actor_user_id {
-            notify_payload["actorUserId"] = json!(uid.to_string());
-        }
-        enqueue_platform_worker_job(
-            pool,
-            "SecurityCases:SendNotification",
-            notify_payload,
-            Some(format!("security-case-page-now-{case_id}")),
-        )
-        .await;
-
-        write_case_feed_pg(
-            pool,
-            project_uuid,
-            case_uuid,
-            "AiHoldEnded",
-            "AI hold ended and security team paged immediately.",
-            actor_user_id,
-        )
-        .await;
-
         return Ok(Json(json!({
             "caseId": case_id,
-            "status": "HandedToPeople",
-            "resumedPlaybookRuns": resumed_runs.len(),
+            "status": "PageNow",
             "notificationQueued": true,
         })));
     }
@@ -1712,16 +1207,9 @@ pub(crate) async fn reads_security_case(
     }
 }
 
-fn normalize_overview_detection_source(source: Option<String>) -> String {
-    source
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| SOURCE_DETECTION_RULE.to_string())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::case_overview::normalize_overview_detection_source;
 
     #[test]
     fn overview_detection_source_falls_back_to_canonical_detection_rule() {

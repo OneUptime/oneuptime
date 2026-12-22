@@ -524,6 +524,8 @@ pub(super) async fn write_case_feed_pg(
 }
 
 mod blocklist_feed;
+mod case_ai_views;
+mod case_overview;
 mod case_routes;
 mod data_sources_and_guards;
 mod playbook_routes;
