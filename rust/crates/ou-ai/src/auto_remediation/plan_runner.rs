@@ -1810,3 +1810,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "plan_runner_tests.rs"]
+mod coverage_tests;

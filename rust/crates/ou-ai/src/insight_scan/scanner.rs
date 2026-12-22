@@ -1141,3 +1141,7 @@ mod tests {
         assert!(!metric_drift_only.contains(&"DataDrift"));
     }
 }
+
+#[cfg(test)]
+#[path = "scanner_tests.rs"]
+mod coverage_tests;

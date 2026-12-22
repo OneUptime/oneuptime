@@ -1489,3 +1489,7 @@ pub(super) async fn is_autonomous_budget_available(
 
     Ok(true)
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod coverage_tests;

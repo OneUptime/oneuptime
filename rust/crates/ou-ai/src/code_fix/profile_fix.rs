@@ -1383,3 +1383,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "profile_fix_tests.rs"]
+mod coverage_tests;

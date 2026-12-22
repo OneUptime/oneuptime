@@ -1448,3 +1448,7 @@ impl PgClickHouseToolExecutor {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "action_tools_tests.rs"]
+mod coverage_tests;
