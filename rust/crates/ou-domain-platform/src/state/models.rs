@@ -1149,6 +1149,9 @@ pub struct FormRecord {
     /// Owned branding favicon `(fileType, bytes)` loaded only when `File.projectId == form.projectId`.
     #[serde(default)]
     pub branding_favicon: Option<(String, Vec<u8>)>,
+    /// Whether the owning project's billing plan includes Forms (`PlanType::Growth`) and is paid.
+    #[serde(default = "default_true")]
+    pub project_on_forms_plan: bool,
 }
 
 pub(super) fn default_form_target_type() -> String {
@@ -1183,6 +1186,7 @@ impl Default for FormRecord {
             favicon_file_id: None,
             branding_logo: None,
             branding_favicon: None,
+            project_on_forms_plan: true,
         }
     }
 }

@@ -11,7 +11,6 @@ use crate::ingress::{
 };
 use crate::public_pages::{
     is_uuid, read_frontend_tailwind_classes, status_page_loads_tailwind_runtime,
-    StatusPageBootstrap,
 };
 use crate::tls::normalize_hostname;
 use async_trait::async_trait;
@@ -1040,17 +1039,20 @@ impl SpaHostState {
             );
         }
 
-        let safe_bootstrap = meta
-            .bootstrap
-            .as_ref()
-            .map_or_else(|| "null".to_string(), StatusPageBootstrap::script_json);
         let extra_head = format!(
             r#"<meta name="oneuptime-theme" content="{}"><meta name="oneuptime-visual-theme" content="{}">"#,
             escape_html(&meta.theme),
             escape_html(&meta.visual_theme)
         );
-        let extra_script =
-            format!(r#"<script>window.STATUS_PAGE_BOOTSTRAP = {safe_bootstrap};</script>"#);
+        let extra_script = meta
+            .bootstrap
+            .as_ref()
+            .map_or_else(String::new, |bootstrap| {
+                format!(
+                    r#"<script>window.__ONEUPTIME_STATUS_PAGE__ = {};</script>"#,
+                    bootstrap.script_json()
+                )
+            });
         let html = self.render_spa_html_with_runtime(
             SpaApp::StatusPage,
             "status-page",

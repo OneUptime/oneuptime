@@ -362,7 +362,35 @@ async fn json_in_a_pages_script_is_escaped_as_node_escapes_it() -> TestResult {
     let status = body_text(get(&host, "oneuptime.test", "/status-page/sp-1", &[]).await?).await?;
     assert!(status.contains(&escaped_env));
     let escaped_bootstrap = format!("\"host\":\"{lt}/script{gt}{lt}!--\"");
+    assert!(
+        status.contains("window.__ONEUPTIME_STATUS_PAGE__ = "),
+        "status page HTML must set window.__ONEUPTIME_STATUS_PAGE__: {status}"
+    );
+    assert!(
+        !status.contains("window.STATUS_PAGE_BOOTSTRAP"),
+        "status page HTML must NOT emit legacy window.STATUS_PAGE_BOOTSTRAP: {status}"
+    );
     assert!(status.contains(&escaped_bootstrap), "{status}");
+
+    // When a status page has no bootstrap payload (e.g. preview or unresolved), the inline
+    // bootstrap script is omitted completely rather than writing `= null`.
+    let mut no_boot_resolver = InMemoryFrontendResolver::default();
+    let mut no_boot_page = status_page("sp-2");
+    no_boot_page.bootstrap = None;
+    no_boot_resolver
+        .status_pages
+        .insert("sp-2".to_string(), no_boot_page);
+    let no_boot_host = spa_host(primary_config(), Arc::new(no_boot_resolver), None);
+    let no_boot_html =
+        body_text(get(&no_boot_host, "oneuptime.test", "/status-page/sp-2", &[]).await?).await?;
+    assert!(
+        !no_boot_html.contains("__ONEUPTIME_STATUS_PAGE__"),
+        "bootstrap script must be omitted when bootstrap is None: {no_boot_html}"
+    );
+    assert!(
+        !no_boot_html.contains("STATUS_PAGE_BOOTSTRAP"),
+        "legacy bootstrap global must never appear: {no_boot_html}"
+    );
 
     // env.js is a script file of its own: plain JSON, as getFrontendEnvironmentScript writes it.
     assert!(host

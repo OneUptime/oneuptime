@@ -1109,3 +1109,129 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
 
     Ok(())
 }
+
+#[tokio::test]
+async fn r2_t3_14_postgres_live_data_source_sanitizes_connect_health_and_query_errors() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pg_url =
+        url::Url::parse(&std::env::var("OU_TEST_PG_URL").unwrap_or_else(|_| {
+            "postgres://postgres:postgres@127.0.0.1:55433/postgres".to_string()
+        }))?;
+    let host = pg_url.host_str().unwrap_or("127.0.0.1").to_string();
+    let port = pg_url.port().unwrap_or(5432);
+    let db_name = pg_url.path().trim_start_matches('/').to_string();
+    let good_user = pg_url.username().to_string();
+    let good_pass = pg_url.password().unwrap_or("postgres").to_string();
+
+    let host_entry =
+        AllowlistEntry::parse(&host).ok_or("failed to parse PG host allowlist entry")?;
+    let test_policy = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: vec![host_entry],
+        ..SsrfPolicy::default()
+    };
+    let exec = LiveDataSourceExecutor::new(None, test_policy);
+    let now = Utc::now();
+    let start = now - Duration::hours(1);
+
+    // 1. Connect error with bogus credentials redacts username, password, and database_host!
+    let bad_user = "ou_secret_pg_user_r2";
+    let bad_pass = "ou_secret_pg_pass_r2";
+    let bad_source = DataSourceRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: Uuid::new_v4().to_string(),
+        name: "Bad PG".to_string(),
+        data_source_type: "PostgreSQL".to_string(),
+        endpoint: String::new(),
+        database_host: Some(host.clone()),
+        database_port: Some(port),
+        database_name: Some(db_name.clone()),
+        username: Some(bad_user.to_string()),
+        password: Some(bad_pass.to_string()),
+        ..DataSourceRecord::default()
+    };
+    let conn_err = exec
+        .test_connection(&bad_source)
+        .await
+        .err()
+        .ok_or("expected bad PG connect to fail")?;
+    assert!(
+        !conn_err.contains(bad_user) && !conn_err.contains(bad_pass) && !conn_err.contains(&host),
+        "PostgreSQL connect error leaked secret: {conn_err}"
+    );
+    assert!(
+        conn_err.contains("[REDACTED]"),
+        "expected [REDACTED] in sanitized connect error: {conn_err}"
+    );
+
+    // 2. Wrapped SELECT query error and unwrapped SHOW query error BOTH sanitize secrets!
+    let secret_token = "pg_token_must_redact_r2";
+    let valid_source = DataSourceRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: Uuid::new_v4().to_string(),
+        name: "Live PG".to_string(),
+        data_source_type: "PostgreSQL".to_string(),
+        endpoint: String::new(),
+        database_host: Some(host.clone()),
+        database_port: Some(port),
+        database_name: Some(db_name),
+        username: Some(good_user.clone()),
+        password: Some(good_pass.clone()),
+        api_token: Some(secret_token.to_string()),
+        ..DataSourceRecord::default()
+    };
+
+    let select_err = exec
+        .execute_query(DataSourceQueryRequest {
+            project_id: &valid_source.project_id,
+            source: Some(&valid_source),
+            query: &format!(r#"SELECT * FROM "missing_{secret_token}_{good_pass}""#),
+            result_kind: "Table",
+            start_date: start,
+            end_date: now,
+            step_in_seconds: None,
+            service_ids: None,
+            excluded_service_ids: None,
+            series_labels: None,
+        })
+        .await
+        .err()
+        .ok_or("expected missing table SELECT to fail")?;
+    assert!(
+        !select_err.contains(secret_token) && !select_err.contains(&good_pass),
+        "PostgreSQL SELECT error leaked secret: {select_err}"
+    );
+    assert!(
+        select_err.contains("[REDACTED]"),
+        "expected [REDACTED] in SELECT error: {select_err}"
+    );
+
+    let show_err = exec
+        .execute_query(DataSourceQueryRequest {
+            project_id: &valid_source.project_id,
+            source: Some(&valid_source),
+            query: &format!(r#"SHOW "missing_{secret_token}_{good_pass}""#),
+            result_kind: "Table",
+            start_date: start,
+            end_date: now,
+            step_in_seconds: None,
+            service_ids: None,
+            excluded_service_ids: None,
+            series_labels: None,
+        })
+        .await
+        .err()
+        .ok_or("expected invalid SHOW to fail")?;
+    assert!(
+        !show_err.contains(secret_token) && !show_err.contains(&good_pass),
+        "PostgreSQL SHOW error leaked secret: {show_err}"
+    );
+    assert!(
+        show_err.contains("[REDACTED]"),
+        "expected [REDACTED] in SHOW error: {show_err}"
+    );
+
+    pool.close().await;
+    Ok(())
+}

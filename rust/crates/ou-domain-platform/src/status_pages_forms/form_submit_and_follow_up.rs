@@ -329,6 +329,59 @@ async fn create_structured_form_follow_up(
     Ok(Some(follow_up_json))
 }
 
+async fn verify_form_captcha(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    captcha_token: Option<&str>,
+) -> Result<(), PlatformError> {
+    if state.config.captcha.is_enabled() {
+        state
+            .config
+            .captcha
+            .verify(captcha_token, headers.client_ip())
+            .await
+            .map_err(|err| PlatformError::BadData(err.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Per-form hourly ceiling (`FormRateLimit.reserveFormSubmission`), checked
+/// only after every validation passes so invalid requests never consume the
+/// form's shared submission allowance.
+async fn reserve_per_form_hourly_submission(
+    state: &PlatformDomainState,
+    form: &FormRecord,
+) -> Result<(), PlatformError> {
+    match state
+        .form_rate_limit
+        .reserve_form_submission(Some(&form.share_key))
+        .await
+    {
+        RateLimitDecision::Allowed => Ok(()),
+        RateLimitDecision::RateLimited {
+            retry_after_seconds,
+            ..
+        } => Err(PlatformError::TooManyRequests {
+            message: "This form has reached its submission limit for now. Please try again later."
+                .to_string(),
+            retry_after_secs: retry_after_seconds.max(1),
+        }),
+        RateLimitDecision::CounterUnavailable => Err(PlatformError::ServiceUnavailable {
+            message: "Submissions cannot be accepted right now. Please try again in a few minutes."
+                .to_string(),
+            retry_after_secs: None,
+        }),
+    }
+}
+
+fn default_legacy_record_type(target_type: &str) -> &'static str {
+    match target_type.trim().to_ascii_lowercase().as_str() {
+        "alert" => "alert",
+        "scheduledmaintenance" | "scheduled-maintenance" => "scheduled-maintenance",
+        _ => "incident",
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn submit_structured_form(
     state: &PlatformDomainState,
@@ -346,14 +399,7 @@ async fn submit_structured_form(
         ));
     };
 
-    if state.config.captcha.is_enabled() {
-        state
-            .config
-            .captcha
-            .verify(captcha_token, headers.client_ip())
-            .await
-            .map_err(|err| PlatformError::BadData(err.to_string()))?;
-    }
+    verify_form_captcha(state, headers, captcha_token).await?;
 
     let inputs = pg_load_form_build_inputs(state.store.pg_pool(), form).await?;
     let built = build_public_form(form, &inputs, state.config.captcha.is_enabled());
@@ -380,35 +426,7 @@ async fn submit_structured_form(
 
     let sorted = sort_form_answers(&built, &answers);
 
-    // Per-form hourly ceiling (`FormRateLimit.reserveFormSubmission`), checked
-    // only after every validation passes so invalid requests never consume the
-    // form's shared submission allowance.
-    match state
-        .form_rate_limit
-        .reserve_form_submission(Some(&form.share_key))
-        .await
-    {
-        RateLimitDecision::Allowed => {}
-        RateLimitDecision::RateLimited {
-            retry_after_seconds,
-            ..
-        } => {
-            return Err(PlatformError::TooManyRequests {
-                message:
-                    "This form has reached its submission limit for now. Please try again later."
-                        .to_string(),
-                retry_after_secs: retry_after_seconds.max(1),
-            });
-        }
-        RateLimitDecision::CounterUnavailable => {
-            return Err(PlatformError::ServiceUnavailable {
-                message:
-                    "Submissions cannot be accepted right now. Please try again in a few minutes."
-                        .to_string(),
-                retry_after_secs: None,
-            });
-        }
-    }
+    reserve_per_form_hourly_submission(state, form).await?;
 
     let created = create_form_target_and_submission(
         state.store.pg_pool(),
@@ -518,6 +536,10 @@ pub(super) async fn submit_form_core(
         ));
     }
 
+    // Enforce CAPTCHA and per-form hourly ceiling unconditionally on empty-fields
+    // submissions too, before persisting any row.
+    verify_form_captcha(state, headers, captcha_token).await?;
+
     // On a form requiring sign-in, the submitter's email comes ONLY from the
     // verified form session — never from client-supplied fields or headers.
     let body_email = parse_follow_up_email(
@@ -533,11 +555,27 @@ pub(super) async fn submit_form_core(
     };
     let stored_email = follow_up_email.clone().unwrap_or_default();
 
-    let record_type = payload
-        .get("recordType")
-        .and_then(Value::as_str)
-        .unwrap_or("incident")
-        .to_string();
+    let record_type = match payload.get("recordType") {
+        None | Some(Value::Null) => default_legacy_record_type(&form.target_type).to_string(),
+        Some(Value::String(raw)) => match raw.trim().to_ascii_lowercase().as_str() {
+            "incident" => "incident".to_string(),
+            "alert" => "alert".to_string(),
+            "scheduled-maintenance" => "scheduled-maintenance".to_string(),
+            _ => {
+                return Err(PlatformError::BadData(
+                    FORM_SUBMISSION_BODY_MESSAGE.to_string(),
+                ));
+            }
+        },
+        Some(_) => {
+            return Err(PlatformError::BadData(
+                FORM_SUBMISSION_BODY_MESSAGE.to_string(),
+            ));
+        }
+    };
+
+    reserve_per_form_hourly_submission(state, form).await?;
+
     let record_id = Uuid::new_v4().to_string();
 
     let mut followers = BTreeMap::new();

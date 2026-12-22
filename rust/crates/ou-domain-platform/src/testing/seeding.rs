@@ -351,6 +351,20 @@ impl TwinStore {
         let id = uuid(&form.id)?;
         let project = uuid(&form.project_id)?;
         ensure_project(pool, project).await?;
+        let plan_name = if form.project_on_forms_plan {
+            "Growth"
+        } else {
+            "Free"
+        };
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "paymentProviderPlanId" = $2
+               WHERE "_id" = $1 AND "paymentProviderPlanId" IS NULL"#,
+        )
+        .bind(project)
+        .bind(plan_name)
+        .execute(pool)
+        .await?;
         let logo_file_id = form.logo_file_id.as_deref().map(uuid).transpose()?;
         let favicon_file_id = form.favicon_file_id.as_deref().map(uuid).transpose()?;
         if let (Some(fid), Some((file_type, bytes))) = (logo_file_id, &form.branding_logo) {

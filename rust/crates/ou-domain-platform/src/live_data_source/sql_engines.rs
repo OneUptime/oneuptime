@@ -656,7 +656,7 @@ impl LiveDataSourceExecutor {
         .map_err(|err| {
             format!(
                 "Could not connect to PostgreSQL data source: {}",
-                truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
+                sanitize_sql_error(&err.to_string(), source)
             )
         })
     }
@@ -673,7 +673,7 @@ impl LiveDataSourceExecutor {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(err)) => Err(format!(
                 "PostgreSQL health check failed: {}",
-                truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
+                sanitize_sql_error(&err.to_string(), source)
             )),
             Err(_) => Err("PostgreSQL health check timed out.".to_string()),
         }
@@ -717,7 +717,7 @@ impl LiveDataSourceExecutor {
                 Ok(Err(err)) => {
                     return Err(format!(
                         "PostgreSQL query failed: {}",
-                        truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
+                        sanitize_sql_error(&err.to_string(), source)
                     ))
                 }
                 Err(_) => return Err("PostgreSQL query timed out.".to_string()),
@@ -725,9 +725,12 @@ impl LiveDataSourceExecutor {
 
             let mut out = Vec::with_capacity(pg_rows.len());
             for row in pg_rows {
-                let json_row: Value = row
-                    .try_get("row_json")
-                    .map_err(|err| format!("Failed to decode PostgreSQL row: {err}"))?;
+                let json_row: Value = row.try_get("row_json").map_err(|err| {
+                    format!(
+                        "Failed to decode PostgreSQL row: {}",
+                        sanitize_sql_error(&err.to_string(), source)
+                    )
+                })?;
                 out.push(json_row);
             }
             out
@@ -748,7 +751,7 @@ impl LiveDataSourceExecutor {
                 Ok(Err(err)) => {
                     return Err(format!(
                         "PostgreSQL query failed: {}",
-                        truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
+                        sanitize_sql_error(&err.to_string(), source)
                     ))
                 }
                 Err(_) => return Err("PostgreSQL query timed out.".to_string()),

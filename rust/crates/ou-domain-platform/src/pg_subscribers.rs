@@ -182,7 +182,7 @@ impl PgPlatformStore {
         let created_at = sub.created_at.unwrap_or_else(Utc::now);
 
         let mut tx = self.pool().begin().await.map_err(failed)?;
-        sqlx::query(
+        let upsert_result = sqlx::query(
             r#"INSERT INTO "StatusPageSubscriber" (
                  "_id", "projectId", "statusPageId",
                  "subscriberEmail", "subscriberPhone",
@@ -222,15 +222,21 @@ impl PgPlatformStore {
                  "subscriptionConfirmationToken" = EXCLUDED."subscriptionConfirmationToken",
                  "isSubscriptionConfirmed" = EXCLUDED."isSubscriptionConfirmed",
                  "isUnsubscribed" = EXCLUDED."isUnsubscribed",
-                 "unsubscribedAt" = EXCLUDED."unsubscribedAt",
+                 "unsubscribedAt" = CASE
+                   WHEN EXCLUDED."isUnsubscribed" THEN COALESCE(
+                     EXCLUDED."unsubscribedAt",
+                     "StatusPageSubscriber"."unsubscribedAt"
+                   )
+                   ELSE NULL
+                 END,
                  "isAddedByTeam" = EXCLUDED."isAddedByTeam",
                  "sendYouHaveSubscribedMessage" = EXCLUDED."sendYouHaveSubscribedMessage",
                  "language" = EXCLUDED."language",
                  "isSubscribedToAllResources" = EXCLUDED."isSubscribedToAllResources",
                  "isSubscribedToAllEventTypes" = EXCLUDED."isSubscribedToAllEventTypes",
                  "statusPageEventTypes" = EXCLUDED."statusPageEventTypes",
-                 "deletedAt" = NULL,
-                 "updatedAt" = NOW()"#,
+                 "updatedAt" = NOW()
+               WHERE "StatusPageSubscriber"."deletedAt" IS NULL"#,
         )
         .bind(sub_uuid)
         .bind(project_uuid)
@@ -259,6 +265,12 @@ impl PgPlatformStore {
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
+
+        // Never resurrect or mutate resource memberships for a concurrently soft-deleted row.
+        if upsert_result.rows_affected() == 0 {
+            tx.commit().await.map_err(failed)?;
+            return Ok(());
+        }
 
         // Sync resource memberships.
         sqlx::query(
