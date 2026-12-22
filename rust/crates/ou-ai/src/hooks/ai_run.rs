@@ -446,3 +446,7 @@ impl ModelHooks for AiAgentTaskPullRequestHooks {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "ai_run_tests.rs"]
+mod coverage_tests;

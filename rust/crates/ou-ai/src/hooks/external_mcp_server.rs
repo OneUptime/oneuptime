@@ -320,3 +320,7 @@ impl ModelHooks for ExternalMcpServerHooks {
         Ok(OnUpdate::new(update_by))
     }
 }
+
+#[cfg(test)]
+#[path = "external_mcp_server_tests.rs"]
+mod coverage_tests;

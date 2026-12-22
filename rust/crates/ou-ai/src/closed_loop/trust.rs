@@ -1098,3 +1098,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "trust_tests.rs"]
+mod coverage_tests;
