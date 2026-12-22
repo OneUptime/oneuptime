@@ -292,8 +292,19 @@ impl ResourceAiIngestClient {
         Ok(Some(job))
     }
 
+    /// Single-shot lease renewal wrapper around [`Self::job_heartbeat_check`] for callers
+    /// that do not manage an execution cancellation channel. Logs when the server requests
+    /// cancellation (`stop == true`); execution loops should call [`Self::job_heartbeat_check`]
+    /// directly so they can cancel the in-flight command.
     pub async fn job_heartbeat(&self, job_id: &str, agent_id: &str) -> Result<(), AgentError> {
-        let _ = self.job_heartbeat_check(job_id, agent_id).await?;
+        let stop = self.job_heartbeat_check(job_id, agent_id).await?;
+        if stop {
+            tracing::warn!(
+                job_id,
+                agent_id,
+                "resource-ai job heartbeat received stop signal on single-shot renewal"
+            );
+        }
         Ok(())
     }
 

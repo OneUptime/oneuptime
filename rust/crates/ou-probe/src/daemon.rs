@@ -1209,16 +1209,26 @@ impl ProbeDaemon {
         for &feature in woken {
             match feature {
                 ProbePendingWorkFeature::Monitors => {
-                    let _ = Box::pin(self.poll_and_execute_monitors_once()).await;
+                    if let Err(err) = Box::pin(self.poll_and_execute_monitors_once()).await {
+                        tracing::warn!(error = %err, "woken monitor poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::MonitorTests => {
-                    let _ = Box::pin(self.poll_and_execute_monitor_tests_once()).await;
+                    if let Err(err) = Box::pin(self.poll_and_execute_monitor_tests_once()).await {
+                        tracing::warn!(error = %err, "woken monitor test poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::NetworkDevices => {
-                    let _ = Box::pin(self.poll_and_execute_network_devices_once()).await;
+                    if let Err(err) = Box::pin(self.poll_and_execute_network_devices_once()).await {
+                        tracing::warn!(error = %err, "woken network device poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::NetworkDeviceDiagnostics => {
-                    let _ = Box::pin(self.poll_and_execute_network_device_diagnostics_once()).await;
+                    if let Err(err) =
+                        Box::pin(self.poll_and_execute_network_device_diagnostics_once()).await
+                    {
+                        tracing::warn!(error = %err, "woken network device diagnostic poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::PacketCaptures => {
                     if let Err(err) = self.agentless.poll_packet_captures_once(now_ms).await {
@@ -1546,7 +1556,8 @@ mod tests {
     use crate::monitors::probe_egress::ReferenceSitesVerdict;
     use crate::monitors::snmp::{
         encode_snmp_v3_priv_pdu_message, localize_snmp_v3_key, localize_snmp_v3_priv_key,
-        SnmpV3AuthProtocol, SnmpV3PrivProtocol, SnmpValue, SnmpVarbind, PDU_TRAP_V2,
+        SnmpV3AuthProtocol, SnmpV3Pdu, SnmpV3PrivProtocol, SnmpV3SecurityContext, SnmpValue,
+        SnmpVarbind, PDU_TRAP_V2,
     };
     use crate::receivers::snmp_trap::SNMP_TRAP_OID_VARBIND;
     use crate::test_support::{
@@ -4117,21 +4128,25 @@ mod tests {
         );
         let pkt = encode_snmp_v3_priv_pdu_message(
             123,
-            &eng,
-            2,
-            500,
-            "synced-v3-user",
-            "",
-            Some((SnmpV3AuthProtocol::Sha512, &auth_key)),
-            Some((SnmpV3PrivProtocol::Des, &priv_key, [0, 0, 0, 2, 9, 8, 7, 6])),
-            PDU_TRAP_V2,
-            123,
-            0,
-            0,
-            &[SnmpVarbind {
-                oid: SNMP_TRAP_OID_VARBIND.to_string(),
-                value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
-            }],
+            SnmpV3SecurityContext {
+                engine_id: &eng,
+                engine_boots: 2,
+                engine_time: 500,
+                user_name: "synced-v3-user",
+                context_name: "",
+                auth: Some((SnmpV3AuthProtocol::Sha512, &auth_key)),
+                privacy: Some((SnmpV3PrivProtocol::Des, &priv_key, [0, 0, 0, 2, 9, 8, 7, 6])),
+            },
+            SnmpV3Pdu {
+                pdu_tag: PDU_TRAP_V2,
+                request_id: 123,
+                error_status_or_non_rep: 0,
+                error_index_or_max_rep: 0,
+                varbinds: &[SnmpVarbind {
+                    oid: SNMP_TRAP_OID_VARBIND.to_string(),
+                    value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
+                }],
+            },
         )?;
         let _ = daemon
             .snmp_trap_receiver

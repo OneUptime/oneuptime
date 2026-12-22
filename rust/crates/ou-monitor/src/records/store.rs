@@ -1,5 +1,29 @@
 use super::*;
 
+/// Parameters for appending an email reply internal note to an open incident or alert.
+#[derive(Debug)]
+pub struct EmailReplyNote<'a> {
+    pub kind: RecordKind,
+    pub project_id: Uuid,
+    pub record_id: Uuid,
+    pub email_from: Option<&'a str>,
+    pub email_subject: Option<&'a str>,
+    pub email_body: Option<&'a str>,
+    pub now: DateTime<Utc>,
+}
+
+pub(super) struct OpenOneInput<'a> {
+    pub(super) kind: RecordKind,
+    pub(super) opening: &'a Opening<'a>,
+    pub(super) template: &'a Map<String, Value>,
+    pub(super) criteria_id: Option<&'a str>,
+    pub(super) template_id: Option<String>,
+    pub(super) series_fingerprint: Option<&'a str>,
+    pub(super) series_labels: Option<&'a Map<String, Value>>,
+    pub(super) series_context: Option<&'a Map<String, Value>>,
+    pub(super) evidence: Option<&'a RecordEvidence<'a>>,
+}
+
 /// Reads and writes a monitor's incidents and alerts.
 #[derive(Clone)]
 pub struct MonitorRecords {
@@ -562,17 +586,17 @@ impl MonitorRecords {
                 continue;
             };
             match self
-                .open_one(
+                .open_one(OpenOneInput {
                     kind,
-                    &opening,
+                    opening: &opening,
                     template,
-                    criteria_id.as_deref(),
+                    criteria_id: criteria_id.as_deref(),
                     template_id,
-                    normalized_fp,
+                    series_fingerprint: normalized_fp,
                     series_labels,
                     series_context,
                     evidence,
-                )
+                })
                 .await
             {
                 Ok(Some(id)) => opened.push(id),
@@ -587,19 +611,21 @@ impl MonitorRecords {
     }
 
     /// One template's record; `None` when Node skips it.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn open_one(
         &self,
-        kind: RecordKind,
-        opening: &Opening<'_>,
-        template: &Map<String, Value>,
-        criteria_id: Option<&str>,
-        template_id: Option<String>,
-        series_fingerprint: Option<&str>,
-        series_labels: Option<&Map<String, Value>>,
-        series_context: Option<&Map<String, Value>>,
-        evidence: Option<&RecordEvidence<'_>>,
+        input: OpenOneInput<'_>,
     ) -> Result<Option<Uuid>, RecordsError> {
+        let OpenOneInput {
+            kind,
+            opening,
+            template,
+            criteria_id,
+            template_id,
+            series_fingerprint,
+            series_labels,
+            series_context,
+            evidence,
+        } = input;
         let monitor_id = opening.monitor_id;
         let project_id = opening.project_id;
         let noun = kind.noun();
@@ -949,17 +975,19 @@ impl MonitorRecords {
     }
 
     /// Appends an email reply as an internal note on an open incident or alert.
-    #[allow(clippy::too_many_arguments)]
     pub async fn add_email_reply_internal_note(
         &self,
-        kind: RecordKind,
-        project_id: Uuid,
-        record_id: Uuid,
-        email_from: Option<&str>,
-        email_subject: Option<&str>,
-        email_body: Option<&str>,
-        now: DateTime<Utc>,
+        note: &EmailReplyNote<'_>,
     ) -> Result<(), RecordsError> {
+        let EmailReplyNote {
+            kind,
+            project_id,
+            record_id,
+            email_from,
+            email_subject,
+            email_body,
+            now,
+        } = *note;
         let table = match kind {
             RecordKind::Incident => "IncidentInternalNote",
             RecordKind::Alert => "AlertInternalNote",

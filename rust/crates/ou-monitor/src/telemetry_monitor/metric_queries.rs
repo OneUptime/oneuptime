@@ -23,6 +23,32 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
+struct MetricSeriesBreakdownInput<'a> {
+    project_id: Uuid,
+    mtype: &'a str,
+    first_scope_absence: &'a Option<crate::infra_scoping::AbsenceKind>,
+    query_group_keys: &'a [String],
+    specs: &'a [MetricQuerySpec<'a>],
+    named_series: &'a [NamedMetricSeries],
+    per_query_series: &'a [(String, SeriesByFingerprint)],
+    parsed_formulas: &'a [(String, String)],
+    baselines_by_alias: &'a Map<String, Value>,
+    judge_latest_reading: bool,
+    now: DateTime<Utc>,
+}
+
+struct AggregatedMetricQuery<'a> {
+    project_id: Uuid,
+    metric_name: &'a str,
+    start: DateTime<Utc>,
+    now: DateTime<Utc>,
+    bucket_secs: Option<i64>,
+    filter_data: Option<&'a Map<String, Value>>,
+    extra_scope_clauses: &'a [String],
+    aggregation_type: Option<&'a str>,
+    group_by: &'a [String],
+}
+
 impl TelemetryMonitorEvaluator {
     pub(super) async fn query_profiles(
         &self,
@@ -502,17 +528,17 @@ impl TelemetryMonitorEvaluator {
 
             let (mut points, used_where) = match spec.metric_name.as_deref() {
                 Some(name) => {
-                    self.query_metric_points_aggregated(
+                    self.query_metric_points_aggregated(&AggregatedMetricQuery {
                         project_id,
-                        name,
+                        metric_name: name,
                         start,
                         now,
                         bucket_secs,
-                        spec.filter_data,
-                        &extra_clauses,
-                        spec.agg_type.as_deref(),
-                        &effective_group_by,
-                    )
+                        filter_data: spec.filter_data,
+                        extra_scope_clauses: &extra_clauses,
+                        aggregation_type: spec.agg_type.as_deref(),
+                        group_by: &effective_group_by,
+                    })
                     .await?
                 }
                 None => (Vec::new(), Vec::new()),
@@ -590,19 +616,19 @@ impl TelemetryMonitorEvaluator {
         )?;
 
         let series_breakdown = if any_grouped {
-            self.build_metric_series_breakdown(
+            self.build_metric_series_breakdown(&MetricSeriesBreakdownInput {
                 project_id,
                 mtype,
-                &first_scope.absence_kind,
-                &query_group_keys,
-                &specs,
-                &named_series,
-                &per_query_series,
-                &parsed_formulas,
-                &baselines_by_alias,
+                first_scope_absence: &first_scope.absence_kind,
+                query_group_keys: &query_group_keys,
+                specs: &specs,
+                named_series: &named_series,
+                per_query_series: &per_query_series,
+                parsed_formulas: &parsed_formulas,
+                baselines_by_alias: &baselines_by_alias,
                 judge_latest_reading,
                 now,
-            )
+            })
             .await
         } else {
             Vec::new()
@@ -675,21 +701,23 @@ impl TelemetryMonitorEvaluator {
         Ok(payload)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn build_metric_series_breakdown(
         &self,
-        project_id: Uuid,
-        mtype: &str,
-        first_scope_absence: &Option<crate::infra_scoping::AbsenceKind>,
-        query_group_keys: &[String],
-        specs: &[MetricQuerySpec<'_>],
-        named_series: &[NamedMetricSeries],
-        per_query_series: &[(String, SeriesByFingerprint)],
-        parsed_formulas: &[(String, String)],
-        baselines_by_alias: &Map<String, Value>,
-        judge_latest_reading: bool,
-        now: DateTime<Utc>,
+        input: &MetricSeriesBreakdownInput<'_>,
     ) -> Vec<Value> {
+        let MetricSeriesBreakdownInput {
+            project_id,
+            mtype,
+            first_scope_absence,
+            query_group_keys,
+            specs,
+            named_series,
+            per_query_series,
+            parsed_formulas,
+            baselines_by_alias,
+            judge_latest_reading,
+            now,
+        } = *input;
         let mut all_series_labels: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
         for (_, gmap) in per_query_series {
             for (fp, (labels, _)) in gmap {
@@ -788,19 +816,21 @@ impl TelemetryMonitorEvaluator {
     /// (weighted mean, stored min/max, weighted histogram quantiles P50/P75/P90/P95/P99)
     /// and time bucketing (or single `Total` bucket), falling back gracefully to scalar
     /// SQL only if a minimal test table omits histogram columns.
-    #[allow(clippy::too_many_arguments)]
     async fn query_metric_points_aggregated(
         &self,
-        project_id: Uuid,
-        metric_name: &str,
-        start: DateTime<Utc>,
-        now: DateTime<Utc>,
-        bucket_secs: Option<i64>,
-        filter_data: Option<&Map<String, Value>>,
-        extra_scope_clauses: &[String],
-        aggregation_type: Option<&str>,
-        group_by: &[String],
+        query: &AggregatedMetricQuery<'_>,
     ) -> Result<(Vec<MetricPoint>, Vec<String>), EvaluationError> {
+        let AggregatedMetricQuery {
+            project_id,
+            metric_name,
+            start,
+            now,
+            bucket_secs,
+            filter_data,
+            extra_scope_clauses,
+            aggregation_type,
+            group_by,
+        } = *query;
         let mut clauses = vec![
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("name = {}", ch_quote(metric_name)),

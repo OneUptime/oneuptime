@@ -36,6 +36,7 @@ use crate::xcp_ng::xo_rest::{
     read_xo_messages, read_xo_missing_patches, read_xo_pools, read_xo_uuid, select_new_messages,
     XcpNgApiTokenSummary, XcpNgBackupWatermark, XcpNgEventsJobState, XcpNgMessageWatermark,
     XcpNgPoolEventsJobState, XcpNgPoolMessage, XcpNgTrackedBackupRun, XenOrchestraEventsReader,
+    XoEventsReadRequest,
 };
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
@@ -1400,17 +1401,17 @@ async fn xo_events_reader_covers_messages_backups_patches_blockers_and_401() {
     };
 
     // 1. Happy path reading pools, first-watermark for p2, incremental+cleared for p1, backups, jobs, patches
-    let rep = XenOrchestraEventsReader::read(
-        transport.clone(),
-        "xo.lab:443".to_string(),
-        "valid_token_123".to_string(),
-        &state,
-        &[p1.clone(), p2.clone()],
-        Some(&good_token),
-        Arc::new(|| ts(1_700_000_100)),
-        Duration::from_secs(60),
-        "18.8.0",
-    )
+    let rep = XenOrchestraEventsReader::read(XoEventsReadRequest {
+        transport: transport.clone(),
+        where_str: "xo.lab:443".to_string(),
+        token: "valid_token_123".to_string(),
+        state: &state,
+        pool_ids: &[p1.clone(), p2.clone()],
+        token_summary: Some(&good_token),
+        now: Arc::new(|| ts(1_700_000_100)),
+        budget: Duration::from_secs(60),
+        probe_version: "18.8.0",
+    })
     .await;
     assert_eq!(rep.pools.len(), 2);
     let p1_rep = rep.pools.iter().find(|p| p.pool_id == p1);
@@ -1424,17 +1425,17 @@ async fn xo_events_reader_covers_messages_backups_patches_blockers_and_401() {
     // 2. Empty schedules -> warning, and 403 on missing_patches -> explained patches problem
     transport.empty_schedules.store(true, Ordering::SeqCst);
     transport.patch_status.store(403, Ordering::SeqCst);
-    let rep2 = XenOrchestraEventsReader::read(
-        transport.clone(),
-        "xo.lab:443".to_string(),
-        "valid_token_123".to_string(),
-        &state,
-        std::slice::from_ref(&p1),
-        Some(&good_token),
-        Arc::new(|| ts(1_700_000_100)),
-        Duration::from_secs(60),
-        "18.8.0",
-    )
+    let rep2 = XenOrchestraEventsReader::read(XoEventsReadRequest {
+        transport: transport.clone(),
+        where_str: "xo.lab:443".to_string(),
+        token: "valid_token_123".to_string(),
+        state: &state,
+        pool_ids: std::slice::from_ref(&p1),
+        token_summary: Some(&good_token),
+        now: Arc::new(|| ts(1_700_000_100)),
+        budget: Duration::from_secs(60),
+        probe_version: "18.8.0",
+    })
     .await;
     assert!(rep2.warnings.iter().any(|w| w.contains("no schedules")));
     assert!(rep2
@@ -1445,17 +1446,17 @@ async fn xo_events_reader_covers_messages_backups_patches_blockers_and_401() {
 
     // 3. 401 on backup-logs -> token_rejected clears partial results & reports token problem
     transport.reject_401.store(true, Ordering::SeqCst);
-    let rep401 = XenOrchestraEventsReader::read(
-        transport.clone(),
-        "xo.lab:443".to_string(),
-        "valid_token_123".to_string(),
-        &state,
-        std::slice::from_ref(&p1),
-        Some(&good_token),
-        Arc::new(|| ts(1_700_000_100)),
-        Duration::from_secs(60),
-        "18.8.0",
-    )
+    let rep401 = XenOrchestraEventsReader::read(XoEventsReadRequest {
+        transport: transport.clone(),
+        where_str: "xo.lab:443".to_string(),
+        token: "valid_token_123".to_string(),
+        state: &state,
+        pool_ids: std::slice::from_ref(&p1),
+        token_summary: Some(&good_token),
+        now: Arc::new(|| ts(1_700_000_100)),
+        budget: Duration::from_secs(60),
+        probe_version: "18.8.0",
+    })
     .await;
     assert!(rep401.pools.is_empty());
     assert!(rep401.backup_runs.is_none());
@@ -1466,17 +1467,17 @@ async fn xo_events_reader_covers_messages_backups_patches_blockers_and_401() {
         .is_some_and(|m| m.contains("refused the API token")));
 
     // 4. Unsafe cookie token & blocked token
-    let rep_unsafe = XenOrchestraEventsReader::read(
-        transport.clone(),
-        "xo.lab:443".to_string(),
-        "bad; token\r\n".to_string(),
-        &state,
-        std::slice::from_ref(&p1),
-        Some(&good_token),
-        Arc::new(|| ts(1_700_000_100)),
-        Duration::from_secs(60),
-        "18.8.0",
-    )
+    let rep_unsafe = XenOrchestraEventsReader::read(XoEventsReadRequest {
+        transport: transport.clone(),
+        where_str: "xo.lab:443".to_string(),
+        token: "bad; token\r\n".to_string(),
+        state: &state,
+        pool_ids: std::slice::from_ref(&p1),
+        token_summary: Some(&good_token),
+        now: Arc::new(|| ts(1_700_000_100)),
+        budget: Duration::from_secs(60),
+        probe_version: "18.8.0",
+    })
     .await;
     assert!(rep_unsafe
         .problems
@@ -1488,17 +1489,17 @@ async fn xo_events_reader_covers_messages_backups_patches_blockers_and_401() {
         error_code: Some(XcpNgCollectionErrorCode::TokenRejected),
         ..Default::default()
     };
-    let rep_blocked = XenOrchestraEventsReader::read(
+    let rep_blocked = XenOrchestraEventsReader::read(XoEventsReadRequest {
         transport,
-        "xo.lab:443".to_string(),
-        "tok".to_string(),
-        &state,
-        std::slice::from_ref(&p1),
-        Some(&blocked_tok),
-        Arc::new(|| ts(1_700_000_100)),
-        Duration::from_secs(60),
-        "18.8.0",
-    )
+        where_str: "xo.lab:443".to_string(),
+        token: "tok".to_string(),
+        state: &state,
+        pool_ids: std::slice::from_ref(&p1),
+        token_summary: Some(&blocked_tok),
+        now: Arc::new(|| ts(1_700_000_100)),
+        budget: Duration::from_secs(60),
+        probe_version: "18.8.0",
+    })
     .await;
     assert!(rep_blocked.problems.backups.is_some());
 }
@@ -2185,32 +2186,32 @@ async fn xcp_ng_d5_covers_xo_events_reader_errors_blockers_budget_and_patches() 
         status: 200,
         body: "[]".into(),
     });
-    let r_blk = XenOrchestraEventsReader::read(
-        Arc::clone(&tr_200),
-        "xo.lab".into(),
-        "valid-tok".into(),
-        &job_state,
-        &pools,
-        Some(&blocked_summary),
-        Arc::new(|| ts(1_700_000_100)),
-        Duration::from_secs(30),
-        "18.8.0",
-    )
+    let r_blk = XenOrchestraEventsReader::read(XoEventsReadRequest {
+        transport: Arc::clone(&tr_200),
+        where_str: "xo.lab".into(),
+        token: "valid-tok".into(),
+        state: &job_state,
+        pool_ids: &pools,
+        token_summary: Some(&blocked_summary),
+        now: Arc::new(|| ts(1_700_000_100)),
+        budget: Duration::from_secs(30),
+        probe_version: "18.8.0",
+    })
     .await;
     assert!(r_blk.problems.messages.is_some() && r_blk.problems.backups.is_some());
 
     // 2. Cookie-unsafe token -> refuses without sending
-    let r_bad_tok = XenOrchestraEventsReader::read(
-        Arc::clone(&tr_200),
-        "xo.lab".into(),
-        "bad;token\r\n".into(),
-        &job_state,
-        &pools,
-        None,
-        Arc::new(|| ts(1_700_000_100)),
-        Duration::from_secs(30),
-        "18.8.0",
-    )
+    let r_bad_tok = XenOrchestraEventsReader::read(XoEventsReadRequest {
+        transport: Arc::clone(&tr_200),
+        where_str: "xo.lab".into(),
+        token: "bad;token\r\n".into(),
+        state: &job_state,
+        pool_ids: &pools,
+        token_summary: None,
+        now: Arc::new(|| ts(1_700_000_100)),
+        budget: Duration::from_secs(30),
+        probe_version: "18.8.0",
+    })
     .await;
     assert!(r_bad_tok
         .problems
@@ -2223,17 +2224,17 @@ async fn xcp_ng_d5_covers_xo_events_reader_errors_blockers_budget_and_patches() 
         status: 401,
         body: "{}".into(),
     });
-    let r_401 = XenOrchestraEventsReader::read(
-        tr_401,
-        "xo.lab".into(),
-        "tok".into(),
-        &job_state,
-        &pools,
-        None,
-        Arc::new(|| ts(1_700_000_100)),
-        Duration::from_secs(30),
-        "18.8.0",
-    )
+    let r_401 = XenOrchestraEventsReader::read(XoEventsReadRequest {
+        transport: tr_401,
+        where_str: "xo.lab".into(),
+        token: "tok".into(),
+        state: &job_state,
+        pool_ids: &pools,
+        token_summary: None,
+        now: Arc::new(|| ts(1_700_000_100)),
+        budget: Duration::from_secs(30),
+        probe_version: "18.8.0",
+    })
     .await;
     assert!(r_401
         .problems
@@ -2252,17 +2253,17 @@ async fn xcp_ng_d5_covers_xo_events_reader_errors_blockers_budget_and_patches() 
             status,
             body: body.into(),
         });
-        let r = XenOrchestraEventsReader::read(
-            tr,
-            "xo.lab".into(),
-            "tok".into(),
-            &job_state,
-            &pools,
-            None,
-            Arc::new(|| ts(1_700_000_100)),
-            Duration::from_secs(30),
-            "18.8.0",
-        )
+        let r = XenOrchestraEventsReader::read(XoEventsReadRequest {
+            transport: tr,
+            where_str: "xo.lab".into(),
+            token: "tok".into(),
+            state: &job_state,
+            pool_ids: &pools,
+            token_summary: None,
+            now: Arc::new(|| ts(1_700_000_100)),
+            budget: Duration::from_secs(30),
+            probe_version: "18.8.0",
+        })
         .await;
         assert!(
             r.problems
@@ -2279,20 +2280,20 @@ async fn xcp_ng_d5_covers_xo_events_reader_errors_blockers_budget_and_patches() 
     let tick = Arc::new(AtomicUsize::new(0));
     let tick_c = Arc::clone(&tick);
     job_state.check_patches = false;
-    let r_budget = XenOrchestraEventsReader::read(
-        tr_200,
-        "xo.lab".into(),
-        "tok".into(),
-        &job_state,
-        &pools,
-        None,
-        Arc::new(move || {
+    let r_budget = XenOrchestraEventsReader::read(XoEventsReadRequest {
+        transport: tr_200,
+        where_str: "xo.lab".into(),
+        token: "tok".into(),
+        state: &job_state,
+        pool_ids: &pools,
+        token_summary: None,
+        now: Arc::new(move || {
             let step = tick_c.fetch_add(1, Ordering::SeqCst) as i64;
             ts(1_700_000_100 + step * 120)
         }),
-        Duration::from_secs(10),
-        "18.8.0",
-    )
+        budget: Duration::from_secs(10),
+        probe_version: "18.8.0",
+    })
     .await;
     assert!(r_budget
         .warnings

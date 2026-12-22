@@ -2,6 +2,26 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) struct ForLoopSpec<'a> {
+    pub(super) label: Option<&'a str>,
+    pub(super) init: Option<&'a Stmt>,
+    pub(super) cond: Option<&'a Expr>,
+    pub(super) update: Option<&'a Expr>,
+    pub(super) body: &'a Stmt,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ForIterLoopSpec<'a> {
+    pub(super) label: Option<&'a str>,
+    pub(super) binding_kind: Option<VarKind>,
+    pub(super) binding: &'a BindingPattern,
+    pub(super) is_of: bool,
+    pub(super) is_await: bool,
+    pub(super) target: &'a Expr,
+    pub(super) body: &'a Stmt,
+}
+
 impl Evaluator {
     pub(super) fn exec_stmt<'a>(
         &'a self,
@@ -102,11 +122,13 @@ impl Evaluator {
                     body,
                 } => {
                     self.exec_for(
-                        None,
-                        init.as_deref(),
-                        cond.as_ref(),
-                        update.as_ref(),
-                        body,
+                        ForLoopSpec {
+                            label: None,
+                            init: init.as_deref(),
+                            cond: cond.as_ref(),
+                            update: update.as_ref(),
+                            body,
+                        },
                         env,
                         depth + 1,
                     )
@@ -121,13 +143,15 @@ impl Evaluator {
                     body,
                 } => {
                     self.exec_for_iter(
-                        None,
-                        *binding_kind,
-                        binding,
-                        *is_of,
-                        *is_await,
-                        target,
-                        body,
+                        ForIterLoopSpec {
+                            label: None,
+                            binding_kind: *binding_kind,
+                            binding,
+                            is_of: *is_of,
+                            is_await: *is_await,
+                            target,
+                            body,
+                        },
                         env,
                         depth + 1,
                     )
@@ -262,11 +286,13 @@ impl Evaluator {
                 body,
             } => {
                 self.exec_for(
-                    Some(label),
-                    init.as_deref(),
-                    cond.as_ref(),
-                    update.as_ref(),
-                    body,
+                    ForLoopSpec {
+                        label: Some(label),
+                        init: init.as_deref(),
+                        cond: cond.as_ref(),
+                        update: update.as_ref(),
+                        body,
+                    },
                     env,
                     depth,
                 )
@@ -281,13 +307,15 @@ impl Evaluator {
                 body,
             } => {
                 self.exec_for_iter(
-                    Some(label),
-                    *binding_kind,
-                    binding,
-                    *is_of,
-                    *is_await,
-                    target,
-                    body,
+                    ForIterLoopSpec {
+                        label: Some(label),
+                        binding_kind: *binding_kind,
+                        binding,
+                        is_of: *is_of,
+                        is_await: *is_await,
+                        target,
+                        body,
+                    },
                     env,
                     depth,
                 )
@@ -350,17 +378,19 @@ impl Evaluator {
         Ok(ControlFlow::None)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn exec_for(
         &self,
-        label: Option<&str>,
-        init: Option<&Stmt>,
-        cond: Option<&Expr>,
-        update: Option<&Expr>,
-        body: &Stmt,
+        spec: ForLoopSpec<'_>,
         env: Arc<Mutex<EnvFrame>>,
         depth: usize,
     ) -> Result<ControlFlow, SandboxError> {
+        let ForLoopSpec {
+            label,
+            init,
+            cond,
+            update,
+            body,
+        } = spec;
         let mut loop_env = EnvFrame::child(env);
         if let Some(init_stmt) = init {
             self.exec_stmt(init_stmt, Arc::clone(&loop_env), depth + 1)
@@ -398,19 +428,21 @@ impl Evaluator {
         Ok(ControlFlow::None)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn exec_for_iter(
         &self,
-        label: Option<&str>,
-        binding_kind: Option<VarKind>,
-        binding: &BindingPattern,
-        is_of: bool,
-        is_await: bool,
-        target: &Expr,
-        body: &Stmt,
+        spec: ForIterLoopSpec<'_>,
         env: Arc<Mutex<EnvFrame>>,
         depth: usize,
     ) -> Result<ControlFlow, SandboxError> {
+        let ForIterLoopSpec {
+            label,
+            binding_kind,
+            binding,
+            is_of,
+            is_await,
+            target,
+            body,
+        } = spec;
         let val = self.eval_expr(target, Arc::clone(&env), depth + 1).await?;
         let item_name = Expr::Ident(".for".to_string());
 

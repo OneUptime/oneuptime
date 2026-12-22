@@ -134,7 +134,6 @@ fn iface_index(iface: &Value) -> Option<i32> {
 }
 
 /// Processes a single probe network-device poll report end-to-end (`#14428` Finding 3).
-#[allow(clippy::too_many_arguments)]
 pub async fn process_network_device_poll(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
@@ -325,22 +324,24 @@ pub async fn process_network_device_poll(
     } else {
         sync_network_device_inventory(
             pool,
-            project_id,
-            device_id,
-            &device_name,
-            site_id,
-            probe_id,
-            received_at,
-            is_online,
-            &poll_mode,
-            snmp_online,
-            snmp,
-            (interfaces_total, interfaces_up, interfaces_down),
-            prev_lldp.as_ref(),
-            prev_cdp.as_ref(),
-            new_walk_log.as_ref(),
-            merged_table_snapshot.as_ref(),
-            merged_transceiver_snapshot.as_ref(),
+            &NetworkDeviceInventorySyncInput {
+                project_id,
+                device_id,
+                device_name: &device_name,
+                site_id,
+                probe_id,
+                received_at,
+                is_online,
+                poll_mode: &poll_mode,
+                snmp_online,
+                snmp,
+                iface_counts: (interfaces_total, interfaces_up, interfaces_down),
+                prev_lldp: prev_lldp.as_ref(),
+                prev_cdp: prev_cdp.as_ref(),
+                new_walk_log: new_walk_log.as_ref(),
+                merged_table_snapshot: merged_table_snapshot.as_ref(),
+                merged_transceiver_snapshot: merged_transceiver_snapshot.as_ref(),
+            },
             &mut result,
         )
         .await?;
@@ -373,16 +374,16 @@ pub async fn process_network_device_poll(
         let retention_days = MonitorMetricRetention::shared()
             .retention_days(pool, received_at)
             .await;
-        let points = build_walk_metric_points(
+        let points = build_walk_metric_points(&WalkMetricPointsInput {
             project_id,
             device_id,
-            &device_name,
+            device_name: &device_name,
             probe_id,
             is_online,
-            &report,
-            received_at,
+            report: &report,
+            time: received_at,
             retention_days,
-        );
+        });
         if !points.is_empty() {
             let ndjson = serialize_metric_points_ndjson(&points);
             if let Err(err) = ch
@@ -413,14 +414,16 @@ pub async fn process_network_device_poll(
     fan_out_network_device_monitors(
         pool,
         evaluator,
-        project_id,
-        device_id,
-        probe_id,
-        is_online,
-        snmp_response_time_ms,
-        snmp_is_timeout,
-        &report,
-        received_at,
+        &NetworkDeviceFanOutInput {
+            project_id,
+            device_id,
+            probe_id,
+            is_online,
+            snmp_response_time_ms,
+            snmp_is_timeout,
+            report: &report,
+            received_at,
+        },
         &mut result,
     )
     .await?;
@@ -428,27 +431,48 @@ pub async fn process_network_device_poll(
     Ok(result)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn sync_network_device_inventory(
-    pool: &PgPool,
+struct NetworkDeviceInventorySyncInput<'a> {
     project_id: Uuid,
     device_id: Uuid,
-    device_name: &str,
+    device_name: &'a str,
     site_id: Option<Uuid>,
     probe_id: Uuid,
     received_at: DateTime<Utc>,
     is_online: bool,
-    poll_mode: &str,
+    poll_mode: &'a str,
     snmp_online: Option<bool>,
-    snmp: Option<&Value>,
+    snmp: Option<&'a Value>,
     iface_counts: (Option<i32>, Option<i32>, Option<i32>),
-    prev_lldp: Option<&Value>,
-    prev_cdp: Option<&Value>,
-    new_walk_log: Option<&Value>,
-    merged_table_snapshot: Option<&Value>,
-    merged_transceiver_snapshot: Option<&Value>,
+    prev_lldp: Option<&'a Value>,
+    prev_cdp: Option<&'a Value>,
+    new_walk_log: Option<&'a Value>,
+    merged_table_snapshot: Option<&'a Value>,
+    merged_transceiver_snapshot: Option<&'a Value>,
+}
+
+async fn sync_network_device_inventory(
+    pool: &PgPool,
+    input: &NetworkDeviceInventorySyncInput<'_>,
     result: &mut NetworkDevicePollResult,
 ) -> Result<(), EvaluationError> {
+    let NetworkDeviceInventorySyncInput {
+        project_id,
+        device_id,
+        device_name,
+        site_id,
+        probe_id,
+        received_at,
+        is_online,
+        poll_mode,
+        snmp_online,
+        snmp,
+        iface_counts,
+        prev_lldp,
+        prev_cdp,
+        new_walk_log,
+        merged_table_snapshot,
+        merged_transceiver_snapshot,
+    } = *input;
     let (interfaces_total, interfaces_up, interfaces_down) = iface_counts;
     let sys_info = snmp
         .and_then(|s| s.get("systemInfo"))
@@ -648,20 +672,33 @@ async fn sync_network_device_inventory(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn fan_out_network_device_monitors(
-    pool: &PgPool,
-    evaluator: &PgMonitorEvaluator,
+struct NetworkDeviceFanOutInput<'a> {
     project_id: Uuid,
     device_id: Uuid,
     probe_id: Uuid,
     is_online: bool,
     snmp_response_time_ms: Option<f64>,
     snmp_is_timeout: Option<bool>,
-    report: &Value,
+    report: &'a Value,
     received_at: DateTime<Utc>,
+}
+
+async fn fan_out_network_device_monitors(
+    pool: &PgPool,
+    evaluator: &PgMonitorEvaluator,
+    input: &NetworkDeviceFanOutInput<'_>,
     result: &mut NetworkDevicePollResult,
 ) -> Result<(), EvaluationError> {
+    let NetworkDeviceFanOutInput {
+        project_id,
+        device_id,
+        probe_id,
+        is_online,
+        snmp_response_time_ms,
+        snmp_is_timeout,
+        report,
+        received_at,
+    } = *input;
     let monitor_ids = find_monitors_for_network_device(pool, project_id, device_id).await?;
     for monitor_id in monitor_ids {
         let mut eval_payload = json!({
@@ -871,19 +908,32 @@ async fn upsert_network_interfaces(
     (upserted, unmonitored)
 }
 
+/// Inputs for [`build_walk_metric_points`].
+#[derive(Debug)]
+pub struct WalkMetricPointsInput<'a> {
+    pub project_id: Uuid,
+    pub device_id: Uuid,
+    pub device_name: &'a str,
+    pub probe_id: Uuid,
+    pub is_online: bool,
+    pub report: &'a Value,
+    pub time: DateTime<Utc>,
+    pub retention_days: i64,
+}
+
 /// Builds ClickHouse `MetricItemV3` points (`primaryEntityType = "NetworkDevice"`) for one
 /// processed network-device poll (`save_walk_metrics`).
-#[allow(clippy::too_many_arguments)]
-pub fn build_walk_metric_points(
-    project_id: Uuid,
-    device_id: Uuid,
-    device_name: &str,
-    probe_id: Uuid,
-    is_online: bool,
-    report: &Value,
-    time: DateTime<Utc>,
-    retention_days: i64,
-) -> Vec<MonitorMetricPoint> {
+pub fn build_walk_metric_points(input: &WalkMetricPointsInput<'_>) -> Vec<MonitorMetricPoint> {
+    let WalkMetricPointsInput {
+        project_id,
+        device_id,
+        device_name,
+        probe_id,
+        is_online,
+        report,
+        time,
+        retention_days,
+    } = *input;
     let mut base = BTreeMap::new();
     base.insert("projectId".to_string(), project_id.to_string());
     base.insert("networkDeviceId".to_string(), device_id.to_string());

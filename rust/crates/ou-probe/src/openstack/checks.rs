@@ -12,8 +12,9 @@ use crate::openstack::collectors::CINDER_MICROVERSION;
 use crate::openstack::keystone::{
     find_openstack_endpoint, get_openstack_catalog_regions, get_openstack_credential_key,
     keystone_login, service_of_catalog_type, to_openstack_service_base_url, KeystoneLoginFn,
-    OpenStackBackoffMemory, OpenStackCatalogService, OpenStackKeystoneSession, OpenStackToken,
-    MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS, REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS,
+    OpenStackBackoffFailure, OpenStackBackoffMemory, OpenStackCatalogService,
+    OpenStackKeystoneSession, OpenStackToken, MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS,
+    REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS,
 };
 use crate::openstack::transport::{
     classify_openstack_error, read_error_message, resolve_openstack_url, LiveOpenStackTransport,
@@ -533,16 +534,16 @@ pub async fn run_openstack_api_check(
                 OpenStackCollectionErrorCode::InvalidCredential
                     | OpenStackCollectionErrorCode::WrongProjectScope
             ) {
-                deps.backoff.record_failure(
-                    &backoff_key,
-                    deps.clock.now_ms(),
-                    deps.clock.random(),
-                    REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS,
-                    MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS,
-                    classified.code,
-                    classified.message,
-                    None,
-                );
+                deps.backoff.record_failure(OpenStackBackoffFailure {
+                    key: &backoff_key,
+                    now_ms: deps.clock.now_ms(),
+                    random: deps.clock.random(),
+                    base_in_ms: REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS,
+                    max_in_ms: MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS,
+                    code: classified.code,
+                    message: classified.message,
+                    presented_certificate: None,
+                });
             }
             let seen_snapshot = seen_certs.lock().clone();
             result.certificates = get_certificate_results(&[], &seen_snapshot);

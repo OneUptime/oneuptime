@@ -4,7 +4,7 @@
 
 use ou_cli::js_date::{parse, to_iso_string};
 use ou_cli::js_value::JsValue;
-use ou_cli::telemetry::build_change_event;
+use ou_cli::telemetry::{build_change_event, ChangeEventInput};
 use ou_http_kit::testing::{run_again, TestError};
 use std::ffi::OsString;
 
@@ -46,21 +46,12 @@ async fn a_date_and_time_without_an_offset_is_read_in_the_machines_time_zone(
             Some("2026-07-01T10:00:00.000Z")
         );
         // `deploy --time` reads it the same way.
-        let event = build_change_event(
-            "deployment",
-            None,
-            Some("checkout"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some("2026-07-01T10:00"),
-            &[],
-        )?;
+        let event = build_change_event(ChangeEventInput {
+            event_type: "deployment",
+            service: Some("checkout"),
+            time: Some("2026-07-01T10:00"),
+            ..ChangeEventInput::default()
+        })?;
         assert_eq!(
             event.get("time").and_then(JsValue::as_str),
             Some("2026-07-01T08:00:00.000Z")

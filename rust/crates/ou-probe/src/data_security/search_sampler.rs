@@ -1242,11 +1242,13 @@ pub(super) async fn sample_search_store(
         let page_read = fetch_search_group_documents(
             &http,
             &connection,
-            group,
-            wanted,
-            sort_field.as_deref(),
-            &excluded_fields,
-            options,
+            SearchGroupReadRequest {
+                group,
+                wanted,
+                sort_field: sort_field.as_deref(),
+                excluded_fields: &excluded_fields,
+                options,
+            },
             &mut result.bytes_read,
         )
         .await;
@@ -1463,17 +1465,27 @@ struct SearchGroupPageRead {
     truncated_by_budget: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+struct SearchGroupReadRequest<'a> {
+    group: &'a IndexGroup,
+    wanted: usize,
+    sort_field: Option<&'a str>,
+    excluded_fields: &'a [String],
+    options: &'a CompiledScanOptions,
+}
+
 async fn fetch_search_group_documents(
     http: &Client,
     connection: &SearchConnection,
-    group: &IndexGroup,
-    wanted: usize,
-    sort_field: Option<&str>,
-    excluded_fields: &[String],
-    options: &CompiledScanOptions,
+    request: SearchGroupReadRequest<'_>,
     bytes_read: &mut u64,
 ) -> SearchGroupPageRead {
+    let SearchGroupReadRequest {
+        group,
+        wanted,
+        sort_field,
+        excluded_fields,
+        options,
+    } = request;
     let mut sources: Vec<JsonValue> = Vec::new();
     let mut page_size = SEARCH_PAGE_SIZE.min(wanted).max(1);
     let mut read_error: Option<String> = None;

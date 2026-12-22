@@ -27,7 +27,9 @@ use ou_monitor::network_device_stale::{
     stale_after_in_minutes, step_can_say_unreachable, StalePollDevice, StalePollProbe,
     StalePollState,
 };
-use ou_monitor::network_device_walk::{build_walk_metric_points, process_network_device_poll};
+use ou_monitor::network_device_walk::{
+    build_walk_metric_points, process_network_device_poll, WalkMetricPointsInput,
+};
 use ou_monitor::probe_extras::{
     pending_work_feature, ProbeAliveResponse, ProbeAuthCache, ProbePendingWorkHints,
     ProbeSchedulingLaneState, ProbeSchedulingMetrics, PROBE_AUTH_KEY_REVOKED_SENTINEL,
@@ -1161,16 +1163,16 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
     )
     .await?;
     assert!(ooo_res.skipped_out_of_order);
-    let _pts = build_walk_metric_points(
+    let _pts = build_walk_metric_points(&WalkMetricPointsInput {
         project_id,
-        dev_id,
-        "Switch-1",
+        device_id: dev_id,
+        device_name: "Switch-1",
         probe_id,
-        true,
-        &walk_report,
-        now,
-        7,
-    );
+        is_online: true,
+        report: &walk_report,
+        time: now,
+        retention_days: 7,
+    });
 
     // 3-tier trap lookup + interface enrichment (linkDown + RMON) + unmatched trap home + process_snmp_trap
     let t_probe = lookup_device_tiers_by_probe_and_source(&pool, probe_id, "10.10.10.2").await?;

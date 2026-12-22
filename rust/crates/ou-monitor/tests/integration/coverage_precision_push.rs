@@ -65,7 +65,8 @@ use ou_monitor::monitor_metrics::{
 use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::probe_agreement::{
     check_probe_agreement, probe_verdict_cache_key, AssignedProbeRow, CacheProbeVerdictStore,
-    CompactProbeVerdict, InMemoryProbeVerdictStore, ProbeVerdictStore, ValkeyProbeVerdictStore,
+    CompactProbeVerdict, InMemoryProbeVerdictStore, ProbeAgreementInput, ProbeVerdictStore,
+    ValkeyProbeVerdictStore,
 };
 use ou_monitor::probe_behind::{register_probe_behind_executor, ProbeBehindExecutor};
 use ou_monitor::probe_extras::{
@@ -385,34 +386,38 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
     let mem_v = InMemoryProbeVerdictStore::default();
     let cache_v = CacheProbeVerdictStore::new(Arc::new(LocalCacheBackend::new(64)));
     let _ = format!("{mem_v:?} {cache_v:?}");
+    let ag_step = make_step(
+        json!([{ "checkOn": "Is Online", "filterType": "False" }]),
+        false,
+    );
+    let ag_probes = [
+        AssignedProbeRow {
+            probe_id: pid,
+            probe_name: "P1".to_string(),
+            is_enabled: true,
+            connection_status: Some("connected".to_string()),
+            last_monitoring_log: None,
+        },
+        AssignedProbeRow {
+            probe_id: Uuid::new_v4(),
+            probe_name: "P2".to_string(),
+            is_enabled: true,
+            connection_status: Some("connected".to_string()),
+            last_monitoring_log: None,
+        },
+    ];
     let ag_none = check_probe_agreement(
-        mid,
-        "Website",
-        Some(2),
-        &make_step(
-            json!([{ "checkOn": "Is Online", "filterType": "False" }]),
-            false,
-        ),
-        pid,
-        &StepVerdict::default(),
-        &[
-            AssignedProbeRow {
-                probe_id: pid,
-                probe_name: "P1".to_string(),
-                is_enabled: true,
-                connection_status: Some("connected".to_string()),
-                last_monitoring_log: None,
-            },
-            AssignedProbeRow {
-                probe_id: Uuid::new_v4(),
-                probe_name: "P2".to_string(),
-                is_enabled: true,
-                connection_status: Some("connected".to_string()),
-                last_monitoring_log: None,
-            },
-        ],
+        &ProbeAgreementInput {
+            monitor_id: mid,
+            monitor_type: "Website",
+            minimum_probe_agreement: Some(2),
+            step: &ag_step,
+            reporting_probe_id: pid,
+            current_verdict: &StepVerdict::default(),
+            assigned_probes: &ag_probes,
+            now: monday_noon,
+        },
         Some(&mem_v),
-        monday_noon,
     )
     .await;
     assert!(!ag_none.has_agreement);

@@ -19,6 +19,16 @@ use crate::host::HostRuntime;
 use crate::js::regexp_case;
 use std::collections::HashMap;
 
+#[derive(Clone, Copy)]
+struct RepeatSpec<'r> {
+    body: &'r Node,
+    min: usize,
+    max: Option<usize>,
+    greedy: bool,
+    capture_start: usize,
+    capture_end: usize,
+}
+
 /// Maximum backtracking steps (work beyond linear forward scanning) across an
 /// entire regex execution (cumulative across all start positions and global
 /// matches; prevents ReDoS hangs).
@@ -1166,21 +1176,18 @@ impl<'a> Matcher<'a> {
                 capture_start,
                 capture_end,
             } => {
+                let spec = RepeatSpec {
+                    body,
+                    min: *min,
+                    max: *max,
+                    greedy: *greedy,
+                    capture_start: *capture_start,
+                    capture_end: *capture_end,
+                };
                 if is_single_char_atom(body) {
-                    self.eval_repeat_single_char(body, *min, *max, *greedy, pos, caps, cont)
+                    self.eval_repeat_single_char(spec, pos, caps, cont)
                 } else {
-                    self.eval_repeat(
-                        body,
-                        *min,
-                        *max,
-                        *greedy,
-                        *capture_start,
-                        *capture_end,
-                        0,
-                        pos,
-                        caps,
-                        cont,
-                    )
+                    self.eval_repeat(spec, 0, pos, caps, cont)
                 }
             }
             Node::Lookaround {
@@ -1316,17 +1323,20 @@ impl<'a> Matcher<'a> {
     /// Iterative O(1)-stack matcher for quantified single-character atoms
     /// (`Literal`, `Dot`, `CharClass`), which hold no captures and advance by
     /// exactly one character per repetition.
-    #[allow(clippy::too_many_arguments)]
     fn eval_repeat_single_char(
         &mut self,
-        body: &Node,
-        min: usize,
-        max: Option<usize>,
-        greedy: bool,
+        spec: RepeatSpec<'_>,
         pos: usize,
         caps: CaptureSlots,
         cont: MatchCont<'_, 'a>,
     ) -> MatchOutcome {
+        let RepeatSpec {
+            body,
+            min,
+            max,
+            greedy,
+            ..
+        } = spec;
         let available = self.chars.len().saturating_sub(pos);
         if available < min {
             return Ok(None);
@@ -1384,15 +1394,9 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn eval_repeat(
         &mut self,
-        body: &Node,
-        min: usize,
-        max: Option<usize>,
-        greedy: bool,
-        capture_start: usize,
-        capture_end: usize,
+        spec: RepeatSpec<'_>,
         count: usize,
         pos: usize,
         caps: CaptureSlots,
@@ -1400,36 +1404,27 @@ impl<'a> Matcher<'a> {
     ) -> MatchOutcome {
         self.step()?;
         self.enter_recursion()?;
-        let res = self.eval_repeat_inner(
+        let res = self.eval_repeat_inner(spec, count, pos, caps, cont);
+        self.depth -= 1;
+        res
+    }
+
+    fn eval_repeat_inner(
+        &mut self,
+        spec: RepeatSpec<'_>,
+        count: usize,
+        pos: usize,
+        caps: CaptureSlots,
+        cont: MatchCont<'_, 'a>,
+    ) -> MatchOutcome {
+        let RepeatSpec {
             body,
             min,
             max,
             greedy,
             capture_start,
             capture_end,
-            count,
-            pos,
-            caps,
-            cont,
-        );
-        self.depth -= 1;
-        res
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn eval_repeat_inner(
-        &mut self,
-        body: &Node,
-        min: usize,
-        max: Option<usize>,
-        greedy: bool,
-        capture_start: usize,
-        capture_end: usize,
-        count: usize,
-        pos: usize,
-        caps: CaptureSlots,
-        cont: MatchCont<'_, 'a>,
-    ) -> MatchOutcome {
+        } = spec;
         if count < min {
             let mut cleared = caps;
             if count > 0 {
@@ -1440,18 +1435,7 @@ impl<'a> Matcher<'a> {
                 }
             }
             return self.eval_node(body, pos, cleared, &mut |m, next_pos, next_caps| {
-                m.eval_repeat(
-                    body,
-                    min,
-                    max,
-                    greedy,
-                    capture_start,
-                    capture_end,
-                    count + 1,
-                    next_pos,
-                    next_caps,
-                    cont,
-                )
+                m.eval_repeat(spec, count + 1, next_pos, next_caps, cont)
             });
         }
 
@@ -1476,18 +1460,7 @@ impl<'a> Matcher<'a> {
                 if next_pos == start_pos {
                     return Ok(None);
                 }
-                m.eval_repeat(
-                    body,
-                    min,
-                    max,
-                    greedy,
-                    capture_start,
-                    capture_end,
-                    count + 1,
-                    next_pos,
-                    next_caps,
-                    cont,
-                )
+                m.eval_repeat(spec, count + 1, next_pos, next_caps, cont)
             });
         }
 
@@ -1503,18 +1476,7 @@ impl<'a> Matcher<'a> {
             if next_pos == start_pos {
                 return Ok(None);
             }
-            m.eval_repeat(
-                body,
-                min,
-                max,
-                greedy,
-                capture_start,
-                capture_end,
-                count + 1,
-                next_pos,
-                next_caps,
-                cont,
-            )
+            m.eval_repeat(spec, count + 1, next_pos, next_caps, cont)
         })?;
         if tried_more.is_some() {
             return Ok(tried_more);

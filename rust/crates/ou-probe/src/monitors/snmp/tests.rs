@@ -480,12 +480,15 @@ fn v3_messages_carry_usm_headers_and_valid_digests() -> TestResult {
         let key = localize_snmp_v3_key("my-auth-passphrase", &engine_id, alg);
         let packet = encode_snmp_v3_message(
             7,
-            &engine_id,
-            3,
-            120,
-            "snmpadmin",
-            "VF:128",
-            Some((alg, &key)),
+            SnmpV3SecurityContext {
+                engine_id: &engine_id,
+                engine_boots: 3,
+                engine_time: 120,
+                user_name: "snmpadmin",
+                context_name: "VF:128",
+                auth: Some((alg, &key)),
+                privacy: None,
+            },
             PDU_GET_REQUEST,
             42,
             &varbinds,
@@ -514,12 +517,15 @@ fn v3_messages_carry_usm_headers_and_valid_digests() -> TestResult {
 fn v3_messages_without_authentication_are_no_auth_no_priv() -> TestResult {
     let packet = encode_snmp_v3_message(
         1,
-        &[0x80, 0, 0, 1],
-        0,
-        0,
-        "guest",
-        "",
-        None,
+        SnmpV3SecurityContext {
+            engine_id: &[0x80, 0, 0, 1],
+            engine_boots: 0,
+            engine_time: 0,
+            user_name: "guest",
+            context_name: "",
+            auth: None,
+            privacy: None,
+        },
         PDU_GET_REQUEST,
         1,
         &[],
@@ -540,12 +546,15 @@ fn v3_digests_land_in_the_auth_parameters() -> TestResult {
     let key = localize_snmp_v3_key("pass", &engine_id, alg);
     let packet = encode_snmp_v3_message(
         2,
-        &engine_id,
-        1,
-        1,
-        "u",
-        "",
-        Some((alg, &key)),
+        SnmpV3SecurityContext {
+            engine_id: &engine_id,
+            engine_boots: 1,
+            engine_time: 1,
+            user_name: "u",
+            context_name: "",
+            auth: Some((alg, &key)),
+            privacy: None,
+        },
         PDU_GET_REQUEST,
         2,
         &[],
@@ -1399,18 +1408,22 @@ fn snmp_v3_auth_priv_aes128_and_aes256_roundtrip() -> TestResult {
         let priv_key = localize_snmp_v3_priv_key("privpass5678", &engine_id, auth_alg, priv_alg);
         let packet = encode_snmp_v3_priv_pdu_message(
             42,
-            &engine_id,
-            7,
-            12345,
-            "secuser",
-            "VF:10",
-            Some((auth_alg, &auth_key)),
-            Some((priv_alg, &priv_key, salt)),
-            PDU_GET_RESPONSE,
-            42,
-            0,
-            0,
-            &vbs,
+            SnmpV3SecurityContext {
+                engine_id: &engine_id,
+                engine_boots: 7,
+                engine_time: 12345,
+                user_name: "secuser",
+                context_name: "VF:10",
+                auth: Some((auth_alg, &auth_key)),
+                privacy: Some((priv_alg, &priv_key, salt)),
+            },
+            SnmpV3Pdu {
+                pdu_tag: PDU_GET_RESPONSE,
+                request_id: 42,
+                error_status_or_non_rep: 0,
+                error_index_or_max_rep: 0,
+                varbinds: &vbs,
+            },
         )?;
 
         // Plaintext string must NOT appear in wire ciphertext.
@@ -1463,17 +1476,22 @@ async fn snmp_v3_auth_priv_live_poll_against_fake_agent() -> TestResult {
             if let Ok(req) = decode_snmp_message(&buf[..n]) {
                 if let Ok(report) = encode_snmp_v3_pdu_message(
                     req.request_id,
-                    &eng_c,
-                    3,
-                    900,
-                    "",
-                    "",
-                    None,
-                    PDU_GET_RESPONSE,
-                    req.request_id,
-                    0,
-                    0,
-                    &[],
+                    SnmpV3SecurityContext {
+                        engine_id: &eng_c,
+                        engine_boots: 3,
+                        engine_time: 900,
+                        user_name: "",
+                        context_name: "",
+                        auth: None,
+                        privacy: None,
+                    },
+                    SnmpV3Pdu {
+                        pdu_tag: PDU_GET_RESPONSE,
+                        request_id: req.request_id,
+                        error_status_or_non_rep: 0,
+                        error_index_or_max_rep: 0,
+                        varbinds: &[],
+                    },
                 ) {
                     let _ = sock.send_to(&report, peer).await;
                 }
@@ -1487,18 +1505,22 @@ async fn snmp_v3_auth_priv_live_poll_against_fake_agent() -> TestResult {
                 let salt = [0xaa, 0xbb, 0xcc, 0xdd, 0x11, 0x22, 0x33, 0x44];
                 if let Ok(resp) = encode_snmp_v3_priv_pdu_message(
                     req.request_id,
-                    &eng_c,
-                    3,
-                    900,
-                    "netops",
-                    "ctx-prod",
-                    Some((auth_alg, &ak_c)),
-                    Some((priv_alg, &pk_c, salt)),
-                    PDU_GET_RESPONSE,
-                    req.request_id,
-                    0,
-                    0,
-                    &reply_vbs,
+                    SnmpV3SecurityContext {
+                        engine_id: &eng_c,
+                        engine_boots: 3,
+                        engine_time: 900,
+                        user_name: "netops",
+                        context_name: "ctx-prod",
+                        auth: Some((auth_alg, &ak_c)),
+                        privacy: Some((priv_alg, &pk_c, salt)),
+                    },
+                    SnmpV3Pdu {
+                        pdu_tag: PDU_GET_RESPONSE,
+                        request_id: req.request_id,
+                        error_status_or_non_rep: 0,
+                        error_index_or_max_rep: 0,
+                        varbinds: &reply_vbs,
+                    },
                 ) {
                     let _ = sock.send_to(&resp, peer).await;
                 }
@@ -1906,18 +1928,22 @@ fn snmp_v3_sha512_auth_and_des_priv_roundtrip() -> TestResult {
     )];
     let packet = encode_snmp_v3_priv_pdu_message(
         777,
-        &engine_id,
-        5,
-        4200,
-        "desuser",
-        "default",
-        Some((SnmpV3AuthProtocol::Sha512, &auth_key)),
-        Some((SnmpV3PrivProtocol::Des, &priv_key, salt)),
-        PDU_GET_RESPONSE,
-        777,
-        0,
-        0,
-        &vbs,
+        SnmpV3SecurityContext {
+            engine_id: &engine_id,
+            engine_boots: 5,
+            engine_time: 4200,
+            user_name: "desuser",
+            context_name: "default",
+            auth: Some((SnmpV3AuthProtocol::Sha512, &auth_key)),
+            privacy: Some((SnmpV3PrivProtocol::Des, &priv_key, salt)),
+        },
+        SnmpV3Pdu {
+            pdu_tag: PDU_GET_RESPONSE,
+            request_id: 777,
+            error_status_or_non_rep: 0,
+            error_index_or_max_rep: 0,
+            varbinds: &vbs,
+        },
     )?;
 
     assert!(
@@ -1969,17 +1995,22 @@ async fn snmp_v3_sha512_des_live_poll_and_not_in_time_windows_retry() -> TestRes
                 // 1. Engine discovery Report PDU (with boots=0, time=0 so next call triggers time-window sync)
                 if let Ok(rep) = encode_snmp_v3_pdu_message(
                     env.msg_id,
-                    &eng_c,
-                    0,
-                    0,
-                    "",
-                    "",
-                    None,
-                    PDU_REPORT,
-                    0, // Real snmpd often sets request_id=0 in Report PDUs!
-                    0,
-                    0,
-                    &[vb("1.3.6.1.6.3.15.1.1.4.0", SnmpValue::Counter32(1))],
+                    SnmpV3SecurityContext {
+                        engine_id: &eng_c,
+                        engine_boots: 0,
+                        engine_time: 0,
+                        user_name: "",
+                        context_name: "",
+                        auth: None,
+                        privacy: None,
+                    },
+                    SnmpV3Pdu {
+                        pdu_tag: PDU_REPORT,
+                        request_id: 0, // Real snmpd often sets request_id=0 in Report PDUs!
+                        error_status_or_non_rep: 0,
+                        error_index_or_max_rep: 0,
+                        varbinds: &[vb("1.3.6.1.6.3.15.1.1.4.0", SnmpValue::Counter32(1))],
+                    },
                 ) {
                     let _ = sock.send_to(&rep, peer).await;
                 }
@@ -1993,17 +2024,22 @@ async fn snmp_v3_sha512_des_live_poll_and_not_in_time_windows_retry() -> TestRes
                 // 2. First authenticated request gets usmStatsNotInTimeWindows with boots=9, time=321
                 if let Ok(rep) = encode_snmp_v3_pdu_message(
                     env.msg_id,
-                    &eng_c,
-                    9,
-                    321,
-                    &env.user_name,
-                    "",
-                    Some((auth_alg, &ak_c)),
-                    PDU_REPORT,
-                    0,
-                    0,
-                    0,
-                    &[vb("1.3.6.1.6.3.15.1.1.2.0", SnmpValue::Counter32(1))],
+                    SnmpV3SecurityContext {
+                        engine_id: &eng_c,
+                        engine_boots: 9,
+                        engine_time: 321,
+                        user_name: &env.user_name,
+                        context_name: "",
+                        auth: Some((auth_alg, &ak_c)),
+                        privacy: None,
+                    },
+                    SnmpV3Pdu {
+                        pdu_tag: PDU_REPORT,
+                        request_id: 0,
+                        error_status_or_non_rep: 0,
+                        error_index_or_max_rep: 0,
+                        varbinds: &[vb("1.3.6.1.6.3.15.1.1.2.0", SnmpValue::Counter32(1))],
+                    },
                 ) {
                     let _ = sock.send_to(&rep, peer).await;
                 }
@@ -2014,21 +2050,25 @@ async fn snmp_v3_sha512_des_live_poll_and_not_in_time_windows_retry() -> TestRes
                 let salt = [0x00, 0x00, 0x00, 0x09, 0x11, 0x22, 0x33, 0x44];
                 if let Ok(resp) = encode_snmp_v3_priv_pdu_message(
                     req.request_id,
-                    &eng_c,
-                    9,
-                    321,
-                    &env.user_name,
-                    "",
-                    Some((auth_alg, &ak_c)),
-                    Some((priv_alg, &pk_c, salt)),
-                    PDU_GET_RESPONSE,
-                    req.request_id,
-                    0,
-                    0,
-                    &[vb(
-                        "1.3.6.1.2.1.1.1.0",
-                        SnmpValue::OctetString(b"DES+SHA512 UPS".to_vec()),
-                    )],
+                    SnmpV3SecurityContext {
+                        engine_id: &eng_c,
+                        engine_boots: 9,
+                        engine_time: 321,
+                        user_name: &env.user_name,
+                        context_name: "",
+                        auth: Some((auth_alg, &ak_c)),
+                        privacy: Some((priv_alg, &pk_c, salt)),
+                    },
+                    SnmpV3Pdu {
+                        pdu_tag: PDU_GET_RESPONSE,
+                        request_id: req.request_id,
+                        error_status_or_non_rep: 0,
+                        error_index_or_max_rep: 0,
+                        varbinds: &[vb(
+                            "1.3.6.1.2.1.1.1.0",
+                            SnmpValue::OctetString(b"DES+SHA512 UPS".to_vec()),
+                        )],
+                    },
                 ) {
                     let _ = sock.send_to(&resp, peer).await;
                 }
@@ -2202,17 +2242,22 @@ async fn snmp_v3_no_auth_no_priv_discovers_engine_and_report_pdu_fails_offline()
                         saw_disc_c.store(true, AtomicOrdering::SeqCst);
                         if let Ok(rep) = encode_snmp_v3_pdu_message(
                             env.msg_id,
-                            &eng_c,
-                            2,
-                            500,
-                            "",
-                            "",
-                            None,
-                            PDU_REPORT,
-                            0,
-                            0,
-                            0,
-                            &[vb("1.3.6.1.6.3.15.1.1.4.0", SnmpValue::Counter32(1))],
+                            SnmpV3SecurityContext {
+                                engine_id: &eng_c,
+                                engine_boots: 2,
+                                engine_time: 500,
+                                user_name: "",
+                                context_name: "",
+                                auth: None,
+                                privacy: None,
+                            },
+                            SnmpV3Pdu {
+                                pdu_tag: PDU_REPORT,
+                                request_id: 0,
+                                error_status_or_non_rep: 0,
+                                error_index_or_max_rep: 0,
+                                varbinds: &[vb("1.3.6.1.6.3.15.1.1.4.0", SnmpValue::Counter32(1))],
+                            },
                         ) {
                             let _ = sock.send_to(&rep, peer).await;
                         }
@@ -2222,20 +2267,25 @@ async fn snmp_v3_no_auth_no_priv_discovers_engine_and_report_pdu_fails_offline()
                     if env.user_name == "good-noauth" {
                         if let Ok(resp) = encode_snmp_v3_pdu_message(
                             req.request_id,
-                            &eng_c,
-                            2,
-                            500,
-                            &env.user_name,
-                            "",
-                            None,
-                            PDU_GET_RESPONSE,
-                            req.request_id,
-                            0,
-                            0,
-                            &[vb(
-                                "1.3.6.1.2.1.1.1.0",
-                                SnmpValue::OctetString(b"NoAuth Switch".to_vec()),
-                            )],
+                            SnmpV3SecurityContext {
+                                engine_id: &eng_c,
+                                engine_boots: 2,
+                                engine_time: 500,
+                                user_name: &env.user_name,
+                                context_name: "",
+                                auth: None,
+                                privacy: None,
+                            },
+                            SnmpV3Pdu {
+                                pdu_tag: PDU_GET_RESPONSE,
+                                request_id: req.request_id,
+                                error_status_or_non_rep: 0,
+                                error_index_or_max_rep: 0,
+                                varbinds: &[vb(
+                                    "1.3.6.1.2.1.1.1.0",
+                                    SnmpValue::OctetString(b"NoAuth Switch".to_vec()),
+                                )],
+                            },
                         ) {
                             let _ = sock.send_to(&resp, peer).await;
                         }
@@ -2248,17 +2298,22 @@ async fn snmp_v3_no_auth_no_priv_discovers_engine_and_report_pdu_fails_offline()
                         };
                         if let Ok(rep) = encode_snmp_v3_pdu_message(
                             req.request_id,
-                            &eng_c,
-                            2,
-                            500,
-                            &env.user_name,
-                            "",
-                            None,
-                            PDU_REPORT,
-                            req.request_id,
-                            0,
-                            0,
-                            &[vb(oid, SnmpValue::Counter32(1))],
+                            SnmpV3SecurityContext {
+                                engine_id: &eng_c,
+                                engine_boots: 2,
+                                engine_time: 500,
+                                user_name: &env.user_name,
+                                context_name: "",
+                                auth: None,
+                                privacy: None,
+                            },
+                            SnmpV3Pdu {
+                                pdu_tag: PDU_REPORT,
+                                request_id: req.request_id,
+                                error_status_or_non_rep: 0,
+                                error_index_or_max_rep: 0,
+                                varbinds: &[vb(oid, SnmpValue::Counter32(1))],
+                            },
                         ) {
                             let _ = sock.send_to(&rep, peer).await;
                         }
@@ -2388,20 +2443,25 @@ async fn snmp_v3_rejects_tampered_response_hmac() -> TestResult {
                 // Reply signed with WRONG key!
                 if let Ok(forged) = encode_snmp_v3_pdu_message(
                     req.request_id,
-                    &eng_c,
-                    1,
-                    10,
-                    "netops",
-                    "",
-                    Some((SnmpV3AuthProtocol::Sha256, &wk_c)),
-                    PDU_GET_RESPONSE,
-                    req.request_id,
-                    0,
-                    0,
-                    &[vb(
-                        "1.3.6.1.2.1.1.1.0",
-                        SnmpValue::OctetString(b"Spoofed".to_vec()),
-                    )],
+                    SnmpV3SecurityContext {
+                        engine_id: &eng_c,
+                        engine_boots: 1,
+                        engine_time: 10,
+                        user_name: "netops",
+                        context_name: "",
+                        auth: Some((SnmpV3AuthProtocol::Sha256, &wk_c)),
+                        privacy: None,
+                    },
+                    SnmpV3Pdu {
+                        pdu_tag: PDU_GET_RESPONSE,
+                        request_id: req.request_id,
+                        error_status_or_non_rep: 0,
+                        error_index_or_max_rep: 0,
+                        varbinds: &[vb(
+                            "1.3.6.1.2.1.1.1.0",
+                            SnmpValue::OctetString(b"Spoofed".to_vec()),
+                        )],
+                    },
                 ) {
                     let _ = sock.send_to(&forged, peer).await;
                 }

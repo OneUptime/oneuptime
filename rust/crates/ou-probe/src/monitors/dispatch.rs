@@ -329,13 +329,15 @@ impl MonitorExecutor {
                 let pinned = PinnedHostResolver(ips);
                 check_certificate_with_resolver(
                     &pinned,
-                    &host,
-                    port,
-                    ctx.request_timeout,
-                    ctx.retries,
-                    &self.trusted_cas,
-                    &self.proxy,
-                    self.revocation_egress().as_ref(),
+                    SslCheckRequest {
+                        host: &host,
+                        port,
+                        timeout: ctx.request_timeout,
+                        retries: ctx.retries,
+                        trusted_cas: &self.trusted_cas,
+                        proxy: &self.proxy,
+                        revocation: self.revocation_egress().as_ref(),
+                    },
                 )
                 .await
             }

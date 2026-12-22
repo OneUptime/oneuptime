@@ -12,8 +12,8 @@ use crate::monitors::snmp::{
     encode_snmp_v1_v2c_message, encode_snmp_v3_priv_pdu_message, localize_snmp_v3_key,
     localize_snmp_v3_priv_key, parse_snmp_v3_auth_protocol, parse_snmp_v3_priv_protocol,
     parse_snmp_v3_security_level, peek_snmp_version, verify_snmp_v3_hmac, SnmpMessage,
-    SnmpV3AuthProtocol, SnmpV3Envelope, SnmpV3PrivProtocol, SnmpVersion, PDU_GET_RESPONSE,
-    PDU_INFORM_REQUEST, PDU_TRAP_V1, PDU_TRAP_V2,
+    SnmpV3AuthProtocol, SnmpV3Envelope, SnmpV3Pdu, SnmpV3PrivProtocol, SnmpV3SecurityContext,
+    SnmpVersion, PDU_GET_RESPONSE, PDU_INFORM_REQUEST, PDU_TRAP_V1, PDU_TRAP_V2,
 };
 use crate::receivers::{
     bind_udp, forward_with_retries, normalize_source_ip, recv_from_any, ListenAddresses,
@@ -390,18 +390,22 @@ pub fn parse_trap_datagram(
                 .map(|(alg, key)| (*alg, key.as_slice(), salt));
             encode_snmp_v3_priv_pdu_message(
                 hdr.msg_id,
-                &hdr.engine_id,
-                hdr.engine_boots,
-                hdr.engine_time,
-                &hdr.user_name,
-                &hdr.context_name,
-                auth_ref,
-                priv_ref,
-                PDU_GET_RESPONSE,
-                msg.request_id,
-                0,
-                0,
-                &msg.varbinds,
+                SnmpV3SecurityContext {
+                    engine_id: &hdr.engine_id,
+                    engine_boots: hdr.engine_boots,
+                    engine_time: hdr.engine_time,
+                    user_name: &hdr.user_name,
+                    context_name: &hdr.context_name,
+                    auth: auth_ref,
+                    privacy: priv_ref,
+                },
+                SnmpV3Pdu {
+                    pdu_tag: PDU_GET_RESPONSE,
+                    request_id: msg.request_id,
+                    error_status_or_non_rep: 0,
+                    error_index_or_max_rep: 0,
+                    varbinds: &msg.varbinds,
+                },
             )
             .ok()
         } else {
@@ -805,12 +809,15 @@ mod tests {
         let key = localize_snmp_v3_key("trap-auth-secret", &eng, SnmpV3AuthProtocol::Sha1);
         let v3_trap = encode_snmp_v3_message(
             5,
-            &eng,
-            1,
-            100,
-            "trapuser",
-            "VF:10",
-            Some((SnmpV3AuthProtocol::Sha1, &key)),
+            SnmpV3SecurityContext {
+                engine_id: &eng,
+                engine_boots: 1,
+                engine_time: 100,
+                user_name: "trapuser",
+                context_name: "VF:10",
+                auth: Some((SnmpV3AuthProtocol::Sha1, &key)),
+                privacy: None,
+            },
             PDU_TRAP_V2,
             88,
             &[SnmpVarbind {
@@ -851,12 +858,15 @@ mod tests {
 
         let v3_noauth_pkt = encode_snmp_v3_message(
             9,
-            &eng,
-            1,
-            100,
-            "trapuser",
-            "",
-            None,
+            SnmpV3SecurityContext {
+                engine_id: &eng,
+                engine_boots: 1,
+                engine_time: 100,
+                user_name: "trapuser",
+                context_name: "",
+                auth: None,
+                privacy: None,
+            },
             PDU_TRAP_V2,
             99,
             &[SnmpVarbind {
@@ -866,12 +876,15 @@ mod tests {
         )?;
         let v3_empty_vb = encode_snmp_v3_message(
             10,
-            &eng,
-            1,
-            100,
-            "trapuser",
-            "",
-            None,
+            SnmpV3SecurityContext {
+                engine_id: &eng,
+                engine_boots: 1,
+                engine_time: 100,
+                user_name: "trapuser",
+                context_name: "",
+                auth: None,
+                privacy: None,
+            },
             PDU_TRAP_V2,
             100,
             &[],
@@ -942,12 +955,15 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut pkt = encode_snmp_v3_message(
             9,
-            &ENGINE_ID,
-            1,
-            100,
-            "trapuser",
-            "",
-            None,
+            SnmpV3SecurityContext {
+                engine_id: &ENGINE_ID,
+                engine_boots: 1,
+                engine_time: 100,
+                user_name: "trapuser",
+                context_name: "",
+                auth: None,
+                privacy: None,
+            },
             PDU_TRAP_V2,
             99,
             &[SnmpVarbind {
@@ -1046,12 +1062,15 @@ mod tests {
         let sha512_key = localize_snmp_v3_key("sha512-trap-pass", &eng, SnmpV3AuthProtocol::Sha512);
         let sha512_pkt = encode_snmp_v3_message(
             11,
-            &eng,
-            4,
-            200,
-            "sha512-user",
-            "ctx-a",
-            Some((SnmpV3AuthProtocol::Sha512, &sha512_key)),
+            SnmpV3SecurityContext {
+                engine_id: &eng,
+                engine_boots: 4,
+                engine_time: 200,
+                user_name: "sha512-user",
+                context_name: "ctx-a",
+                auth: Some((SnmpV3AuthProtocol::Sha512, &sha512_key)),
+                privacy: None,
+            },
             PDU_TRAP_V2,
             11,
             &trap_vbs,
@@ -1091,18 +1110,22 @@ mod tests {
 
             let trap_pkt = encode_snmp_v3_priv_pdu_message(
                 42,
-                &eng,
-                4,
-                250,
-                "priv-user",
-                "VF:128",
-                Some((auth_alg, &auth_key)),
-                Some((priv_alg, &priv_key, salt)),
-                PDU_TRAP_V2,
-                42,
-                0,
-                0,
-                &trap_vbs,
+                SnmpV3SecurityContext {
+                    engine_id: &eng,
+                    engine_boots: 4,
+                    engine_time: 250,
+                    user_name: "priv-user",
+                    context_name: "VF:128",
+                    auth: Some((auth_alg, &auth_key)),
+                    privacy: Some((priv_alg, &priv_key, salt)),
+                },
+                SnmpV3Pdu {
+                    pdu_tag: PDU_TRAP_V2,
+                    request_id: 42,
+                    error_status_or_non_rep: 0,
+                    error_index_or_max_rep: 0,
+                    varbinds: &trap_vbs,
+                },
             )?;
             let users = HashMap::from([(
                 "priv-user".to_string(),
@@ -1135,18 +1158,22 @@ mod tests {
             // InformRequest -> must return authenticated + encrypted GetResponse ACK!
             let inform_pkt = encode_snmp_v3_priv_pdu_message(
                 99,
-                &eng,
-                4,
-                260,
-                "priv-user",
-                "VF:128",
-                Some((auth_alg, &auth_key)),
-                Some((priv_alg, &priv_key, salt)),
-                PDU_INFORM_REQUEST,
-                99,
-                0,
-                0,
-                &trap_vbs,
+                SnmpV3SecurityContext {
+                    engine_id: &eng,
+                    engine_boots: 4,
+                    engine_time: 260,
+                    user_name: "priv-user",
+                    context_name: "VF:128",
+                    auth: Some((auth_alg, &auth_key)),
+                    privacy: Some((priv_alg, &priv_key, salt)),
+                },
+                SnmpV3Pdu {
+                    pdu_tag: PDU_INFORM_REQUEST,
+                    request_id: 99,
+                    error_status_or_non_rep: 0,
+                    error_index_or_max_rep: 0,
+                    varbinds: &trap_vbs,
+                },
             )?;
             let parsed_inform = parse_trap_datagram(&inform_pkt, "10.0.2.9", &users)?;
             assert_eq!(parsed_inform.trap.is_inform, Some(true));
@@ -1179,22 +1206,26 @@ mod tests {
         );
         let pkt_b = encode_snmp_v3_priv_pdu_message(
             55,
-            &eng_b,
-            1,
-            100,
-            "shared-user",
-            "",
-            Some((SnmpV3AuthProtocol::Sha256, &auth_b)),
-            Some((
-                SnmpV3PrivProtocol::Aes128,
-                &priv_b,
-                [1, 2, 3, 4, 5, 6, 7, 8],
-            )),
-            PDU_TRAP_V2,
-            55,
-            0,
-            0,
-            &trap_vbs,
+            SnmpV3SecurityContext {
+                engine_id: &eng_b,
+                engine_boots: 1,
+                engine_time: 100,
+                user_name: "shared-user",
+                context_name: "",
+                auth: Some((SnmpV3AuthProtocol::Sha256, &auth_b)),
+                privacy: Some((
+                    SnmpV3PrivProtocol::Aes128,
+                    &priv_b,
+                    [1, 2, 3, 4, 5, 6, 7, 8],
+                )),
+            },
+            SnmpV3Pdu {
+                pdu_tag: PDU_TRAP_V2,
+                request_id: 55,
+                error_status_or_non_rep: 0,
+                error_index_or_max_rep: 0,
+                varbinds: &trap_vbs,
+            },
         )?;
         let multi_users = HashMap::from([(
             "shared-user".to_string(),

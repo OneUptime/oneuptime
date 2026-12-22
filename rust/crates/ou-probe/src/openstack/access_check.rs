@@ -747,15 +747,20 @@ fn url_host_port(url: &str) -> (String, u16) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Inputs describing the OpenStack catalog and scope for [`run_openstack_access_check`].
+#[derive(Debug, Clone, Copy)]
+pub struct OpenStackAccessCheckInput<'a> {
+    pub auth_url: &'a str,
+    pub catalog: &'a [OpenStackCatalogService],
+    pub regions: &'a [String],
+    pub endpoint_interface: &'a str,
+    pub own_project_id: Option<&'a str>,
+    pub has_admin_role: bool,
+    pub has_access_rules: bool,
+}
+
 pub async fn run_openstack_access_check<CreateClient, HeadersFor, HeadersFut>(
-    auth_url: &str,
-    catalog: &[OpenStackCatalogService],
-    regions: &[String],
-    endpoint_interface: &str,
-    own_project_id: Option<&str>,
-    has_admin_role: bool,
-    has_access_rules: bool,
+    input: OpenStackAccessCheckInput<'_>,
     create_client: CreateClient,
     headers_for: HeadersFor,
 ) -> OpenStackAccessCheckResult
@@ -764,6 +769,15 @@ where
     HeadersFor: Fn(Arc<OpenStackServiceClient>) -> HeadersFut,
     HeadersFut: Future<Output = BTreeMap<String, String>>,
 {
+    let OpenStackAccessCheckInput {
+        auth_url,
+        catalog,
+        regions,
+        endpoint_interface,
+        own_project_id,
+        has_admin_role,
+        has_access_rules,
+    } = input;
     let definitions = openstack_access_reads();
     let mut reads = Vec::new();
     let mut services_by_region: BTreeMap<String, Vec<OpenStackServiceType>> = BTreeMap::new();

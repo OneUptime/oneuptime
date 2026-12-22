@@ -16,6 +16,16 @@ use sqlx::{Postgres, QueryBuilder};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+struct ExceptionGroupCountQuery<'a> {
+    project_id: Uuid,
+    cfg: Option<&'a Map<String, Value>>,
+    allowed_fingerprints: Option<&'a [String]>,
+    time_column: &'static str,
+    start: DateTime<Utc>,
+    now: DateTime<Utc>,
+    force_unresolved: bool,
+}
+
 impl TelemetryMonitorEvaluator {
     pub(super) async fn query_clickhouse_for_step(
         &self,
@@ -985,41 +995,43 @@ impl TelemetryMonitorEvaluator {
         }
 
         let new_count = self
-            .count_pg_exception_groups(
+            .count_pg_exception_groups(&ExceptionGroupCountQuery {
                 project_id,
                 cfg,
                 allowed_fingerprints,
-                "firstSeenAt",
+                time_column: "firstSeenAt",
                 start,
                 now,
-                false,
-            )
+                force_unresolved: false,
+            })
             .await?;
         let regressed_count = self
-            .count_pg_exception_groups(
+            .count_pg_exception_groups(&ExceptionGroupCountQuery {
                 project_id,
                 cfg,
                 allowed_fingerprints,
-                "regressedAt",
+                time_column: "regressedAt",
                 start,
                 now,
-                true,
-            )
+                force_unresolved: true,
+            })
             .await?;
         Ok((true, new_count, regressed_count))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn count_pg_exception_groups(
         &self,
-        project_id: Uuid,
-        cfg: Option<&Map<String, Value>>,
-        allowed_fingerprints: Option<&[String]>,
-        time_column: &'static str,
-        start: DateTime<Utc>,
-        now: DateTime<Utc>,
-        force_unresolved: bool,
+        query: &ExceptionGroupCountQuery<'_>,
     ) -> Result<u64, EvaluationError> {
+        let ExceptionGroupCountQuery {
+            project_id,
+            cfg,
+            allowed_fingerprints,
+            time_column,
+            start,
+            now,
+            force_unresolved,
+        } = *query;
         let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
             r#"SELECT COUNT(*)::bigint AS cnt FROM "TelemetryException" WHERE "projectId" = "#,
         );

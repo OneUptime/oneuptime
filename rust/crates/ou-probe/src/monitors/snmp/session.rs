@@ -1074,18 +1074,22 @@ impl SnmpSession {
                     .map(|(alg, key)| (*alg, key.as_slice(), salt));
                 encode_snmp_v3_priv_pdu_message(
                     request_id,
-                    &self.v3_engine_id,
-                    self.v3_engine_boots,
-                    self.v3_engine_time,
-                    &auth_cfg.username,
-                    &auth_cfg.context_name,
-                    auth_ref,
-                    priv_ref,
-                    pdu_tag,
-                    request_id,
-                    non_rep_or_err,
-                    max_rep_or_idx,
-                    varbinds,
+                    SnmpV3SecurityContext {
+                        engine_id: &self.v3_engine_id,
+                        engine_boots: self.v3_engine_boots,
+                        engine_time: self.v3_engine_time,
+                        user_name: &auth_cfg.username,
+                        context_name: &auth_cfg.context_name,
+                        auth: auth_ref,
+                        privacy: priv_ref,
+                    },
+                    SnmpV3Pdu {
+                        pdu_tag,
+                        request_id,
+                        error_status_or_non_rep: non_rep_or_err,
+                        error_index_or_max_rep: max_rep_or_idx,
+                        varbinds,
+                    },
                 )
             }
         }
@@ -1100,17 +1104,22 @@ impl SnmpSession {
         let req_id = rand::thread_rng().gen_range(1..=i64::from(i32::MAX));
         if let Ok(probe_pkt) = encode_snmp_v3_pdu_message(
             req_id,
-            &[],
-            0,
-            0,
-            "",
-            "",
-            None,
-            PDU_GET_REQUEST,
-            req_id,
-            0,
-            0,
-            &[],
+            SnmpV3SecurityContext {
+                engine_id: &[],
+                engine_boots: 0,
+                engine_time: 0,
+                user_name: "",
+                context_name: "",
+                auth: None,
+                privacy: None,
+            },
+            SnmpV3Pdu {
+                pdu_tag: PDU_GET_REQUEST,
+                request_id: req_id,
+                error_status_or_non_rep: 0,
+                error_index_or_max_rep: 0,
+                varbinds: &[],
+            },
         ) {
             if let Ok(report) = exchange_snmp_request_with_security(
                 self.target,

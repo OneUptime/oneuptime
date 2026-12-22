@@ -18,6 +18,7 @@ mod events_reader;
 
 pub use events_reader::{
     get_xo_backups_blocker, get_xo_events_blocker, select_new_messages, XenOrchestraEventsReader,
+    XoEventsReadRequest,
 };
 
 /// Maximum events read budget (`XO_EVENTS_READ_BUDGET_IN_MS`: 90 seconds).

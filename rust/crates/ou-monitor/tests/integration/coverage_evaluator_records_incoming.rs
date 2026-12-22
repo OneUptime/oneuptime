@@ -48,10 +48,11 @@ use ou_monitor::monitor_log::{
 use ou_monitor::probe_agreement::{
     can_reuse_compact_verdict, check_probe_agreement, criteria_hash_of_step,
     probe_verdict_cache_key, required_probe_agreement_count, AssignedProbeRow,
-    CacheProbeVerdictStore, CompactProbeVerdict, InMemoryProbeVerdictStore, ProbeVerdictStore,
+    CacheProbeVerdictStore, CompactProbeVerdict, InMemoryProbeVerdictStore, ProbeAgreementInput,
+    ProbeVerdictStore,
 };
 use ou_monitor::record_text::Json;
-use ou_monitor::records::{MonitorRecords, RecordKind};
+use ou_monitor::records::{EmailReplyNote, MonitorRecords, RecordKind};
 use ou_monitor::schedule::{
     interval_in_ms, next_execution, normalize_interval, resolve_next_ping_at,
 };
@@ -483,15 +484,17 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
     };
     // Empty active probes
     let empty_ag = check_probe_agreement(
-        m1,
-        "Website",
-        Some(2),
-        &step_map,
-        m2,
-        &cur_verdict,
-        &[],
+        &ProbeAgreementInput {
+            monitor_id: m1,
+            monitor_type: "Website",
+            minimum_probe_agreement: Some(2),
+            step: &step_map,
+            reporting_probe_id: m2,
+            current_verdict: &cur_verdict,
+            assigned_probes: &[],
+            now: monday_noon,
+        },
         None,
-        monday_noon,
     )
     .await;
     assert!(empty_ag.has_agreement);
@@ -563,15 +566,17 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
         },
     ];
     let ag = check_probe_agreement(
-        m1,
-        "Website",
-        Some(2),
-        &step_map,
-        p_a,
-        &cur_verdict,
-        &assigned,
+        &ProbeAgreementInput {
+            monitor_id: m1,
+            monitor_type: "Website",
+            minimum_probe_agreement: Some(2),
+            step: &step_map,
+            reporting_probe_id: p_a,
+            current_verdict: &cur_verdict,
+            assigned_probes: &assigned,
+            now: monday_noon,
+        },
         Some(&mem_store),
-        monday_noon,
     )
     .await;
     assert!(ag.has_agreement);
@@ -579,15 +584,17 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
 
     let cache_store = CacheProbeVerdictStore::new(Arc::new(LocalCacheBackend::new(1024)));
     let _ = check_probe_agreement(
-        m1,
-        "Website",
-        Some(2),
-        &step_map,
-        p_a,
-        &cur_verdict,
-        &assigned,
+        &ProbeAgreementInput {
+            monitor_id: m1,
+            monitor_type: "Website",
+            minimum_probe_agreement: Some(2),
+            step: &step_map,
+            reporting_probe_id: p_a,
+            current_verdict: &cur_verdict,
+            assigned_probes: &assigned,
+            now: monday_noon,
+        },
         Some(&cache_store),
-        monday_noon,
     )
     .await;
 
@@ -881,32 +888,48 @@ async fn records_email_helpers_sweep_job_keys_and_monitor_log_live_pg_ch() -> Te
             1
         );
         records
-            .add_email_reply_internal_note(
+            .add_email_reply_internal_note(&EmailReplyNote {
                 kind,
                 project_id,
-                rec_id,
-                Some("a@b.com"),
-                Some("Re: Hi"),
-                Some("body"),
+                record_id: rec_id,
+                email_from: Some("a@b.com"),
+                email_subject: Some("Re: Hi"),
+                email_body: Some("body"),
                 now,
-            )
+            })
             .await?;
         records
-            .add_email_reply_internal_note(
+            .add_email_reply_internal_note(&EmailReplyNote {
                 kind,
                 project_id,
-                rec_id,
-                Some("a@b.com"),
-                None,
-                None,
+                record_id: rec_id,
+                email_from: Some("a@b.com"),
+                email_subject: None,
+                email_body: None,
                 now,
-            )
+            })
             .await?;
         records
-            .add_email_reply_internal_note(kind, project_id, rec_id, None, Some("Sub"), None, now)
+            .add_email_reply_internal_note(&EmailReplyNote {
+                kind,
+                project_id,
+                record_id: rec_id,
+                email_from: None,
+                email_subject: Some("Sub"),
+                email_body: None,
+                now,
+            })
             .await?;
         records
-            .add_email_reply_internal_note(kind, project_id, rec_id, None, None, None, now)
+            .add_email_reply_internal_note(&EmailReplyNote {
+                kind,
+                project_id,
+                record_id: rec_id,
+                email_from: None,
+                email_subject: None,
+                email_body: None,
+                now,
+            })
             .await?;
     }
 

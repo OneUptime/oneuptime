@@ -16,21 +16,21 @@ pub(super) async fn cmd_deploy(
     let key = ConfigManager::resolve_ingestion_key(args.ingestion_key.as_deref(), &runtime.env)
         .map_err(CliError::new)?;
     let attrs = parse_key_value_attributes(&args.attributes)?;
-    let event = build_change_event(
-        &args.event_type,
-        args.title.as_deref(),
-        args.service.as_deref(),
-        args.service_version.as_deref(),
-        args.previous_version.as_deref(),
-        args.commit.as_deref(),
-        args.repository.as_deref(),
-        args.branch.as_deref(),
-        args.pull_request.as_deref(),
-        args.environment.as_deref(),
-        args.description.as_deref(),
-        args.time.as_deref(),
-        &attrs,
-    )?;
+    let event = build_change_event(ChangeEventInput {
+        event_type: &args.event_type,
+        title: args.title.as_deref(),
+        service: args.service.as_deref(),
+        service_version: args.service_version.as_deref(),
+        previous_version: args.previous_version.as_deref(),
+        commit: args.commit.as_deref(),
+        repository: args.repository.as_deref(),
+        branch: args.branch.as_deref(),
+        pull_request: args.pull_request.as_deref(),
+        environment: args.environment.as_deref(),
+        description: args.description.as_deref(),
+        time: args.time.as_deref(),
+        attributes: &attrs,
+    })?;
 
     let resp = runtime
         .api_client(&base_url, "")?

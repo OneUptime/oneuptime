@@ -662,13 +662,16 @@ pub async fn collect_vmware_inventory(
             vsan: VMwareVsanResults::default(),
         };
 
+        let perf_counters = PerfCounterMaps {
+            by_name: &counters_by_name,
+            names: &counter_names,
+            units: &counter_units,
+        };
         collect_datacenter(
             client,
             &mut dc,
             &hierarchy,
-            &counters_by_name,
-            &counter_names,
-            &counter_units,
+            &perf_counters,
             options,
             &mut warnings,
         )
@@ -738,14 +741,17 @@ async fn retrieve_in_datacenter(
     res
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PerfCounterMaps<'a> {
+    by_name: &'a HashMap<String, i64>,
+    names: &'a HashMap<i64, String>,
+    units: &'a HashMap<i64, Option<String>>,
+}
+
 async fn collect_datacenter(
     client: &mut VSphereSoapClient,
     dc: &mut VMwareDatacenter,
     hierarchy: &HierarchyLookup<'_>,
-    counters_by_name: &HashMap<String, i64>,
-    counter_names: &HashMap<i64, String>,
-    counter_units: &HashMap<i64, Option<String>>,
+    perf_counters: &PerfCounterMaps<'_>,
     options: VMwareInventoryCollectorOptions,
     warnings: &mut Vec<String>,
 ) -> Result<(), VSphereSoapError> {
@@ -814,7 +820,7 @@ async fn collect_datacenter(
         client,
         &host_entities,
         HOST_PERF_COUNTERS,
-        counters_by_name,
+        perf_counters.by_name,
         "hosts",
         1,
         warnings,
@@ -823,9 +829,7 @@ async fn collect_datacenter(
     dc.host_swap_rates = query_swap_rates(
         client,
         &host_entities,
-        counters_by_name,
-        counter_names,
-        counter_units,
+        perf_counters,
         "hosts",
         options.swap_rate_sample_count,
         warnings,
@@ -932,7 +936,7 @@ async fn collect_datacenter(
         client,
         &powered_on_vms,
         VM_PERF_COUNTERS,
-        counters_by_name,
+        perf_counters.by_name,
         "virtual machines",
         1,
         warnings,
@@ -941,9 +945,7 @@ async fn collect_datacenter(
     dc.vm_swap_rates = query_swap_rates(
         client,
         &powered_on_vms,
-        counters_by_name,
-        counter_names,
-        counter_units,
+        perf_counters,
         "virtual machines",
         options.swap_rate_sample_count,
         warnings,
@@ -958,13 +960,10 @@ async fn collect_datacenter(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn query_swap_rates(
     client: &mut VSphereSoapClient,
     entities: &[MoRef],
-    counters_by_name: &HashMap<String, i64>,
-    counter_names: &HashMap<i64, String>,
-    counter_units: &HashMap<i64, Option<String>>,
+    perf_counters: &PerfCounterMaps<'_>,
     kind: &str,
     sample_count: usize,
     warnings: &mut Vec<String>,
@@ -973,7 +972,7 @@ async fn query_swap_rates(
         client,
         entities,
         SWAP_RATE_PERF_COUNTERS,
-        counters_by_name,
+        perf_counters.by_name,
         kind,
         sample_count.max(1),
         warnings,
@@ -981,7 +980,7 @@ async fn query_swap_rates(
     .await;
     let mut rates = BTreeMap::new();
     for (key, perf) in samples {
-        if let Some(read) = read_swap_rates(&perf, counter_names, counter_units) {
+        if let Some(read) = read_swap_rates(&perf, perf_counters.names, perf_counters.units) {
             rates.insert(key, read);
         }
     }

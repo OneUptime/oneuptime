@@ -402,6 +402,26 @@ pub async fn execute_resource_guarded_command(
     }
 }
 
+/// Per-invocation options for [`handle_resource_command_job_with_env`].
+#[derive(Debug, Clone, Copy)]
+pub struct ResourceCommandJobOptions<'a> {
+    pub agent_resource_id: Option<&'a str>,
+    pub executor_protected_targets: &'a [String],
+    pub program_override: Option<&'a str>,
+    pub job_heartbeat_interval: Duration,
+}
+
+impl Default for ResourceCommandJobOptions<'_> {
+    fn default() -> Self {
+        Self {
+            agent_resource_id: None,
+            executor_protected_targets: &[],
+            program_override: None,
+            job_heartbeat_interval: DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL,
+        }
+    }
+}
+
 /// Process a single claimed resource AI command job end-to-end:
 /// `PrepareGuard` -> lease renewal + `stop` cancellation -> execute -> redact/cap -> `submit_job_result`.
 pub async fn handle_resource_command_job(
@@ -418,26 +438,30 @@ pub async fn handle_resource_command_job(
         &env,
         client,
         job,
-        agent_resource_id,
-        executor_protected_targets,
-        program_override,
-        DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL,
+        ResourceCommandJobOptions {
+            agent_resource_id,
+            executor_protected_targets,
+            program_override,
+            job_heartbeat_interval: DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL,
+        },
     )
     .await
 }
 
 /// Environment-aware handler supporting periodic 10s lease renewal and `stop: true` abort.
-#[allow(clippy::too_many_arguments)]
 pub async fn handle_resource_command_job_with_env(
     config: &ResourceAiConfig,
     env: &EnvSource,
     client: &ResourceAiIngestClient,
     job: &ResourceCommandJob,
-    agent_resource_id: Option<&str>,
-    executor_protected_targets: &[String],
-    program_override: Option<&str>,
-    job_heartbeat_interval: Duration,
+    options: ResourceCommandJobOptions<'_>,
 ) -> Result<ResourceCommandExecutionResult, AgentError> {
+    let ResourceCommandJobOptions {
+        agent_resource_id,
+        executor_protected_targets,
+        program_override,
+        job_heartbeat_interval,
+    } = options;
     let checked = PrepareGuard::check(config, job, agent_resource_id, executor_protected_targets)
         .and_then(|guarded| {
             match executor_refusal(config, env, &guarded, executor_protected_targets) {
@@ -477,9 +501,19 @@ pub async fn handle_resource_command_job_with_env(
                     tokio::select! {
                         _ = done_rx.changed() => break,
                         _ = tick.tick() => {
-                            if matches!(hb_client.job_heartbeat_check(&hb_job_id, &hb_agent_id).await, Ok(true)) {
-                                let _ = stop_tx.send(true);
-                                break;
+                            match hb_client.job_heartbeat_check(&hb_job_id, &hb_agent_id).await {
+                                Ok(true) => {
+                                    let _ = stop_tx.send(true);
+                                    break;
+                                }
+                                Ok(false) => {}
+                                Err(err) => {
+                                    warn!(
+                                        job_id = %hb_job_id,
+                                        error = %err,
+                                        "resource-ai periodic job heartbeat failed"
+                                    );
+                                }
                             }
                         }
                     }
@@ -802,7 +836,13 @@ pub(super) async fn run_resource_ai_loop(
         tokio::select! {
             // Stop on `true`, and also once the shutdown sender is gone.
             _ = async { shutdown.wait_for(|stop| *stop).await.map(drop) } => {
-                let _ = client.disconnect(&agent_id).await;
+                if let Err(err) = client.disconnect(&agent_id).await {
+                    warn!(
+                        collector = collector_name,
+                        error = %err,
+                        "resource-ai disconnect notification failed during shutdown"
+                    );
+                }
                 ctx.health.set_ready(false);
                 return Ok(());
             }
@@ -843,10 +883,12 @@ pub(super) async fn run_resource_ai_loop(
                             &ctx.env,
                             &client,
                             &job,
-                            resource_id.as_deref(),
-                            &protected_targets,
-                            None,
-                            DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL,
+                            ResourceCommandJobOptions {
+                                agent_resource_id: resource_id.as_deref(),
+                                executor_protected_targets: &protected_targets,
+                                program_override: None,
+                                job_heartbeat_interval: DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL,
+                            },
                         ).await {
                             warn!(collector = collector_name, job_id = %job.job_id, error = %err, "failed to submit resource AI job result");
                         }
@@ -860,7 +902,13 @@ pub(super) async fn run_resource_ai_loop(
         }
     }
     if let Some(agent_id) = registered_agent_id {
-        let _ = client.disconnect(&agent_id).await;
+        if let Err(err) = client.disconnect(&agent_id).await {
+            warn!(
+                collector = collector_name,
+                error = %err,
+                "resource-ai disconnect notification failed during shutdown"
+            );
+        }
     }
     ctx.health.set_ready(false);
     Ok(())

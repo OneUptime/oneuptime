@@ -58,7 +58,7 @@ use crate::spinner::Spinner;
 use crate::telemetry::{
     build_change_event, describe_recorded, dsym_upload_retry_wait_seconds, normalize_log_severity,
     parse_key_value_attributes, parse_since, trim_dbt_manifest, trim_dbt_run_results,
-    DSYM_UPLOAD_MAX_ATTEMPTS,
+    ChangeEventInput, DSYM_UPLOAD_MAX_ATTEMPTS,
 };
 use crate::v8_json::json_parse_error;
 use chrono::Utc;

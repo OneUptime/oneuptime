@@ -17,7 +17,7 @@ use crate::xcp_ng::otlp::{
     build_stale_markers, build_xcp_ng_otlp, summarize_pools, XcpNgPoolSummary, XcpNgTarget,
 };
 use crate::xcp_ng::xo_rest::{
-    XcpNgApiTokenSummary, XenOrchestraEventsReader, XO_EVENTS_READ_BUDGET,
+    XcpNgApiTokenSummary, XenOrchestraEventsReader, XoEventsReadRequest, XO_EVENTS_READ_BUDGET,
 };
 use crate::xcp_ng::{
     format_size, get_collection_budget, XcpNgCollectionJob, XcpNgCollectionReport,
@@ -758,17 +758,17 @@ impl XenOrchestraCollector {
 
                 if let Some(events_state) = job.events.as_ref() {
                     let pool_ids: Vec<String> = pools.iter().map(|p| p.pool_id.clone()).collect();
-                    let events_report = XenOrchestraEventsReader::read(
-                        Arc::clone(&transport),
-                        where_str.clone(),
-                        token.to_string(),
-                        events_state,
-                        &pool_ids,
-                        Some(&checked),
-                        Arc::clone(&deps.now),
-                        XO_EVENTS_READ_BUDGET.min(budget),
-                        &deps.scope_version,
-                    )
+                    let events_report = XenOrchestraEventsReader::read(XoEventsReadRequest {
+                        transport: Arc::clone(&transport),
+                        where_str: where_str.clone(),
+                        token: token.to_string(),
+                        state: events_state,
+                        pool_ids: &pool_ids,
+                        token_summary: Some(&checked),
+                        now: Arc::clone(&deps.now),
+                        budget: XO_EVENTS_READ_BUDGET.min(budget),
+                        probe_version: &deps.scope_version,
+                    })
                     .await;
                     warnings.extend(events_report.warnings.clone());
                     report.events = Some(events_report);

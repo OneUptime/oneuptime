@@ -63,7 +63,7 @@ use ou_monitor::network_device_stale::run_stale_poll_sweep;
 use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::probe_agreement::{
     check_probe_agreement, probe_verdict_cache_key, CacheProbeVerdictStore, CompactProbeVerdict,
-    ProbeVerdictStore, ValkeyProbeVerdictStore,
+    ProbeAgreementInput, ProbeVerdictStore, ValkeyProbeVerdictStore,
 };
 use ou_monitor::probe_extras::{ProbeAuthCache, ProbePendingWorkHints, ProbeSchedulingMetrics};
 use ou_monitor::probe_flow_syslog::{
@@ -499,15 +499,17 @@ async fn async_js_expression_heartbeat_agreement_and_received_at_in_memory_tails
     // 1. check_probe_agreement with zero assigned probes
     let step_empty = Map::new();
     let ag_zero = check_probe_agreement(
-        Uuid::new_v4(),
-        "Website",
-        Some(1),
-        &step_empty,
-        Uuid::new_v4(),
-        &StepVerdict::default(),
-        &[],
+        &ProbeAgreementInput {
+            monitor_id: Uuid::new_v4(),
+            monitor_type: "Website",
+            minimum_probe_agreement: Some(1),
+            step: &step_empty,
+            reporting_probe_id: Uuid::new_v4(),
+            current_verdict: &StepVerdict::default(),
+            assigned_probes: &[],
+            now,
+        },
         None,
-        now,
     )
     .await;
     assert!(ag_zero.has_agreement);

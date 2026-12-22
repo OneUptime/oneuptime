@@ -2,6 +2,12 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) struct JsonPrepareOptions<'a> {
+    pub(super) replacer: Option<&'a JsValue>,
+    pub(super) whitelist: Option<&'a [String]>,
+}
+
 impl Evaluator {
     pub(super) async fn call_array_method(
         &self,
@@ -763,14 +769,12 @@ impl Evaluator {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_json_value<'a>(
         &'a self,
         holder: &'a JsValue,
         key: &'a str,
         mut value: JsValue,
-        replacer: Option<&'a JsValue>,
-        whitelist: Option<&'a [String]>,
+        options: JsonPrepareOptions<'a>,
         visited: &'a mut Vec<usize>,
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
@@ -794,7 +798,7 @@ impl Evaluator {
                     }
                 }
             }
-            if let Some(rep) = replacer {
+            if let Some(rep) = options.replacer {
                 value = self
                     .call_value(
                         rep,
@@ -820,15 +824,7 @@ impl Evaluator {
                     for (i, item) in items.into_iter().enumerate() {
                         let k = i.to_string();
                         let next = self
-                            .prepare_json_value(
-                                &holder_val,
-                                &k,
-                                item,
-                                replacer,
-                                whitelist,
-                                visited,
-                                depth + 1,
-                            )
+                            .prepare_json_value(&holder_val, &k, item, options, visited, depth + 1)
                             .await?;
                         out.push(next);
                     }
@@ -844,7 +840,7 @@ impl Evaluator {
                     }
                     visited.push(addr);
                     let holder_val = JsValue::Object(cell.clone());
-                    let entries: Vec<(String, JsValue)> = if let Some(wl) = whitelist {
+                    let entries: Vec<(String, JsValue)> = if let Some(wl) = options.whitelist {
                         let guard = cell.lock();
                         wl.iter()
                             .filter_map(|k| guard.get(k).map(|v| (k.clone(), v.clone())))
@@ -859,15 +855,7 @@ impl Evaluator {
                     let mut out = JsObjectData::new();
                     for (k, v) in entries {
                         let next = self
-                            .prepare_json_value(
-                                &holder_val,
-                                &k,
-                                v,
-                                replacer,
-                                whitelist,
-                                visited,
-                                depth + 1,
-                            )
+                            .prepare_json_value(&holder_val, &k, v, options, visited, depth + 1)
                             .await?;
                         if !matches!(
                             next,

@@ -542,21 +542,36 @@ fn pick_winner(
     }
 }
 
-/// Evaluates multi-probe agreement across `assigned_probes` for `step`, reusing cached
-/// compact verdicts in `verdict_store` (Valkey) whenever safe and falling back to
+/// Input parameters for [`check_probe_agreement`].
+#[derive(Debug)]
+pub struct ProbeAgreementInput<'a> {
+    pub monitor_id: Uuid,
+    pub monitor_type: &'a str,
+    pub minimum_probe_agreement: Option<i32>,
+    pub step: &'a Map<String, Value>,
+    pub reporting_probe_id: Uuid,
+    pub current_verdict: &'a StepVerdict,
+    pub assigned_probes: &'a [AssignedProbeRow],
+    pub now: DateTime<Utc>,
+}
+
+/// Evaluates multi-probe agreement across `input.assigned_probes` for `input.step`, reusing
+/// cached compact verdicts in `verdict_store` (Valkey) whenever safe and falling back to
 /// judging peer probes' `lastMonitoringLog[step_id]` rows from PostgreSQL.
-#[allow(clippy::too_many_arguments)]
 pub async fn check_probe_agreement(
-    monitor_id: Uuid,
-    monitor_type: &str,
-    minimum_probe_agreement: Option<i32>,
-    step: &Map<String, Value>,
-    reporting_probe_id: Uuid,
-    current_verdict: &StepVerdict,
-    assigned_probes: &[AssignedProbeRow],
+    input: &ProbeAgreementInput<'_>,
     verdict_store: Option<&dyn ProbeVerdictStore>,
-    now: DateTime<Utc>,
 ) -> ProbeAgreementResult {
+    let ProbeAgreementInput {
+        monitor_id,
+        monitor_type,
+        minimum_probe_agreement,
+        step,
+        reporting_probe_id,
+        current_verdict,
+        assigned_probes,
+        now,
+    } = *input;
     let step_id = stored_id(step.get("id")).unwrap_or_else(|| "default".to_string());
     let active_probes: Vec<&AssignedProbeRow> =
         assigned_probes.iter().filter(|p| p.is_active()).collect();

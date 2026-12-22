@@ -18,7 +18,7 @@ mod coverage_tests;
 
 use crate::openstack::access_check::{
     get_openstack_access_level, get_plain_http_message, run_openstack_access_check,
-    OpenStackRefusedEndpoint,
+    OpenStackAccessCheckInput, OpenStackRefusedEndpoint,
 };
 use crate::openstack::checks::{
     run_openstack_api_check, run_openstack_lifecycle_check, OpenStackCheckDeps,
@@ -51,10 +51,10 @@ use crate::openstack::inventory::{
 use crate::openstack::keystone::{
     diagnose_password_scope, find_openstack_endpoint, get_openstack_catalog_regions,
     get_openstack_compute_root_url, get_openstack_credential_key, keystone_login,
-    revoke_keystone_token, to_openstack_service_base_url, KeystoneLoginFn, OpenStackBackoffMemory,
-    OpenStackCollectorMemory, OpenStackKeystoneSession, OpenStackToken, BACKOFF_BASE_IN_MS,
-    KEYSTONE_LOGIN_TIMEOUT_IN_MS, MAX_BACKOFF_IN_MS, MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS,
-    REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS,
+    revoke_keystone_token, to_openstack_service_base_url, KeystoneLoginFn, OpenStackBackoffFailure,
+    OpenStackBackoffMemory, OpenStackCollectorMemory, OpenStackKeystoneSession, OpenStackToken,
+    BACKOFF_BASE_IN_MS, KEYSTONE_LOGIN_TIMEOUT_IN_MS, MAX_BACKOFF_IN_MS,
+    MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS, REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS,
 };
 use crate::openstack::otlp::{
     build_openstack_otlp_metrics, to_availability_only, OpenStackOtlpBuildResult,
@@ -741,13 +741,15 @@ pub async fn test_openstack(
         let has_admin_role = token.role_names.iter().any(|r| r == "admin");
 
         let check = run_openstack_access_check(
-            &address.url,
-            &token.catalog,
-            &regions,
-            &job.endpoint_interface,
-            token.project_id.as_deref(),
-            has_admin_role,
-            token.has_access_rules,
+            OpenStackAccessCheckInput {
+                auth_url: &address.url,
+                catalog: &token.catalog,
+                regions: &regions,
+                endpoint_interface: &job.endpoint_interface,
+                own_project_id: token.project_id.as_deref(),
+                has_admin_role,
+                has_access_rules: token.has_access_rules,
+            },
             |service, region_name, base_url| {
                 OpenStackServiceClient::new(OpenStackServiceClientOptions {
                     service,

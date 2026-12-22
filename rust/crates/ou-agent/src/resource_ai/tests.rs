@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use std::fs;
 use std::future::IntoFuture;
 use std::io::Read;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 
 /// Serves `app` on an ephemeral local port and returns its base URL.
@@ -1516,10 +1517,12 @@ async fn an_investigation_never_reads_secrets_or_changes_the_host(
             &EnvSource::new(),
             &client,
             &job,
-            Some("res-1"),
-            &[],
-            Some(&canary),
-            Duration::from_secs(10),
+            ResourceCommandJobOptions {
+                agent_resource_id: Some("res-1"),
+                executor_protected_targets: &[],
+                program_override: Some(&canary),
+                job_heartbeat_interval: Duration::from_secs(10),
+            },
         )
         .await?;
         let error = outcome.error.clone().unwrap_or_default();
@@ -1544,10 +1547,12 @@ async fn an_investigation_never_reads_secrets_or_changes_the_host(
         &EnvSource::new(),
         &client,
         &vacuum,
-        Some("res-1"),
-        &[],
-        Some(&canary),
-        Duration::from_secs(10),
+        ResourceCommandJobOptions {
+            agent_resource_id: Some("res-1"),
+            executor_protected_targets: &[],
+            program_override: Some(&canary),
+            job_heartbeat_interval: Duration::from_secs(10),
+        },
     )
     .await?;
     assert!(outcome
@@ -1576,10 +1581,12 @@ async fn an_investigation_never_reads_secrets_or_changes_the_host(
         &EnvSource::new(),
         &client,
         &allowed,
-        Some("res-1"),
-        &[],
-        Some(&canary),
-        Duration::from_secs(10),
+        ResourceCommandJobOptions {
+            agent_resource_id: Some("res-1"),
+            executor_protected_targets: &[],
+            program_override: Some(&canary),
+            job_heartbeat_interval: Duration::from_secs(10),
+        },
     )
     .await?;
     assert!(outcome.success, "{outcome:?}");
@@ -1687,10 +1694,12 @@ async fn an_investigation_never_reads_a_containers_secrets_or_reaches_another_en
             &EnvSource::new(),
             &client,
             &job,
-            None,
-            &[],
-            Some(&canary),
-            Duration::from_secs(10),
+            ResourceCommandJobOptions {
+                agent_resource_id: None,
+                executor_protected_targets: &[],
+                program_override: Some(&canary),
+                job_heartbeat_interval: Duration::from_secs(10),
+            },
         )
         .await?;
         let error = outcome.error.clone().unwrap_or_default();
@@ -1722,10 +1731,12 @@ async fn an_investigation_never_reads_a_containers_secrets_or_reaches_another_en
         &EnvSource::new(),
         &client,
         &allowed,
-        None,
-        &[],
-        Some(&canary),
-        Duration::from_secs(10),
+        ResourceCommandJobOptions {
+            agent_resource_id: None,
+            executor_protected_targets: &[],
+            program_override: Some(&canary),
+            job_heartbeat_interval: Duration::from_secs(10),
+        },
     )
     .await?;
     assert!(outcome.success, "{outcome:?}");
@@ -1735,7 +1746,6 @@ async fn an_investigation_never_reads_a_containers_secrets_or_reaches_another_en
 
 /// Runs each `(command, why)` as an investigation on `resource_type` and asserts the agent
 /// refused it with `why`, never starting `canary`.
-#[allow(clippy::too_many_arguments)]
 async fn assert_investigations_refused(
     cfg: &ResourceAiConfig,
     client: &ResourceAiIngestClient,
@@ -1759,10 +1769,12 @@ async fn assert_investigations_refused(
             &EnvSource::new(),
             client,
             &job,
-            None,
-            &[],
-            Some(canary),
-            Duration::from_secs(10),
+            ResourceCommandJobOptions {
+                agent_resource_id: None,
+                executor_protected_targets: &[],
+                program_override: Some(canary),
+                job_heartbeat_interval: Duration::from_secs(10),
+            },
         )
         .await?;
         let error = outcome.error.clone().unwrap_or_default();
@@ -1893,10 +1905,12 @@ async fn a_cloud_agent_runs_only_its_catalog_and_never_a_change_while_read_only(
                 &EnvSource::new(),
                 &client,
                 &job,
-                None,
-                &[],
-                Some(&canary),
-                Duration::from_secs(10),
+                ResourceCommandJobOptions {
+                    agent_resource_id: None,
+                    executor_protected_targets: &[],
+                    program_override: Some(&canary),
+                    job_heartbeat_interval: Duration::from_secs(10),
+                },
             )
             .await?;
             let error = outcome.error.unwrap_or_default();
@@ -2003,10 +2017,12 @@ async fn an_investigation_never_reaches_another_vcenter_or_reads_a_vms_secrets(
         &EnvSource::new(),
         &client,
         &destroy,
-        None,
-        &[],
-        Some(&canary),
-        Duration::from_secs(10),
+        ResourceCommandJobOptions {
+            agent_resource_id: None,
+            executor_protected_targets: &[],
+            program_override: Some(&canary),
+            job_heartbeat_interval: Duration::from_secs(10),
+        },
     )
     .await?;
     assert!(outcome
@@ -2035,10 +2051,12 @@ async fn an_investigation_never_reaches_another_vcenter_or_reads_a_vms_secrets(
         &plain,
         &client,
         &about,
-        None,
-        &[],
-        Some(&canary),
-        Duration::from_secs(10),
+        ResourceCommandJobOptions {
+            agent_resource_id: None,
+            executor_protected_targets: &[],
+            program_override: Some(&canary),
+            job_heartbeat_interval: Duration::from_secs(10),
+        },
     )
     .await?;
     let error = outcome.error.unwrap_or_default();
@@ -2058,10 +2076,12 @@ async fn an_investigation_never_reaches_another_vcenter_or_reads_a_vms_secrets(
         &vcenter,
         &client,
         &about,
-        None,
-        &[],
-        Some(&canary),
-        Duration::from_secs(10),
+        ResourceCommandJobOptions {
+            agent_resource_id: None,
+            executor_protected_targets: &[],
+            program_override: Some(&canary),
+            job_heartbeat_interval: Duration::from_secs(10),
+        },
     )
     .await?;
     assert!(outcome.success, "{outcome:?}");
@@ -2170,10 +2190,12 @@ async fn an_investigation_never_changes_a_ceph_cluster_or_reads_its_keys(
             &EnvSource::new(),
             &client,
             &job,
-            None,
-            &[],
-            Some(&canary),
-            Duration::from_secs(10),
+            ResourceCommandJobOptions {
+                agent_resource_id: None,
+                executor_protected_targets: &[],
+                program_override: Some(&canary),
+                job_heartbeat_interval: Duration::from_secs(10),
+            },
         )
         .await?;
         assert!(
@@ -2199,10 +2221,12 @@ async fn an_investigation_never_changes_a_ceph_cluster_or_reads_its_keys(
         &EnvSource::new(),
         &client,
         &health,
-        None,
-        &[],
-        Some(&canary),
-        Duration::from_secs(10),
+        ResourceCommandJobOptions {
+            agent_resource_id: None,
+            executor_protected_targets: &[],
+            program_override: Some(&canary),
+            job_heartbeat_interval: Duration::from_secs(10),
+        },
     )
     .await?;
     assert!(outcome.success, "{outcome:?}");
@@ -2332,10 +2356,12 @@ async fn a_command_never_sees_the_agents_own_environment() -> Result<(), Box<dyn
             &agent_env,
             &client,
             &job,
-            None,
-            &[],
-            Some(&canary),
-            Duration::from_secs(10),
+            ResourceCommandJobOptions {
+                agent_resource_id: None,
+                executor_protected_targets: &[],
+                program_override: Some(&canary),
+                job_heartbeat_interval: Duration::from_secs(10),
+            },
         )
         .await?;
         assert!(outcome.success, "{resource_type}: {outcome:?}");
@@ -2506,10 +2532,12 @@ async fn a_commands_output_leaves_the_agent_with_its_credentials_masked(
             &agent_env,
             &client,
             &job,
-            None,
-            &[],
-            Some(&canary),
-            Duration::from_secs(10),
+            ResourceCommandJobOptions {
+                agent_resource_id: None,
+                executor_protected_targets: &[],
+                program_override: Some(&canary),
+                job_heartbeat_interval: Duration::from_secs(10),
+            },
         )
         .await?;
         let sent = results
@@ -2619,10 +2647,12 @@ async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
             &env,
             &client,
             &job,
-            None,
-            &[],
-            None,
-            Duration::from_secs(10),
+            ResourceCommandJobOptions {
+                agent_resource_id: None,
+                executor_protected_targets: &[],
+                program_override: None,
+                job_heartbeat_interval: Duration::from_secs(10),
+            },
         )
         .await?;
         let error = outcome.error.clone().unwrap_or_default();
@@ -2650,10 +2680,12 @@ async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
             &env,
             &client,
             &job,
-            None,
-            &[],
-            None,
-            Duration::from_secs(10),
+            ResourceCommandJobOptions {
+                agent_resource_id: None,
+                executor_protected_targets: &[],
+                program_override: None,
+                job_heartbeat_interval: Duration::from_secs(10),
+            },
         )
         .await?;
         assert!(outcome.error.unwrap_or_default().contains(why), "{command}");
@@ -2682,10 +2714,12 @@ async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
         &env,
         &client,
         &tasks,
-        None,
-        &[],
-        None,
-        Duration::from_secs(10),
+        ResourceCommandJobOptions {
+            agent_resource_id: None,
+            executor_protected_targets: &[],
+            program_override: None,
+            job_heartbeat_interval: Duration::from_secs(10),
+        },
     )
     .await?;
     assert!(outcome.success, "{outcome:?}");
@@ -2705,10 +2739,12 @@ async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
         &env,
         &client,
         &upid,
-        None,
-        &[],
-        None,
-        Duration::from_secs(10),
+        ResourceCommandJobOptions {
+            agent_resource_id: None,
+            executor_protected_targets: &[],
+            program_override: None,
+            job_heartbeat_interval: Duration::from_secs(10),
+        },
     )
     .await?;
     assert!(outcome.success, "{outcome:?}");
@@ -4096,6 +4132,74 @@ async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_ro
             .as_deref()
             .is_some_and(|error| error.contains("XO_ADDRESS is not set.")),
         "{xo_res:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn resource_ai_logs_warnings_on_heartbeat_stop_and_disconnect_transport_failures(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let logs = LogCapture::start()?;
+    let hb_calls = Arc::new(AtomicUsize::new(0));
+    let hb_calls_c = Arc::clone(&hb_calls);
+    let app = Router::new()
+        .route(
+            "/resource-ai-agent-ingest/job/{id}/heartbeat",
+            post(move || {
+                let hb_calls_c = Arc::clone(&hb_calls_c);
+                async move {
+                    if hb_calls_c.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            axum::http::StatusCode::OK,
+                            Json(json!({ "status": "ok", "stop": true })),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({ "error": "lease store down" })),
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/resource-ai-agent-ingest/disconnect",
+            post(|| async {
+                (
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({ "error": "disconnect down" })),
+                )
+            }),
+        );
+    let base = serve(app).await?;
+    let http = build_http_client(None, Duration::from_secs(5), true)?;
+    let client = ResourceAiIngestClient::new(&base, "ak-warn-test", http);
+
+    // 1. Single-shot job_heartbeat logs warning when server returns stop=true (R2-T8-20).
+    client.job_heartbeat("job-stop-1", "agent-1").await?;
+    // 2. Subsequent job_heartbeat_check returns an error on HTTP 503.
+    let err = client
+        .job_heartbeat_check("job-stop-1", "agent-1")
+        .await
+        .err();
+    assert!(
+        err.as_ref()
+            .is_some_and(|e| e.to_string().contains("HTTP 503")),
+        "expected HTTP 503 error, got {err:?}"
+    );
+    // 3. Disconnect failure is surfaced as Err so callers log warnings during shutdown.
+    let disc_err = client.disconnect("agent-1").await.err();
+    assert!(
+        disc_err
+            .as_ref()
+            .is_some_and(|e| e.to_string().contains("HTTP 503")),
+        "expected HTTP 503 disconnect error, got {disc_err:?}"
+    );
+
+    let captured = logs.text()?;
+    assert!(
+        captured.contains("job heartbeat received stop signal on single-shot renewal"),
+        "expected stop-signal warning in:\n{captured}"
     );
     Ok(())
 }

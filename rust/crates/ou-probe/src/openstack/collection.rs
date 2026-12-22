@@ -398,24 +398,27 @@ fn record_openstack_top_level_error(
         classified.code,
         OpenStackCollectionErrorCode::RegionNotFound | OpenStackCollectionErrorCode::NoCatalog
     ) {
-        ctx.deps.memory.backoff.record_failure(
-            ctx.keystone_key,
-            ctx.deps.clock.now_ms(),
-            ctx.deps.clock.random(),
-            if is_refused {
-                REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS
-            } else {
-                BACKOFF_BASE_IN_MS
-            },
-            if is_refused {
-                MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS
-            } else {
-                MAX_BACKOFF_IN_MS
-            },
-            classified.code,
-            classified.message,
-            classified.presented_certificate,
-        );
+        ctx.deps
+            .memory
+            .backoff
+            .record_failure(OpenStackBackoffFailure {
+                key: ctx.keystone_key,
+                now_ms: ctx.deps.clock.now_ms(),
+                random: ctx.deps.clock.random(),
+                base_in_ms: if is_refused {
+                    REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS
+                } else {
+                    BACKOFF_BASE_IN_MS
+                },
+                max_in_ms: if is_refused {
+                    MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS
+                } else {
+                    MAX_BACKOFF_IN_MS
+                },
+                code: classified.code,
+                message: classified.message,
+                presented_certificate: classified.presented_certificate,
+            });
     }
     let known = recall_known_openstack_regions(ctx.deps, ctx.job_regions, ctx.regions_key);
     let readings = login_failure_readings(&known, classified.code, ctx.deps.clock.now_ms());
@@ -878,15 +881,16 @@ fn collect_openstack_run_outcomes(
 
         if run.must_back_off() {
             let ff = run.first_failure();
-            let held = deps.memory.backoff.record_failure(
-                &backoff_key,
-                deps.clock.now_ms(),
-                deps.clock.random(),
-                BACKOFF_BASE_IN_MS,
-                MAX_BACKOFF_IN_MS,
-                ff.as_ref()
+            let held = deps.memory.backoff.record_failure(OpenStackBackoffFailure {
+                key: &backoff_key,
+                now_ms: deps.clock.now_ms(),
+                random: deps.clock.random(),
+                base_in_ms: BACKOFF_BASE_IN_MS,
+                max_in_ms: MAX_BACKOFF_IN_MS,
+                code: ff
+                    .as_ref()
                     .map_or(OpenStackCollectionErrorCode::ApiError, |f| f.code),
-                ff.as_ref().map_or_else(
+                message: ff.as_ref().map_or_else(
                     || {
                         format!(
                             "{} answered nothing the probe could use.",
@@ -895,8 +899,8 @@ fn collect_openstack_run_outcomes(
                     },
                     |f| f.message.clone(),
                 ),
-                ff.and_then(|f| f.presented_certificate),
-            );
+                presented_certificate: ff.and_then(|f| f.presented_certificate),
+            });
             summary.backing_off_until = Some(iso_ms(held.next_try_at));
         } else {
             deps.memory.backoff.record_success(&backoff_key);

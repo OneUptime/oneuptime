@@ -741,9 +741,26 @@ pub(super) fn rdap_bootstrap_cache() -> &'static Mutex<HashMap<String, RdapBoots
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[cfg(test)]
+pub(super) fn seed_rdap_bootstrap_cache_entry(
+    bootstrap_url: &str,
+    registry: Option<BTreeMap<String, Vec<String>>>,
+    cached_at: Option<Instant>,
+    last_failed_at: Option<Instant>,
+) {
+    rdap_bootstrap_cache().lock().insert(
+        bootstrap_url.to_string(),
+        RdapBootstrapCacheEntry {
+            registry,
+            cached_at,
+            last_failed_at,
+        },
+    );
+}
+
 pub(super) struct RdapBootstrapResult {
-    is_registry_available: bool,
-    service_urls: Vec<String>,
+    pub(super) is_registry_available: bool,
+    pub(super) service_urls: Vec<String>,
 }
 
 pub(super) async fn resolve_rdap_service_urls(

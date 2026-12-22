@@ -826,19 +826,32 @@ impl NtpPacket {
         let frac_ms = (f64::from(frac) / 4_294_967_296.0) * 1000.0;
         Some((unix_secs as f64) * 1000.0 + frac_ms)
     }
+}
 
+/// Client-side timing and endpoint context for [`NtpPacket::evaluate`].
+#[derive(Debug, Clone)]
+pub struct NtpEvaluationContext<'a> {
+    pub expected_nonce: &'a [u8; 8],
+    pub t1_unix_ms: f64,
+    pub t4_unix_ms: f64,
+    pub response_time_in_ms: f64,
+    pub server_address: String,
+    pub port: u16,
+    pub dns_lookup_in_ms: Option<f64>,
+}
+
+impl NtpPacket {
     /// Evaluates clock offset, round-trip delay, reference ID, and synchronization status.
-    #[allow(clippy::too_many_arguments)]
-    pub fn evaluate(
-        &self,
-        expected_nonce: &[u8; 8],
-        t1_unix_ms: f64,
-        t4_unix_ms: f64,
-        response_time_in_ms: f64,
-        server_address: String,
-        port: u16,
-        dns_lookup_in_ms: Option<f64>,
-    ) -> NtpMonitorResponse {
+    pub fn evaluate(&self, ctx: NtpEvaluationContext<'_>) -> NtpMonitorResponse {
+        let NtpEvaluationContext {
+            expected_nonce,
+            t1_unix_ms,
+            t4_unix_ms,
+            response_time_in_ms,
+            server_address,
+            port,
+            dns_lookup_in_ms,
+        } = ctx;
         let kiss_code = if self.stratum == 0 {
             Some(
                 self.reference_id
@@ -1264,15 +1277,15 @@ async fn ntp_exchange_with(
         let rtt_ms = send_start.elapsed().as_secs_f64() * 1000.0;
         match NtpPacket::parse_server_reply(&recv_buf[..len], &nonce) {
             Ok(reply) => {
-                return Ok(reply.evaluate(
-                    &nonce,
-                    t1_ms,
-                    t4_ms,
-                    rtt_ms,
-                    target.ip().to_string(),
-                    target.port(),
-                    dns_ms,
-                ));
+                return Ok(reply.evaluate(NtpEvaluationContext {
+                    expected_nonce: &nonce,
+                    t1_unix_ms: t1_ms,
+                    t4_unix_ms: t4_ms,
+                    response_time_in_ms: rtt_ms,
+                    server_address: target.ip().to_string(),
+                    port: target.port(),
+                    dns_lookup_in_ms: dns_ms,
+                }));
             }
             Err(reason) => {
                 // Not this request's reply: keep waiting for the real one until the deadline.
@@ -2704,8 +2717,15 @@ mod tests {
         kod[12..16].copy_from_slice(b"RATE");
         kod[24..32].copy_from_slice(&nonce);
         let parsed_kod = NtpPacket::parse_server_reply(&kod, &nonce)?;
-        let kod_res =
-            parsed_kod.evaluate(&nonce, 1000.0, 1010.0, 10.0, "1.2.3.4".into(), 123, None);
+        let kod_res = parsed_kod.evaluate(NtpEvaluationContext {
+            expected_nonce: &nonce,
+            t1_unix_ms: 1000.0,
+            t4_unix_ms: 1010.0,
+            response_time_in_ms: 10.0,
+            server_address: "1.2.3.4".into(),
+            port: 123,
+            dns_lookup_in_ms: None,
+        });
         assert!(kod_res.is_online);
         assert!(!kod_res.is_synchronized);
         assert_eq!(kod_res.kiss_code.as_deref(), Some("RATE"));
@@ -2721,8 +2741,15 @@ mod tests {
         s2[32..40].copy_from_slice(&ts);
         s2[40..48].copy_from_slice(&ts);
         let parsed_s2 = NtpPacket::parse_server_reply(&s2, &nonce)?;
-        let eval_s2 =
-            parsed_s2.evaluate(&nonce, 1000.0, 1005.0, 5.0, "127.0.0.1".into(), 123, None);
+        let eval_s2 = parsed_s2.evaluate(NtpEvaluationContext {
+            expected_nonce: &nonce,
+            t1_unix_ms: 1000.0,
+            t4_unix_ms: 1005.0,
+            response_time_in_ms: 5.0,
+            server_address: "127.0.0.1".into(),
+            port: 123,
+            dns_lookup_in_ms: None,
+        });
         assert_eq!(eval_s2.reference_id.as_deref(), Some("10.20.30.40"));
         Ok(())
     }

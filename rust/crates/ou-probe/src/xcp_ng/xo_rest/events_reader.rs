@@ -255,31 +255,55 @@ impl std::fmt::Debug for XenOrchestraEventsReader {
     }
 }
 
+/// Input parameters for [`XenOrchestraEventsReader::read`].
+pub struct XoEventsReadRequest<'a> {
+    /// HTTP transport targeting the Xen Orchestra host.
+    pub transport: Arc<dyn XcpNgTransport>,
+    /// Display target address used in user-facing error descriptions.
+    pub where_str: String,
+    /// Xen Orchestra REST API authentication token.
+    pub token: String,
+    /// Current persisted watermarks and patch check flag.
+    pub state: &'a XcpNgEventsJobState,
+    /// Known pool UUIDs discovered during OpenMetrics collection.
+    pub pool_ids: &'a [String],
+    /// Optional pre-validated API token capability summary.
+    pub token_summary: Option<&'a XcpNgApiTokenSummary>,
+    /// Clock provider for budget checks.
+    pub now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    /// Maximum wall-clock duration allowed for reading events.
+    pub budget: Duration,
+    /// Probe version string placed in the `User-Agent` header.
+    pub probe_version: &'a str,
+}
+
+impl std::fmt::Debug for XoEventsReadRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("XoEventsReadRequest")
+            .field("where_str", &self.where_str)
+            .field("pool_ids", &self.pool_ids)
+            .field("budget", &self.budget)
+            .field("probe_version", &self.probe_version)
+            .finish_non_exhaustive()
+    }
+}
+
 impl XenOrchestraEventsReader {
-    /// Reads all configured Xen Orchestra REST events within `budget`.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn read(
-        transport: Arc<dyn XcpNgTransport>,
-        where_str: String,
-        token: String,
-        state: &XcpNgEventsJobState,
-        pool_ids: &[String],
-        token_summary: Option<&XcpNgApiTokenSummary>,
-        now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
-        budget: Duration,
-        probe_version: &str,
-    ) -> XcpNgEventsReport {
+    /// Reads all configured Xen Orchestra REST events within `req.budget`.
+    pub async fn read(req: XoEventsReadRequest<'_>) -> XcpNgEventsReport {
         let mut reader = Self {
-            transport,
-            where_str,
-            token,
-            user_agent: xcp_ng_user_agent(probe_version),
-            started_at_ms: now().timestamp_millis(),
-            budget_ms: i64::try_from(budget.as_millis()).unwrap_or(90_000),
-            now,
+            transport: req.transport,
+            where_str: req.where_str,
+            token: req.token,
+            user_agent: xcp_ng_user_agent(req.probe_version),
+            started_at_ms: (req.now)().timestamp_millis(),
+            budget_ms: i64::try_from(req.budget.as_millis()).unwrap_or(90_000),
+            now: req.now,
             token_rejected: false,
         };
-        reader.read_all(state, pool_ids, token_summary).await
+        reader
+            .read_all(req.state, req.pool_ids, req.token_summary)
+            .await
     }
 
     fn is_over_budget(&self) -> bool {
@@ -1103,17 +1127,17 @@ mod tests {
         };
         assert!(format!("{reader_dbg:?}").contains("XenOrchestraEventsReader"));
 
-        let bad_tok_rep = XenOrchestraEventsReader::read(
-            Arc::clone(&noop_tr),
-            "xo.local".into(),
-            "bad\ntoken".into(),
-            &XcpNgEventsJobState::default(),
-            &[pool_uuid.into()],
-            None,
-            Arc::clone(&now_fn),
-            Duration::from_secs(30),
-            "18.8.0",
-        )
+        let bad_tok_rep = XenOrchestraEventsReader::read(XoEventsReadRequest {
+            transport: Arc::clone(&noop_tr),
+            where_str: "xo.local".into(),
+            token: "bad\ntoken".into(),
+            state: &XcpNgEventsJobState::default(),
+            pool_ids: &[pool_uuid.into()],
+            token_summary: None,
+            now: Arc::clone(&now_fn),
+            budget: Duration::from_secs(30),
+            probe_version: "18.8.0",
+        })
         .await;
         assert!(bad_tok_rep.problems.messages.is_some());
         assert!(bad_tok_rep.problems.backups.is_some());
@@ -1148,17 +1172,17 @@ mod tests {
             backup_watermark: None,
             check_patches: true,
         };
-        let rep_err = XenOrchestraEventsReader::read(
-            err_tr,
-            "xo.local".into(),
-            "valid-token".into(),
-            &known_state,
-            &[pool_uuid.into()],
-            None,
-            Arc::clone(&now_fn),
-            Duration::from_secs(30),
-            "18.8.0",
-        )
+        let rep_err = XenOrchestraEventsReader::read(XoEventsReadRequest {
+            transport: err_tr,
+            where_str: "xo.local".into(),
+            token: "valid-token".into(),
+            state: &known_state,
+            pool_ids: &[pool_uuid.into()],
+            token_summary: None,
+            now: Arc::clone(&now_fn),
+            budget: Duration::from_secs(30),
+            probe_version: "18.8.0",
+        })
         .await;
         assert!(rep_err
             .problems
@@ -1247,17 +1271,17 @@ mod tests {
             can_read_backup_logs: Some(true),
             is_read_only: Some(true),
         };
-        let rep_full = XenOrchestraEventsReader::read(
-            full_tr,
-            "xo.local".into(),
-            "valid-token".into(),
-            &full_state,
-            &[pool_uuid.into(), "not-a-uuid-pool".into()],
-            Some(&tok_summary),
-            Arc::clone(&now_fn),
-            Duration::from_secs(30),
-            "18.8.0",
-        )
+        let rep_full = XenOrchestraEventsReader::read(XoEventsReadRequest {
+            transport: full_tr,
+            where_str: "xo.local".into(),
+            token: "valid-token".into(),
+            state: &full_state,
+            pool_ids: &[pool_uuid.into(), "not-a-uuid-pool".into()],
+            token_summary: Some(&tok_summary),
+            now: Arc::clone(&now_fn),
+            budget: Duration::from_secs(30),
+            probe_version: "18.8.0",
+        })
         .await;
         assert!(rep_full.warnings.iter().any(|w| w.contains("backup jobs")));
         assert_eq!(
@@ -1282,21 +1306,21 @@ mod tests {
                 }
             }),
         });
-        let rep_401 = XenOrchestraEventsReader::read(
-            tok401_tr,
-            "xo.local".into(),
-            "expired-token".into(),
-            &XcpNgEventsJobState {
+        let rep_401 = XenOrchestraEventsReader::read(XoEventsReadRequest {
+            transport: tok401_tr,
+            where_str: "xo.local".into(),
+            token: "expired-token".into(),
+            state: &XcpNgEventsJobState {
                 pools: Vec::new(),
                 backup_watermark: None,
                 check_patches: true,
             },
-            &[pool_uuid.into()],
-            None,
-            Arc::clone(&now_fn),
-            Duration::from_secs(30),
-            "18.8.0",
-        )
+            pool_ids: &[pool_uuid.into()],
+            token_summary: None,
+            now: Arc::clone(&now_fn),
+            budget: Duration::from_secs(30),
+            probe_version: "18.8.0",
+        })
         .await;
         assert!(rep_401.pools.is_empty());
         assert!(rep_401.backup_runs.is_none());
@@ -1319,17 +1343,17 @@ mod tests {
                 .single()
                 .unwrap_or_else(Utc::now)
         });
-        let rep_budget = XenOrchestraEventsReader::read(
-            noop_tr,
-            "xo.local".into(),
-            "valid-token".into(),
-            &XcpNgEventsJobState::default(),
-            &[pool_uuid.into()],
-            None,
-            advancing_now,
-            Duration::from_millis(100),
-            "18.8.0",
-        )
+        let rep_budget = XenOrchestraEventsReader::read(XoEventsReadRequest {
+            transport: noop_tr,
+            where_str: "xo.local".into(),
+            token: "valid-token".into(),
+            state: &XcpNgEventsJobState::default(),
+            pool_ids: &[pool_uuid.into()],
+            token_summary: None,
+            now: advancing_now,
+            budget: Duration::from_millis(100),
+            probe_version: "18.8.0",
+        })
         .await;
         assert!(rep_budget
             .warnings

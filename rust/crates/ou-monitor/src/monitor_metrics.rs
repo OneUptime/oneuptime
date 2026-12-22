@@ -168,51 +168,6 @@ fn positive_f64(val: Option<&Value>) -> Option<f64> {
     finite_f64(val).filter(|&v| v > 0.0)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_point(
-    out: &mut Vec<MonitorMetricPoint>,
-    project_id: Uuid,
-    primary_entity_id: Uuid,
-    primary_entity_type: &'static str,
-    name: impl Into<String>,
-    point_type: &'static str,
-    time: DateTime<Utc>,
-    value: f64,
-    base_attrs: &BTreeMap<String, String>,
-    extra_attrs: &[(&str, String)],
-    step_id: Option<&str>,
-    retention_days: i64,
-) {
-    if !value.is_finite() {
-        return;
-    }
-    let mut attributes = base_attrs.clone();
-    for (k, v) in extra_attrs {
-        if !v.is_empty() {
-            attributes.insert((*k).to_string(), v.clone());
-        }
-    }
-    let clean_step = step_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    if let Some(ref sid) = clean_step {
-        attributes.insert("monitorStepId".to_string(), sid.clone());
-    }
-    out.push(MonitorMetricPoint {
-        project_id,
-        primary_entity_id,
-        primary_entity_type,
-        name: name.into(),
-        point_type,
-        time,
-        value,
-        attributes,
-        monitor_step_id: clean_step,
-        retention_days,
-    });
-}
-
 fn sanitize_custom_attributes(raw: Option<&Value>) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let Some(obj) = raw.and_then(Value::as_object) else {
@@ -304,17 +259,11 @@ fn dns_answer_fingerprint(dns: &Value) -> Option<(f64, String)> {
     Some((num, answer_attr))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn collect_captured_metrics(
-    out: &mut Vec<MonitorMetricPoint>,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    base_attrs: &BTreeMap<String, String>,
+    ctx: &MetricEmitCtx<'_>,
     probe_id: Option<Uuid>,
-    step_id: Option<&str>,
     response: &Value,
-    time: DateTime<Utc>,
-    retention_days: i64,
+    out: &mut Vec<MonitorMetricPoint>,
 ) {
     let mut raw_list: Vec<&Value> = Vec::new();
     if let Some(arr) = response
@@ -356,10 +305,11 @@ fn collect_captured_metrics(
             attrs.insert("probeId".to_string(), pid.to_string());
         }
         // Stamp base monitor attributes AFTER user attributes so reserved fields always win.
-        for (k, v) in base_attrs {
+        for (k, v) in ctx.base_attrs {
             attrs.insert(k.clone(), v.clone());
         }
-        let clean_step = step_id
+        let clean_step = ctx
+            .step_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
@@ -367,16 +317,16 @@ fn collect_captured_metrics(
             attrs.insert("monitorStepId".to_string(), sid.clone());
         }
         out.push(MonitorMetricPoint {
-            project_id,
-            primary_entity_id: monitor_id,
+            project_id: ctx.project_id,
+            primary_entity_id: ctx.monitor_id,
             primary_entity_type: "Monitor",
             name: format!("{}{raw_name}", names::CUSTOM_METRIC_PREFIX),
             point_type: "Gauge",
-            time,
+            time: ctx.now,
             value: val,
             attributes: attrs,
             monitor_step_id: clean_step,
-            retention_days,
+            retention_days: ctx.retention_days,
         });
         emitted += 1;
     }
@@ -400,20 +350,35 @@ impl MetricEmitCtx<'_> {
         value: f64,
         extra_attrs: &[(&str, String)],
     ) {
-        push_point(
-            out,
-            self.project_id,
-            self.monitor_id,
-            "Monitor",
-            metric,
+        if !value.is_finite() {
+            return;
+        }
+        let mut attributes = self.base_attrs.clone();
+        for (k, v) in extra_attrs {
+            if !v.is_empty() {
+                attributes.insert((*k).to_string(), v.clone());
+            }
+        }
+        let clean_step = self
+            .step_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(ref sid) = clean_step {
+            attributes.insert("monitorStepId".to_string(), sid.clone());
+        }
+        out.push(MonitorMetricPoint {
+            project_id: self.project_id,
+            primary_entity_id: self.monitor_id,
+            primary_entity_type: "Monitor",
+            name: metric.to_string(),
             point_type,
-            self.now,
+            time: self.now,
             value,
-            self.base_attrs,
-            extra_attrs,
-            self.step_id,
-            self.retention_days,
-        );
+            attributes,
+            monitor_step_id: clean_step,
+            retention_days: self.retention_days,
+        });
     }
 }
 
@@ -837,17 +802,7 @@ fn emit_probe_app_and_snmp_metrics(
         }
     }
 
-    collect_captured_metrics(
-        out,
-        ctx.project_id,
-        ctx.monitor_id,
-        ctx.base_attrs,
-        probe_id,
-        ctx.step_id,
-        response,
-        ctx.now,
-        ctx.retention_days,
-    );
+    collect_captured_metrics(ctx, probe_id, response, out);
 
     if let Some(snmp) = response.get("snmpResponse").and_then(Value::as_object) {
         if let Some(ifaces) = snmp.get("interfaces").and_then(Value::as_array) {

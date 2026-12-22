@@ -782,6 +782,17 @@ enum Route<'a> {
 /// certificate just replaced. It goes through `proxy`'s tunnel unless `NO_PROXY` names it.
 /// The issuer of a valid certificate is asked by `revocation`, if any, whether it has revoked
 /// it.
+/// Target endpoint and retry/TLS options for [`check_certificate_with_resolver`].
+pub(crate) struct SslCheckRequest<'a> {
+    pub(crate) host: &'a str,
+    pub(crate) port: u16,
+    pub(crate) timeout: Duration,
+    pub(crate) retries: u32,
+    pub(crate) trusted_cas: &'a TrustedCas,
+    pub(crate) proxy: &'a ProbeProxy,
+    pub(crate) revocation: Option<&'a RevocationEgress>,
+}
+
 pub(crate) async fn check_certificate(
     host: &str,
     port: u16,
@@ -793,6 +804,25 @@ pub(crate) async fn check_certificate(
 ) -> SslCheckOutcome {
     check_certificate_with_resolver(
         &SystemResolver,
+        SslCheckRequest {
+            host,
+            port,
+            timeout,
+            retries,
+            trusted_cas,
+            proxy,
+            revocation,
+        },
+    )
+    .await
+}
+
+/// [`check_certificate`] resolving `request.host` through `resolver` when connecting directly.
+pub(crate) async fn check_certificate_with_resolver(
+    resolver: &dyn HostResolver,
+    request: SslCheckRequest<'_>,
+) -> SslCheckOutcome {
+    let SslCheckRequest {
         host,
         port,
         timeout,
@@ -800,22 +830,7 @@ pub(crate) async fn check_certificate(
         trusted_cas,
         proxy,
         revocation,
-    )
-    .await
-}
-
-/// [`check_certificate`] resolving `host` through `resolver` when connecting directly.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn check_certificate_with_resolver(
-    resolver: &dyn HostResolver,
-    host: &str,
-    port: u16,
-    timeout: Duration,
-    retries: u32,
-    trusted_cas: &TrustedCas,
-    proxy: &ProbeProxy,
-    revocation: Option<&RevocationEgress>,
-) -> SslCheckOutcome {
+    } = request;
     let route = match proxy.tunnel_for(host, port) {
         Some(proxy) => Route::Tunnel(proxy),
         None => Route::Direct(resolver),

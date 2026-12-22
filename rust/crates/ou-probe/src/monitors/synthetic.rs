@@ -374,6 +374,16 @@ pub struct BrowserRunnerClient {
     runner_concurrency_discovery: bool,
 }
 
+struct SyntheticRunTarget<'a> {
+    script: &'a str,
+    browser_type: BrowserType,
+    screen_size_type: ScreenSizeType,
+    timeout: Duration,
+    totp_secrets: &'a BTreeMap<String, TotpSecretSpec>,
+    max_screenshot_bytes: u64,
+    max_retries: u32,
+}
+
 impl BrowserRunnerClient {
     /// Creates a new `BrowserRunnerClient`. Passing `endpoint: None` disables browser runs
     /// and returns clean `SyntheticMonitorResponse` errors without crashing the probe.
@@ -617,15 +627,15 @@ impl BrowserRunnerClient {
         for &browser in effective_browsers {
             for &screen in effective_screens {
                 let res = self
-                    .run_single_with_retries(
+                    .run_single_with_retries(SyntheticRunTarget {
                         script,
-                        browser,
-                        screen,
+                        browser_type: browser,
+                        screen_size_type: screen,
                         timeout,
                         totp_secrets,
-                        budget.allowance(),
+                        max_screenshot_bytes: budget.allowance(),
                         max_retries,
-                    )
+                    })
                     .await;
                 budget.take(
                     res.screenshots
@@ -640,17 +650,19 @@ impl BrowserRunnerClient {
         results
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_single_with_retries(
         &self,
-        script: &str,
-        browser_type: BrowserType,
-        screen_size_type: ScreenSizeType,
-        timeout: Duration,
-        totp_secrets: &BTreeMap<String, TotpSecretSpec>,
-        max_screenshot_bytes: u64,
-        max_retries: u32,
+        target: SyntheticRunTarget<'_>,
     ) -> SyntheticMonitorResponse {
+        let SyntheticRunTarget {
+            script,
+            browser_type,
+            screen_size_type,
+            timeout,
+            totp_secrets,
+            max_screenshot_bytes,
+            max_retries,
+        } = target;
         if self.endpoint.is_none() {
             return error_synthetic_response(
                 browser_type,

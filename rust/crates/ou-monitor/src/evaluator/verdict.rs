@@ -1,26 +1,39 @@
 use super::*;
-use crate::records::OpenRecord;
+use crate::records::{EmailReplyNote, OpenRecord};
+
+struct OpenCriteriaRecordsInput<'a> {
+    criteria: &'a Map<String, Value>,
+    root_cause: &'a str,
+    grouping_decision: Option<GroupingDecision>,
+    opens: bool,
+    open_incidents: &'a [OpenRecord],
+    open_alerts: &'a [OpenRecord],
+    suppression: &'a DependencySuppression,
+    evidence: &'a RecordEvidence<'a>,
+}
 
 impl PgMonitorEvaluator {
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn apply_verdict(
         &self,
-        monitor: &CheckedMonitor,
-        monitor_id: Uuid,
-        step: &Map<String, Value>,
-        probe_name: Option<String>,
-        response: &Value,
-        verdict: StepVerdict,
-        hold_status: bool,
-        agreement: Option<&ProbeAgreementResult>,
-        now: DateTime<Utc>,
-        mut evaluation: Evaluation,
-        guard: &EvaluationLockGuard,
-        mut summary: MonitorEvaluationSummary,
-        configured_destination: Option<String>,
-        started: Instant,
-        attach_incoming_summary: bool,
+        req: ApplyVerdictRequest<'_>,
     ) -> Result<Evaluation, EvaluationError> {
+        let ApplyVerdictRequest {
+            monitor,
+            monitor_id,
+            step,
+            probe_name,
+            response,
+            verdict,
+            hold_status,
+            agreement,
+            now,
+            mut evaluation,
+            guard,
+            mut summary,
+            configured_destination,
+            started,
+            attach_incoming_summary,
+        } = req;
         ensure_lock_held(guard)?;
         let current = self.read_current_status(monitor, monitor_id).await?;
         let previous_status = current.clone();
@@ -161,18 +174,18 @@ impl PgMonitorEvaluator {
             self.attach_incoming_evaluation_summary(monitor_id, &summary)
                 .await;
         }
-        self.write_monitor_log(
+        self.write_monitor_log(WriteMonitorLogRequest {
             monitor,
             monitor_id,
-            response,
+            check_payload: response,
             now,
-            previous_status.as_deref(),
-            &evaluation,
+            previous_status: previous_status.as_deref(),
+            evaluation: &evaluation,
             agreement,
-            false,
-            Some(summary),
+            agreement_pending: false,
+            evaluation_summary: Some(summary),
             configured_destination,
-        )
+        })
         .await;
 
         Ok(evaluation)
@@ -643,34 +656,38 @@ impl PgMonitorEvaluator {
 
         self.open_criteria_records(
             judged,
-            criteria,
-            &met.root_cause,
-            grouping_decision,
-            opens,
-            &incidents.open,
-            &alerts.open,
-            &suppression,
-            &evidence,
+            OpenCriteriaRecordsInput {
+                criteria,
+                root_cause: &met.root_cause,
+                grouping_decision,
+                opens,
+                open_incidents: &incidents.open,
+                open_alerts: &alerts.open,
+                suppression: &suppression,
+                evidence: &evidence,
+            },
             evaluation,
         )
         .await;
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn open_criteria_records(
         &self,
         judged: &Judged<'_>,
-        criteria: &Map<String, Value>,
-        root_cause: &str,
-        grouping_decision: Option<GroupingDecision>,
-        opens: bool,
-        open_incidents: &[OpenRecord],
-        open_alerts: &[OpenRecord],
-        suppression: &DependencySuppression,
-        evidence: &RecordEvidence<'_>,
+        input: OpenCriteriaRecordsInput<'_>,
         evaluation: &mut Evaluation,
     ) {
+        let OpenCriteriaRecordsInput {
+            criteria,
+            root_cause,
+            grouping_decision,
+            opens,
+            open_incidents,
+            open_alerts,
+            suppression,
+            evidence,
+        } = input;
         match grouping_decision {
             Some(GroupingDecision::PerKeys(matches)) => {
                 if opens && !suppression.is_suppressed() {
@@ -914,15 +931,15 @@ impl PgMonitorEvaluator {
                     for existing in thread_open {
                         if let Err(err) = self
                             .records
-                            .add_email_reply_internal_note(
+                            .add_email_reply_internal_note(&EmailReplyNote {
                                 kind,
-                                judged.monitor.project_id,
-                                existing.id,
+                                project_id: judged.monitor.project_id,
+                                record_id: existing.id,
                                 email_from,
                                 email_subject,
                                 email_body,
-                                judged.now,
-                            )
+                                now: judged.now,
+                            })
                             .await
                         {
                             tracing::warn!(
@@ -1200,20 +1217,19 @@ impl PgMonitorEvaluator {
     /// Writes a `MonitorLogV4` entry with `monitorSummary`, `evaluationDetails`,
     /// and `evaluationSummary` when a [`MonitorLogWriter`] is attached
     /// (best-effort; never fails evaluation).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn write_monitor_log(
-        &self,
-        monitor: &CheckedMonitor,
-        monitor_id: Uuid,
-        check_payload: &Value,
-        now: DateTime<Utc>,
-        previous_status: Option<&str>,
-        evaluation: &Evaluation,
-        agreement: Option<&ProbeAgreementResult>,
-        agreement_pending: bool,
-        evaluation_summary: Option<MonitorEvaluationSummary>,
-        configured_destination: Option<String>,
-    ) {
+    pub(super) async fn write_monitor_log(&self, req: WriteMonitorLogRequest<'_>) {
+        let WriteMonitorLogRequest {
+            monitor,
+            monitor_id,
+            check_payload,
+            now,
+            previous_status,
+            evaluation,
+            agreement,
+            agreement_pending,
+            evaluation_summary,
+            configured_destination,
+        } = req;
         let Some(writer) = &self.monitor_log else {
             return;
         };
