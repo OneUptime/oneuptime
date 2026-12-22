@@ -2011,10 +2011,14 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        let recovery =
-            evaluate_single_slo(&deps, project_id, slo_live_mon, now + Duration::minutes(10))
-                .await
-                .map_err(|e| format!("recovery eval: {e}"))?;
+        let recovery = evaluate_single_slo(
+            &deps,
+            project_id,
+            slo_live_mon,
+            now + Duration::minutes(SLO_EVALUATION_CADENCE_MINUTES * 2),
+        )
+        .await
+        .map_err(|e| format!("recovery eval: {e}"))?;
         assert!(recovery.burn_rate_actions >= 2);
         assert!(recovery.policy_tier_actions >= 2);
 
