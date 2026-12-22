@@ -833,3 +833,7 @@ mod tests {
         assert!(text.ends_with("refuses it everywhere."), "{text}");
     }
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod coverage_tests;

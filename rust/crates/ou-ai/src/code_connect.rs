@@ -475,3 +475,7 @@ mod tests {
         assert_eq!(read_page(Some(&json!(500))), 100);
     }
 }
+
+#[cfg(test)]
+#[path = "code_connect_tests.rs"]
+mod coverage_tests;

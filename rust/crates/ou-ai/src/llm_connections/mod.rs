@@ -587,3 +587,7 @@ pub async fn test_connection(
         ),
     }
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod coverage_tests;

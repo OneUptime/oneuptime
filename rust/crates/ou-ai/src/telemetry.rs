@@ -979,3 +979,7 @@ where
     }
     serde_json::to_string(&cut_items[first..]).unwrap_or_else(|_| "[]".to_string())
 }
+
+#[cfg(test)]
+#[path = "telemetry_tests.rs"]
+mod coverage_tests;

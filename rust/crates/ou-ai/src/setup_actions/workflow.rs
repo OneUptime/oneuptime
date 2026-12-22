@@ -867,3 +867,7 @@ mod tests {
         assert_eq!(utf16_prefix("abc", 10), "abc");
     }
 }
+
+#[cfg(test)]
+#[path = "workflow_tests.rs"]
+mod coverage_tests;

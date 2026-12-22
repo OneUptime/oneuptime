@@ -363,3 +363,7 @@ mod tests {
         assert!(cache.get(&(Uuid::from_u128(2), "b1".to_string())).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "host_tests.rs"]
+mod coverage_tests;

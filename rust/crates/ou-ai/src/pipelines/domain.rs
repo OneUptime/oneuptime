@@ -1470,3 +1470,7 @@ pub(crate) fn opt_str<'a>(body: &'a Map<String, Value>, key: &str) -> Option<&'a
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
+
+#[cfg(test)]
+#[path = "domain_tests.rs"]
+mod coverage_tests;

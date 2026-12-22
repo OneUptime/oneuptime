@@ -863,3 +863,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "monitor_tests.rs"]
+mod coverage_tests;

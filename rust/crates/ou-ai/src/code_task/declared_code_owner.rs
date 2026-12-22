@@ -160,3 +160,7 @@ async fn rank_repositories(
     })
     .await)
 }
+
+#[cfg(test)]
+#[path = "declared_code_owner_tests.rs"]
+mod coverage_tests;

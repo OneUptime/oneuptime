@@ -601,3 +601,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "lookup_context_tests.rs"]
+mod coverage_tests;

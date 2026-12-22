@@ -1213,3 +1213,7 @@ mod tests {
         assert_eq!(comparison.regressions[0].severity_score, 53.0);
     }
 }
+
+#[cfg(test)]
+#[path = "attributes_tests.rs"]
+mod coverage_tests;

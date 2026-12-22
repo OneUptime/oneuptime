@@ -604,3 +604,7 @@ mod tests {
         assert_eq!(stopped.ran(), Ran::InPart);
     }
 }
+
+#[cfg(test)]
+#[path = "agent_job_tests.rs"]
+mod coverage_tests;
