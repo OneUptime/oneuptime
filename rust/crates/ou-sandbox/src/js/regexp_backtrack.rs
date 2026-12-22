@@ -19,17 +19,81 @@ use crate::host::HostRuntime;
 use crate::js::regexp_case;
 use std::collections::HashMap;
 
-/// Maximum backtracking matcher steps across an entire regex execution
-/// (cumulative across all start positions and global matches; prevents ReDoS hangs).
+/// Maximum backtracking steps (work beyond linear forward scanning) across an
+/// entire regex execution (cumulative across all start positions and global
+/// matches; prevents ReDoS hangs).
 const MAX_BACKTRACK_STEPS: usize = 500_000;
+
+/// Linear forward-scan step allowance granted when matching strictly advances
+/// to a new furthest byte offset (high-water mark). Capped tightly by
+/// [`MAX_LINEAR_STEP_CREDIT`] so a long linear prefix cannot stockpile a large
+/// backtracking bank before hitting a catastrophic suffix.
+const LINEAR_STEPS_PER_NEW_BYTE: usize = 32;
+const MAX_LINEAR_STEP_CREDIT: usize = 512;
 
 /// Maximum backtracking matcher recursion depth (prevents native stack overflow
 /// on deep quantified groups or alternations).
 const MAX_MATCH_RECURSION_DEPTH: usize = 512;
 
-/// Interval (in matcher steps) at which the host wall-clock deadline, memory,
-/// and fuel budgets are checked during backtracking.
+/// Interval (in total matcher steps) at which the host wall-clock deadline,
+/// memory, and fuel budgets are checked during matching.
 const HOST_BUDGET_CHECK_MASK: usize = 0x3ff;
+
+/// Cumulative execution budget shared across start positions and global matches.
+///
+/// Separates O(N) linear forward scanning (strictly advancing the furthest byte
+/// position reached) from backtracking/re-scanning work so:
+/// - linear scans across large inputs (400 KB–2 MB+) do not exhaust the
+///   backtracking cap,
+/// - catastrophic or quadratic backtracking still aborts quickly once
+///   [`MAX_BACKTRACK_STEPS`] non-advancing steps accumulate, and
+/// - host wall-clock / fuel budgets are checked every 1,024 total steps.
+#[derive(Debug, Default)]
+pub(crate) struct BacktrackBudget {
+    total_steps: usize,
+    backtrack_steps: usize,
+    high_water_byte: usize,
+    has_high_water: bool,
+    linear_credit: usize,
+}
+
+impl BacktrackBudget {
+    fn advance_to(&mut self, byte_pos: usize) {
+        if !self.has_high_water {
+            self.has_high_water = true;
+            self.high_water_byte = byte_pos;
+            self.linear_credit = MAX_LINEAR_STEP_CREDIT;
+        } else if byte_pos > self.high_water_byte {
+            let delta = byte_pos - self.high_water_byte;
+            self.high_water_byte = byte_pos;
+            let grant = delta.saturating_mul(LINEAR_STEPS_PER_NEW_BYTE);
+            self.linear_credit = self
+                .linear_credit
+                .saturating_add(grant)
+                .min(MAX_LINEAR_STEP_CREDIT);
+        }
+    }
+
+    fn step(&mut self, host: Option<&HostRuntime>) -> Result<(), SandboxError> {
+        self.total_steps = self.total_steps.saturating_add(1);
+        if self.linear_credit > 0 {
+            self.linear_credit -= 1;
+        } else {
+            self.backtrack_steps = self.backtrack_steps.saturating_add(1);
+            if self.backtrack_steps > MAX_BACKTRACK_STEPS {
+                return Err(SandboxError::RuntimeError(
+                    "RangeError: Regular expression execution step limit exceeded".to_string(),
+                ));
+            }
+        }
+        if (self.total_steps & HOST_BUDGET_CHECK_MASK) == 0 {
+            if let Some(host) = host {
+                host.check_budget((HOST_BUDGET_CHECK_MASK + 1) as u64)?;
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Maximum parser recursion depth for nested regex groups.
 const MAX_PARSE_DEPTH: usize = 128;
@@ -874,8 +938,8 @@ impl<'a> Parser<'a> {
 
 struct Matcher<'a> {
     text: &'a str,
-    chars: Vec<(usize, char)>,
-    steps: &'a mut usize,
+    chars: &'a [(usize, char)],
+    budget: &'a mut BacktrackBudget,
     depth: usize,
     host: Option<&'a HostRuntime>,
     /// The flags the node being matched is read with: the expression's own, or those of the
@@ -889,17 +953,59 @@ fn is_single_char_atom(node: &Node) -> bool {
     matches!(node, Node::Literal(_) | Node::Dot | Node::CharClass { .. })
 }
 
+/// Returns `true` when two single-character atoms cannot both match any
+/// character under `cm`. Allows greedy single-char repeats followed by a
+/// disjoint atom (e.g. `[^\]]{1,240}\]`, `"[^"]{1,240}"`) to skip impossible
+/// backtracking counts.
+fn single_char_atoms_disjoint(a: &Node, b: &Node, cm: CaseMatching) -> bool {
+    match (a, b) {
+        (Node::Literal(x), Node::Literal(y)) => !chars_equal(*x, *y, cm),
+        (
+            Node::CharClass {
+                negated: true,
+                items,
+            },
+            Node::Literal(y),
+        )
+        | (
+            Node::Literal(y),
+            Node::CharClass {
+                negated: true,
+                items,
+            },
+        ) => items
+            .iter()
+            .any(|it| matches!(it, ClassItem::Single(x) if chars_equal(*x, *y, cm))),
+        (
+            Node::CharClass {
+                negated: false,
+                items,
+            },
+            Node::Literal(y),
+        )
+        | (
+            Node::Literal(y),
+            Node::CharClass {
+                negated: false,
+                items,
+            },
+        ) => !items.iter().any(|it| class_item_matches(it, *y, cm)),
+        _ => false,
+    }
+}
+
 impl<'a> Matcher<'a> {
     fn new(
         re: &BacktrackRegex,
         text: &'a str,
+        chars: &'a [(usize, char)],
         host: Option<&'a HostRuntime>,
-        steps: &'a mut usize,
+        budget: &'a mut BacktrackBudget,
     ) -> Self {
         Self {
             text,
-            chars: text.char_indices().collect(),
-            steps,
+            chars,
+            budget,
             depth: 0,
             host,
             flags: Flags {
@@ -931,19 +1037,13 @@ impl<'a> Matcher<'a> {
             .unwrap_or_else(|idx| idx)
     }
 
+    fn advance_to(&mut self, char_idx: usize) {
+        let byte_pos = self.byte_offset_of(char_idx);
+        self.budget.advance_to(byte_pos);
+    }
+
     fn step(&mut self) -> Result<(), SandboxError> {
-        *self.steps = self.steps.saturating_add(1);
-        if *self.steps > MAX_BACKTRACK_STEPS {
-            return Err(SandboxError::RuntimeError(
-                "RangeError: Regular expression execution step limit exceeded".to_string(),
-            ));
-        }
-        if (*self.steps & HOST_BUDGET_CHECK_MASK) == 0 {
-            if let Some(host) = self.host {
-                host.check_budget((HOST_BUDGET_CHECK_MASK + 1) as u64)?;
-            }
-        }
-        Ok(())
+        self.budget.step(self.host)
     }
 
     fn enter_recursion(&mut self) -> Result<(), SandboxError> {
@@ -982,6 +1082,7 @@ impl<'a> Matcher<'a> {
         caps: CaptureSlots,
         cont: MatchCont<'_, 'a>,
     ) -> MatchOutcome {
+        self.advance_to(pos);
         self.step()?;
         self.enter_recursion()?;
         let res = self.eval_node_inner(node, pos, caps, cont);
@@ -1156,6 +1257,7 @@ impl<'a> Matcher<'a> {
                     idx += 1;
                 }
                 atom if is_single_char_atom(atom) => {
+                    self.advance_to(cur_pos);
                     self.step()?;
                     if self.matches_single_char(atom, cur_pos) {
                         cur_pos += 1;
@@ -1163,6 +1265,39 @@ impl<'a> Matcher<'a> {
                     } else {
                         return Ok(None);
                     }
+                }
+                Node::Repeat {
+                    body,
+                    min,
+                    max,
+                    greedy: true,
+                    ..
+                } if is_single_char_atom(body)
+                    && nodes.get(idx + 1).is_some_and(|next| {
+                        is_single_char_atom(next)
+                            && single_char_atoms_disjoint(body, next, self.case_matching())
+                    }) =>
+                {
+                    let available = self.chars.len().saturating_sub(cur_pos);
+                    if available < *min {
+                        return Ok(None);
+                    }
+                    let upper = max.map_or(available, |mx| mx.min(available));
+                    let mut matched = 0usize;
+                    while matched < upper {
+                        self.advance_to(cur_pos + matched);
+                        self.step()?;
+                        if self.matches_single_char(body, cur_pos + matched) {
+                            matched += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if matched < *min {
+                        return Ok(None);
+                    }
+                    cur_pos += matched;
+                    idx += 1;
                 }
                 _ => break,
             }
@@ -1200,6 +1335,7 @@ impl<'a> Matcher<'a> {
         if greedy {
             let mut matched = 0usize;
             while matched < upper {
+                self.advance_to(pos + matched);
                 self.step()?;
                 if self.matches_single_char(body, pos + matched) {
                     matched += 1;
@@ -1226,6 +1362,7 @@ impl<'a> Matcher<'a> {
         } else {
             let mut count = 0usize;
             while count < min {
+                self.advance_to(pos + count);
                 self.step()?;
                 if self.matches_single_char(body, pos + count) {
                     count += 1;
@@ -1234,6 +1371,7 @@ impl<'a> Matcher<'a> {
                 }
             }
             loop {
+                self.advance_to(pos + count);
                 self.step()?;
                 if let Some(res) = cont(self, pos + count, caps.clone())? {
                     return Ok(Some(res));
@@ -1446,24 +1584,33 @@ impl BacktrackRegex {
         byte_offset: usize,
         anchored: bool,
     ) -> Option<BacktrackMatch> {
-        let mut steps = 0usize;
-        self.match_at_budgeted(text, byte_offset, anchored, None, &mut steps)
+        let mut budget = BacktrackBudget::default();
+        self.match_at_budgeted(text, None, byte_offset, anchored, None, &mut budget)
             .ok()
             .flatten()
     }
 
-    pub fn match_at_budgeted(
+    pub(crate) fn match_at_budgeted(
         &self,
         text: &str,
+        precomputed_chars: Option<&[(usize, char)]>,
         byte_offset: usize,
         anchored: bool,
         host: Option<&HostRuntime>,
-        steps: &mut usize,
+        budget: &mut BacktrackBudget,
     ) -> Result<Option<BacktrackMatch>, SandboxError> {
         if byte_offset > text.len() {
             return Ok(None);
         }
-        let mut matcher = Matcher::new(self, text, host, steps);
+        let owned_chars;
+        let chars = match precomputed_chars {
+            Some(c) => c,
+            None => {
+                owned_chars = text.char_indices().collect::<Vec<_>>();
+                &owned_chars
+            }
+        };
+        let mut matcher = Matcher::new(self, text, chars, host, budget);
         let start_char = matcher.char_index_for_byte(byte_offset);
         let max_start = if anchored {
             start_char
@@ -1472,10 +1619,12 @@ impl BacktrackRegex {
         };
         let slot_count = self.group_count + 1;
 
-        // `matcher.steps` is strictly cumulative across all start positions (and
-        // shared across global matches) so catastrophic patterns cannot multiply
-        // the step budget by `text.len()`.
+        // `matcher.budget` is strictly cumulative across all start positions and
+        // global matches: linear forward progress advances the high-water mark
+        // with a small capped credit, while non-advancing backtracking burns
+        // `MAX_BACKTRACK_STEPS` so catastrophic patterns abort quickly.
         for pos in start_char..=max_start {
+            matcher.advance_to(pos);
             matcher.step()?;
             let caps = vec![None; slot_count];
             if let Some((end_char, mut final_caps)) =

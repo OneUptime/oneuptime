@@ -2,7 +2,7 @@
 
 use crate::error::SandboxError;
 use crate::host::{HostRuntime, MemoryTracker};
-use crate::js::regexp_backtrack::BacktrackRegex;
+use crate::js::regexp_backtrack::{BacktrackBudget, BacktrackRegex};
 use crate::js::regexp_case;
 use crate::js::utf16::{byte_to_utf16, utf16_len, utf16_to_byte_floor};
 use crate::js::value::JsValue;
@@ -202,8 +202,8 @@ impl JsRegExp {
 
     /// Executes `re.exec(text)` updating `lastIndex` when `g` or `y` is set.
     pub fn exec(&self, text: &str) -> Option<RegExpMatch> {
-        let mut steps = 0usize;
-        self.exec_budgeted(text, None, &mut steps).ok().flatten()
+        let mut budget = BacktrackBudget::default();
+        self.exec_budgeted(text, None, &mut budget).ok().flatten()
     }
 
     /// Executes `re.exec(text)` under `host`'s wall-clock, fuel, and backtracking budgets.
@@ -212,15 +212,15 @@ impl JsRegExp {
         text: &str,
         host: &HostRuntime,
     ) -> Result<Option<RegExpMatch>, SandboxError> {
-        let mut steps = 0usize;
-        self.exec_budgeted(text, Some(host), &mut steps)
+        let mut budget = BacktrackBudget::default();
+        self.exec_budgeted(text, Some(host), &mut budget)
     }
 
     fn exec_budgeted(
         &self,
         text: &str,
         host: Option<&HostRuntime>,
-        steps: &mut usize,
+        budget: &mut BacktrackBudget,
     ) -> Result<Option<RegExpMatch>, SandboxError> {
         let use_last_index = self.global || self.sticky;
         let text_u16_len = utf16_len(text);
@@ -236,7 +236,7 @@ impl JsRegExp {
             return Ok(None);
         }
         let start_byte = utf16_to_byte_floor(text, start_u16);
-        let found = self.match_at_budgeted(text, start_byte, self.sticky, host, steps)?;
+        let found = self.match_at_budgeted(text, None, start_byte, self.sticky, host, budget)?;
         match found {
             Some(m) => {
                 if use_last_index {
@@ -265,8 +265,8 @@ impl JsRegExp {
 
     /// Matches starting at `byte_offset`, optionally anchored (`sticky`).
     pub fn match_at(&self, text: &str, byte_offset: usize, anchored: bool) -> Option<RegExpMatch> {
-        let mut steps = 0usize;
-        self.match_at_budgeted(text, byte_offset, anchored, None, &mut steps)
+        let mut budget = BacktrackBudget::default();
+        self.match_at_budgeted(text, None, byte_offset, anchored, None, &mut budget)
             .ok()
             .flatten()
     }
@@ -279,17 +279,18 @@ impl JsRegExp {
         anchored: bool,
         host: &HostRuntime,
     ) -> Result<Option<RegExpMatch>, SandboxError> {
-        let mut steps = 0usize;
-        self.match_at_budgeted(text, byte_offset, anchored, Some(host), &mut steps)
+        let mut budget = BacktrackBudget::default();
+        self.match_at_budgeted(text, None, byte_offset, anchored, Some(host), &mut budget)
     }
 
     fn match_at_budgeted(
         &self,
         text: &str,
+        precomputed_chars: Option<&[(usize, char)]>,
         byte_offset: usize,
         anchored: bool,
         host: Option<&HostRuntime>,
-        steps: &mut usize,
+        budget: &mut BacktrackBudget,
     ) -> Result<Option<RegExpMatch>, SandboxError> {
         if byte_offset > text.len() {
             return Ok(None);
@@ -340,7 +341,14 @@ impl JsRegExp {
                 }))
             }
             CompiledMatcher::Backtrack(bt) => {
-                let Some(m) = bt.match_at_budgeted(text, byte_offset, anchored, host, steps)?
+                let Some(m) = bt.match_at_budgeted(
+                    text,
+                    precomputed_chars,
+                    byte_offset,
+                    anchored,
+                    host,
+                    budget,
+                )?
                 else {
                     return Ok(None);
                 };
@@ -399,12 +407,22 @@ impl JsRegExp {
     ) -> Result<Vec<RegExpMatch>, SandboxError> {
         let mut matches = Vec::new();
         let mut byte_pos = 0usize;
-        let mut steps = 0usize;
+        let mut budget = BacktrackBudget::default();
+        let bt_chars: Option<Vec<(usize, char)>> =
+            matches!(self.matcher.as_ref(), CompiledMatcher::Backtrack(_))
+                .then(|| text.char_indices().collect());
         while byte_pos <= text.len() {
             if let Some(h) = host {
                 h.check_budget(1)?;
             }
-            let Some(m) = self.match_at_budgeted(text, byte_pos, self.sticky, host, &mut steps)?
+            let Some(m) = self.match_at_budgeted(
+                text,
+                bt_chars.as_deref(),
+                byte_pos,
+                self.sticky,
+                host,
+                &mut budget,
+            )?
             else {
                 break;
             };
@@ -613,7 +631,10 @@ fn needs_backtrack_engine(pattern: &str, multiline: bool) -> bool {
                 let inner = &pattern[i + 1..i + close];
                 for part in inner.split(',') {
                     if let Ok(n) = part.parse::<usize>() {
-                        if n > 50 {
+                        // Moderate bounded repeats (e.g. `{1,240}`, `{1,255}`) compile cleanly
+                        // into linear-time `regex-automata` NFAs/DFAs well under `REGEX_SIZE_LIMIT`,
+                        // while very large counts (`> 1_000`) bypass NFA expansion up front.
+                        if n > 1_000 {
                             return true;
                         }
                     }
