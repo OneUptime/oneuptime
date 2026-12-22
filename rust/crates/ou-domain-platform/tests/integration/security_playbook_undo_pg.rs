@@ -17,13 +17,20 @@ use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use axum::http::{Method, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_crypto::encrypt;
 use ou_db_pg::server_products::SERVER_PRODUCTS_ENV_VAR;
-use ou_db_pg::{ModelEventEmitters, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    AuditEmitter, AuditEvent, ModelEventEmitters, ModelHooks, PgHookRegistry, PgService,
+    PgServiceConfig, SqlxPgExecutor,
+};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_connections::SecurityConnections;
+use ou_domain_platform::security_data_hooks::common::SecurityDataHookDeps;
+use ou_domain_platform::security_data_hooks::security_block::{
+    SecurityBlockHooks, UnreadBlockTargets,
+};
 use ou_domain_platform::security_playbook_containment::{
     ConnectorTransport, HttpBody, HttpRequest, HttpResponse, TransportError,
 };
@@ -612,6 +619,412 @@ async fn undo_releases_contained_targets_across_all_six_products_and_refuses_inv
             .fetch_one(&pool)
             .await?;
     assert_eq!(step_results[0]["targets"][0]["state"], "Done");
+
+    Ok(())
+}
+
+#[derive(Default)]
+struct RecordingAuditEmitter {
+    events: Mutex<Vec<AuditEvent>>,
+}
+
+#[async_trait]
+impl AuditEmitter for RecordingAuditEmitter {
+    async fn emit_audit(&self, event: AuditEvent) {
+        self.events.lock().push(event);
+    }
+}
+
+/// Regression test for `#16574` (`R3-T4-02`):
+/// 1. Non-undoable actions (including names containing "Block" like `"Block Data Store Public
+///    Access"`, even with IP-shaped target values) are refused with 400 and never lift blocks.
+/// 2. Callers lacking `EditSecurityBlock` (or holding an explicit deny/block row on
+///    `EditSecurityBlock`) are refused when undoing `"Block Address"`.
+/// 3. `"Block Address"` undo scopes block release strictly to `securityPlaybookRunId = run_id`
+///    (leaving unrelated manual/permanent blocks untouched), runs `SecurityBlockHooks`, and
+///    records `AuditLog` entries for BOTH `SecurityBlock` and `SecurityPlaybookRun`.
+/// 4. When the run's own block is absent but a wider covering CIDR block holds the IP, undo
+///    refuses with 400 naming the covering CIDR and leaves both the CIDR and run untouched.
+#[tokio::test]
+async fn undo_block_address_enforces_rbac_run_scope_covering_cidr_hooks_and_audit_pg() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    let project = Uuid::new_v4();
+    let user = Uuid::new_v4();
+    let case_id = Uuid::new_v4();
+    let status_id = Uuid::new_v4();
+    let priority_id = Uuid::new_v4();
+
+    sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Block Undo Lab', $2)"#)
+        .bind(project)
+        .bind(format!("block-undo-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug") VALUES ($1, 1, 'sec@acme.com', 'Sec', $2)"#)
+        .bind(user)
+        .bind(format!("u-{}", user.simple()))
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "SecurityCaseStatus" ("_id", "version", "projectId", "name", "slug", "color", "order", "isNewStatus") VALUES ($1, 1, $2, 'Open', 'open', '#6366f1', 1, true)"#)
+        .bind(status_id)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'High', 'high', '#ef4444', 1)"#)
+        .bind(priority_id)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityCase"
+           ("_id", "version", "projectId", "caseNumber", "caseNumberWithPrefix", "title", "source", "securityCaseStatusId", "securityCasePriorityId")
+           VALUES ($1, 1, $2, 11, 'SEC-11', 'Block Undo Case', 'Detection', $3, $4)"#,
+    )
+    .bind(case_id)
+    .bind(project)
+    .bind(status_id)
+    .bind(priority_id)
+    .execute(&pool)
+    .await?;
+
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let cache = Arc::new(LocalCacheBackend::new(256));
+    let mut hooks = PgHookRegistry::new();
+    hooks.register(
+        "SecurityBlock",
+        Arc::new(SecurityBlockHooks::new(
+            SecurityDataHookDeps::new(
+                Some(pool.clone()),
+                Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
+            ),
+            Arc::new(UnreadBlockTargets),
+        )) as Arc<dyn ModelHooks>,
+    )?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: TEST_SECRET.to_owned(),
+            audit_emitter: Some(Arc::clone(&audit) as Arc<dyn AuditEmitter>),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+
+    let env = EnvSource::from_pairs([(SERVER_PRODUCTS_ENV_VAR, r#"{"securityEvents":true}"#)]);
+    let config = PlatformConfig {
+        encryption_secret: TEST_SECRET.to_owned(),
+        token_signing_key: TEST_SECRET.to_owned(),
+        ..PlatformConfig::default()
+    };
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = Arc::new(
+        PlatformDomainState::for_server(
+            config,
+            store,
+            Arc::new(InMemoryRateLimitStore::new()),
+            Arc::clone(&cache),
+            ModelEventEmitters::recording(),
+            &env,
+        )
+        .with_hooked_service(Arc::clone(&service)),
+    );
+    let app = common::router(state);
+    let pid = project.to_string();
+    let uid = user.to_string();
+
+    let seed_block =
+        |value: &'static str, kind: &'static str, reach: &'static str, run_id: Option<Uuid>| {
+            let pool = pool.clone();
+            async move {
+                let block_id = Uuid::new_v4();
+                sqlx::query(
+                    r#"INSERT INTO "SecurityBlock"
+                   ("_id", "version", "projectId", "securityCaseId", "securityPlaybookRunId",
+                    "indicatorType", "value", "action", "reach", "state", "source",
+                    "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, 'Block', $7, 'Active', 'Playbook',
+                           'System', NOW(), NOW())"#,
+                )
+                .bind(block_id)
+                .bind(project)
+                .bind(case_id)
+                .bind(run_id)
+                .bind(kind)
+                .bind(value)
+                .bind(reach)
+                .execute(&pool)
+                .await?;
+                Ok::<Uuid, sqlx::Error>(block_id)
+            }
+        };
+
+    // 1. Non-undoable action ("Block Data Store Public Access") must refuse with 400 even when
+    //    target looks like an IP address, and leave any active SecurityBlock untouched.
+    let non_undoable_run = seed_run(
+        &pool,
+        SeedRun {
+            project,
+            case_id,
+            playbook_name: "Public Bucket Lock",
+            action: "Block Data Store Public Access",
+            connection_id: Uuid::nil(),
+            entity_type: "IP Address",
+            target_value: "198.51.100.10",
+        },
+    )
+    .await?;
+    let unrelated_manual_10 = seed_block("198.51.100.10", "IpAddress", "Edge", None).await?;
+    let admin_headers = common::member_headers(&uid, &pid, "SecurityAdmin");
+
+    let refused_action = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/security-playbook-run/{non_undoable_run}/undo"),
+        &admin_headers,
+        &json!({ "stepId": "step-1", "value": "198.51.100.10" }),
+    )
+    .await?;
+    assert_eq!(refused_action.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused_action.json()?["message"],
+        "Nothing undoes \"Block Data Store Public Access\": what it did cannot be taken back."
+    );
+    let still_active: String =
+        sqlx::query_scalar(r#"SELECT "state" FROM "SecurityBlock" WHERE "_id" = $1"#)
+            .bind(unrelated_manual_10)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(still_active, "Active");
+
+    // 2. Caller without EditSecurityBlock (and caller with explicit deny on EditSecurityBlock)
+    //    must be refused when undoing "Block Address".
+    let run_a = seed_run(
+        &pool,
+        SeedRun {
+            project,
+            case_id,
+            playbook_name: "Edge Block",
+            action: "Block Address",
+            connection_id: Uuid::nil(),
+            entity_type: "IP Address",
+            target_value: "198.51.100.20",
+        },
+    )
+    .await?;
+    let block_run_a = seed_block("198.51.100.20", "IpAddress", "Edge", Some(run_a)).await?;
+    let block_manual_same_ip = seed_block("198.51.100.20", "IpAddress", "Everywhere", None).await?;
+
+    let no_block_edit_uid = Uuid::new_v4().to_string();
+    let no_block_edit = common::member_headers(
+        &no_block_edit_uid,
+        &pid,
+        "ReadSecurityCase,EditSecurityCase,ReadSecurityPlaybookRun,EditSecurityPlaybookRun",
+    );
+    let denied_no_perm = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_a}/undo"),
+        &no_block_edit,
+        &json!({ "stepId": "step-1", "value": "198.51.100.20" }),
+    )
+    .await?;
+    assert!(
+        matches!(
+            denied_no_perm.status,
+            StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY
+        ),
+        "expected auth refusal, got {} {:?}",
+        denied_no_perm.status,
+        denied_no_perm.text()
+    );
+
+    let blocked_uid = Uuid::new_v4().to_string();
+    let blocked_edit = common::member_with_blocked_headers(
+        &blocked_uid,
+        &pid,
+        "SecurityAdmin,EditSecurityBlock",
+        "EditSecurityBlock",
+    );
+    let denied_blocked = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_a}/undo"),
+        &blocked_edit,
+        &json!({ "stepId": "step-1", "value": "198.51.100.20" }),
+    )
+    .await?;
+    assert!(
+        matches!(
+            denied_blocked.status,
+            StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY
+        ),
+        "expected block-row refusal, got {} {:?}",
+        denied_blocked.status,
+        denied_blocked.text()
+    );
+    let block_a_state_before: String =
+        sqlx::query_scalar(r#"SELECT "state" FROM "SecurityBlock" WHERE "_id" = $1"#)
+            .bind(block_run_a)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(block_a_state_before, "Active");
+
+    // 3. Authorized SecurityAdmin undoes run_a: lifts ONLY block_run_a (never block_manual_same_ip),
+    //    runs SecurityBlockHooks (stamps liftedAt/liftedByUserId + block-lifted timeline + reconcile),
+    //    and records AuditLog for BOTH SecurityBlock and SecurityPlaybookRun!
+    let ok_undo = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_a}/undo"),
+        &admin_headers,
+        &json!({ "stepId": "step-1", "value": "198.51.100.20" }),
+    )
+    .await?;
+    assert_eq!(ok_undo.status, StatusCode::OK, "{:?}", ok_undo.text());
+    assert_eq!(ok_undo.json()?["detail"], "lifted");
+
+    let (a_state, a_lifted_at, a_lifted_by): (
+        String,
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<Uuid>,
+    ) = sqlx::query_as(
+        r#"SELECT "state", "liftedAt", "liftedByUserId" FROM "SecurityBlock" WHERE "_id" = $1"#,
+    )
+    .bind(block_run_a)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(a_state, "Lifted");
+    assert!(a_lifted_at.is_some());
+    assert_eq!(a_lifted_by, Some(user));
+
+    let manual_state: String =
+        sqlx::query_scalar(r#"SELECT "state" FROM "SecurityBlock" WHERE "_id" = $1"#)
+            .bind(block_manual_same_ip)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        manual_state, "Active",
+        "unrelated manual SecurityBlock MUST NOT be lifted by playbook undo"
+    );
+
+    let feeds: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "SecurityCaseFeed"
+           WHERE "securityCaseId" = $1
+           ORDER BY "createdAt" ASC"#,
+    )
+    .bind(case_id)
+    .fetch_all(&pool)
+    .await?;
+    assert!(
+        feeds
+            .iter()
+            .any(|f| f.contains("198.51.100.20") && f.contains("lifted")),
+        "expected SecurityBlockHooks timeline line, got {feeds:?}"
+    );
+    assert!(
+        feeds
+            .iter()
+            .any(|f| f.contains("Lift the block on the address")),
+        "expected playbook undo timeline line, got {feeds:?}"
+    );
+
+    let audit_tables: Vec<String> = audit
+        .events
+        .lock()
+        .iter()
+        .map(|ev| ev.table_name.clone())
+        .collect();
+    assert!(
+        audit_tables.iter().any(|t| t == "SecurityBlock"),
+        "expected AuditLog on SecurityBlock, got {audit_tables:?}"
+    );
+    assert!(
+        audit_tables.iter().any(|t| t == "SecurityPlaybookRun"),
+        "expected AuditLog on SecurityPlaybookRun, got {audit_tables:?}"
+    );
+
+    // 4. Unrelated manual Edge block on same IP (securityPlaybookRunId IS NULL): undoing a
+    //    playbook run that has no active block of its own must NEVER lift the manual block.
+    let run_manual_only = seed_run(
+        &pool,
+        SeedRun {
+            project,
+            case_id,
+            playbook_name: "Expired Edge Block",
+            action: "Block Address",
+            connection_id: Uuid::nil(),
+            entity_type: "IP Address",
+            target_value: "198.51.100.25",
+        },
+    )
+    .await?;
+    let manual_edge_25 = seed_block("198.51.100.25", "IpAddress", "Edge", None).await?;
+    let manual_only_resp = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_manual_only}/undo"),
+        &admin_headers,
+        &json!({ "stepId": "step-1", "value": "198.51.100.25" }),
+    )
+    .await?;
+    assert_eq!(manual_only_resp.status, StatusCode::OK);
+    let manual_25_state: String =
+        sqlx::query_scalar(r#"SELECT "state" FROM "SecurityBlock" WHERE "_id" = $1"#)
+            .bind(manual_edge_25)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        manual_25_state, "Active",
+        "manual permanent Edge block (NULL securityPlaybookRunId) MUST NOT be lifted by playbook undo"
+    );
+
+    // 5. Wider covering CIDR block: when run_b has no active row of its own, but 203.0.113.0/24
+    //    covers 203.0.113.42, undo must refuse with 400 naming the range and keep both untouched.
+    let run_b = seed_run(
+        &pool,
+        SeedRun {
+            project,
+            case_id,
+            playbook_name: "CIDR Edge Block",
+            action: "Block Address",
+            connection_id: Uuid::nil(),
+            entity_type: "IP Address",
+            target_value: "203.0.113.42",
+        },
+    )
+    .await?;
+    let wider_cidr = seed_block("203.0.113.0/24", "IpRange", "Edge", None).await?;
+    let cidr_resp = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_b}/undo"),
+        &admin_headers,
+        &json!({ "stepId": "step-1", "value": "203.0.113.42" }),
+    )
+    .await?;
+    assert_eq!(cidr_resp.status, StatusCode::BAD_REQUEST);
+    let cidr_msg = cidr_resp.json()?["message"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    assert!(
+        cidr_msg.contains("203.0.113.0/24"),
+        "expected covering CIDR refusal, got {cidr_msg}"
+    );
+    let cidr_state: String =
+        sqlx::query_scalar(r#"SELECT "state" FROM "SecurityBlock" WHERE "_id" = $1"#)
+            .bind(wider_cidr)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(cidr_state, "Active");
+    let run_b_results: Value =
+        sqlx::query_scalar(r#"SELECT "stepResults" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#)
+            .bind(run_b)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(run_b_results[0]["targets"][0]["state"], "Done");
 
     Ok(())
 }

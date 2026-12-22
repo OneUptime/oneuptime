@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue};
 use bytes::Bytes;
 use http::Method;
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
@@ -140,6 +140,40 @@ pub(super) fn subscriber_sms_about(message: &SubscriberNotificationMessage) -> N
     }
 }
 
+/// Configuration for building a [`LiveSubscriberNotifier`] with the server's real
+/// encryption secrets, shared cache, billing/egress policy, and public base URL.
+pub struct LiveSubscriberNotifierParts<'a> {
+    /// PostgreSQL pool (`None` disables live email and SMS delivery).
+    pub pool: Option<PgPool>,
+    /// Server environment source (`GLOBAL_EMAIL_*`, `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, etc.).
+    pub env: &'a EnvSource,
+    /// Primary `ENCRYPTION_SECRET` used to decrypt `ProjectSMTPConfig` / `GlobalConfig` secrets.
+    pub encryption_secret: Option<String>,
+    /// Optional previous `ENCRYPTION_SECRET_PREVIOUS` for seamless key rotation.
+    pub previous_encryption_secret: Option<String>,
+    /// Shared cache backend for SMTP/Graph OAuth token caching (Valkey in HA mode).
+    pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Whether SaaS billing mode is enabled (defaults private-address egress blocking).
+    pub is_billing_enabled: bool,
+    /// Public host fallback when `public_base_url` is blank.
+    pub host: &'a str,
+    /// Public server base URL (`{HTTP_PROTOCOL}://{HOST}`).
+    pub public_base_url: &'a str,
+}
+
+impl std::fmt::Debug for LiveSubscriberNotifierParts<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveSubscriberNotifierParts")
+            .field("has_pool", &self.pool.is_some())
+            .field("has_encryption_secret", &self.encryption_secret.is_some())
+            .field("has_cache", &self.cache.is_some())
+            .field("is_billing_enabled", &self.is_billing_enabled)
+            .field("host", &self.host)
+            .field("public_base_url", &self.public_base_url)
+            .finish_non_exhaustive()
+    }
+}
+
 impl LiveSubscriberNotifier {
     /// Builds a notifier backed by an existing [`MailService`] (used by tests and callers
     /// that construct their own mail transport).
@@ -165,10 +199,9 @@ impl LiveSubscriberNotifier {
         self.mail_service.clone()
     }
 
-    /// Builds a production notifier backed by `pool` and the server's email settings, whose
-    /// texts go out through the page's own Call & SMS config or the server's settings - the
-    /// environment's, else Admin Dashboard > Settings' - with the status callbacks addressed to
-    /// `public_base_url` (`{HTTP_PROTOCOL}://{HOST}`).
+    /// Builds a production notifier backed by `pool` and the server's email settings, reading
+    /// `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, and `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`
+    /// from `env`, with admin links addressed to `{public_base_url}/admin`.
     pub fn from_env(
         pool: Option<PgPool>,
         env: &EnvSource,
@@ -176,7 +209,21 @@ impl LiveSubscriberNotifier {
         host: &str,
         public_base_url: &str,
     ) -> Self {
-        let Some(pool) = pool else {
+        Self::from_parts(LiveSubscriberNotifierParts {
+            pool,
+            env,
+            encryption_secret: env.get_non_empty("ENCRYPTION_SECRET"),
+            previous_encryption_secret: env.previous_encryption_secret(),
+            cache: None,
+            is_billing_enabled,
+            host,
+            public_base_url,
+        })
+    }
+
+    /// Builds a production notifier with explicit encryption secrets and shared cache backend.
+    pub fn from_parts(parts: LiveSubscriberNotifierParts<'_>) -> Self {
+        let Some(pool) = parts.pool else {
             return Self {
                 mail_service: None,
                 sms_dispatcher: None,
@@ -184,40 +231,70 @@ impl LiveSubscriberNotifier {
                 teams: subscriber_teams_client(),
             };
         };
+        let mut pg_config = PgServiceConfig::default();
+        if let Some(secret) = parts
+            .encryption_secret
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| parts.env.get_non_empty("ENCRYPTION_SECRET"))
+        {
+            pg_config.encryption_secret = secret;
+        }
+        pg_config.previous_encryption_secret = parts
+            .previous_encryption_secret
+            .or_else(|| parts.env.previous_encryption_secret());
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
+            pg_config,
         ));
         let mut env_map = BTreeMap::new();
         for key in SERVER_EMAIL_ENVIRONMENT_VARIABLES {
-            if let Some(val) = env.get(key) {
+            if let Some(val) = parts.env.get(key) {
                 env_map.insert((*key).to_string(), val.to_string());
             }
         }
         let reading = read_server_email_environment(&env_map);
         let render_settings = EmailRenderSettings {
             branding: None,
-            is_billing_enabled,
+            is_billing_enabled: parts.is_billing_enabled,
             server_support_email: None,
             year: None,
+        };
+        let mut warnings = Vec::new();
+        let block_private = parts.env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            parts.is_billing_enabled,
+            false,
+            &mut warnings,
+        );
+        for warning in &warnings {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
+        }
+        let cache = parts
+            .cache
+            .unwrap_or_else(|| Arc::new(LocalCacheBackend::new(1024)));
+        let trimmed_base = parts.public_base_url.trim().trim_end_matches('/');
+        let admin_dashboard_url = if trimmed_base.is_empty() {
+            format!("https://{}/admin", parts.host.trim_end_matches('/'))
+        } else {
+            format!("{trimmed_base}/admin")
         };
         let mail = Arc::new(MailService::new(
             Arc::new(PgEmailStore::new(service)),
             Arc::new(ProviderMailTransports::new(
-                Arc::new(LocalCacheBackend::new(1024)),
-                EgressPolicy::new(true),
+                cache,
+                EgressPolicy::new(block_private),
             )),
             reading,
             render_settings,
-            format!("https://{host}/admin"),
+            admin_dashboard_url,
         ));
         // The owners are told by email when the project's SMS is off or its balance too low.
         let sms_dispatcher = ChannelDispatcher::new(
             pool,
             Some(Arc::clone(&mail)),
-            env,
-            is_billing_enabled,
-            public_base_url,
+            parts.env,
+            parts.is_billing_enabled,
+            parts.public_base_url,
         );
         Self {
             mail_service: Some(mail),
@@ -567,5 +644,151 @@ impl LiveSubscriberNotifier {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_crypto::encrypt;
+
+    /// Regression test for Part of `#16627` (`R3-T9-01`): `LiveSubscriberNotifier::from_env`
+    /// must construct `PgService` with the real `ENCRYPTION_SECRET` + `ENCRYPTION_SECRET_PREVIOUS`
+    /// (never `PgServiceConfig::default()`), honor `is_billing_enabled` /
+    /// `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` on `EgressPolicy`, and use `{public_base_url}/admin`.
+    #[tokio::test]
+    async fn live_subscriber_notifier_decrypts_smtp_password_with_custom_and_previous_secret_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_pg, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+
+        let project_id = Uuid::new_v4();
+        let smtp_current = Uuid::new_v4();
+        let smtp_rotated = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'SMTP Secret Proj', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("smtp-sec-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let custom_secret = "non-default-prod-encryption-secret-32b";
+        let previous_secret = "previous-rotated-encryption-secret-32b";
+        let enc_current = encrypt("super-secret-smtp-pw", custom_secret);
+        let enc_rotated = encrypt("rotated-secret-smtp-pw", previous_secret);
+
+        for (cid, name, enc_pw) in [
+            (smtp_current, "Current SMTP", enc_current),
+            (smtp_rotated, "Rotated SMTP", enc_rotated),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ProjectSMTPConfig" (
+                       "_id", "version", "projectId", "name", "slug",
+                       "hostname", "port", "username", "password",
+                       "fromEmail", "fromName", "secure", "createdAt", "updatedAt"
+                   ) VALUES (
+                       $1, 1, $2, $3, $4,
+                       '127.0.0.1', 2525, 'mailer', $5,
+                       'noreply@acme.test', 'Acme', false, NOW(), NOW()
+                   )"#,
+            )
+            .bind(cid)
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("smtp-{}", cid.simple()))
+            .bind(enc_pw)
+            .execute(&pool)
+            .await?;
+        }
+
+        let env = EnvSource::from_pairs([
+            ("ENCRYPTION_SECRET", custom_secret),
+            ("ENCRYPTION_SECRET_PREVIOUS", previous_secret),
+        ]);
+        let notifier = LiveSubscriberNotifier::from_env(
+            Some(pool.clone()),
+            &env,
+            false,
+            "status.local",
+            "http://status.local:3000",
+        );
+        let mail = notifier
+            .mail_service()
+            .ok_or("mail_service must be present")?;
+
+        // Both current-secret and rotated-previous-secret SMTP passwords decrypt cleanly!
+        let srv_cur = mail
+            .project_smtp_config_server(&smtp_current.to_string())
+            .await?
+            .ok_or("current smtp server missing")?;
+        assert_eq!(srv_cur.password.as_deref(), Some("super-secret-smtp-pw"));
+
+        let srv_rot = mail
+            .project_smtp_config_server(&smtp_rotated.to_string())
+            .await?
+            .ok_or("rotated smtp server missing")?;
+        assert_eq!(srv_rot.password.as_deref(), Some("rotated-secret-smtp-pw"));
+
+        // When billing is enabled (SaaS), private 127.0.0.1 SMTP MUST be refused by EgressPolicy;
+        // when billing is disabled (self-hosted), EgressPolicy permits 127.0.0.1 (so send fails
+        // on connection refused, NOT private-address egress refusal).
+        let saas_notifier = LiveSubscriberNotifier::from_env(
+            Some(pool.clone()),
+            &env,
+            true,
+            "oneuptime.com",
+            "https://oneuptime.com",
+        );
+        let saas_mail = saas_notifier
+            .mail_service()
+            .ok_or("saas mail_service must be present")?;
+        let email = OutgoingEmail {
+            to_email: "sub@acme.test".to_string(),
+            envelope: EmailEnvelope {
+                subject: "Test".to_string(),
+                is_subject_literal: true,
+                template_type: None,
+                vars: Map::new(),
+                body: Some("<p>hi</p>".to_string()),
+                language: None,
+            },
+            project_log_subject: None,
+            cc_emails: Vec::new(),
+            reply_to_email: None,
+            attachments: Vec::new(),
+        };
+        let opts = EmailSendOptions {
+            project_id: Some(project_id.to_string()),
+            email_server: Some(srv_cur),
+            ..EmailSendOptions::default()
+        };
+        let saas_err = saas_mail
+            .send(&email, &opts)
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            saas_err.to_ascii_lowercase().contains("private")
+                || saas_err.to_ascii_lowercase().contains("blocked")
+                || saas_err.to_ascii_lowercase().contains("address"),
+            "expected SaaS egress refusal on 127.0.0.1, got: {saas_err}"
+        );
+
+        let self_hosted_err = mail
+            .send(&email, &opts)
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            !self_hosted_err.to_ascii_lowercase().contains("private"),
+            "self-hosted notifier must NOT reject private SMTP by egress policy, got: {self_hosted_err}"
+        );
+
+        Ok(())
     }
 }

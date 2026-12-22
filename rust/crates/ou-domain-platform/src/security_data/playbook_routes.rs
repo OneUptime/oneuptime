@@ -1,8 +1,9 @@
 //! SecurityPlaybookRunAPI approval, rejection, readout, and containment undo handlers.
 
 use super::*;
-use crate::dashboards_integrations::dashboard_pg_service;
-use crate::security_data_hooks::network_address_block::parse as parse_address_block;
+use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
+use crate::security_data_hooks::security_block::find_covering_block_row;
+use crate::security_data_hooks::security_block_rules::{read_indicator, Reach};
 use crate::security_data_hooks::security_blocklist_jobs::SECURITY_BLOCKLIST_RECONCILE_JOB;
 use crate::security_data_hooks::security_case_step_checks::request_check as request_case_step_check;
 use crate::security_playbook_containment::{undo_containment_target, ContainmentAction};
@@ -10,7 +11,7 @@ use crate::security_playbook_decision::{
     assert_playbook_run_readable, assert_playbook_run_updatable, decide_step, nudge_ai_look_now,
     StepDecision,
 };
-use crate::state::{PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget};
+use crate::state::{CallerPrincipal, PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
     assert_table_permission, PlatformError, RequestHeaders,
@@ -20,7 +21,7 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::DatabaseRequestType;
+use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService, UpdateBy};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_notifications::playbook_approval::{
     acts_on_entities, read_run_approval, undo_action_of, word_action_text, word_evidence_text,
@@ -839,6 +840,9 @@ struct PgUndoReleaseOutcome {
 struct PgUndoRequest<'a> {
     state: &'a PlatformDomainState,
     pool: &'a PgPool,
+    service: &'a PgService,
+    principal: &'a CallerPrincipal,
+    props: &'a InteractionProps,
     project_id: &'a str,
     project_uuid: Uuid,
     run_id: &'a str,
@@ -846,7 +850,6 @@ struct PgUndoRequest<'a> {
     run_case_id: Option<&'a str>,
     step_id: &'a str,
     step_index: usize,
-    target_kind: &'a str,
     released: &'a str,
     wanted: &'a str,
     user_id: &'a str,
@@ -947,11 +950,6 @@ async fn execute_pg_playbook_undo_release(
             .unwrap_or_default(),
             None => String::new(),
         };
-        let service = req
-            .state
-            .hooked_service
-            .clone()
-            .unwrap_or_else(|| Arc::new(dashboard_pg_service(req.pool, req.state)));
         let env = EnvSource::from_process_env().unwrap_or_default();
         let transport = req
             .state
@@ -959,7 +957,7 @@ async fn execute_pg_playbook_undo_release(
             .as_ref()
             .map(|conns| conns.transport());
         let outcome = undo_containment_target(
-            &service,
+            req.service,
             &env,
             req.state.config.is_billing_enabled,
             req.project_uuid,
@@ -976,59 +974,134 @@ async fn execute_pg_playbook_undo_release(
             containment_action.title().to_owned(),
             outcome.detail,
         )
-    } else {
-        let lowered = raw_action.to_ascii_lowercase();
-        let is_block_action = raw_action.is_empty()
-            || raw_action == "Block Address"
-            || lowered.contains("block")
-            || req.target_kind.eq_ignore_ascii_case("ip")
-            || req.target_kind.eq_ignore_ascii_case("ip address")
-            || parse_address_block(req.released).is_some();
+    } else if raw_action == "Block Address" {
+        assert_table_permission(
+            req.principal,
+            "SecurityBlock",
+            DatabaseRequestType::Update,
+            "Lifting an address block takes a role that can edit security blocks.",
+        )?;
+        let read = read_indicator(req.released).ok_or_else(|| {
+            PlatformError::BadData(format!(
+                "Lift the block on the address did not work for {}: not an address the blocklist holds.",
+                req.released
+            ))
+        })?;
+        let block_table = find_table("SecurityBlock")
+            .ok_or_else(|| PlatformError::Internal("Unknown table: SecurityBlock".to_owned()))?;
 
-        if !is_block_action {
-            return Err(PlatformError::BadData(format!(
-                "Nothing undoes \"{raw_action}\": what it did cannot be taken back."
-            )));
-        }
+        // Lift ONLY the active block created by THIS playbook run (never unrelated manual or
+        // permanent blocks), matching Node's `SecurityPlaybookAddressBlocks.liftOne`.
+        let block_id: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id"
+               FROM "SecurityBlock"
+               WHERE "projectId" = $1
+                 AND "securityPlaybookRunId" = $2
+                 AND lower("value") = lower($3)
+                 AND "state" = 'Active'
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(req.project_uuid)
+        .bind(req.run_uuid)
+        .bind(&read.value)
+        .fetch_optional(req.pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
 
-        // Lift any active SecurityBlock matching this address/value and queue reconciler.
-        let lifted = sqlx::query(
-                r#"UPDATE "SecurityBlock"
-                   SET "state" = 'Lifted',
-                       "liftedAt" = NOW(),
-                       "liftedByUserId" = COALESCE("liftedByUserId", $3),
-                       "liftReason" = 'Lift the block on the address, from the case''s playbook run.',
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "projectId" = $1
-                     AND lower("value") = lower($2)
-                     AND "state" = 'Active'
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(req.project_uuid)
-            .bind(req.released)
-            .bind(actor_uuid)
-            .execute(req.pool)
-            .await
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+        let detail = if let Some(block_id) = block_id {
+            let mut query = serde_json::Map::new();
+            query.insert("_id".to_string(), json!(block_id.to_string()));
+            query.insert("projectId".to_string(), json!(req.project_id));
+            query.insert("state".to_string(), json!("Active"));
+            let mut data = serde_json::Map::new();
+            data.insert("state".to_string(), json!("Lifted"));
+            data.insert(
+                "liftReason".to_string(),
+                json!("Lift the block on the address, from the case's playbook run."),
+            );
+            let mut update_by = UpdateBy::new(query, data, req.props.clone());
+            update_by.limit = 1;
+            let updated = req
+                .service
+                .update_by(block_table, update_by)
+                .await
+                .map_err(|err| match err {
+                    DbError::NotAuthorized(msg) => PlatformError::NotAuthorized(msg),
+                    DbError::BadData(msg) => PlatformError::BadData(format!(
+                        "Lift the block on the address did not work for {}: {}. Try again, or lift it on the Blocklist.",
+                        req.released,
+                        msg.trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+                    )),
+                    other => map_db_error(other),
+                })?;
 
-        let detail = if lifted.rows_affected() > 0 {
-            enqueue_platform_worker_job(
-                req.pool,
-                SECURITY_BLOCKLIST_RECONCILE_JOB,
-                json!({ "projectId": req.project_id }),
-                Some(format!("security-blocklist-reconcile-{}", req.project_id)),
-            )
-            .await;
-            "block lifted".to_owned()
+            if updated > 0 {
+                // When `SecurityBlockHooks` is registered (production), `on_update_permitted`
+                // already stamped `liftedAt`/`liftedByUserId` and `on_update_success` queued
+                // reconciliation. When running against a bare `PgService` without hooks, keep
+                // those columns and reconciliation consistent.
+                let fallback = sqlx::query(
+                    r#"UPDATE "SecurityBlock"
+                       SET "liftedAt" = COALESCE("liftedAt", NOW()),
+                           "liftedByUserId" = COALESCE("liftedByUserId", $2)
+                       WHERE "_id" = $1
+                         AND "projectId" = $3
+                         AND "liftedAt" IS NULL"#,
+                )
+                .bind(block_id)
+                .bind(actor_uuid)
+                .bind(req.project_uuid)
+                .execute(req.pool)
+                .await
+                .map_err(|e| PlatformError::Internal(e.to_string()))?;
+                if fallback.rows_affected() > 0 {
+                    enqueue_platform_worker_job(
+                        req.pool,
+                        SECURITY_BLOCKLIST_RECONCILE_JOB,
+                        json!({ "projectId": req.project_id }),
+                        Some(format!("security-blocklist-reconcile-{}", req.project_id)),
+                    )
+                    .await;
+                }
+                "lifted".to_owned()
+            } else {
+                "not blocked".to_owned()
+            }
         } else {
-            "was not blocked".to_owned()
+            // A wider CIDR range may still hold this address: lifting a wider network is a
+            // person's deliberate call on the Blocklist, so refuse instead of falsely reporting
+            // Undone.
+            let covering = find_covering_block_row(
+                req.service,
+                req.project_id,
+                &read,
+                Reach::Edge,
+                Utc::now(),
+            )
+            .await
+            .map_err(map_db_error)?;
+            if let Some(covering_value) = covering
+                .as_ref()
+                .and_then(|row| row.get("value").and_then(Value::as_str))
+                .filter(|val| !val.eq_ignore_ascii_case(&read.value))
+            {
+                return Err(PlatformError::BadData(format!(
+                    "Lift the block on the address did not work for {}: blocked by the range {}, which this step leaves alone: lift it on the Blocklist. Try again, or lift it on the Blocklist.",
+                    req.released, covering_value
+                )));
+            }
+            "not blocked".to_owned()
         };
         (
             "Lift the block on the address".to_owned(),
             "Block the address".to_owned(),
             detail,
         )
+    } else {
+        return Err(PlatformError::BadData(format!(
+            "Nothing undoes \"{raw_action}\": what it did cannot be taken back."
+        )));
     };
 
     Ok(PgUndoReleaseOutcome {
@@ -1122,6 +1195,11 @@ async fn apply_pg_playbook_undo_cas(
         .map_err(|e| PlatformError::Internal(e.to_string()))?;
 
         if res.rows_affected() == 1 {
+            if let Some(table) = find_table("SecurityPlaybookRun") {
+                req.service
+                    .record_update_in_audit_log(table, req.run_uuid, req.project_uuid, req.props)
+                    .await;
+            }
             if let Some(messaging) = req.state.workspace_messaging.as_ref() {
                 let messaging = Arc::clone(messaging);
                 let (pid, rid) = (req.project_id.to_owned(), req.run_id.to_owned());
@@ -1199,7 +1277,7 @@ pub(super) async fn playbook_run_undo(
 
     // On PostgreSQL, enforce per-run and per-case label/team-scoped RBAC before inspecting
     // the run's steps or targets.
-    let pg_ids = if let Some(pool) = state.store.pg_pool() {
+    let pg_ctx = if let Some(pool) = state.store.pg_pool() {
         let project_uuid = Uuid::parse_str(project_id.trim())
             .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
         let run_uuid = Uuid::parse_str(run_id.trim())
@@ -1208,8 +1286,9 @@ pub(super) async fn playbook_run_undo(
             .hooked_service
             .clone()
             .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
-        assert_playbook_run_updatable(&service, project_uuid, run_uuid, headers.props()?).await?;
-        Some((pool, project_uuid, run_uuid))
+        let props = headers.props()?;
+        assert_playbook_run_updatable(&service, project_uuid, run_uuid, props).await?;
+        Some((pool, service, props, project_uuid, run_uuid))
     } else {
         None
     };
@@ -1262,12 +1341,14 @@ pub(super) async fn playbook_run_undo(
     }
 
     let released = target.value.clone();
-    let target_kind = target.kind.clone();
 
-    if let Some((pool, project_uuid, run_uuid)) = pg_ids {
+    if let Some((pool, service, props, project_uuid, run_uuid)) = pg_ctx {
         let req = PgUndoRequest {
             state: &state,
             pool,
+            service: &service,
+            principal: &principal,
+            props,
             project_id: &project_id,
             project_uuid,
             run_id: &run_id,
@@ -1275,7 +1356,6 @@ pub(super) async fn playbook_run_undo(
             run_case_id: run.security_case_id.as_deref(),
             step_id,
             step_index,
-            target_kind: &target_kind,
             released: &released,
             wanted: &wanted,
             user_id: &user_id,
