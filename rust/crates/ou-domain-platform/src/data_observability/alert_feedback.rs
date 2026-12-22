@@ -234,11 +234,13 @@ pub async fn record_feedback(
     change_alert_state(
         service,
         pool,
-        project_id,
-        alert_id,
-        resolved,
-        &root_cause,
-        user_id,
+        &AlertStateChange {
+            project_id,
+            alert_id,
+            state: resolved,
+            root_cause: &root_cause,
+            created_by: user_id,
+        },
         &props.on_behalf_of(),
     )
     .await
@@ -303,19 +305,29 @@ async fn retune(
     Ok(())
 }
 
-/// `AlertService.changeAlertState`: the alert moved into `state` - unless its last move already
-/// put it there - with its owners told nothing, as `props` would move it.
-#[allow(clippy::too_many_arguments)]
-async fn change_alert_state(
-    service: &PgService,
-    pool: &PgPool,
+struct AlertStateChange<'a> {
     project_id: Uuid,
     alert_id: Uuid,
     state: Uuid,
-    root_cause: &str,
+    root_cause: &'a str,
     created_by: Option<Uuid>,
+}
+
+/// `AlertService.changeAlertState`: the alert moved into `state` - unless its last move already
+/// put it there - with its owners told nothing, as `props` would move it.
+async fn change_alert_state(
+    service: &PgService,
+    pool: &PgPool,
+    change: &AlertStateChange<'_>,
     props: &InteractionProps,
 ) -> Result<(), DbError> {
+    let &AlertStateChange {
+        project_id,
+        alert_id,
+        state,
+        root_cause,
+        created_by,
+    } = change;
     let last: Option<Option<Uuid>> = sqlx::query_scalar(
         r#"SELECT "alertStateId" FROM "AlertStateTimeline"
            WHERE "alertId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL

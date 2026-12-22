@@ -21,11 +21,12 @@ use crate::data_observability::bi_lineage::{
 use crate::data_observability::js::opt_to_ms;
 use crate::data_observability::lineage::columns::ColumnMapping;
 use crate::data_observability::lineage::map_choice::{
-    assemble_map, choose_bi_dashboards, choose_flows, BiChoice, MapDashboardRow, MapParts,
-    MapRequest, UsageRow, MAX_DATA_LINEAGE_MAP_BI_DASHBOARD_ROWS, MAX_DATA_LINEAGE_MAP_BI_TOOLS,
-    MAX_DATA_LINEAGE_MAP_DASHBOARDS, MAX_DATA_LINEAGE_MAP_FOCUS_TABLES,
-    MAX_DATA_LINEAGE_MAP_LINEAGE_ROWS, MAX_DATA_LINEAGE_MAP_NODES,
-    MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES, MAX_DATA_LINEAGE_MAP_USAGE_ROWS,
+    assemble_map, choose_bi_dashboards, choose_flows, BiChoice, BiDashboardBudget, MapDashboardRow,
+    MapParts, MapRequest, UsageRow, MAX_DATA_LINEAGE_MAP_BI_DASHBOARD_ROWS,
+    MAX_DATA_LINEAGE_MAP_BI_TOOLS, MAX_DATA_LINEAGE_MAP_DASHBOARDS,
+    MAX_DATA_LINEAGE_MAP_FOCUS_TABLES, MAX_DATA_LINEAGE_MAP_LINEAGE_ROWS,
+    MAX_DATA_LINEAGE_MAP_NODES, MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES,
+    MAX_DATA_LINEAGE_MAP_USAGE_ROWS,
 };
 use crate::data_observability::lineage::readable::{Readable, ReadableCache, ScopedReader};
 use crate::data_observability::lineage::reader::{
@@ -667,14 +668,16 @@ pub async fn build_map(
     };
     let named = choose_bi_dashboards(
         readable_rows(cache.as_ref(), named_rows).await?,
-        &drawn_tables,
-        &HashSet::new(),
-        max_nodes - node_count,
-        dashboard_room,
-        false,
-        // Kept in the search's own order: name matches first, then what they are built on, then
-        // the tool.
-        false,
+        &BiDashboardBudget {
+            drawn_data_asset_ids: &drawn_tables,
+            drawn_dashboard_ids: &HashSet::new(),
+            node_room: max_nodes - node_count,
+            dashboard_room,
+            had_more_rows: false,
+            // Kept in the search's own order: name matches first, then what they are built on, then
+            // the tool.
+            balance_by_tool: false,
+        },
     );
     let named_ids: HashSet<Uuid> = named.dashboard_ids().into_iter().collect();
     let named_count = i64::try_from(named_ids.len()).unwrap_or(i64::MAX);
@@ -734,12 +737,14 @@ pub async fn build_map(
         .collect();
     let more = choose_bi_dashboards(
         readable_rows(cache.as_ref(), bi_rows).await?,
-        &drawn_assets,
-        &drawn_dashboards,
-        node_room,
-        bi_room,
-        had_more_bi,
-        true,
+        &BiDashboardBudget {
+            drawn_data_asset_ids: &drawn_assets,
+            drawn_dashboard_ids: &drawn_dashboards,
+            node_room,
+            dashboard_room: bi_room,
+            had_more_rows: had_more_bi,
+            balance_by_tool: true,
+        },
     );
     let bi: BiChoice = named.combined(more);
     let mut data_asset_ids: Vec<Uuid> = choice

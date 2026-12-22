@@ -472,18 +472,37 @@ pub fn interleave_by_tool(rows: Vec<MapDashboardRow>) -> Vec<MapDashboardRow> {
 /// Which more dashboards fit in the room the flows and the dashboards on their tables leave
 /// (`chooseDataLineageMapBiDashboards`): first those on watched tables nothing else draws - each
 /// with its tables - then those on no watched table, with their datasets and data sources.
+/// Capacity and placement constraints for selecting BI dashboards on a lineage map.
+#[derive(Debug, Clone, Copy)]
+pub struct BiDashboardBudget<'a> {
+    /// Data asset IDs already placed on the map.
+    pub drawn_data_asset_ids: &'a HashSet<Uuid>,
+    /// Dashboard IDs already placed on the map.
+    pub drawn_dashboard_ids: &'a HashSet<Uuid>,
+    /// Remaining node slots available on the map.
+    pub node_room: i64,
+    /// Remaining dashboard slots available on the map.
+    pub dashboard_room: i64,
+    /// Whether the query hit its row limit before reaching all candidate dashboards.
+    pub had_more_rows: bool,
+    /// Whether to interleave dashboards across BI tools.
+    pub balance_by_tool: bool,
+}
+
 /// Balanced across BI tools unless asked not to; one too big for the room left is passed over,
 /// and the map says there were more.
-#[allow(clippy::too_many_arguments)]
 pub fn choose_bi_dashboards(
     rows: Vec<MapDashboardRow>,
-    drawn_data_asset_ids: &HashSet<Uuid>,
-    drawn_dashboard_ids: &HashSet<Uuid>,
-    node_room: i64,
-    dashboard_room: i64,
-    had_more_rows: bool,
-    balance_by_tool: bool,
+    budget: &BiDashboardBudget<'_>,
 ) -> BiChoice {
+    let &BiDashboardBudget {
+        drawn_data_asset_ids,
+        drawn_dashboard_ids,
+        node_room,
+        dashboard_room,
+        had_more_rows,
+        balance_by_tool,
+    } = budget;
     let mut drawn: HashSet<Uuid> = drawn_data_asset_ids.clone();
     let mut drawn_upstream: HashSet<String> = HashSet::new();
     let mut data_asset_ids: BTreeSet<Uuid> = BTreeSet::new();
@@ -623,6 +642,16 @@ pub struct MapParts<'a> {
     pub now: DateTime<Utc>,
 }
 
+struct MapEdgeInput<'a> {
+    kind: &'static str,
+    source: &'a str,
+    target: &'a str,
+    evidence: Evidence,
+    last_seen_at: Option<DateTime<Utc>>,
+    pipeline: Option<&'a PipelineRow>,
+    operations: &'a [String],
+}
+
 struct Assembly<'a> {
     tables: HashMap<Uuid, TableRow>,
     nodes: HashMap<String, Value>,
@@ -670,17 +699,16 @@ impl Assembly<'_> {
         Some(node_id)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn add_edge(
-        &mut self,
-        kind: &'static str,
-        source: &str,
-        target: &str,
-        evidence: Evidence,
-        last_seen_at: Option<DateTime<Utc>>,
-        pipeline: Option<&PipelineRow>,
-        operations: &[String],
-    ) {
+    fn add_edge(&mut self, edge: MapEdgeInput<'_>) {
+        let MapEdgeInput {
+            kind,
+            source,
+            target,
+            evidence,
+            last_seen_at,
+            pipeline,
+            operations,
+        } = edge;
         let id = format!("{kind}:{source}>{target}");
         let kept = self.edges.entry(id).or_insert_with(|| MapEdge {
             source: source.to_string(),
@@ -788,15 +816,15 @@ pub fn assemble_map(parts: MapParts<'_>) -> Value {
             let Some(upstream) = map.add_table(upstream).filter(|up| *up != downstream) else {
                 continue;
             };
-            map.add_edge(
-                "Feeds",
-                &upstream,
-                &downstream,
-                Evidence::of_lineage(row.source),
-                row.last_seen_at,
+            map.add_edge(MapEdgeInput {
+                kind: "Feeds",
+                source: &upstream,
+                target: &downstream,
+                evidence: Evidence::of_lineage(row.source),
+                last_seen_at: row.last_seen_at,
                 pipeline,
-                &[],
-            );
+                operations: &[],
+            });
             continue;
         }
         let Some(pipeline) = pipeline else {
@@ -821,15 +849,15 @@ pub fn assemble_map(parts: MapParts<'_>) -> Value {
                 }),
             );
         }
-        map.add_edge(
-            "Writes",
-            &node_id,
-            &downstream,
-            Evidence::Pipeline,
-            row.last_seen_at,
-            None,
-            &[],
-        );
+        map.add_edge(MapEdgeInput {
+            kind: "Writes",
+            source: &node_id,
+            target: &downstream,
+            evidence: Evidence::Pipeline,
+            last_seen_at: row.last_seen_at,
+            pipeline: None,
+            operations: &[],
+        });
     }
     for row in &choice.usages {
         let Some(table) = map.add_table(row.data_asset_id) else {
@@ -858,15 +886,15 @@ pub fn assemble_map(parts: MapParts<'_>) -> Value {
         } else {
             ("Reads", &table, &service)
         };
-        map.add_edge(
+        map.add_edge(MapEdgeInput {
             kind,
             source,
             target,
-            Evidence::Traces,
-            row.last_seen_at,
-            None,
-            &row.operations,
-        );
+            evidence: Evidence::Traces,
+            last_seen_at: row.last_seen_at,
+            pipeline: None,
+            operations: &row.operations,
+        });
     }
 
     let mut is_truncated = choice.is_truncated;
@@ -892,15 +920,15 @@ pub fn assemble_map(parts: MapParts<'_>) -> Value {
         let node_id = map.add_dashboard(dashboard);
         drawn_dashboards += 1;
         for table in table_ids {
-            map.add_edge(
-                "Reads",
-                &map_table_node_id(table),
-                &node_id,
-                Evidence::BiTool,
-                None,
-                None,
-                &[],
-            );
+            map.add_edge(MapEdgeInput {
+                kind: "Reads",
+                source: &map_table_node_id(table),
+                target: &node_id,
+                evidence: Evidence::BiTool,
+                last_seen_at: None,
+                pipeline: None,
+                operations: &[],
+            });
         }
     }
     if let Some(bi) = &parts.bi {
@@ -917,15 +945,15 @@ pub fn assemble_map(parts: MapParts<'_>) -> Value {
             }
             let node_id = map.add_dashboard(dashboard);
             for table in table_ids {
-                map.add_edge(
-                    "Reads",
-                    &map_table_node_id(table),
-                    &node_id,
-                    Evidence::BiTool,
-                    None,
-                    None,
-                    &[],
-                );
+                map.add_edge(MapEdgeInput {
+                    kind: "Reads",
+                    source: &map_table_node_id(table),
+                    target: &node_id,
+                    evidence: Evidence::BiTool,
+                    last_seen_at: None,
+                    pipeline: None,
+                    operations: &[],
+                });
             }
         }
         // On no watched table: drawn with what its tool says it is built on.
@@ -948,39 +976,39 @@ pub fn assemble_map(parts: MapParts<'_>) -> Value {
                         }),
                     );
                 }
-                map.add_edge(
-                    "Reads",
-                    dataset_id,
-                    &node_id,
-                    Evidence::BiTool,
-                    None,
-                    None,
-                    &[],
-                );
+                map.add_edge(MapEdgeInput {
+                    kind: "Reads",
+                    source: dataset_id,
+                    target: &node_id,
+                    evidence: Evidence::BiTool,
+                    last_seen_at: None,
+                    pipeline: None,
+                    operations: &[],
+                });
                 for (source_id, source) in sources {
                     map.add_source(source_id, source);
-                    map.add_edge(
-                        "Feeds",
-                        source_id,
-                        dataset_id,
-                        Evidence::BiTool,
-                        None,
-                        None,
-                        &[],
-                    );
+                    map.add_edge(MapEdgeInput {
+                        kind: "Feeds",
+                        source: source_id,
+                        target: dataset_id,
+                        evidence: Evidence::BiTool,
+                        last_seen_at: None,
+                        pipeline: None,
+                        operations: &[],
+                    });
                 }
             }
             for (source_id, source) in &cards.sources {
                 map.add_source(source_id, source);
-                map.add_edge(
-                    "Reads",
-                    source_id,
-                    &node_id,
-                    Evidence::BiTool,
-                    None,
-                    None,
-                    &[],
-                );
+                map.add_edge(MapEdgeInput {
+                    kind: "Reads",
+                    source: source_id,
+                    target: &node_id,
+                    evidence: Evidence::BiTool,
+                    last_seen_at: None,
+                    pipeline: None,
+                    operations: &[],
+                });
             }
         }
         if bi.is_truncated {
@@ -1157,12 +1185,14 @@ mod tests {
         assert_eq!(interleaved, vec!["D1", "D3", "D2"]);
         let choice = choose_bi_dashboards(
             rows,
-            &HashSet::from([t(1)]),
-            &HashSet::new(),
-            4,
-            10,
-            false,
-            true,
+            &BiDashboardBudget {
+                drawn_data_asset_ids: &HashSet::from([t(1)]),
+                drawn_dashboard_ids: &HashSet::new(),
+                node_room: 4,
+                dashboard_room: 10,
+                had_more_rows: false,
+                balance_by_tool: true,
+            },
         );
         // D1 costs its card alone, D3 its card and three tables: too many after D1; D2 fits.
         let names: Vec<&str> = choice

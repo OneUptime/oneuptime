@@ -4,7 +4,7 @@ use crate::node_rows::{
     Selection, NEWEST_FIRST,
 };
 use crate::state::PlatformDomainState;
-use crate::status_page_uptime::compute_uptime_history;
+use crate::status_page_uptime::{compute_uptime_history, UptimeHistoryQuery};
 use crate::PlatformError;
 use axum::body::Bytes;
 use chrono::{DateTime, Duration, Utc};
@@ -181,18 +181,36 @@ struct OverviewUptimeData {
     uptime: crate::status_page_uptime::UptimeHistoryJson,
 }
 
-#[allow(clippy::too_many_arguments)]
+struct OverviewPageContext<'a> {
+    page: &'a NodeRow,
+    page_id: Uuid,
+    project_id: Uuid,
+    only_show_scoped: bool,
+    mode: &'a str,
+    show_incidents: bool,
+    show_episodes: bool,
+    show_related: bool,
+    show_maintenance: bool,
+    show_announcements: bool,
+    page_monitors: &'a [Uuid],
+    start_date: DateTime<Utc>,
+    uptime_end: DateTime<Utc>,
+    now: DateTime<Utc>,
+    requested_timezone: Option<&'a str>,
+}
+
 async fn load_overview_uptime(
     state: &PlatformDomainState,
+    ctx: &OverviewPageContext<'_>,
     resources: &[NodeRow],
     group_members_map: &HashMap<Uuid, &[NodeRow]>,
     ranked_status_ids: &[Uuid],
     downtime_status_ids: &HashSet<Uuid>,
-    start_date: DateTime<Utc>,
-    uptime_end: DateTime<Utc>,
-    now: DateTime<Utc>,
-    requested_timezone: Option<&str>,
 ) -> Result<OverviewUptimeData, PlatformError> {
+    let start_date = ctx.start_date;
+    let uptime_end = ctx.uptime_end;
+    let now = ctx.now;
+    let requested_timezone = ctx.requested_timezone;
     let mut monitors_for_timeline: Vec<Uuid> = Vec::new();
     let mut seen_tl = HashSet::new();
     let mut groups_for_uptime: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
@@ -254,14 +272,16 @@ async fn load_overview_uptime(
     let uptime = if let Some(pool) = state.store.pg_pool() {
         compute_uptime_history(
             pool,
-            &monitors_for_timeline,
-            &groups_for_uptime,
-            &merged_downtime_group_ids,
-            ranked_status_ids,
-            downtime_status_ids,
-            start_date,
-            uptime_end,
-            requested_timezone,
+            &UptimeHistoryQuery {
+                monitor_ids: &monitors_for_timeline,
+                monitor_groups: &groups_for_uptime,
+                merged_downtime_group_ids: &merged_downtime_group_ids,
+                ranked_status_ids,
+                downtime_status_ids,
+                start: start_date,
+                end: uptime_end,
+                requested_timezone,
+            },
         )
         .await?
     } else {
@@ -298,19 +318,22 @@ struct OverviewActiveIncidentsAndEpisodes {
     episode_state_timelines: Vec<NodeRow>,
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn load_overview_active_incidents_and_episodes(
     state: &PlatformDomainState,
-    page: &NodeRow,
-    page_id: Uuid,
-    project_id: Uuid,
-    only_show_scoped: bool,
-    mode: &str,
-    show_incidents: bool,
-    show_episodes: bool,
-    show_related: bool,
-    page_monitors: &[Uuid],
+    ctx: &OverviewPageContext<'_>,
 ) -> Result<OverviewActiveIncidentsAndEpisodes, PlatformError> {
+    let &OverviewPageContext {
+        page,
+        page_id,
+        project_id,
+        only_show_scoped,
+        mode,
+        show_incidents,
+        show_episodes,
+        show_related,
+        page_monitors,
+        ..
+    } = ctx;
     let all_incident_states = state
         .store
         .read_content(&ContentRead::of(
@@ -502,16 +525,19 @@ struct OverviewMaintenanceAndAnnouncements {
     bar_color_rules: Vec<NodeRow>,
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn load_overview_maintenance_and_announcements(
     state: &PlatformDomainState,
-    page: &NodeRow,
-    page_id: Uuid,
-    project_id: Uuid,
-    show_maintenance: bool,
-    show_announcements: bool,
-    now: DateTime<Utc>,
+    ctx: &OverviewPageContext<'_>,
 ) -> Result<OverviewMaintenanceAndAnnouncements, PlatformError> {
+    let &OverviewPageContext {
+        page,
+        page_id,
+        project_id,
+        show_maintenance,
+        show_announcements,
+        now,
+        ..
+    } = ctx;
     let maint_states = state
         .store
         .read_content(&ContentRead::of(
@@ -646,22 +672,25 @@ struct OverviewTimelineEvents {
     timeline_maintenance: Vec<NodeRow>,
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn load_overview_timeline_events(
     state: &PlatformDomainState,
-    page: &NodeRow,
-    page_id: Uuid,
-    project_id: Uuid,
-    only_show_scoped: bool,
-    mode: &str,
-    show_incidents: bool,
-    show_maintenance: bool,
-    page_monitors: &[Uuid],
+    ctx: &OverviewPageContext<'_>,
     maint_selection: &'static Selection,
     started_maint_ids: Vec<Uuid>,
-    start_date: DateTime<Utc>,
-    now: DateTime<Utc>,
 ) -> Result<OverviewTimelineEvents, PlatformError> {
+    let &OverviewPageContext {
+        page,
+        page_id,
+        project_id,
+        only_show_scoped,
+        mode,
+        show_incidents,
+        show_maintenance,
+        page_monitors,
+        start_date,
+        now,
+        ..
+    } = ctx;
     // A page that shows episodes but no incidents names no incident: its uptime history lists
     // the episodes of the window's incidents.
     let shows_episodes_only = mode == "EpisodesOnly";
@@ -816,24 +845,8 @@ pub(crate) async fn shown_overview(
         &group_members_map,
     );
 
-    // 2. Uptime daily aggregates + monitor group merged downtime from PostgreSQL MonitorStatusTimeline.
-    let uptime_data = load_overview_uptime(
-        state,
-        &resources,
-        &group_members_map,
-        &status_summary.ranked_status_ids,
-        &status_summary.downtime_status_ids,
-        start_date,
-        uptime_end,
-        now,
-        requested_timezone,
-    )
-    .await?;
-
-    // 3. Active incidents, active episodes, scheduled maintenance, active announcements, bar color rules.
-    let active_inc = load_overview_active_incidents_and_episodes(
-        state,
-        &page,
+    let overview_ctx = OverviewPageContext {
+        page: &page,
         page_id,
         project_id,
         only_show_scoped,
@@ -841,35 +854,36 @@ pub(crate) async fn shown_overview(
         show_incidents,
         show_episodes,
         show_related,
-        &page_monitors,
+        show_maintenance,
+        show_announcements,
+        page_monitors: &page_monitors,
+        start_date,
+        uptime_end,
+        now,
+        requested_timezone,
+    };
+
+    // 2. Uptime daily aggregates + monitor group merged downtime from PostgreSQL MonitorStatusTimeline.
+    let uptime_data = load_overview_uptime(
+        state,
+        &overview_ctx,
+        &resources,
+        &group_members_map,
+        &status_summary.ranked_status_ids,
+        &status_summary.downtime_status_ids,
     )
     .await?;
 
-    let maint_and_ann = load_overview_maintenance_and_announcements(
-        state,
-        &page,
-        page_id,
-        project_id,
-        show_maintenance,
-        show_announcements,
-        now,
-    )
-    .await?;
+    // 3. Active incidents, active episodes, scheduled maintenance, active announcements, bar color rules.
+    let active_inc = load_overview_active_incidents_and_episodes(state, &overview_ctx).await?;
+
+    let maint_and_ann = load_overview_maintenance_and_announcements(state, &overview_ctx).await?;
 
     let timeline = load_overview_timeline_events(
         state,
-        &page,
-        page_id,
-        project_id,
-        only_show_scoped,
-        mode,
-        show_incidents,
-        show_maintenance,
-        &page_monitors,
+        &overview_ctx,
         maint_and_ann.maint_selection,
         maint_and_ann.maint_groups.started_ids,
-        start_date,
-        now,
     )
     .await?;
 

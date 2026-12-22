@@ -457,20 +457,43 @@ fn build_group_uptime_buckets(
     (groups_json, merged_downtime_map)
 }
 
+/// Parameters for computing status-page daily uptime aggregates from PostgreSQL timelines.
+#[derive(Debug, Clone, Copy)]
+pub struct UptimeHistoryQuery<'a> {
+    /// Monitor UUIDs whose daily uptime histories should be computed.
+    pub monitor_ids: &'a [Uuid],
+    /// `(group_id, member_monitor_ids)` pairs for monitor group uptime aggregates.
+    pub monitor_groups: &'a [(Uuid, Vec<Uuid>)],
+    /// Monitor group IDs whose member downtimes should be merged.
+    pub merged_downtime_group_ids: &'a HashSet<Uuid>,
+    /// Monitor status UUIDs ordered from lowest to highest severity.
+    pub ranked_status_ids: &'a [Uuid],
+    /// Monitor status UUIDs considered downtime.
+    pub downtime_status_ids: &'a HashSet<Uuid>,
+    /// Inclusive window start.
+    pub start: DateTime<Utc>,
+    /// Exclusive window end.
+    pub end: DateTime<Utc>,
+    /// Optional IANA timezone requested by the viewer.
+    pub requested_timezone: Option<&'a str>,
+}
+
 /// Computes `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, and
 /// `monitorGroupMergedDowntime` directly from PostgreSQL `MonitorStatusTimeline` rows.
-#[allow(clippy::too_many_arguments)]
 pub async fn compute_uptime_history(
     pool: &PgPool,
-    monitor_ids: &[Uuid],
-    monitor_groups: &[(Uuid, Vec<Uuid>)],
-    merged_downtime_group_ids: &HashSet<Uuid>,
-    ranked_status_ids: &[Uuid],
-    downtime_status_ids: &HashSet<Uuid>,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    requested_timezone: Option<&str>,
+    query: &UptimeHistoryQuery<'_>,
 ) -> StoreResult<UptimeHistoryJson> {
+    let &UptimeHistoryQuery {
+        monitor_ids,
+        monitor_groups,
+        merged_downtime_group_ids,
+        ranked_status_ids,
+        downtime_status_ids,
+        start,
+        end,
+        requested_timezone,
+    } = query;
     let (tz, tz_name) = resolve_timezone(requested_timezone);
     let buckets = build_day_buckets(start, end, tz);
 

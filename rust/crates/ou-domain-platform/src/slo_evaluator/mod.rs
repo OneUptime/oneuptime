@@ -46,9 +46,9 @@ use crate::slo::{
 };
 use crate::slo_feed::{
     is_unmeasured_status, js_round, post_slo_feed_item, slo_feed_chat_markdown, slo_markdown_link,
-    slo_status_color, status_changed_feed_parts, to_slo_feed_markdown, SloFeedRequestBudget,
-    SloFeedStatusMeasurement, AT_RISK, BUDGET_EXHAUSTED, HEALTHY, MISCONFIGURED, PAUSED,
-    STATUS_CHANGED, WAITING,
+    slo_status_color, status_changed_feed_parts, to_slo_feed_markdown, SloFeedItemInput,
+    SloFeedRequestBudget, SloFeedStatusMeasurement, AT_RISK, BUDGET_EXHAUSTED, HEALTHY,
+    MISCONFIGURED, PAUSED, STATUS_CHANGED, WAITING,
 };
 use crate::slo_metrics::{
     save_slo_metrics, status_metric_value, SloMetricSubject, SloMetricValues,
@@ -405,19 +405,29 @@ async fn load_active_slo_row(
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn measure_monitor_uptime_sli(
-    deps: &ExecutorDeps,
+struct SloEvalTarget<'a> {
+    deps: &'a ExecutorDeps,
     project_id: Uuid,
     slo_id: Uuid,
-    slo: &LoadedSloRow,
+    slo: &'a LoadedSloRow,
+    now: DateTime<Utc>,
+}
+
+async fn measure_monitor_uptime_sli(
+    target: &SloEvalTarget<'_>,
     target_is_valid: bool,
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
-    now: DateTime<Utc>,
     guard: &SloGuard<'_>,
     summary: &mut SloEvaluationSummary,
 ) -> Result<Option<MeasuredSli>, String> {
+    let &SloEvalTarget {
+        deps,
+        project_id,
+        slo_id,
+        slo,
+        now,
+    } = target;
     let m_ctx = load_monitor_uptime_context(&deps.pool, project_id, slo_id).await?;
     let reason = if slo.sli_type_raw != "Monitor Uptime" {
         Some("This SLO's SLI type is not one OneUptime measures. Choose Monitor Uptime, Request Success, Request Latency or Metric.")
@@ -499,19 +509,21 @@ async fn measure_monitor_uptime_sli(
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn measure_event_sli(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    slo_id: Uuid,
-    slo: &LoadedSloRow,
+    target: &SloEvalTarget<'_>,
     rules: &[FullBurnRateRule],
     target_is_valid: bool,
     window_start: DateTime<Utc>,
-    now: DateTime<Utc>,
     guard: &SloGuard<'_>,
     summary: &mut SloEvaluationSummary,
 ) -> Result<Option<MeasuredSli>, String> {
+    let &SloEvalTarget {
+        deps,
+        project_id,
+        slo_id,
+        slo,
+        now,
+    } = target;
     let is_metric = slo.sli_type == SliType::Metric;
     let service_ids = load_slo_service_ids(&deps.pool, slo_id).await?;
     let metric_cfg: Option<SloMetricQueryConfig> = slo
@@ -605,14 +617,17 @@ async fn measure_event_sli(
         Some(ch) => {
             let counted = measure_events(
                 ch,
-                project_id,
-                slo_id,
-                &counter,
-                needed_from,
-                slo.first_accumulated,
-                slo.last_accumulated,
-                slo.stored_fingerprint.as_deref() == Some(fingerprint.as_str()),
-                now,
+                &EventMeasurementInput {
+                    project_id,
+                    slo_id,
+                    counter: &counter,
+                    needed_from,
+                    stored_first: slo.first_accumulated,
+                    stored_last: slo.last_accumulated,
+                    is_same_counting: slo.stored_fingerprint.as_deref()
+                        == Some(fingerprint.as_str()),
+                    now,
+                },
             )
             .await?;
             // What the counts now cover, at once and without hooks: they are kept
@@ -712,19 +727,21 @@ struct EvaluatedSloOutcome<'a> {
     all_tiers: &'a [FullPolicyTier],
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn persist_and_notify_slo_evaluation(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    slo_id: Uuid,
-    slo: &LoadedSloRow,
+    target: &SloEvalTarget<'_>,
     measurement: &MeasuredSli,
     outcome: &EvaluatedSloOutcome<'_>,
     metric_subject: &SloMetricSubject<'_>,
     dashboard_url: &DashboardUrl,
     slo_link: &MarkdownText,
-    now: DateTime<Utc>,
 ) -> Result<(), String> {
+    let &SloEvalTarget {
+        deps,
+        project_id,
+        slo_id,
+        slo,
+        now,
+    } = target;
     let active_tier_uuid = outcome
         .active_tier_id_opt
         .as_deref()
@@ -800,13 +817,15 @@ async fn persist_and_notify_slo_evaluation(
         let (feed_info, more) = to_slo_feed_markdown(&parts);
         post_slo_feed_item(
             &deps.service,
-            project_id,
-            slo_id,
-            STATUS_CHANGED,
-            slo_status_color(outcome.new_status),
-            feed_info,
-            more,
-            now,
+            SloFeedItemInput {
+                project_id,
+                slo_id,
+                event_type: STATUS_CHANGED,
+                display_color: slo_status_color(outcome.new_status),
+                feed_info_in_markdown: feed_info,
+                more_information_in_markdown: more,
+                posted_at: now,
+            },
         )
         .await;
     }
@@ -901,20 +920,22 @@ async fn persist_and_notify_slo_evaluation(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn evaluate_slo_rules_and_tiers(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    slo_id: Uuid,
-    slo: &LoadedSloRow,
+    target: &SloEvalTarget<'_>,
     is_event_sli: bool,
     measurement: &MeasuredSli,
     outcome: &EvaluatedSloOutcome<'_>,
     rules: &[FullBurnRateRule],
     dashboard_url: &DashboardUrl,
-    now: DateTime<Utc>,
     summary: &mut SloEvaluationSummary,
 ) {
+    let &SloEvalTarget {
+        deps,
+        project_id,
+        slo_id,
+        slo,
+        now,
+    } = target;
     let current_tier = outcome
         .active_tier_id_opt
         .as_deref()
@@ -1052,30 +1073,29 @@ pub async fn evaluate_single_slo(
         slo.sli_type_raw.as_str(),
         "Request Success" | "Request Latency" | "Metric"
     );
+    let eval_target = SloEvalTarget {
+        deps,
+        project_id,
+        slo_id,
+        slo: &slo,
+        now,
+    };
     let maybe_measurement = if !is_event_sli {
         measure_monitor_uptime_sli(
-            deps,
-            project_id,
-            slo_id,
-            &slo,
+            &eval_target,
             target_is_valid,
             window_start,
             window_end,
-            now,
             &guard,
             &mut summary,
         )
         .await?
     } else {
         measure_event_sli(
-            deps,
-            project_id,
-            slo_id,
-            &slo,
+            &eval_target,
             &rules,
             target_is_valid,
             window_start,
-            now,
             &guard,
             &mut summary,
         )
@@ -1178,30 +1198,22 @@ pub async fn evaluate_single_slo(
     };
 
     persist_and_notify_slo_evaluation(
-        deps,
-        project_id,
-        slo_id,
-        &slo,
+        &eval_target,
         &measurement,
         &outcome,
         &metric_subject,
         &dashboard_url,
         &slo_link,
-        now,
     )
     .await?;
 
     evaluate_slo_rules_and_tiers(
-        deps,
-        project_id,
-        slo_id,
-        &slo,
+        &eval_target,
         is_event_sli,
         &measurement,
         &outcome,
         &rules,
         &dashboard_url,
-        now,
         &mut summary,
     )
     .await;

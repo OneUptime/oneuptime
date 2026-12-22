@@ -1,10 +1,27 @@
 //! Dashboard variable parsing, validation, and label/column application.
 
 use super::*;
+use crate::public_dashboard_promql::{
+    resolve_public_slo_history_variables, ValidatedDashboardVariable,
+};
 use crate::PlatformError;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+
+/// Applies validated viewer toolbar variable selections onto the dashboard's
+/// drawn variable definitions (`PublicDashboardResourceListPolicy.resolveDashboardVariableSelections`),
+/// enforcing selection bounds, `isMultiSelect`, and `CustomList`/`ProjectLabel` allowlists.
+pub fn resolve_dashboard_variable_selections(
+    drawn_config: &Value,
+    requested_variables: Option<&Value>,
+) -> Result<Vec<Value>, PlatformError> {
+    let validated = resolve_public_slo_history_variables(drawn_config, requested_variables)?;
+    Ok(validated
+        .iter()
+        .map(ValidatedDashboardVariable::to_json_value)
+        .collect())
+}
 
 // ============================================================================
 // The dashboard's variables

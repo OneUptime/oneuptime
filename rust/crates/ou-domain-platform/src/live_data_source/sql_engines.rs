@@ -26,6 +26,15 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt as _};
 // External Connectors: Prometheus, Loki, Elasticsearch, REST API, ClickHouse, Postgres
 // ============================================================================
 
+pub(super) struct PinnedHttpRequest<'a> {
+    pub(super) method: Method,
+    pub(super) url: &'a str,
+    pub(super) extra_headers: &'a [(&'a str, &'a str)],
+    pub(super) body: Option<Bytes>,
+    pub(super) timeout: Duration,
+    pub(super) include_default_auth: bool,
+}
+
 impl LiveDataSourceExecutor {
     pub(super) async fn send_pinned(
         &self,
@@ -36,21 +45,33 @@ impl LiveDataSourceExecutor {
         body: Option<Bytes>,
         timeout: Duration,
     ) -> Result<(u16, Bytes), String> {
-        self.send_pinned_with_auth(source, method, url, extra_headers, body, timeout, true)
-            .await
+        self.send_pinned_with_auth(
+            source,
+            PinnedHttpRequest {
+                method,
+                url,
+                extra_headers,
+                body,
+                timeout,
+                include_default_auth: true,
+            },
+        )
+        .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn send_pinned_with_auth(
         &self,
         source: &DataSourceRecord,
-        method: Method,
-        url: &str,
-        extra_headers: &[(&str, &str)],
-        body: Option<Bytes>,
-        timeout: Duration,
-        include_default_auth: bool,
+        req: PinnedHttpRequest<'_>,
     ) -> Result<(u16, Bytes), String> {
+        let PinnedHttpRequest {
+            method,
+            url,
+            extra_headers,
+            body,
+            timeout,
+            include_default_auth,
+        } = req;
         let (_parsed_url, resolved_ips) = resolve_and_validate_url(url, &self.ssrf_policy).await?;
         let mut headers = if include_default_auth {
             build_auth_headers(source)?
@@ -515,12 +536,14 @@ impl LiveDataSourceExecutor {
         let (status, body) = self
             .send_pinned_with_auth(
                 source,
-                Method::POST,
-                &url,
-                &header_refs,
-                Some(Bytes::from_static(b"SELECT 1")),
-                self.connect_timeout,
-                false,
+                PinnedHttpRequest {
+                    method: Method::POST,
+                    url: &url,
+                    extra_headers: &header_refs,
+                    body: Some(Bytes::from_static(b"SELECT 1")),
+                    timeout: self.connect_timeout,
+                    include_default_auth: false,
+                },
             )
             .await?;
         ensure_http_ok(status, &body, "ClickHouse")?;
@@ -565,12 +588,14 @@ impl LiveDataSourceExecutor {
         let (status, body) = self
             .send_pinned_with_auth(
                 source,
-                Method::POST,
-                &url,
-                &header_refs,
-                Some(Bytes::from(query_body)),
-                self.query_timeout,
-                false,
+                PinnedHttpRequest {
+                    method: Method::POST,
+                    url: &url,
+                    extra_headers: &header_refs,
+                    body: Some(Bytes::from(query_body)),
+                    timeout: self.query_timeout,
+                    include_default_auth: false,
+                },
             )
             .await?;
         ensure_http_ok(status, &body, "ClickHouse")?;
