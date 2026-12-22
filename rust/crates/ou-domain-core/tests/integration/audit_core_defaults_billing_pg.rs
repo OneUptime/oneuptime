@@ -13,13 +13,15 @@ use axum::{Json as AxumJson, Router};
 use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
-use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_base_api::{
+    AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
+};
 use ou_billing::{
-    BillingError, BillingProvider, BillingSubscription, ChangePlanOutcome, ChangePlanRequest,
-    ExtendTrialRequest, Invoice, InvoiceCharge, InvoicePaymentResult, MarketplaceBalanceRecharge,
-    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
-    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
-    SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
+    BillingError, BillingProvider, BillingSettings, BillingSubscription, ChangePlanOutcome,
+    ChangePlanRequest, ExtendTrialRequest, Invoice, InvoiceCharge, InvoicePaymentResult,
+    MarketplaceBalanceRecharge, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
@@ -34,7 +36,8 @@ use ou_db_pg::service::{
 };
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    AccessChangeRelay, DbError, DeleteBy, InteractionProps, PermissionRefreshRelay, PgHookRegistry,
+    AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, DbError, DeleteBy,
+    HookContext, InteractionProps, ModelHooks, OnDelete, PermissionRefreshRelay, PgHookRegistry,
     PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
@@ -55,7 +58,8 @@ use ou_domain_core::github::{
     CodeWebhookHandler, GitHubWebhookHandlingResult, VerifiedCodeHostDelivery,
 };
 use ou_domain_core::hooks::{
-    register_model_hooks_with_billing, ProjectBillingConfig, TeamHooks, TeamOwnerBuiltInGuardHooks,
+    register_model_hooks_with_billing, ProjectBillingConfig, ProjectHooks, TeamHooks,
+    TeamOwnerBuiltInGuardHooks,
 };
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::project_defaults::{
@@ -3553,12 +3557,24 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
     .bind(project_id)
     .execute(&pool)
     .await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId") VALUES ($1, $2)"#,
+    )
+    .bind(slo_id)
+    .bind(mon_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "MonitorService" ("monitorId", "serviceId") VALUES ($1, $2)"#)
+        .bind(mon_id)
+        .bind(svc_id)
+        .execute(&pool)
+        .await?;
 
     let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
     resolver.add_project(ProjectAuthState {
         project_id: pid_str.clone(),
         is_blocked: false,
-        current_plan: Some(PlanType::Growth),
+        current_plan: Some(PlanType::Enterprise),
         is_subscription_unpaid: false,
         requires_sso: false,
     });
@@ -3617,6 +3633,18 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
                 .and_then(|g| g.iter().find(|x| x["relation"] == "MonitorStatusPages"))
                 .ok_or("MonitorStatusPages group")?;
             assert_eq!(sp_grp["count"], 1);
+            let slo_grp = body["groups"]
+                .as_array()
+                .and_then(|g| g.iter().find(|x| x["relation"] == "MonitorSlos"))
+                .ok_or("MonitorSlos group")?;
+            assert_eq!(slo_grp["count"], 1);
+        }
+        if kind == "service" {
+            let sm_grp = body["groups"]
+                .as_array()
+                .and_then(|g| g.iter().find(|x| x["relation"] == "ServiceMonitors"))
+                .ok_or("ServiceMonitors group")?;
+            assert_eq!(sm_grp["count"], 1);
         }
     }
     let (st, _) = req_json(
@@ -4387,6 +4415,698 @@ async fn async_guards_fallback_without_primary_pool_work_on_pg() -> TestResult {
         },
     )
     .await?;
+
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct RecordingAccessAnnouncer {
+    changes: Mutex<Vec<AccessChange>>,
+}
+
+#[async_trait]
+impl AccessChangeAnnouncer for RecordingAccessAnnouncer {
+    async fn announce(&self, change: AccessChange) {
+        self.changes.lock().push(change);
+    }
+}
+
+/// Thin wrapper around `InMemoryAuthResolver` that records every `forget_current_plan` call.
+#[derive(Debug)]
+struct PlanForgetTrackingAuth {
+    inner: Arc<InMemoryAuthResolver>,
+    forgotten_plans: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl AuthResolver for PlanForgetTrackingAuth {
+    async fn is_mcp_oauth_enabled(&self) -> bool {
+        self.inner.is_mcp_oauth_enabled().await
+    }
+
+    async fn is_enterprise_edition(&self) -> bool {
+        self.inner.is_enterprise_edition().await
+    }
+
+    async fn verify_mcp_delegation(
+        &self,
+        raw_token: &str,
+    ) -> Result<ou_base_api::McpDelegationClaims, DbError> {
+        self.inner.verify_mcp_delegation(raw_token).await
+    }
+
+    async fn resolve_api_key(
+        &self,
+        key_uuid: Uuid,
+    ) -> Result<Option<ou_base_api::ResolvedApiKey>, DbError> {
+        self.inner.resolve_api_key(key_uuid).await
+    }
+
+    async fn resolve_user_session(&self, raw_token: &str) -> Result<UserSessionClaims, DbError> {
+        self.inner.resolve_user_session(raw_token).await
+    }
+
+    async fn is_user_blocked(&self, user_id: &str) -> Result<bool, DbError> {
+        self.inner.is_user_blocked(user_id).await
+    }
+
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectAuthState>, DbError> {
+        self.inner.get_project(project_id).await
+    }
+
+    async fn forget_current_plan(&self, project_id: &str) {
+        self.forgotten_plans.lock().push(project_id.to_string());
+        self.inner.forget_current_plan(project_id).await;
+    }
+
+    async fn check_project_sso(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<ou_base_api::SsoCheckStatus, DbError> {
+        self.inner
+            .check_project_sso(user_id, project_id, headers)
+            .await
+    }
+
+    async fn get_user_global_permissions(
+        &self,
+        user_id: &str,
+    ) -> Result<UserGlobalAccessPermission, DbError> {
+        self.inner.get_user_global_permissions(user_id).await
+    }
+
+    async fn get_user_tenant_permissions(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<UserTenantAccessPermission>, DbError> {
+        self.inner
+            .get_user_tenant_permissions(user_id, project_id)
+            .await
+    }
+
+    async fn get_user_team_ids(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<String>, DbError> {
+        self.inner.get_user_team_ids(user_id, project_id).await
+    }
+}
+
+/// Billing provider that asserts `"Project"` is ALREADY deleted in PostgreSQL before
+/// cancelling any Stripe subscription (`R2-T2-03` DB-delete-before-Stripe-cancel invariant).
+#[derive(Debug)]
+struct OrderingBillingProvider {
+    pool: sqlx::PgPool,
+    project_id: Uuid,
+    timeline: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl BillingProvider for OrderingBillingProvider {
+    async fn create_customer(&self, _: NewCustomer<'_>) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn subscribe_to_plan(
+        &self,
+        _: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn subscribe_to_metered_plan(
+        &self,
+        _: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn is_promo_code_valid(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(false)
+    }
+
+    async fn change_plan(
+        &self,
+        _: &str,
+        _: &[SubscriptionItemSpec],
+        _: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn add_or_update_metered_pricing(
+        &self,
+        _: &str,
+        _: &MeteredPlanPrice,
+        _: u64,
+        _: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn pay_invoice(&self, _: &str) -> Result<InvoicePaymentResult, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn extend_trial(&self, _: &str, _: u32, now: i64) -> Result<i64, BillingError> {
+        Ok(now)
+    }
+
+    async fn cancel_subscription(&self, subscription_id: &str) -> Result<(), BillingError> {
+        let still_exists: bool =
+            sqlx::query_scalar(r#"SELECT EXISTS (SELECT 1 FROM "Project" WHERE "_id" = $1)"#)
+                .bind(self.project_id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|e| BillingError::StripeApi {
+                    status: 500,
+                    message: e.to_string(),
+                })?;
+        self.timeline.lock().push(format!(
+            "stripe:cancel:{subscription_id}:project_exists={still_exists}"
+        ));
+        Ok(())
+    }
+
+    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
+        Ok(0)
+    }
+
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn get_subscription(&self, id: &str) -> Result<BillingSubscription, BillingError> {
+        Ok(BillingSubscription {
+            id: id.to_string(),
+            customer_id: "cus_ord".to_string(),
+            status: "active".to_string(),
+            items: Vec::new(),
+            trial_end: None,
+            collection_method: None,
+        })
+    }
+
+    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
+        Ok(SubscriptionStatus::Active)
+    }
+
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        Ok(SubscriptionStatusPage {
+            subscriptions: Vec::new(),
+            has_more: false,
+        })
+    }
+
+    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(false)
+    }
+
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Ok("seti_ord".to_string())
+    }
+
+    async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn get_invoice(&self, _: &str, _: &str) -> Result<Invoice, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        _: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+}
+
+/// Spy hook mirroring `ou-ee`'s `ProjectBillingHooks` (`beforeProjectsDelete` &
+/// `afterProjectsDelete`, including EE inserting `"DeletedProject"` without `deletionReason`).
+#[derive(Debug)]
+struct MarketplaceProjectDeleteSpyHooks {
+    pool: sqlx::PgPool,
+    timeline: Arc<Mutex<Vec<String>>>,
+    refuse_before_delete: bool,
+    write_ee_deleted_project_row: bool,
+}
+
+#[async_trait]
+impl ModelHooks for MarketplaceProjectDeleteSpyHooks {
+    async fn on_before_delete(
+        &self,
+        _ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let project_id = delete_by
+            .query
+            .get("_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let exists = if let Some(pid) = project_id {
+            sqlx::query_scalar::<_, bool>(
+                r#"SELECT EXISTS (SELECT 1 FROM "Project" WHERE "_id" = $1)"#,
+            )
+            .bind(pid)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(false)
+        } else {
+            false
+        };
+        self.timeline
+            .lock()
+            .push(format!("ee:before_delete:project_exists={exists}"));
+        if self.refuse_before_delete {
+            return Err(DbError::BadData(
+                "Refused by pre-delete marketplace guard".to_string(),
+            ));
+        }
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(project_id),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.timeline.lock().push("ee:after_delete".to_string());
+        if self.write_ee_deleted_project_row {
+            if let Some(Some(pid)) = on_delete.carry_forward.take::<Option<Uuid>>() {
+                if deleted_ids.contains(&pid) {
+                    sqlx::query(
+                        r#"INSERT INTO "DeletedProject" ("_id", "version", "projectId", "projectName", "projectDeletedAt")
+                           VALUES ($1, 1, $2, 'EE Logged Proj', now())"#,
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(pid)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|e| DbError::Database(e.to_string()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Regression test for `#16347` (`R2-T2-03`):
+/// - `POST /project/:id/delete-project` deletes through `PgService::delete_by`, firing both
+///   `ProjectHooks` and Enterprise `ProjectBillingHooks` (`on_before_delete` / `on_delete_success`).
+/// - DB deletion completes BEFORE Stripe subscription cancellation (`project_exists=false`).
+/// - `DeletedProject` is recorded unconditionally (even with `billing_enabled = false`), never
+///   duplicated when Enterprise hooks already insert a row, and always preserves `deletionReason`.
+/// - Plan cache (`forget_current_plan`) and realtime `AccessChange` (`ProjectBlockChanged` +
+///   `PermissionsChanged`) are invalidated on delete.
+/// - If `on_before_delete` refuses deletion, Stripe is NEVER cancelled and `DeletedProject` is
+///   NEVER recorded.
+#[tokio::test]
+async fn delete_project_routes_through_pg_service_hooks_orders_stripe_after_db_records_deleted_project_and_invalidates_caches(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let owner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isMasterAdmin", "isEmailVerified")
+           VALUES ($1, 1, 'del-owner@example.test', 'Del Owner', 'del-owner', false, true)"#,
+    )
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+
+    // --- Scenario A: billing_enabled = true, ProjectHooks + EE MarketplaceSpyHooks ---
+    let proj_a = Uuid::new_v4();
+    let pid_a = proj_a.to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdByUserId",
+               "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId", "planName")
+           VALUES ($1, 1, 'Billed Proj', 'billed-proj', $2, 'sub_flat_a', 'sub_metered_a', 'Growth')"#,
+    )
+    .bind(proj_a)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+
+    let timeline_a = Arc::new(Mutex::new(Vec::<String>::new()));
+    let billing_a = Arc::new(OrderingBillingProvider {
+        pool: pool.clone(),
+        project_id: proj_a,
+        timeline: Arc::clone(&timeline_a),
+    });
+    let announcer_a = Arc::new(RecordingAccessAnnouncer::default());
+    let access_relay_a = AccessChangeRelay::new();
+    assert!(access_relay_a.relay_to(Arc::clone(&announcer_a) as Arc<dyn AccessChangeAnnouncer>));
+
+    let mut reg_a = PgHookRegistry::new();
+    let proj_hooks_a = ProjectHooks::with_billing_config(ProjectBillingConfig {
+        billing_enabled: true,
+        billing_settings: BillingSettings {
+            enabled: true,
+            ..BillingSettings::default()
+        },
+        billing_provider: Some(Arc::clone(&billing_a) as Arc<dyn BillingProvider>),
+        pool: Some(pool.clone()),
+        ..ProjectBillingConfig::default()
+    })
+    .with_access_changes(access_relay_a);
+    reg_a.register("Project", Arc::new(proj_hooks_a))?;
+    reg_a.register_additional(
+        "Project",
+        Arc::new(MarketplaceProjectDeleteSpyHooks {
+            pool: pool.clone(),
+            timeline: Arc::clone(&timeline_a),
+            refuse_before_delete: false,
+            write_ee_deleted_project_row: true,
+        }),
+    )?;
+    let pg_svc_a = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: reg_a,
+            ..PgServiceConfig::default()
+        },
+    ));
+
+    let inner_auth = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    inner_auth.add_project(ProjectAuthState {
+        project_id: pid_a.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    inner_auth.set_user_global_permissions(
+        owner_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![pid_a.clone()],
+            global_permissions: vec!["CurrentUser".into(), "User".into()],
+        },
+    );
+    inner_auth.set_user_tenant_permissions(
+        owner_id.to_string(),
+        &pid_a,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let owner_tok = inner_auth.sign_user_jwt(&UserSessionClaims {
+        user_id: owner_id.to_string(),
+        session_id: Some("sess-del-a".into()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let forgotten_a = Arc::new(Mutex::new(Vec::<String>::new()));
+    let tracking_auth_a = Arc::new(PlanForgetTrackingAuth {
+        inner: Arc::clone(&inner_auth),
+        forgotten_plans: Arc::clone(&forgotten_a),
+    });
+
+    let mut state_a = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            billing_enabled: true,
+            ..CoreDomainConfig::default()
+        },
+        tracking_auth_a,
+        Arc::new(PgCoreStore::new(pool.clone())),
+    );
+    state_a.records = Some(pg_svc_a);
+    state_a.billing_provider = Some(billing_a);
+    let app_a = build_router(Arc::new(state_a));
+
+    let (st, body) = req_json(
+        &app_a,
+        Method::POST,
+        &format!("/project/{proj_a}/delete-project"),
+        &owner_tok,
+        Some(&pid_a),
+        Some(json!({ "data": { "deletionReason": "Switching provider" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    // Verify exact ordering: EE before_delete (row exists) -> DB DELETE -> Stripe cancel (row gone) -> EE after_delete
+    assert_eq!(
+        *timeline_a.lock(),
+        vec![
+            "ee:before_delete:project_exists=true".to_string(),
+            "stripe:cancel:sub_flat_a:project_exists=false".to_string(),
+            "stripe:cancel:sub_metered_a:project_exists=false".to_string(),
+            "ee:after_delete".to_string(),
+        ]
+    );
+    // Plan cache invalidated
+    assert_eq!(*forgotten_a.lock(), vec![pid_a.clone()]);
+    // Realtime AccessChange announced for both ProjectBlockChanged and PermissionsChanged
+    let changes_a = announcer_a.changes.lock().clone();
+    assert!(changes_a.contains(&AccessChange::ProjectBlockChanged {
+        project_id: pid_a.clone(),
+    }));
+    assert!(changes_a.contains(&AccessChange::PermissionsChanged {
+        user_id: None,
+        project_id: Some(pid_a.clone()),
+    }));
+    // Exactly ONE DeletedProject row (no duplicate with EE hook) AND deletionReason backfilled!
+    let deleted_rows_a: Vec<(Option<String>,)> =
+        sqlx::query_as(r#"SELECT "deletionReason" FROM "DeletedProject" WHERE "projectId" = $1"#)
+            .bind(proj_a)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(deleted_rows_a.len(), 1);
+    assert_eq!(deleted_rows_a[0].0.as_deref(), Some("Switching provider"));
+
+    // --- Scenario B: billing_enabled = false STILL records DeletedProject with deletionReason ---
+    let proj_b = Uuid::new_v4();
+    let pid_b = proj_b.to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdByUserId")
+           VALUES ($1, 1, 'SelfHosted Proj', 'selfhosted-proj', $2)"#,
+    )
+    .bind(proj_b)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+    inner_auth.add_project(ProjectAuthState {
+        project_id: pid_b.clone(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    inner_auth.set_user_tenant_permissions(
+        owner_id.to_string(),
+        &pid_b,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let announcer_b = Arc::new(RecordingAccessAnnouncer::default());
+    let access_relay_b = AccessChangeRelay::new();
+    assert!(access_relay_b.relay_to(Arc::clone(&announcer_b) as Arc<dyn AccessChangeAnnouncer>));
+    let mut reg_b = PgHookRegistry::new();
+    reg_b.register(
+        "Project",
+        Arc::new(ProjectHooks::default().with_access_changes(access_relay_b)),
+    )?;
+    let pg_svc_b = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: reg_b,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let forgotten_b = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut state_b = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        Arc::new(PlanForgetTrackingAuth {
+            inner: Arc::clone(&inner_auth),
+            forgotten_plans: Arc::clone(&forgotten_b),
+        }),
+        Arc::new(PgCoreStore::new(pool.clone())),
+    );
+    state_b.records = Some(pg_svc_b);
+    let app_b = build_router(Arc::new(state_b));
+
+    let (st, body) = req_json(
+        &app_b,
+        Method::POST,
+        &format!("/project/{proj_b}/delete-project"),
+        &owner_tok,
+        Some(&pid_b),
+        Some(json!({ "data": { "deletionReason": "Self-hosted cleanup" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let deleted_rows_b: Vec<(Option<String>, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "deletionReason", "projectDeletedByUserId" FROM "DeletedProject" WHERE "projectId" = $1"#,
+    )
+    .bind(proj_b)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(deleted_rows_b.len(), 1);
+    assert_eq!(deleted_rows_b[0].0.as_deref(), Some("Self-hosted cleanup"));
+    assert_eq!(deleted_rows_b[0].1, Some(owner_id));
+    assert_eq!(*forgotten_b.lock(), vec![pid_b.clone()]);
+    assert!(announcer_b
+        .changes
+        .lock()
+        .contains(&AccessChange::ProjectBlockChanged { project_id: pid_b }));
+
+    // --- Scenario C: refused on_before_delete leaves project alive and NEVER cancels Stripe ---
+    let proj_c = Uuid::new_v4();
+    let pid_c = proj_c.to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdByUserId",
+               "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId")
+           VALUES ($1, 1, 'Guarded Proj', 'guarded-proj', $2, 'sub_flat_c', 'sub_metered_c')"#,
+    )
+    .bind(proj_c)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+    inner_auth.add_project(ProjectAuthState {
+        project_id: pid_c.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    inner_auth.set_user_tenant_permissions(
+        owner_id.to_string(),
+        &pid_c,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let timeline_c = Arc::new(Mutex::new(Vec::<String>::new()));
+    let billing_c = Arc::new(OrderingBillingProvider {
+        pool: pool.clone(),
+        project_id: proj_c,
+        timeline: Arc::clone(&timeline_c),
+    });
+    let mut reg_c = PgHookRegistry::new();
+    reg_c.register(
+        "Project",
+        Arc::new(ProjectHooks::with_billing_config(ProjectBillingConfig {
+            billing_enabled: true,
+            billing_settings: BillingSettings {
+                enabled: true,
+                ..BillingSettings::default()
+            },
+            billing_provider: Some(Arc::clone(&billing_c) as Arc<dyn BillingProvider>),
+            pool: Some(pool.clone()),
+            ..ProjectBillingConfig::default()
+        })),
+    )?;
+    reg_c.register_additional(
+        "Project",
+        Arc::new(MarketplaceProjectDeleteSpyHooks {
+            pool: pool.clone(),
+            timeline: Arc::clone(&timeline_c),
+            refuse_before_delete: true,
+            write_ee_deleted_project_row: false,
+        }),
+    )?;
+    let pg_svc_c = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: reg_c,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let mut state_c = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            billing_enabled: true,
+            ..CoreDomainConfig::default()
+        },
+        inner_auth,
+        Arc::new(PgCoreStore::new(pool.clone())),
+    );
+    state_c.records = Some(pg_svc_c);
+    state_c.billing_provider = Some(billing_c);
+    let app_c = build_router(Arc::new(state_c));
+
+    let (st, err_body) = req_json(
+        &app_c,
+        Method::POST,
+        &format!("/project/{proj_c}/delete-project"),
+        &owner_tok,
+        Some(&pid_c),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err_body}");
+    let still_alive: bool =
+        sqlx::query_scalar(r#"SELECT EXISTS (SELECT 1 FROM "Project" WHERE "_id" = $1)"#)
+            .bind(proj_c)
+            .fetch_one(&pool)
+            .await?;
+    assert!(still_alive, "refused delete must leave project row intact");
+    assert_eq!(
+        *timeline_c.lock(),
+        vec!["ee:before_delete:project_exists=true".to_string()],
+        "Stripe cancel and after_delete must NEVER run when before_delete refuses"
+    );
+    let logged_c: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "DeletedProject" WHERE "projectId" = $1"#)
+            .bind(proj_c)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(logged_c, 0);
 
     Ok(())
 }

@@ -7,7 +7,9 @@
 //! and `NotificationService` (`rechargeBalance`, `rechargeIfBalanceIsLow`,
 //! `AutoRechargeStateRequest`).
 
+use crate::projects::pg_service_for_project_delete;
 use crate::projects_served_again;
+use crate::shown_image_access::enrich_props_for_project;
 use crate::state::{CoreDomainState, ProjectRecord};
 use crate::{
     assert_credential_can_write, assert_master_admin, assert_permitted_in_project, authenticate,
@@ -25,10 +27,9 @@ use ou_billing::{
     MeteredPlanReportOptions, ProductType, ServerMeteredPlan,
 };
 use ou_cache::CacheBackend;
-use ou_db_pg::PlanType;
+use ou_db_pg::{find_table, DatabaseRequestType, DeleteBy, PlanType};
 use ou_notifications::operator_slack::ProjectDeletedNotice;
 use serde_json::{json, Map, Value};
-use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1794,17 +1795,15 @@ pub(crate) async fn delete_project(
     };
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_credential_can_write(&props)?;
-
-    let tenant_matches = props
+    if !props
         .tenant_id
         .as_deref()
-        .is_some_and(|t| t.eq_ignore_ascii_case(&project_id));
-    if !tenant_matches {
+        .is_some_and(|t| t.eq_ignore_ascii_case(&project_id))
+    {
         return Err(DomainError::BadData(
             PROJECT_ID_MISMATCH_MESSAGE.to_string(),
         ));
     }
-
     assert_permitted_in_project(
         &props,
         &project_id,
@@ -1824,138 +1823,135 @@ pub(crate) async fn delete_project(
         })
         .filter(|s| !s.is_empty());
 
-    let mut project = state
+    let project = state
         .store
         .get_project(&project_id)
         .await?
         .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
 
-    // Snapshot metadata and live subscription status BEFORE cancelling subscriptions so the
-    // operator Slack notice shows what the customer was paying for (#14691).
-    let slack_notice = if state.config.operator_slack.on_deleted_project.is_some() {
-        let mut created_at: Option<DateTime<Utc>> = None;
-        let mut plan_name: Option<String> = Some(project.plan.as_str().to_owned());
-        let mut created_by_name: Option<String> = None;
-        let mut created_by_email: Option<String> = None;
-        if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
-            if let Ok(Some(row)) = sqlx::query(
-                r#"SELECT p."createdAt", p."planName",
-                          COALESCE(u."name", p."createdOwnerName") AS "creatorName",
-                          COALESCE(u."email", p."createdOwnerEmail") AS "creatorEmail"
-                   FROM "Project" p
-                   LEFT JOIN "User" u ON u."_id" = p."createdByUserId" AND u."deletedAt" IS NULL
-                   WHERE p."_id" = $1"#,
-            )
-            .bind(pid)
-            .fetch_optional(pool)
-            .await
-            {
-                created_at = row
-                    .try_get::<Option<DateTime<Utc>>, _>("createdAt")
-                    .ok()
-                    .flatten();
-                if let Ok(Some(plan)) = row.try_get::<Option<String>, _>("planName") {
-                    if !plan.is_empty() {
-                        plan_name = Some(plan);
-                    }
-                }
-                created_by_name = row
-                    .try_get::<Option<String>, _>("creatorName")
-                    .ok()
-                    .flatten();
-                created_by_email = row
-                    .try_get::<Option<String>, _>("creatorEmail")
-                    .ok()
-                    .flatten();
-            }
-        }
-        let mut subscription_status = project.payment_provider_subscription_status.clone();
-        if state.config.billing_enabled {
-            if let (Some(provider), Some(sub_id)) = (
-                state.billing_service().provider_if_enabled(),
-                project
-                    .payment_provider_subscription_id
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty()),
-            ) {
-                match provider.get_subscription_status(sub_id).await {
-                    Ok(status) => {
-                        let s = status.as_str();
-                        if !s.is_empty() {
-                            subscription_status = Some(s.to_owned());
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            project_id = %project_id,
-                            error = %err,
-                            "Could not read the subscription status of deleted project for its Slack message"
-                        );
-                    }
-                }
-            }
-        }
-        Some(ProjectDeletedNotice {
-            project_id: Some(project_id.clone()),
-            project_name: (!project.name.is_empty()).then(|| project.name.clone()),
-            created_at,
-            plan_name,
-            subscription_status,
-            created_by_name,
-            created_by_email,
-            deletion_reason: deletion_reason.clone(),
-        })
-    } else {
-        None
-    };
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        let project_table = find_table("Project").ok_or_else(|| {
+            DomainError::Internal("Project table missing from schema.".to_string())
+        })?;
+        let caller_props = enrich_props_for_project(pool, &props, &project_id).await?;
+        let service = pg_service_for_project_delete(&state, pool);
 
-    if state.config.billing_enabled {
-        if let Some(provider) = state.billing_service().provider_if_enabled() {
-            if let Some(sub_id) = project
-                .payment_provider_subscription_id
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                provider
-                    .cancel_subscription(sub_id)
-                    .await
-                    .map_err(billing_error_to_domain)?;
-            }
-            if let Some(metered_id) = project
-                .payment_provider_metered_subscription_id
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                provider
-                    .cancel_subscription(metered_id)
-                    .await
-                    .map_err(billing_error_to_domain)?;
-            }
+        let mut delete_by = DeleteBy::new(
+            Map::from_iter([("_id".to_string(), Value::String(project_id.clone()))]),
+            caller_props.clone(),
+        );
+        if let Some(ref reason) = deletion_reason {
+            delete_by
+                .misc_data_props
+                .insert("deletionReason".to_string(), Value::String(reason.clone()));
         }
-        state
+
+        // Delete through PgService so ProjectHooks (AccessChange, Slack, post-delete Stripe
+        // cancellation) and Enterprise ProjectBillingHooks (marketplace billing & Vercel
+        // unlinking) run in Node's exact onBeforeDelete -> DELETE -> onDeleteSuccess order.
+        if service.delete_by(project_table, delete_by).await? == 0 {
+            return Err(service
+                .get_unwritten_by_id_error(
+                    project_table,
+                    pid,
+                    &caller_props,
+                    DatabaseRequestType::Delete,
+                )
+                .await
+                .into());
+        }
+
+        // Record DeletedProject unconditionally (even when billing_enabled == false), without
+        // duplicating an Enterprise row while ensuring deletionReason is preserved.
+        let already_recorded: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "DeletedProject" WHERE "projectId" = $1)"#,
+        )
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(false);
+        if already_recorded {
+            if let Some(ref reason) = deletion_reason {
+                if let Err(err) = sqlx::query(
+                    r#"UPDATE "DeletedProject" SET "deletionReason" = $1, "updatedAt" = now()
+                       WHERE "projectId" = $2 AND "deletionReason" IS NULL"#,
+                )
+                .bind(reason)
+                .bind(pid)
+                .execute(pool)
+                .await
+                {
+                    tracing::warn!(project_id = %project_id, error = %err, "failed to backfill deletionReason on DeletedProject");
+                }
+            }
+        } else if let Err(err) = state
             .store
             .record_deleted_project(
                 &project,
                 deletion_reason.as_deref(),
                 props.user_id.as_deref(),
             )
-            .await?;
+            .await
+        {
+            tracing::warn!(project_id = %project_id, error = %err, "failed to record DeletedProject after project deletion");
+        }
+        state.auth.forget_current_plan(&project_id).await;
+        return Ok(Json(json!({})));
     }
 
-    if let Some(pool) = state.store.pg_pool() {
-        let pid = Uuid::parse_str(&project_id)
-            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
-        sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
-            .bind(pid)
-            .execute(pool)
-            .await
-            .map_err(|e| DomainError::Internal(e.to_string()))?;
-    } else {
-        project.is_deleted = true;
-        state.store.upsert_project(project).await?;
+    // In-memory store path: delete first, log DeletedProject unconditionally, forget plan,
+    // notify Slack, and cancel subscriptions best-effort.
+    let mut deleted_project = project.clone();
+    deleted_project.is_deleted = true;
+    state.store.upsert_project(deleted_project).await?;
+    if let Err(err) = state
+        .store
+        .record_deleted_project(
+            &project,
+            deletion_reason.as_deref(),
+            props.user_id.as_deref(),
+        )
+        .await
+    {
+        tracing::warn!(project_id = %project_id, error = %err, "failed to record DeletedProject after in-memory deletion");
     }
-    if let Some(notice) = slack_notice {
-        state.config.operator_slack.notify_project_deleted(&notice);
+    state.auth.forget_current_plan(&project_id).await;
+    let billing_svc = state.billing_service();
+    let provider = state
+        .config
+        .billing_enabled
+        .then(|| billing_svc.provider_if_enabled())
+        .flatten();
+    if state.config.operator_slack.on_deleted_project.is_some() {
+        state
+            .config
+            .operator_slack
+            .notify_project_deleted(&ProjectDeletedNotice {
+                project_id: Some(project_id.clone()),
+                project_name: (!project.name.is_empty()).then(|| project.name.clone()),
+                created_at: None,
+                plan_name: Some(project.plan.as_str().to_owned()),
+                subscription_status: project.payment_provider_subscription_status.clone(),
+                created_by_name: None,
+                created_by_email: None,
+                deletion_reason,
+            });
+    }
+    if let Some(provider) = provider {
+        for sub_id in [
+            project.payment_provider_subscription_id.as_deref(),
+            project.payment_provider_metered_subscription_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        {
+            if let Err(err) = provider.cancel_subscription(sub_id).await {
+                tracing::warn!(project_id = %project_id, subscription_id = %sub_id, error = %err, "failed to cancel subscription after project deletion");
+            }
+        }
     }
     Ok(Json(json!({})))
 }

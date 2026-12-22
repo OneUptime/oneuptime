@@ -4,6 +4,7 @@
 //! these builds it again at once (`TeamMemberService.refreshTokens`), as the membership's own
 //! delete does - on PostgreSQL, through the server's `PgAuthResolver` and its shared cache.
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode};
@@ -12,8 +13,18 @@ use http_body_util::BodyExt;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{PgAuthResolver, PgAuthSettings, HEADER_PROJECT_ID};
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
+use ou_db_pg::{
+    CarryForward, DbError, DeleteBy, HookContext, ModelHooks, OnDelete, PgHookRegistry, PgService,
+    PgServiceConfig, SqlxPgExecutor,
+};
+use ou_domain_core::hooks::TeamMemberHooks;
+use ou_domain_core::projects::REMOVE_FROM_SOME_TEAMS_ONLY_MESSAGE;
+use ou_domain_core::{
+    api_key_hash, build_router, CoreDomainConfig, CoreDomainState, PgCoreStore,
+    USER_SESSION_REQUIRED_MESSAGE,
+};
 use ou_testkit::or_skip;
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::net::SocketAddr;
@@ -535,5 +546,270 @@ async fn admin_remove_from_project_succeeds_with_cookie_and_enforces_owner_and_s
         )
     );
     assert_eq!(scene.memberships_of(&scim_target).await?, 1);
+    Ok(())
+}
+
+/// Spy hook mirroring `ou-ee`'s `TeamMemberBillingHooks` (`TeamMember:SyncSubscriptionSeats`):
+/// records every `on_before_delete` + `on_delete_success` pair fired via `PgService::delete_by`.
+#[derive(Debug, Default)]
+struct SeatSyncSpyHooks {
+    before_count: Mutex<usize>,
+    synced_deletions: Mutex<Vec<Vec<Uuid>>>,
+}
+
+#[async_trait]
+impl ModelHooks for SeatSyncSpyHooks {
+    async fn on_before_delete(
+        &self,
+        _ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        *self.before_count.lock() += 1;
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(true),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if on_delete.carry_forward.take::<bool>().is_some() {
+            self.synced_deletions.lock().push(deleted_ids.to_vec());
+        }
+        Ok(())
+    }
+}
+
+/// Regression test for `#16346` (`R2-T2-02`):
+/// - `POST /api/team-member/remove-user-from-project` rejects project API keys (`422`).
+/// - A team owner holding `RemoveProjectTeamMembers` with `scope = 'Owned'` is refused
+///   (`400 REMOVE_FROM_SOME_TEAMS_ONLY_MESSAGE`) when targeting a member who also belongs
+///   to an unowned team, leaving 0 rows deleted.
+/// - Both `POST /api/team-member/remove-user-from-project` (for an in-reach target) and
+///   `POST /api/team-member/:id/leave` delete via `PgService::delete_by`, firing both
+///   `TeamMemberHooks` and additional `TeamMember` billing hooks (`TeamMember:SyncSubscriptionSeats`).
+#[tokio::test]
+async fn remove_user_from_project_and_leave_enforce_user_session_owned_scope_and_fire_seat_sync_hooks(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(10_000));
+    let resolver = Arc::new(
+        PgAuthResolver::with_signing_key(
+            pool.clone(),
+            PgAuthSettings {
+                encryption_secret: Some(SECRET.to_string()),
+                previous_encryption_secret: None,
+                billing_enabled: false,
+                subscription_plans: Vec::new(),
+                mcp_oauth_enabled: false,
+                enterprise_edition: false,
+            },
+            SECRET.to_string(),
+        )
+        .with_shared_cache(cache),
+    );
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(SECRET));
+    let config = CoreDomainConfig {
+        encryption_secret: SECRET.to_string(),
+        ..CoreDomainConfig::default()
+    };
+    let mut state = CoreDomainState::with_in_memory_providers(config, resolver.clone(), store);
+    assert!(state.permissions.relay_to(resolver));
+
+    let seat_spy = Arc::new(SeatSyncSpyHooks::default());
+    let mut registry = PgHookRegistry::new();
+    registry.register(
+        "TeamMember",
+        Arc::new(TeamMemberHooks::default().with_permissions(state.permissions.clone())),
+    )?;
+    registry.register_additional("TeamMember", Arc::clone(&seat_spy) as Arc<dyn ModelHooks>)?;
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            encryption_secret: SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    state.records = Some(pg_service);
+
+    let scene = Scene {
+        app: build_router(Arc::new(state)),
+        pool,
+        project: Uuid::new_v4(),
+    };
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Scoped Co', $2)"#,
+    )
+    .bind(scene.project)
+    .bind(format!("scoped-co-{}", scene.project.simple()))
+    .execute(&scene.pool)
+    .await?;
+
+    // Team with Owned-scoped RemoveProjectTeamMembers (plus ProjectUser for read)
+    let owned_remover_team = Uuid::new_v4();
+    let owned_team = Uuid::new_v4();
+    let other_team = Uuid::new_v4();
+    for (tid, name) in [
+        (owned_remover_team, "Managers"),
+        (owned_team, "Alpha Squad"),
+        (other_team, "Security Admins"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(tid)
+        .bind(scene.project)
+        .bind(name)
+        .bind(format!("team-{}", tid.simple()))
+        .execute(&scene.pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission",
+               "isBlockPermission", "scope")
+           VALUES ($1, 1, $2, $3, 'RemoveProjectTeamMembers', false, 'Owned'),
+                  ($4, 1, $2, $3, 'ProjectUser', false, 'All')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(scene.project)
+    .bind(owned_remover_team)
+    .bind(Uuid::new_v4())
+    .execute(&scene.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission",
+               "isBlockPermission", "scope")
+           VALUES ($1, 1, $2, $3, 'ProjectMember', false, 'All'),
+                  ($4, 1, $2, $5, 'ProjectAdmin', false, 'All')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(scene.project)
+    .bind(owned_team)
+    .bind(Uuid::new_v4())
+    .bind(other_team)
+    .execute(&scene.pool)
+    .await?;
+
+    let (team_owner, _) = scene.person(false, &[owned_remover_team]).await?;
+    // Make `team_owner` owner of `owned_team` ONLY (NOT `other_team`).
+    sqlx::query(
+        r#"INSERT INTO "TeamOwnerUser" ("_id", "version", "projectId", "ownedTeamId", "userId")
+           VALUES ($1, 1, $2, $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(scene.project)
+    .bind(owned_team)
+    .bind(team_owner.id)
+    .execute(&scene.pool)
+    .await?;
+
+    let (target_in_both, _) = scene.person(false, &[owned_team, other_team]).await?;
+    let (target_in_owned_only, owned_only_ms) = scene.person(false, &[owned_team]).await?;
+    let (leaver, leaver_ms) = scene.person(false, &[owned_team]).await?;
+
+    // Seed a real project API key with ProjectOwner + RemoveProjectTeamMembers
+    let api_key_plain = Uuid::new_v4();
+    let api_key_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "apiKey", "expiresAt")
+           VALUES ($1, 1, $2, 'Full Key', 'full-key', $3, now() + interval '30 days')"#,
+    )
+    .bind(api_key_id)
+    .bind(scene.project)
+    .bind(api_key_hash(&api_key_plain.to_string(), SECRET))
+    .execute(&scene.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ApiKeyPermission" ("_id", "version", "projectId", "apiKeyId", "permission", "isBlockPermission")
+           VALUES ($1, 1, $2, $3, 'ProjectOwner', false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(scene.project)
+    .bind(api_key_id)
+    .execute(&scene.pool)
+    .await?;
+
+    // 1. Project API key MUST be rejected on remove-user-from-project (422)
+    let mut api_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/team-member/remove-user-from-project")
+        .header("apikey", api_key_plain.to_string())
+        .header(HEADER_PROJECT_ID, scene.project.to_string())
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({
+            "userId": target_in_owned_only.id
+        }))?))?;
+    api_req
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
+    let api_resp = scene.app.clone().oneshot(api_req).await?;
+    let api_status = api_resp.status();
+    let api_body: Value =
+        serde_json::from_slice(&api_resp.into_body().collect().await?.to_bytes())?;
+    assert_eq!(api_status, StatusCode::UNPROCESSABLE_ENTITY, "{api_body}");
+    assert_eq!(api_body["message"], json!(USER_SESSION_REQUIRED_MESSAGE));
+    assert_eq!(scene.memberships_of(&target_in_owned_only).await?, 1);
+    assert!(seat_spy.synced_deletions.lock().is_empty());
+
+    // 2. Owned-scoped team owner targeting user in BOTH owned_team and unowned other_team:
+    //    MUST be refused with 400 REMOVE_FROM_SOME_TEAMS_ONLY_MESSAGE and delete 0 rows!
+    let (status, body) = scene
+        .ask(
+            &team_owner,
+            Method::POST,
+            "/api/team-member/remove-user-from-project",
+            Some(json!({ "userId": target_in_both.id })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], json!(REMOVE_FROM_SOME_TEAMS_ONLY_MESSAGE));
+    assert_eq!(
+        scene.memberships_of(&target_in_both).await?,
+        2,
+        "neither membership may be deleted when caller does not reach every team"
+    );
+    assert!(seat_spy.synced_deletions.lock().is_empty());
+
+    // 3. Owned-scoped team owner targeting user ONLY in owned_team:
+    //    succeeds with 200, deletes 1 row, and fires SeatSyncSpyHooks via PgService::delete_by!
+    let (status, body) = scene
+        .ask(
+            &team_owner,
+            Method::POST,
+            "/api/team-member/remove-user-from-project",
+            Some(json!({ "userId": target_in_owned_only.id })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["numberOfMembershipsDeleted"], 1);
+    assert_eq!(scene.memberships_of(&target_in_owned_only).await?, 0);
+    assert_eq!(
+        *seat_spy.synced_deletions.lock(),
+        vec![vec![owned_only_ms[0]]]
+    );
+
+    // 4. POST /api/team-member/:id/leave ALSO deletes via PgService::delete_by and fires SeatSyncSpyHooks!
+    let (status, body) = scene
+        .ask(
+            &leaver,
+            Method::POST,
+            &format!("/api/team-member/{}/leave", leaver_ms[0]),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(scene.memberships_of(&leaver).await?, 0);
+    assert_eq!(
+        *seat_spy.synced_deletions.lock(),
+        vec![vec![owned_only_ms[0]], vec![leaver_ms[0]]]
+    );
+    assert_eq!(*seat_spy.before_count.lock(), 2);
+
     Ok(())
 }
