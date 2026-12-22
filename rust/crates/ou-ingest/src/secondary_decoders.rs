@@ -31,7 +31,34 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
+use thiserror::Error;
 use uuid::Uuid;
+
+/// Decompressed-payload ceiling for ONE Pyroscope gzip member (32 MiB, matching
+/// Node's `MAX_DECOMPRESSED_PROFILE_BYTES` / GHSA-cp58-wc9q-qv53).
+pub const MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Aggregate decompressed-payload ceiling for an ENTIRE Pyroscope push request
+/// (64 MiB, matching Node's `MAX_DECOMPRESSED_REQUEST_BYTES` / GHSA-cp58-wc9q-qv53).
+pub const MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES: usize = 64 * 1024 * 1024;
+
+/// Client-facing 413 message matching Node's `PYROSCOPE_TOO_LARGE_MESSAGE`
+/// (deliberately reveals neither bytes received nor remaining budget).
+pub const PYROSCOPE_TOO_LARGE_MESSAGE: &str =
+    "Profile payload is too large once decompressed. Reduce the profile size or the number of samples per request.";
+
+/// Typed error returned when decoding a Pyroscope profile payload so callers
+/// distinguish `413 Payload Too Large` decompression bombs from `400 Bad Request`
+/// malformed profiles.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum PyroscopeDecodeError {
+    /// Decompressed bytes exceeded the per-profile (32 MiB) or per-request (64 MiB) limit.
+    #[error("{PYROSCOPE_TOO_LARGE_MESSAGE}")]
+    TooLarge,
+    /// Payload was empty, corrupt, or unparseable.
+    #[error("{0}")]
+    Invalid(String),
+}
 
 const MAX_K8S_STRING_LEN: usize = 512;
 const MAX_K8S_LABELS: usize = 100;
@@ -262,25 +289,54 @@ fn looks_like_folded(bytes: &[u8]) -> bool {
         })
 }
 
+/// Inflates `raw` when it carries the gzip magic (`0x1f 0x8b`), enforcing BOTH
+/// `max_profile_bytes` (per-profile ceiling) and `remaining_request_budget`
+/// (aggregate per-request budget), returning `(bytes, decompressed_bytes_spent)`.
+/// Identity (non-gzip) payloads pass through unchanged spending `0` budget.
+pub fn decompress_pyroscope_if_needed(
+    raw: &[u8],
+    max_profile_bytes: usize,
+    remaining_request_budget: usize,
+) -> Result<(Vec<u8>, usize), PyroscopeDecodeError> {
+    if is_gzip_magic(raw) {
+        let ceiling = max_profile_bytes.min(remaining_request_budget);
+        if ceiling == 0 {
+            return Err(PyroscopeDecodeError::TooLarge);
+        }
+        let inflated = gunzip_bounded(raw, ceiling).map_err(|err| match err {
+            WireCodecError::TooLarge { .. } => PyroscopeDecodeError::TooLarge,
+            other => PyroscopeDecodeError::Invalid(other.to_string()),
+        })?;
+        let spent = inflated.len();
+        return Ok((inflated, spent));
+    }
+    Ok((raw.to_vec(), 0))
+}
+
 /// Decodes a Pyroscope profile payload (gzipped or raw pprof protobuf, or folded stack text)
-/// into a complete [`OtlpProfilesRequest`] with real function/location/stack dictionaries.
-pub fn decode_pyroscope_payload_to_otlp(
+/// into a complete [`OtlpProfilesRequest`], enforcing both per-profile and aggregate
+/// per-request decompression budgets. Deducts inflated bytes from `remaining_request_budget`
+/// immediately after decompression (even if subsequent pprof/folded parsing fails) so an
+/// attacker cannot bypass the aggregate budget by sending unparseable zero-filled gzip bombs.
+#[allow(clippy::too_many_arguments)]
+pub fn decode_pyroscope_payload_to_otlp_bounded(
     service_name: &str,
     spy_name: &str,
     format_hint: &str,
     extra_labels: &[(String, String)],
     raw: &[u8],
-    max_decoded_bytes: usize,
+    max_profile_bytes: usize,
+    remaining_request_budget: &mut usize,
     now: DateTime<Utc>,
-) -> Result<(OtlpProfilesRequest, usize), String> {
+) -> Result<(OtlpProfilesRequest, usize), PyroscopeDecodeError> {
     if raw.is_empty() {
-        return Err("Empty Pyroscope profile payload.".to_string());
+        return Err(PyroscopeDecodeError::Invalid(
+            "Empty Pyroscope profile payload.".to_string(),
+        ));
     }
-    let inflated = if is_gzip_magic(raw) {
-        gunzip_bounded(raw, max_decoded_bytes).map_err(|e| e.to_string())?
-    } else {
-        raw.to_vec()
-    };
+    let (inflated, spent) =
+        decompress_pyroscope_if_needed(raw, max_profile_bytes, *remaining_request_budget)?;
+    *remaining_request_budget = remaining_request_budget.saturating_sub(spent);
 
     let now_ns = datetime_to_unix_nano(now);
     let profile_id = Uuid::new_v4().simple().to_string();
@@ -295,10 +351,39 @@ pub fn decode_pyroscope_payload_to_otlp(
         }
     }
 
-    if format_hint.eq_ignore_ascii_case("folded") || looks_like_folded(&inflated) {
-        return decode_pyroscope_folded(&inflated, spy_name, profile_id, res_attrs, now_ns);
-    }
-    decode_pyroscope_pprof(&inflated, spy_name, profile_id, res_attrs, now_ns)
+    let (req, samples) =
+        if format_hint.eq_ignore_ascii_case("folded") || looks_like_folded(&inflated) {
+            decode_pyroscope_folded(&inflated, spy_name, profile_id, res_attrs, now_ns)
+        } else {
+            decode_pyroscope_pprof(&inflated, spy_name, profile_id, res_attrs, now_ns)
+        }
+        .map_err(PyroscopeDecodeError::Invalid)?;
+    Ok((req, samples))
+}
+
+/// Decodes a Pyroscope profile payload (gzipped or raw pprof protobuf, or folded stack text)
+/// into a complete [`OtlpProfilesRequest`] with real function/location/stack dictionaries.
+pub fn decode_pyroscope_payload_to_otlp(
+    service_name: &str,
+    spy_name: &str,
+    format_hint: &str,
+    extra_labels: &[(String, String)],
+    raw: &[u8],
+    max_decoded_bytes: usize,
+    now: DateTime<Utc>,
+) -> Result<(OtlpProfilesRequest, usize), String> {
+    let mut budget = max_decoded_bytes;
+    decode_pyroscope_payload_to_otlp_bounded(
+        service_name,
+        spy_name,
+        format_hint,
+        extra_labels,
+        raw,
+        max_decoded_bytes,
+        &mut budget,
+        now,
+    )
+    .map_err(|err| err.to_string())
 }
 
 fn wrap_pyroscope_profile(
@@ -1749,7 +1834,10 @@ pub const DEFAULT_SECONDARY_RETENTION_DAYS: i64 = DEFAULT_TELEMETRY_RETENTION_DA
 mod tests {
     use super::*;
     use crate::wire::ProtoWriter;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
     use serde_json::json;
+    use std::io::Write as _;
 
     #[test]
     fn pyroscope_pprof_mqtt_mapper_and_wrap_scope_logs_cover_edges() {
@@ -1957,5 +2045,78 @@ mod tests {
         );
         assert_eq!(alloc_rows.len(), 2);
         assert!(!cost_metrics.resource_metrics.is_empty());
+    }
+
+    #[test]
+    fn pyroscope_decompression_ceiling_arithmetic_matches_ghsa_cp58_wc9q_qv53(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let gzip_bytes = |data: &[u8]| -> Result<Vec<u8>, std::io::Error> {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+            enc.write_all(data)?;
+            enc.finish()
+        };
+
+        assert_eq!(MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, 32 * 1024 * 1024);
+        assert_eq!(MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES, 64 * 1024 * 1024);
+
+        // 1. Ample budget inflates normally and reports exact spent bytes.
+        let gz_small = gzip_bytes(b"profile bytes")?;
+        let (out, spent) = decompress_pyroscope_if_needed(
+            &gz_small,
+            MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+            MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
+        )?;
+        assert_eq!(out, b"profile bytes");
+        assert_eq!(spent, 13);
+
+        // 2. Payload exactly AT remaining budget is allowed; 1 byte over is refused as TooLarge.
+        let gz_1024 = gzip_bytes(&vec![0_u8; 1024])?;
+        let (exact, spent_exact) = decompress_pyroscope_if_needed(
+            &gz_1024,
+            MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+            1024,
+        )?;
+        assert_eq!(exact.len(), 1024);
+        assert_eq!(spent_exact, 1024);
+
+        let gz_1025 = gzip_bytes(&vec![0_u8; 1025])?;
+        assert_eq!(
+            decompress_pyroscope_if_needed(
+                &gz_1025,
+                MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+                1024,
+            ),
+            Err(PyroscopeDecodeError::TooLarge)
+        );
+
+        // 3. Per-profile ceiling still applies when remaining request budget is larger.
+        assert_eq!(
+            decompress_pyroscope_if_needed(&gz_1025, 1024, 64 * 1024),
+            Err(PyroscopeDecodeError::TooLarge)
+        );
+
+        // 4. Exhausted (0) budget refuses gzip payloads immediately instead of treating 0 as unlimited.
+        assert_eq!(
+            decompress_pyroscope_if_needed(&gz_small, MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, 0),
+            Err(PyroscopeDecodeError::TooLarge)
+        );
+
+        // 5. Identity bytes pass through untouched spending 0 budget even when budget is 0.
+        let (plain, plain_spent) = decompress_pyroscope_if_needed(b"not gzip", 1024, 0)?;
+        assert_eq!(plain, b"not gzip");
+        assert_eq!(plain_spent, 0);
+
+        // 6. Corrupt gzip stream surfaces as Invalid (400), never TooLarge (413).
+        let mut corrupt = vec![0x1f_u8, 0x8b];
+        corrupt.extend_from_slice(b"garbage");
+        assert!(matches!(
+            decompress_pyroscope_if_needed(
+                &corrupt,
+                MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+                MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
+            ),
+            Err(PyroscopeDecodeError::Invalid(_))
+        ));
+        Ok(())
     }
 }
