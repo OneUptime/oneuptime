@@ -198,6 +198,7 @@ fn form(id: &str, project: &str) -> FormRecord {
         favicon_file_id: None,
         branding_logo: None,
         branding_favicon: None,
+        project_on_forms_plan: true,
     }
 }
 

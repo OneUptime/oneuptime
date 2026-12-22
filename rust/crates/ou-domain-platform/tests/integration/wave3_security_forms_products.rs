@@ -16,9 +16,10 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::*;
 use ou_domain_platform::status_pages_forms::{FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE};
 use ou_security::rate_limit::{
-    DistinctRefusal, InMemoryRateLimitStore, PublicDashboardRateLimit,
-    PublicDashboardRateLimitConfig, RateLimitStore, RateLimitStoreError,
+    DistinctRefusal, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
+    PublicDashboardRateLimit, PublicDashboardRateLimitConfig, RateLimitStore, RateLimitStoreError,
 };
+use ou_security::CaptchaVerifier;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -590,8 +591,9 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
     let gated_share_key = Uuid::new_v4().to_string();
 
     sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
-           VALUES ($1, 1, 'Acme', $2, NOW(), NOW())"#,
+        r#"INSERT INTO "Project" (
+               "_id", "version", "name", "slug", "paymentProviderPlanId", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, 'Acme', $2, 'Growth', NOW(), NOW())"#,
     )
     .bind(project_id)
     .bind(format!("acme-{}", project_id.simple()))
@@ -967,6 +969,412 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
     )
     .await?;
     assert_eq!(read_after_stop.status, StatusCode::NOT_FOUND);
+
+    pool.close().await;
+    drop(db);
+    Ok(())
+}
+
+#[tokio::test]
+async fn r2_t3_07_empty_fields_form_enforces_captcha_and_per_form_hourly_limit_with_zero_writes(
+) -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let form_id = Uuid::new_v4();
+    let share_key = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" (
+               "_id", "version", "name", "slug", "paymentProviderPlanId", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, 'Acme', $2, 'Growth', NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Form" (
+             "_id", "version", "projectId", "name", "shareKey", "isEnabled",
+             "requireSignIn", "requireSsoForLogin", "enableFollowUps",
+             "allowSignedInVisitorsToSeeAllRequests", "targetType", "fields",
+             "createdAt", "updatedAt"
+           ) VALUES (
+             $1, 1, $2, 'Empty Fields Form', $3, true, false, false, true, false,
+             'Incident', '[]'::jsonb, NOW(), NOW()
+           )"#,
+    )
+    .bind(form_id)
+    .bind(project_id)
+    .bind(share_key)
+    .execute(&pool)
+    .await?;
+
+    let submit_path = format!("/api/form/public/{share_key}/submit");
+
+    // 1. CAPTCHA enabled: submitting without "data" and without a valid captchaToken is rejected (400)
+    //    and writes ZERO FormSubmission rows!
+    let captcha_cfg = PlatformConfig {
+        captcha: CaptchaVerifier::new(true, Some("test-hcaptcha-secret".to_string())),
+        ..PlatformConfig::default()
+    };
+    let captcha_store = Arc::new(PgPlatformStore::new(pool.clone(), &captcha_cfg));
+    let captcha_state = Arc::new(PlatformDomainState::with_components(
+        captcha_cfg,
+        Arc::clone(&captcha_store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    ));
+    let captcha_router = common::router(captcha_state);
+    let resp_no_captcha = send_json(
+        &captcha_router,
+        Method::POST,
+        &submit_path,
+        &[
+            ("origin", "https://oneuptime.com"),
+            ("x-forwarded-for", "203.0.113.10"),
+        ],
+        &json!({ "answers": { "note": "bypass attempt" }, "submitterEmail": "a@acme.test" }),
+    )
+    .await?;
+    assert_eq!(resp_no_captcha.status, StatusCode::BAD_REQUEST);
+    let count_after_captcha: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "FormSubmission" WHERE "formId" = $1"#)
+            .bind(form_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(count_after_captcha, 0);
+
+    // 2. Per-form hourly limit = 1 (CAPTCHA off): 1st submission without "data" succeeds,
+    //    2nd submission from a DIFFERENT IP hits per-form hourly ceiling -> 429 and zero extra rows!
+    let rl_cfg = PlatformConfig::default();
+    let rl_store = Arc::new(PgPlatformStore::new(pool.clone(), &rl_cfg));
+    let mut rl_state = PlatformDomainState::with_components(
+        rl_cfg,
+        Arc::clone(&rl_store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    );
+    rl_state.form_rate_limit = FormRateLimit::new(
+        Arc::new(InMemoryRateLimitStore::new()),
+        FormRateLimitConfig {
+            submit_per_form_limit: 1,
+            ..FormRateLimitConfig::default()
+        },
+    );
+    let rl_router = common::router(Arc::new(rl_state));
+
+    // Unrecognized attacker-supplied recordType is rejected with 400 and does NOT consume allowance.
+    let bad_type = send_json(
+        &rl_router,
+        Method::POST,
+        &submit_path,
+        &[
+            ("origin", "https://oneuptime.com"),
+            ("x-forwarded-for", "203.0.113.11"),
+        ],
+        &json!({ "answers": { "note": "ok" }, "recordType": "internal-secret" }),
+    )
+    .await?;
+    assert_eq!(bad_type.status, StatusCode::BAD_REQUEST);
+
+    let first_ok = send_json(
+        &rl_router,
+        Method::POST,
+        &submit_path,
+        &[
+            ("origin", "https://oneuptime.com"),
+            ("x-forwarded-for", "203.0.113.12"),
+        ],
+        &json!({ "answers": { "note": "first" }, "submitterEmail": "a@acme.test" }),
+    )
+    .await?;
+    assert_eq!(first_ok.status, StatusCode::OK);
+
+    let second_limited = send_json(
+        &rl_router,
+        Method::POST,
+        &submit_path,
+        &[
+            ("origin", "https://oneuptime.com"),
+            ("x-forwarded-for", "203.0.113.99"),
+        ],
+        &json!({ "answers": { "note": "second" }, "submitterEmail": "b@acme.test" }),
+    )
+    .await?;
+    assert_eq!(second_limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(second_limited.header("retry-after").is_some());
+
+    let final_count: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "FormSubmission" WHERE "formId" = $1"#)
+            .bind(form_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(final_count, 1);
+
+    pool.close().await;
+    drop(db);
+    Ok(())
+}
+
+#[tokio::test]
+async fn r2_t3_08_public_and_embedded_forms_enforce_growth_plan_and_reject_blocked_or_deleted_projects(
+) -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let config = PlatformConfig {
+        is_billing_enabled: true,
+        ..PlatformConfig::default()
+    };
+    let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = Arc::new(PlatformDomainState::with_components(
+        config,
+        Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    ));
+    let router = common::router(Arc::clone(&state));
+
+    struct Case {
+        label: &'static str,
+        plan: &'static str,
+        sub_status: &'static str,
+        is_blocked: bool,
+        deleted: bool,
+        expect_open: bool,
+    }
+
+    let cases = [
+        Case {
+            label: "growth-active",
+            plan: "Growth",
+            sub_status: "active",
+            is_blocked: false,
+            deleted: false,
+            expect_open: true,
+        },
+        Case {
+            label: "free-plan",
+            plan: "Free",
+            sub_status: "active",
+            is_blocked: false,
+            deleted: false,
+            expect_open: false,
+        },
+        Case {
+            label: "unpaid-growth",
+            plan: "Growth",
+            sub_status: "past_due",
+            is_blocked: false,
+            deleted: false,
+            expect_open: false,
+        },
+        Case {
+            label: "blocked-growth",
+            plan: "Growth",
+            sub_status: "active",
+            is_blocked: true,
+            deleted: false,
+            expect_open: false,
+        },
+        Case {
+            label: "deleted-growth",
+            plan: "Growth",
+            sub_status: "active",
+            is_blocked: false,
+            deleted: true,
+            expect_open: false,
+        },
+    ];
+
+    for c in cases {
+        let project_id = Uuid::new_v4();
+        let form_id = Uuid::new_v4();
+        let share_key = Uuid::new_v4();
+        let domain_id = Uuid::new_v4();
+        let form_domain_id = Uuid::new_v4();
+        let sp_id = Uuid::new_v4();
+        let custom_host = format!("{}-{}.forms.test", c.label, project_id.simple());
+
+        sqlx::query(
+            r#"INSERT INTO "Project" (
+                   "_id", "version", "name", "slug",
+                   "paymentProviderPlanId", "paymentProviderSubscriptionStatus",
+                   "isBlocked", "deletedAt", "createdAt", "updatedAt"
+               ) VALUES (
+                   $1, 1, $2, $3, $4, $5, $6,
+                   CASE WHEN $7 THEN NOW() ELSE NULL END,
+                   NOW(), NOW()
+               )"#,
+        )
+        .bind(project_id)
+        .bind(c.label)
+        .bind(format!("{}-{}", c.label, project_id.simple()))
+        .bind(c.plan)
+        .bind(c.sub_status)
+        .bind(c.is_blocked)
+        .bind(c.deleted)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Form" (
+                   "_id", "version", "projectId", "name", "shareKey", "isEnabled",
+                   "requireSignIn", "requireSsoForLogin", "enableFollowUps",
+                   "allowSignedInVisitorsToSeeAllRequests", "targetType", "fields",
+                   "createdAt", "updatedAt"
+               ) VALUES (
+                   $1, 1, $2, $3, $4, true, false, false, true, false,
+                   'Incident', '[]'::jsonb, NOW(), NOW()
+               )"#,
+        )
+        .bind(form_id)
+        .bind(project_id)
+        .bind(format!("Form {}", c.label))
+        .bind(share_key)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Domain" (
+                   "_id", "version", "projectId", "domain", "slug", "domainVerificationText",
+                   "isVerified", "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, $3, $4, $5, true, NOW(), NOW())"#,
+        )
+        .bind(domain_id)
+        .bind(project_id)
+        .bind(&custom_host)
+        .bind(format!("dom-{}", domain_id.simple()))
+        .bind(format!("verify-{}", domain_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "FormDomain" (
+                   "_id", "version", "projectId", "domainId", "formId",
+                   "subdomain", "fullDomain", "cnameVerificationToken",
+                   "isCnameVerified", "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, $3, $4, 'forms', $5, $6, true, NOW(), NOW())"#,
+        )
+        .bind(form_domain_id)
+        .bind(project_id)
+        .bind(domain_id)
+        .bind(form_id)
+        .bind(&custom_host)
+        .bind(Uuid::new_v4().to_string())
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" (
+                   "_id", "version", "projectId", "name", "slug",
+                   "isPublicStatusPage", "isArchived", "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, $3, $4, true, false, NOW(), NOW())"#,
+        )
+        .bind(sp_id)
+        .bind(project_id)
+        .bind(format!("SP {}", c.label))
+        .bind(format!("sp-{}", sp_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(r#"INSERT INTO "StatusPageForm" ("statusPageId", "formId") VALUES ($1, $2)"#)
+            .bind(sp_id)
+            .bind(form_id)
+            .execute(&pool)
+            .await?;
+
+        let pub_hdrs = [
+            ("origin", "https://oneuptime.com"),
+            (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+        ];
+        let custom_origin = format!("https://{custom_host}");
+        let custom_hdrs = [
+            ("host", custom_host.as_str()),
+            ("origin", custom_origin.as_str()),
+            (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+        ];
+
+        let expected = if c.expect_open {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        };
+
+        let pub_get = send(
+            &router,
+            Method::GET,
+            &format!("/api/form/public/{share_key}"),
+            &pub_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(pub_get.status, expected, "public GET for {}", c.label);
+
+        let pub_submit = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/form/public/{share_key}/submit"),
+            &[("origin", "https://oneuptime.com")],
+            &json!({ "answers": { "note": "hi" } }),
+        )
+        .await?;
+        assert_eq!(pub_submit.status, expected, "public POST for {}", c.label);
+
+        let custom_get = send(
+            &router,
+            Method::GET,
+            "/api/form/custom-domain",
+            &custom_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(
+            custom_get.status, expected,
+            "custom-domain GET for {}",
+            c.label
+        );
+
+        let emb_get = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/forms/{sp_id}/{form_id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(emb_get.status, expected, "embedded GET for {}", c.label);
+
+        let emb_list = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/forms/{sp_id}"),
+            &[],
+            None,
+        )
+        .await?;
+        if c.is_blocked {
+            assert_eq!(
+                emb_list.status,
+                StatusCode::NOT_FOUND,
+                "blocked status page list must 404"
+            );
+        } else {
+            assert_eq!(emb_list.status, StatusCode::OK, "list for {}", c.label);
+            let forms = emb_list.json()?["forms"]
+                .as_array()
+                .ok_or("forms array")?
+                .len();
+            assert_eq!(
+                forms,
+                usize::from(c.expect_open),
+                "embedded forms count for {}",
+                c.label
+            );
+        }
+    }
 
     pool.close().await;
     drop(db);

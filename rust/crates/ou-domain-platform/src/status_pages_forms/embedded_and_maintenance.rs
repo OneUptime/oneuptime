@@ -62,6 +62,7 @@ pub(super) async fn status_page_list_forms(
             continue;
         };
         if !form.is_enabled
+            || !form_available_on_plan(&state.config, &form)
             || !form.project_id.eq_ignore_ascii_case(&page.project_id)
             || (form.require_sign_in && reader.is_none())
             || !ip_allowlist_allows(&form.ip_allowlist, headers.client_ip())
@@ -133,7 +134,11 @@ pub(super) async fn resolve_embedded_form(
         Some(id) => state.store.get_form(id).await?,
         None => None,
     }
-    .filter(|form| form.is_enabled && form.project_id.eq_ignore_ascii_case(&page.project_id))
+    .filter(|form| {
+        form.is_enabled
+            && form_available_on_plan(&state.config, form)
+            && form.project_id.eq_ignore_ascii_case(&page.project_id)
+    })
     .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
     let reader = parse_follow_up_email(reader.as_deref());
     if form.require_sign_in && reader.is_none() {
@@ -385,6 +390,10 @@ pub(super) async fn enforce_form_rate_limit(
     }
 }
 
+pub(super) fn form_available_on_plan(config: &PlatformConfig, form: &FormRecord) -> bool {
+    !config.is_billing_enabled || form.project_on_forms_plan
+}
+
 pub(super) async fn resolve_public_form(
     state: &PlatformDomainState,
     share_key: &str,
@@ -394,7 +403,7 @@ pub(super) async fn resolve_public_form(
         .store
         .find_form_by_share_key(share_key)
         .await?
-        .filter(|f| f.is_enabled)
+        .filter(|f| f.is_enabled && form_available_on_plan(&state.config, f))
         .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
     check_form_ip_allowlist(&form, headers)?;
     Ok(form)
@@ -409,7 +418,7 @@ pub(super) async fn resolve_custom_domain_form(
         .store
         .find_form_by_custom_domain(&host)
         .await?
-        .filter(|f| f.is_enabled)
+        .filter(|f| f.is_enabled && form_available_on_plan(&state.config, f))
         .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
     check_form_ip_allowlist(&form, headers)?;
     Ok(form)

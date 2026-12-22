@@ -1051,8 +1051,9 @@ async fn public_form_get_and_submit_full_lifecycle_on_live_postgres() -> TestRes
     sqlx::query(
         r#"INSERT INTO "Project" (
                "_id", "version", "name", "slug", "incidentNumberPrefix",
-               "scheduledMaintenanceNumberPrefix", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, 'Acme', $2, 'INC-', 'MAINT-', NOW(), NOW())"#,
+               "scheduledMaintenanceNumberPrefix", "paymentProviderPlanId",
+               "createdAt", "updatedAt"
+           ) VALUES ($1, 1, 'Acme', $2, 'INC-', 'MAINT-', 'Growth', NOW(), NOW())"#,
     )
     .bind(project_id)
     .bind(format!("acme-{}", project_id.simple()))

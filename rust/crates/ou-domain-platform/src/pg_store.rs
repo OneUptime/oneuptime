@@ -329,7 +329,15 @@ const FORM_COLUMNS: &str = r#"
     f."isEnabled", f."requireSignIn", f."ipWhitelist",
     f."targetType", f."targetSettings", f."templates", f."successMessage",
     f."enableFollowUps", f."logoFileId", f."logoAltText", f."faviconFileId",
-    fd."fullDomain", fd."cnameVerificationToken"
+    fd."fullDomain", fd."cnameVerificationToken",
+    p."paymentProviderPlanId", p."paymentProviderSubscriptionStatus",
+    p."paymentProviderMeteredSubscriptionStatus"
+"#;
+
+const FORM_PROJECT_JOIN: &str = r#"
+    JOIN "Project" p ON p."_id" = f."projectId"
+      AND p."deletedAt" IS NULL
+      AND COALESCE(p."isBlocked", FALSE) = FALSE
 "#;
 
 const FORM_DOMAIN_JOIN: &str = r#"
@@ -352,12 +360,21 @@ pub(crate) fn ip_allowlist_of(stored: Option<String>) -> Vec<String> {
         .collect()
 }
 
-fn form_of(row: &PgRow) -> Result<FormRecord, sqlx::Error> {
+fn form_of(store: &PgPlatformStore, row: &PgRow) -> Result<FormRecord, sqlx::Error> {
     let fields = match row.try_get::<Option<Value>, _>("fields")? {
         Some(Value::Array(fields)) => fields,
         _ => Vec::new(),
     };
     let ip_allowlist = ip_allowlist_of(row.try_get("ipWhitelist")?);
+    let plan_id: Option<String> = row.try_get("paymentProviderPlanId")?;
+    let sub_status: Option<String> = row.try_get("paymentProviderSubscriptionStatus")?;
+    let metered_status: Option<String> = row.try_get("paymentProviderMeteredSubscriptionStatus")?;
+    let project_on_forms_plan = store.project_satisfies_plan(
+        PlanType::Growth,
+        plan_id.as_deref(),
+        sub_status.as_deref(),
+        metered_status.as_deref(),
+    );
     Ok(FormRecord {
         id: id_text(row, "_id")?,
         project_id: id_text(row, "projectId")?,
@@ -390,6 +407,7 @@ fn form_of(row: &PgRow) -> Result<FormRecord, sqlx::Error> {
             .map(|u| u.to_string()),
         branding_logo: None,
         branding_favicon: None,
+        project_on_forms_plan,
     })
 }
 
@@ -725,7 +743,7 @@ impl PgPlatformStore {
         key: Uuid,
     ) -> Result<Option<FormRecord>, sqlx::Error> {
         let sql = format!(
-            r#"SELECT {FORM_COLUMNS} FROM "Form" f {FORM_DOMAIN_JOIN}
+            r#"SELECT {FORM_COLUMNS} FROM "Form" f {FORM_PROJECT_JOIN} {FORM_DOMAIN_JOIN}
                WHERE f."deletedAt" IS NULL AND {condition}"#
         );
         let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -735,7 +753,7 @@ impl PgPlatformStore {
         else {
             return Ok(None);
         };
-        let form = form_of(&row)?;
+        let form = form_of(self, &row)?;
         self.hydrate_form_branding(form).await.map(Some)
     }
 }
@@ -1082,6 +1100,7 @@ impl PlatformStore for PgPlatformStore {
     async fn find_form_by_custom_domain(&self, domain: &str) -> StoreResult<Option<FormRecord>> {
         let sql = format!(
             r#"SELECT {FORM_COLUMNS} FROM "Form" f
+               {FORM_PROJECT_JOIN}
                JOIN "FormDomain" fd ON fd."formId" = f."_id" AND fd."deletedAt" IS NULL
                JOIN "Domain" parent ON parent."_id" = fd."domainId"
                  AND parent."isVerified" = true AND parent."deletedAt" IS NULL
@@ -1097,7 +1116,7 @@ impl PlatformStore for PgPlatformStore {
         let Some(row) = row else {
             return Ok(None);
         };
-        let form = form_of(&row).map_err(failed)?;
+        let form = form_of(self, &row).map_err(failed)?;
         self.hydrate_form_branding(form)
             .await
             .map(Some)
