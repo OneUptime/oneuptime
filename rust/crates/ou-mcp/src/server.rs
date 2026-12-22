@@ -492,11 +492,31 @@ pub struct ApiKeyIdentity {
     pub is_master_admin: bool,
 }
 
+/// Structured reason a legacy API key failed verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiKeyVerificationError {
+    /// Project plan does not include API keys (`402 Payment Required`).
+    PaymentRequired(String),
+    /// Project is blocked (`403 Forbidden`).
+    Blocked(String),
+    /// Backend or database lookup error (`500 Internal Server Error`).
+    Internal(String),
+}
+
 /// Pluggable API key verifier for legacy non-OAuth MCP callers.
 #[async_trait]
 pub trait ApiKeyVerifier: Send + Sync + std::fmt::Debug {
     /// Resolves `raw_key`, returning `None` if invalid/unknown.
     async fn verify_api_key(&self, raw_key: &str) -> Option<ApiKeyIdentity>;
+
+    /// Resolves `raw_key`, preserving structured failures (plan cutoff `402`, blocked project
+    /// `403`, or backend lookup error `500`) instead of collapsing them into `None`.
+    async fn verify_api_key_detailed(
+        &self,
+        raw_key: &str,
+    ) -> Result<Option<ApiKeyIdentity>, ApiKeyVerificationError> {
+        Ok(self.verify_api_key(raw_key).await)
+    }
 }
 
 /// In-memory API key store for unit & integration tests.
@@ -504,6 +524,7 @@ pub trait ApiKeyVerifier: Send + Sync + std::fmt::Debug {
 #[derive(Default)]
 pub struct InMemoryApiKeyVerifier {
     keys: RwLock<HashMap<String, ApiKeyIdentity>>,
+    errors: RwLock<HashMap<String, ApiKeyVerificationError>>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -527,6 +548,11 @@ impl InMemoryApiKeyVerifier {
     pub fn insert(&self, raw_key: impl Into<String>, identity: ApiKeyIdentity) {
         self.keys.write().insert(raw_key.into(), identity);
     }
+
+    /// Registers a structured verification error for `raw_key` (e.g. `402` plan cutoff).
+    pub fn insert_error(&self, raw_key: impl Into<String>, error: ApiKeyVerificationError) {
+        self.errors.write().insert(raw_key.into(), error);
+    }
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -534,6 +560,17 @@ impl InMemoryApiKeyVerifier {
 impl ApiKeyVerifier for InMemoryApiKeyVerifier {
     async fn verify_api_key(&self, raw_key: &str) -> Option<ApiKeyIdentity> {
         self.keys.read().get(raw_key.trim()).cloned()
+    }
+
+    async fn verify_api_key_detailed(
+        &self,
+        raw_key: &str,
+    ) -> Result<Option<ApiKeyIdentity>, ApiKeyVerificationError> {
+        let trimmed = raw_key.trim();
+        if let Some(error) = self.errors.read().get(trimmed).cloned() {
+            return Err(error);
+        }
+        Ok(self.keys.read().get(trimmed).cloned())
     }
 }
 
@@ -548,6 +585,8 @@ pub enum McpCredential {
         raw_key: String,
         /// Verified identity, if valid.
         identity: Option<ApiKeyIdentity>,
+        /// Structured verification error when verification failed for a specific reason.
+        error: Option<ApiKeyVerificationError>,
     },
     /// Live-verified OAuth 2.1 principal carrying a 60s signed `McpDelegationToken`.
     OAuth(AuthenticatedOAuthPrincipal),
@@ -557,10 +596,13 @@ impl std::fmt::Debug for McpCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::None => f.write_str("None"),
-            Self::ApiKey { identity, .. } => f
+            Self::ApiKey {
+                identity, error, ..
+            } => f
                 .debug_struct("ApiKey")
                 .field("raw_key", &"[REDACTED]")
                 .field("identity", identity)
+                .field("error", error)
                 .finish(),
             Self::OAuth(principal) => f.debug_tuple("OAuth").field(principal).finish(),
         }
@@ -571,13 +613,17 @@ impl McpCredential {
     /// Builds `ToolExecutionContext` (forwarding ONLY the 60s `McpDelegationToken`, NEVER raw
     /// `oumcp_at_`; an API key, which is the caller's own credential, as it came).
     ///
-    /// A key this server could not verify is still sent on, and nothing else of it is known: a
-    /// tool that calls a route as the caller is told by the route why it was refused, as Node's
-    /// tools were (an unknown key, a blocked project, a plan without API keys).
+    /// A key this server could not verify is still sent on, alongside its structured
+    /// `api_key_refusal`: tools that call a route as the caller receive the route's own refusal,
+    /// while PG-backed tools and `oneuptime_whoami` surface the preserved 401/402/403/500 error.
     pub fn to_execution_context(&self) -> ToolExecutionContext {
         match self {
             Self::None => ToolExecutionContext::default(),
-            Self::ApiKey { raw_key, identity } => match identity {
+            Self::ApiKey {
+                raw_key,
+                identity,
+                error,
+            } => match identity {
                 Some(id) => ToolExecutionContext {
                     project_id: id.project_id.clone(),
                     api_key: Some(raw_key.clone()),
@@ -587,10 +633,21 @@ impl McpCredential {
                     is_master_admin: id.is_master_admin,
                     ..ToolExecutionContext::default()
                 },
-                None => ToolExecutionContext {
-                    api_key: Some(raw_key.clone()),
-                    ..ToolExecutionContext::default()
-                },
+                None => {
+                    let api_key_refusal = match error {
+                        Some(ApiKeyVerificationError::PaymentRequired(msg)) => {
+                            Some((402, msg.clone()))
+                        }
+                        Some(ApiKeyVerificationError::Blocked(msg)) => Some((403, msg.clone())),
+                        Some(ApiKeyVerificationError::Internal(msg)) => Some((500, msg.clone())),
+                        None => Some((401, "Invalid API Key.".to_owned())),
+                    };
+                    ToolExecutionContext {
+                        api_key: Some(raw_key.clone()),
+                        api_key_refusal,
+                        ..ToolExecutionContext::default()
+                    }
+                }
             },
             Self::OAuth(p) => ToolExecutionContext {
                 project_id: Some(p.project_id.clone()),
@@ -605,6 +662,7 @@ impl McpCredential {
                 can_write: p.can_write,
                 is_master_admin: false,
                 api_key: None,
+                api_key_refusal: None,
             },
         }
     }
@@ -1321,9 +1379,17 @@ fn request_id_of(headers: &HeaderMap) -> String {
 }
 
 async fn api_key_credential(state: &McpState, raw_key: &str) -> McpCredential {
-    McpCredential::ApiKey {
-        raw_key: raw_key.to_string(),
-        identity: state.api_keys.verify_api_key(raw_key).await,
+    match state.api_keys.verify_api_key_detailed(raw_key).await {
+        Ok(identity) => McpCredential::ApiKey {
+            raw_key: raw_key.to_string(),
+            identity,
+            error: None,
+        },
+        Err(error) => McpCredential::ApiKey {
+            raw_key: raw_key.to_string(),
+            identity: None,
+            error: Some(error),
+        },
     }
 }
 
@@ -1696,6 +1762,7 @@ mod tests {
         let cred = McpCredential::ApiKey {
             raw_key: "raw-mcp-api-key-123".into(),
             identity: None,
+            error: None,
         };
         let cred_dbg = format!("{cred:?}");
         assert!(cred_dbg.contains("[REDACTED]"));

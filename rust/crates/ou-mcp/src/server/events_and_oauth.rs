@@ -15,7 +15,7 @@ use crate::oauth::{
     RevocationParams, TokenEndpointParams,
 };
 use crate::qs::{self};
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -138,6 +138,39 @@ async fn authenticate_mcp_event_request(
             }
             Ok(AuthenticatedEventContext { project_id })
         }
+        McpCredential::ApiKey {
+            identity: None,
+            error: Some(ApiKeyVerificationError::PaymentRequired(reason)),
+            ..
+        } => Err(no_store_json(
+            StatusCode::PAYMENT_REQUIRED,
+            json!({
+                "error": "payment_required",
+                "error_description": reason
+            }),
+        )),
+        McpCredential::ApiKey {
+            identity: None,
+            error: Some(ApiKeyVerificationError::Blocked(reason)),
+            ..
+        } => Err(no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": "project_blocked",
+                "error_description": reason
+            }),
+        )),
+        McpCredential::ApiKey {
+            identity: None,
+            error: Some(ApiKeyVerificationError::Internal(_)),
+            ..
+        } => Err(no_store_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "error": "server_error",
+                "error_description": "Failed to verify API Key."
+            }),
+        )),
         McpCredential::ApiKey { identity: None, .. } => Err(no_store_json(
             StatusCode::UNAUTHORIZED,
             json!({
@@ -407,7 +440,7 @@ pub(super) async fn mcp_webhook_create(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    body_bytes: Bytes,
+    body: Body,
 ) -> Response {
     // Rate limits, before anything else is read (Node's mcpRateLimitMiddleware on these routes).
     if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
@@ -428,7 +461,16 @@ pub(super) async fn mcp_webhook_create(
         Err(resp) => return resp,
     };
 
-    let body_value: Value = match serde_json::from_slice(&body_bytes) {
+    let raw_body = match read_bounded_body(body, OAUTH_REQUEST_BODY_LIMIT.bytes).await {
+        Ok(raw) => raw,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let decoded = match decode_bounded_body(&headers, &raw_body, OAUTH_REQUEST_BODY_LIMIT, true) {
+        Ok(bytes) => bytes,
+        Err(refusal) => return refusal.into_response(),
+    };
+
+    let body_value: Value = match serde_json::from_slice(&decoded) {
         Ok(v) => v,
         Err(_) => {
             return no_store_json(

@@ -100,6 +100,9 @@ pub struct ToolExecutionContext {
     /// The API key the call came with, as it came: what a tool that reads one of OneUptime's
     /// routes sends as the caller, as Node's tools sent it (`McpCredential.getApiHeaders`).
     pub api_key: Option<String>,
+    /// Structured `(http_status, message)` refusal when the presented API key failed verification
+    /// (invalid/revoked `401`, plan cutoff `402`, blocked project `403`, or backend error `500`).
+    pub api_key_refusal: Option<(u16, String)>,
     /// OAuth client ID for audit logging.
     pub mcp_client_id: Option<String>,
     /// OAuth client name for audit logging.
@@ -124,6 +127,7 @@ impl std::fmt::Debug for ToolExecutionContext {
             .field("is_oauth", &self.is_oauth)
             .field("delegation_token", &redacted(&self.delegation_token))
             .field("api_key", &redacted(&self.api_key))
+            .field("api_key_refusal", &self.api_key_refusal)
             .field("mcp_client_id", &self.mcp_client_id)
             .field("mcp_client_name", &self.mcp_client_name)
             .field("permissions", &self.permissions)
@@ -382,6 +386,9 @@ impl InMemoryMcpBackend {
         if matches!(tool.access, McpToolAccess::Public) || ctx.is_master_admin {
             return Ok(());
         }
+        if let Some((status, ref msg)) = ctx.api_key_refusal {
+            return Err(format!("API request failed: {status} - {msg}"));
+        }
         if ctx.project_id.is_none() {
             return Err("Project context is required for this tool.".to_string());
         }
@@ -410,6 +417,27 @@ impl InMemoryMcpBackend {
 #[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl McpToolBackend for InMemoryMcpBackend {
+    async fn execute_tool_reporting_status(
+        &self,
+        catalog: &McpCatalog,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+        ctx: &ToolExecutionContext,
+    ) -> Result<Value, McpToolFailure> {
+        if !matches!(tool.access, McpToolAccess::Public) && !ctx.is_master_admin {
+            if let Some((status, ref msg)) = ctx.api_key_refusal {
+                return Err(McpToolFailure::from_api(
+                    format!("API request failed: {status} - {msg}"),
+                    status,
+                    json!({ "message": msg }),
+                ));
+            }
+        }
+        self.execute_tool(catalog, tool, arguments, ctx)
+            .await
+            .map_err(McpToolFailure::from)
+    }
+
     async fn execute_tool(
         &self,
         catalog: &McpCatalog,

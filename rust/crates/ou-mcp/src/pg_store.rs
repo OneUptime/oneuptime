@@ -55,7 +55,9 @@ use crate::data_table_tools::run_data_table_tool;
 use crate::docs_tools::{run_docs_tool, McpDocsReader};
 use crate::oauth::{LiveAccessChecker, LiveUserAccess};
 use crate::public_status_page_tools::run_public_status_page_tool;
-use crate::server::{ApiKeyIdentity, ApiKeyVerifier, ProjectEventAccessGuard};
+use crate::server::{
+    ApiKeyIdentity, ApiKeyVerificationError, ApiKeyVerifier, ProjectEventAccessGuard,
+};
 use crate::setup_health_tool::run_setup_health_tool;
 use crate::setup_tools::run_setup_tool;
 use crate::telemetry_tools::run_telemetry_tool;
@@ -302,17 +304,27 @@ impl PgMcpBackend {
         &self,
         tool: &McpToolDescriptor,
         ctx: &ToolExecutionContext,
-    ) -> Result<InteractionProps, String> {
-        if tool.is_mutating() && !ctx.can_write {
-            return Err("Read-only credentials cannot execute mutating tools.".to_owned());
-        }
-
+    ) -> Result<InteractionProps, McpToolFailure> {
         if matches!(tool.access, McpToolAccess::Public)
             && ctx.project_id.is_none()
             && ctx.user_id.is_none()
             && !ctx.is_master_admin
         {
             return Ok(InteractionProps::public());
+        }
+
+        if let Some((status, ref message)) = ctx.api_key_refusal {
+            return Err(McpToolFailure::from_api(
+                format!("API request failed: {status} - {message}"),
+                status,
+                json!({ "message": message }),
+            ));
+        }
+
+        if tool.is_mutating() && !ctx.can_write {
+            return Err(McpToolFailure::from(
+                "Read-only credentials cannot execute mutating tools.".to_owned(),
+            ));
         }
 
         if ctx.is_master_admin {
@@ -327,7 +339,9 @@ impl PgMcpBackend {
         }
 
         let Some(project_id_raw) = ctx.project_id.as_deref() else {
-            return Err("Project context is required for this tool.".to_owned());
+            return Err(McpToolFailure::from(
+                "Project context is required for this tool.".to_owned(),
+            ));
         };
         let project_id = project_id_raw.trim().to_ascii_lowercase();
 
@@ -343,12 +357,12 @@ impl PgMcpBackend {
                 let global = resolver
                     .get_user_global_permissions(&user_id)
                     .await
-                    .map_err(|err| format!("Failed to resolve user global permissions: {err}"))?;
+                    .map_err(|err| McpToolFailure::of_refusal(&err))?;
                 props.user_global_access_permission = Some(global);
                 if let Some(tenant) = resolver
                     .get_user_tenant_permissions(&user_id, &project_id)
                     .await
-                    .map_err(|err| format!("Failed to resolve user tenant permissions: {err}"))?
+                    .map_err(|err| McpToolFailure::of_refusal(&err))?
                 {
                     props
                         .user_tenant_access_permission
@@ -357,18 +371,18 @@ impl PgMcpBackend {
                 props.user_team_ids = resolver
                     .get_user_team_ids(&user_id, &project_id)
                     .await
-                    .map_err(|err| format!("Failed to resolve user team memberships: {err}"))?;
+                    .map_err(|err| McpToolFailure::of_refusal(&err))?;
                 if let Some(plan) = resolver
                     .get_current_plan(&project_id)
                     .await
-                    .map_err(|err| format!("Failed to resolve project plan: {err}"))?
+                    .map_err(|err| McpToolFailure::of_refusal(&err))?
                 {
                     props.current_plan = Some(plan.plan);
                     props.is_subscription_unpaid = plan.is_subscription_unpaid;
                 } else if let Some(project) = resolver
                     .get_project(&project_id)
                     .await
-                    .map_err(|err| format!("Failed to resolve project: {err}"))?
+                    .map_err(|err| McpToolFailure::of_refusal(&err))?
                 {
                     props.current_plan = project.current_plan;
                     props.is_subscription_unpaid = project.is_subscription_unpaid;
@@ -423,14 +437,14 @@ impl PgMcpBackend {
             if let Some(plan) = resolver
                 .get_current_plan(&project_id)
                 .await
-                .map_err(|err| format!("Failed to resolve project plan: {err}"))?
+                .map_err(|err| McpToolFailure::of_refusal(&err))?
             {
                 props.current_plan = Some(plan.plan);
                 props.is_subscription_unpaid = plan.is_subscription_unpaid;
             } else if let Some(project) = resolver
                 .get_project(&project_id)
                 .await
-                .map_err(|err| format!("Failed to resolve project: {err}"))?
+                .map_err(|err| McpToolFailure::of_refusal(&err))?
             {
                 props.current_plan = project.current_plan;
                 props.is_subscription_unpaid = project.is_subscription_unpaid;
@@ -476,7 +490,7 @@ impl PgMcpBackend {
         tool: &McpToolDescriptor,
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
-    ) -> Result<(), String> {
+    ) -> Result<(), McpToolFailure> {
         let Some(table_name) = tool.table_name.as_deref() else {
             return Ok(());
         };
@@ -511,11 +525,11 @@ impl PgMcpBackend {
             let page = self
                 .always_ask_page(&props, found, &written, record_id)
                 .await;
-            return Err(asks_in_every_mode_refusal(
+            return Err(McpToolFailure::from(asks_in_every_mode_refusal(
                 found.change,
                 &tool.name,
                 page.as_deref(),
-            ));
+            )));
         }
         Ok(())
     }
@@ -708,7 +722,7 @@ impl PgMcpBackend {
                     .map_err(McpToolFailure::from);
             }
             "oneuptime_whoami" => {
-                return Ok(self.run_whoami(tool, ctx).await);
+                return self.run_whoami(tool, ctx).await;
             }
             _ => {}
         }
@@ -848,25 +862,30 @@ impl PgMcpBackend {
         }
     }
 
-    async fn run_whoami(&self, tool: &McpToolDescriptor, ctx: &ToolExecutionContext) -> Value {
+    async fn run_whoami(
+        &self,
+        tool: &McpToolDescriptor,
+        ctx: &ToolExecutionContext,
+    ) -> Result<Value, McpToolFailure> {
+        let props = self.build_interaction_props(tool, ctx).await?;
         let mut projects: Vec<Value> = Vec::new();
         if let Some(project_table) = find_table("Project") {
-            if let Ok(props) = self.build_interaction_props(tool, ctx).await {
-                let mut q = Map::new();
-                if let Some(ref pid) = ctx.project_id {
-                    q.insert("_id".to_owned(), Value::String(pid.clone()));
-                }
-                let sel: Map<String, Value> = [
-                    ("_id".to_owned(), Value::Bool(true)),
-                    ("name".to_owned(), Value::Bool(true)),
-                ]
-                .into_iter()
-                .collect();
-                if let Ok(found) = self
-                    .service
-                    .find_by(project_table, q, Some(&sel), None, 0, 10, &props, false)
-                    .await
-                {
+            let mut q = Map::new();
+            if let Some(ref pid) = ctx.project_id {
+                q.insert("_id".to_owned(), Value::String(pid.clone()));
+            }
+            let sel: Map<String, Value> = [
+                ("_id".to_owned(), Value::Bool(true)),
+                ("name".to_owned(), Value::Bool(true)),
+            ]
+            .into_iter()
+            .collect();
+            match self
+                .service
+                .find_by(project_table, q, Some(&sel), None, 0, 10, &props, false)
+                .await
+            {
+                Ok(found) => {
                     for row in found.rows {
                         if let Some(pid) = row.get("_id").and_then(Value::as_str) {
                             let pname = row.get("name").and_then(Value::as_str).unwrap_or("");
@@ -877,6 +896,10 @@ impl PgMcpBackend {
                         }
                     }
                 }
+                Err(err @ DbError::PaymentRequired(_)) => {
+                    return Err(McpToolFailure::of_refusal(&err));
+                }
+                Err(_) => {}
             }
         }
         if projects.is_empty() {
@@ -923,7 +946,7 @@ impl PgMcpBackend {
                 );
             }
         }
-        res
+        Ok(res)
     }
 
     async fn run_create_operation(
@@ -1183,16 +1206,37 @@ impl PgApiKeyVerifier {
 #[async_trait]
 impl ApiKeyVerifier for PgApiKeyVerifier {
     async fn verify_api_key(&self, raw_key: &str) -> Option<ApiKeyIdentity> {
-        let key_uuid = Uuid::parse_str(raw_key.trim()).ok()?;
-        let resolved = self.resolver.resolve_api_key(key_uuid).await.ok()??;
+        self.verify_api_key_detailed(raw_key).await.ok().flatten()
+    }
+
+    async fn verify_api_key_detailed(
+        &self,
+        raw_key: &str,
+    ) -> Result<Option<ApiKeyIdentity>, ApiKeyVerificationError> {
+        let Ok(key_uuid) = Uuid::parse_str(raw_key.trim()) else {
+            return Ok(None);
+        };
+        let resolved = match self.resolver.resolve_api_key(key_uuid).await {
+            Ok(Some(resolved)) => resolved,
+            Ok(None) | Err(DbError::NotAuthenticated(_)) => return Ok(None),
+            Err(DbError::PaymentRequired(msg)) => {
+                return Err(ApiKeyVerificationError::PaymentRequired(msg));
+            }
+            Err(DbError::Forbidden(msg)) => {
+                return Err(ApiKeyVerificationError::Blocked(msg));
+            }
+            Err(other) => {
+                return Err(ApiKeyVerificationError::Internal(other.to_string()));
+            }
+        };
         match resolved {
-            ResolvedApiKey::Master { .. } => Some(ApiKeyIdentity {
+            ResolvedApiKey::Master { .. } => Ok(Some(ApiKeyIdentity {
                 project_id: None,
                 key_name: MASTER_API_KEY_AUDIT_NAME.to_owned(),
                 permissions: Vec::new(),
                 can_write: true,
                 is_master_admin: true,
-            }),
+            })),
             ResolvedApiKey::Project {
                 project_id,
                 api_key_name,
@@ -1201,17 +1245,25 @@ impl ApiKeyVerifier for PgApiKeyVerifier {
                 ..
             } => {
                 // Reject API keys belonging to missing or blocked projects.
-                let project = self.resolver.get_project(&project_id).await.ok()??;
+                let project = match self.resolver.get_project(&project_id).await {
+                    Ok(Some(project)) => project,
+                    Ok(None) => return Ok(None),
+                    Err(other) => {
+                        return Err(ApiKeyVerificationError::Internal(other.to_string()));
+                    }
+                };
                 if project.is_blocked {
-                    return None;
+                    return Err(ApiKeyVerificationError::Blocked(
+                        "This project has been blocked.".to_owned(),
+                    ));
                 }
-                Some(ApiKeyIdentity {
+                Ok(Some(ApiKeyIdentity {
                     project_id: Some(project_id),
                     key_name: api_key_name,
                     permissions: permissions.permissions,
                     can_write: !is_read_only,
                     is_master_admin: false,
-                })
+                }))
             }
         }
     }
