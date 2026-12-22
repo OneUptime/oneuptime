@@ -2,7 +2,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use aws_lc_rs::encoding::AsDer as _;
+use aws_lc_rs::rsa::{KeyPair, KeySize};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::Router;
 use base64::Engine as _;
+use ou_code_host::github::app::conversation::ConversationRepository;
+use ou_code_host::github::app::GitHubApp;
 use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpRequest, CodeHostHttpResponse,
@@ -11,6 +18,7 @@ use ou_code_host::hosts::http::{
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Map, Value};
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use super::*;
@@ -238,6 +246,173 @@ async fn ask_on_code_host_covers_gitlab_forgejo_empty_missing_and_error_paths() 
     )
     .await;
     assert_eq!(fg_res.reviewers, vec!["bob".to_string()]);
+
+    Ok(())
+}
+
+fn ephemeral_github_app(base: &str) -> Result<GitHubApp, Box<dyn std::error::Error>> {
+    let key = KeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa keygen failed")?;
+    let der = key.as_der().map_err(|_| "rsa pkcs8 failed")?;
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+    );
+    Ok(GitHubApp::new("10001", pem).with_api_base(base))
+}
+
+#[tokio::test]
+async fn ask_on_github_covers_empty_happy_path_no_owners_and_error_paths() -> TestResult {
+    let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+    let codeowners_body = json!({
+        "type": "file",
+        "encoding": "base64",
+        "content": b64("src/* @alice @acme/backend\n")
+    })
+    .to_string();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let router = Router::new()
+        .route(
+            "/app/installations/{id}/access_tokens",
+            post(|| async {
+                (
+                    StatusCode::CREATED,
+                    json!({"token": "ghs_test_token", "expires_at": "2099-01-01T00:00:00Z"})
+                        .to_string(),
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/api/contents/.github/CODEOWNERS",
+            get(move || {
+                let body = codeowners_body.clone();
+                async move { (StatusCode::OK, body) }
+            }),
+        )
+        .route(
+            "/repos/acme/api/pulls/{num}/requested_reviewers",
+            post(|| async {
+                (
+                    StatusCode::CREATED,
+                    json!({
+                        "requested_reviewers": [{"login": "alice"}],
+                        "requested_teams": [{"slug": "backend"}]
+                    })
+                    .to_string(),
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/empty/contents/{*path}",
+            get(|| async { (StatusCode::NOT_FOUND, "{}".to_string()) }),
+        )
+        .route(
+            "/repos/acme/err/contents/{*path}",
+            get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom".to_string()) }),
+        );
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let app = ephemeral_github_app(&format!("http://{addr}"))?;
+    let repo_ok = ConversationRepository {
+        installation_id: "4242",
+        organization_name: "acme",
+        repository_name: "api",
+    };
+
+    // Empty changed_files -> immediate default
+    assert!(ask_on_github(
+        &app,
+        repo_ok,
+        NewPullRequest {
+            number: 11,
+            base_ref_name: "main",
+            changed_files: &[],
+        }
+    )
+    .await
+    .is_empty());
+
+    // Happy path: finds .github/CODEOWNERS and requests @alice & @acme/backend
+    let files = vec!["src/billing.ts".to_string()];
+    let asked = ask_on_github(
+        &app,
+        repo_ok,
+        NewPullRequest {
+            number: 11,
+            base_ref_name: "main",
+            changed_files: &files,
+        },
+    )
+    .await;
+    assert_eq!(asked.reviewers, vec!["alice".to_string()]);
+    assert_eq!(asked.team_reviewers, vec!["backend".to_string()]);
+
+    // Unmatched path -> empty reviewers
+    let unmatched = vec!["docs/readme.md".to_string()];
+    assert!(ask_on_github(
+        &app,
+        repo_ok,
+        NewPullRequest {
+            number: 11,
+            base_ref_name: "main",
+            changed_files: &unmatched,
+        }
+    )
+    .await
+    .is_empty());
+
+    // Missing CODEOWNERS (404) & server error (500)
+    let repo_empty = ConversationRepository {
+        installation_id: "4242",
+        organization_name: "acme",
+        repository_name: "empty",
+    };
+    assert!(ask_on_github(
+        &app,
+        repo_empty,
+        NewPullRequest {
+            number: 12,
+            base_ref_name: "main",
+            changed_files: &files,
+        }
+    )
+    .await
+    .is_empty());
+
+    let repo_err = ConversationRepository {
+        installation_id: "4242",
+        organization_name: "acme",
+        repository_name: "err",
+    };
+    assert!(ask_on_github(
+        &app,
+        repo_err,
+        NewPullRequest {
+            number: 13,
+            base_ref_name: "main",
+            changed_files: &files,
+        }
+    )
+    .await
+    .is_empty());
+
+    server.abort();
+    // Unreachable token endpoint -> not_asked
+    let bad_app = ephemeral_github_app("http://127.0.0.1:1")?;
+    assert!(ask_on_github(
+        &bad_app,
+        repo_ok,
+        NewPullRequest {
+            number: 14,
+            base_ref_name: "main",
+            changed_files: &files,
+        }
+    )
+    .await
+    .is_empty());
 
     Ok(())
 }

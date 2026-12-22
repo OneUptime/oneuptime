@@ -460,6 +460,85 @@ async fn lesson_capture_enforces_fail_closed_privacy_and_learns_from_gitlab_merg
         CaptureOutcome::Skipped("private-or-missing-incident")
     );
 
+    // Forgejo host + intermediate merge commit with 2 human commits touching the same path (exercises
+    // LearningReader Forgejo fallback in commits, compare_with_patches, commit_files_with_patches,
+    // and human_edit_files duplicate-path merging!)
+    #[derive(Debug)]
+    struct MockForgejoLearningTransport;
+    #[async_trait]
+    impl CodeHostTransport for MockForgejoLearningTransport {
+        async fn send(
+            &self,
+            request: CodeHostHttpRequest,
+        ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+            let url = request.url.as_str();
+            let body = if url.contains("/pulls/") && url.contains("/commits") {
+                json!([
+                    {"sha": "f0001", "commit": {"message": "AI fix", "author": {"name": "oneuptime-bot", "email": "bot@oneuptime.com"}}, "author": {"login": "oneuptime-bot"}},
+                    {"sha": "f0002", "commit": {"message": "Merge branch 'main' into fix", "author": {"name": "Alice", "email": "alice@acme.com"}}, "author": {"login": "alice"}},
+                    {"sha": "f0003", "commit": {"message": "First human edit", "author": {"name": "Alice", "email": "alice@acme.com"}}, "author": {"login": "alice"}},
+                    {"sha": "f0004", "commit": {"message": "Second human edit on same file", "author": {"name": "Alice", "email": "alice@acme.com"}}, "author": {"login": "alice"}}
+                ])
+            } else if url.contains("/git/commits/") {
+                json!({
+                    "sha": "f0003",
+                    "commit": {"message": "Human edit", "author": {"name": "Alice", "email": "alice@acme.com"}},
+                    "files": [{"filename": "src/billing/charge.ts", "status": "modified", "additions": 4, "deletions": 1}]
+                })
+            } else if url.contains("/compare/") {
+                json!({
+                    "commits": [],
+                    "files": [{"filename": "src/billing/charge.ts", "status": "modified", "additions": 2, "deletions": 0}]
+                })
+            } else {
+                json!([])
+            };
+            Ok(CodeHostHttpResponse::new(
+                200,
+                body.to_string(),
+                BTreeMap::new(),
+            ))
+        }
+    }
+
+    let fg_conn_id = Uuid::new_v4();
+    db.create(
+        conn_table,
+        map_of(json!({
+            "_id": fg_conn_id.to_string(),
+            "projectId": project_id.to_string(),
+            "provider": "Forgejo",
+            "hostUrl": "https://code.example.test",
+            "accountLogin": "oneuptime-bot",
+            "credentials": json!({"token": "fg-learn", "username": "oneuptime-bot"}).to_string(),
+            "isReachableFromServer": true
+        })),
+        &InteractionProps::root(),
+        Vec::new(),
+    )
+    .await?;
+    let fg_repo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+               "organizationName", "repositoryName", "mainBranchName",
+               "codeRepositoryConnectionId", "repositoryUrl"
+           ) VALUES ($1, 1, $2, 'fg-billing', 'fg-billing', 'Forgejo', 'acme', 'billing', 'main', $3, 'https://code.example.test/acme/billing')"#,
+    )
+    .bind(fg_repo_id)
+    .bind(project_id)
+    .bind(fg_conn_id)
+    .execute(&pool)
+    .await?;
+    let pr_fg = insert_pr(Some(good_run), fg_repo_id, Some(44), json!([]), json!([])).await?;
+    let capture_fg =
+        LessonCapture::new(store.clone(), pool.clone(), Arc::clone(&db)).with_code_hosts(Some(
+            CodeHosts::new(Arc::clone(&db), Arc::new(MockForgejoLearningTransport)),
+        ));
+    let _ = capture_fg
+        .capture(pr_fg, PullRequestState::Merged, now)
+        .await;
+
     Ok(())
 }
 

@@ -162,5 +162,71 @@ async fn insight_scanner_covers_route_single_insight_cursor_and_project_scan_wit
     let stopped = scanner.scan_all_projects(&|| true).await;
     assert_eq!(stopped.projects_scanned, 0);
 
+    // Extra route_new_insight branches: DeployRegression & TraceLatencyRegression & suppressed duplicate fix & dropped table error
+    let dep_ins = Uuid::new_v4();
+    let lat_ins = Uuid::new_v4();
+    let sup_ins = Uuid::new_v4();
+    for (iid, itype, fp, ev) in [
+        (dep_ins, DEPLOY_REGRESSION, "fp-route-dep", json!({})),
+        (
+            lat_ins,
+            TRACE_LATENCY_REGRESSION,
+            "fp-route-lat",
+            json!({"correlation": {"episodeKey": "ep-1"}}),
+        ),
+        (
+            sup_ins,
+            TRACE_LATENCY_REGRESSION,
+            "fp-route-sup",
+            json!({"correlation": {"episodeKey": "ep-1", "suppressDuplicateFixDispatch": true}}),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AIInsight" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId",
+                   "insightType", "status", "severity", "fingerprint", "title",
+                   "detailMarkdown", "evidence", "firstSeenAt", "lastSeenAt"
+               ) VALUES ($1, $2, $2, 1, $3, $4, 'Detected', 'High', $5, 'T', 'D', $6, $2, $2)"#,
+        )
+        .bind(iid)
+        .bind(now)
+        .bind(project_id)
+        .bind(itype)
+        .bind(fp)
+        .bind(ev)
+        .execute(&pool)
+        .await?;
+    }
+    let mut ep_set = HashSet::new();
+    let mut route_sum = ProjectScanSummary::default();
+    for iid in [dep_ins, lat_ins, sup_ins, Uuid::new_v4()] {
+        scanner
+            .route_single_insight(
+                project_id,
+                iid,
+                (true, true),
+                now,
+                &mut ep_set,
+                &mut route_sum,
+            )
+            .await;
+    }
+    assert!(route_sum.routed >= 2);
+
+    // Dropped AIInsight exercises route_single_insight DB error branch cleanly
+    sqlx::query(r#"DROP TABLE "AIInsight" CASCADE"#)
+        .execute(&pool)
+        .await?;
+    scanner
+        .route_single_insight(
+            project_id,
+            Uuid::new_v4(),
+            (true, true),
+            now,
+            &mut ep_set,
+            &mut route_sum,
+        )
+        .await;
+
     Ok(())
 }

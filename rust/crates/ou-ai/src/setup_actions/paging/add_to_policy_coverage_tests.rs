@@ -306,7 +306,92 @@ async fn add_to_on_call_policy_live_pg_covers_prepare_check_existing_level_and_n
         Err(ActionFailure::Conflict(_))
     ));
 
-    // 7. Adding a second policy makes unnamed policy check ask which one
+    // 7. Partial already-there + new person + new team + invited email + bad ruleId UUID in add_responders_to_existing_rule
+    let bob_id = Uuid::new_v4();
+    let team2_id = Uuid::new_v4();
+    let invited_uid = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+           VALUES ($1, 1, 'bob@acme.com', 'Bob Ops', 'bob-ops'),
+                  ($2, 1, 'inv@acme.com', 'Invited', 'inv-ops')"#,
+    )
+    .bind(bob_id)
+    .bind(invited_uid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Backend', 'backend')"#,
+    )
+    .bind(team2_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    for uid in [bob_id, invited_uid] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team2_id)
+        .bind(uid)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Already-paged Alice + Team1 mixed with new Bob + Backend team + invited user
+    let partial_addition = PreparedPolicyAddition {
+        policy_id: policy1.to_string(),
+        policy_name: "Primary".to_string(),
+        level: 1,
+        rule_id: rule1.to_string(),
+        rule_name: "Level 1".to_string(),
+        previous_rule_id: String::new(),
+        after_minutes: 30,
+        user_ids: vec![alice_id.to_string(), bob_id.to_string()],
+        people: vec!["Alice Ops".to_string(), "Bob Ops".to_string()],
+        team_ids: vec![team_id.to_string(), team2_id.to_string()],
+        teams: vec!["Platform".to_string(), "Backend".to_string()],
+        invited_emails: vec!["inv@acme.com".to_string()],
+    };
+    let invited_list = vec![InvitedPerson {
+        email: "inv@acme.com".to_string(),
+        user_id: invited_uid.to_string(),
+    }];
+    let all_uids = vec![
+        alice_id.to_string(),
+        bob_id.to_string(),
+        invited_uid.to_string(),
+    ];
+    let applied = add_responders_to_existing_rule(
+        &paid_ctx,
+        &partial_addition,
+        &invited_list,
+        &all_uids,
+        &paid_ctx.props,
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    assert!(applied.added);
+    assert_eq!(applied.people, vec!["Bob Ops".to_string()]);
+    assert_eq!(applied.teams, vec!["Backend".to_string()]);
+    assert_eq!(applied.invited_emails, vec!["inv@acme.com".to_string()]);
+    assert!(applied.already_there.iter().any(|n| n == "Alice Ops"));
+    assert!(applied.already_there.iter().any(|n| n == "Platform"));
+
+    // Invalid rule_id UUID -> ActionFailure::BadData
+    let bad_rule = PreparedPolicyAddition {
+        rule_id: "not-a-uuid".to_string(),
+        ..partial_addition
+    };
+    assert!(matches!(
+        add_responders_to_existing_rule(&paid_ctx, &bad_rule, &[], &all_uids, &paid_ctx.props)
+            .await,
+        Err(ActionFailure::BadData(_))
+    ));
+
+    // 8. Adding a second policy makes unnamed policy check ask which one
     sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug", "isArchived")
            VALUES ($1, 1, $2, 'Secondary', 'secondary', FALSE)"#,

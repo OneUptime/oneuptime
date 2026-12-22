@@ -131,5 +131,70 @@ async fn pg_record_approval_decision_covers_unscoped_message_run_lookup_and_cros
         })
         .await;
     assert!(matches!(err, Err(DbError::Forbidden(_))));
+
+    // 5. Invalid decision -> BadData; cross-tenant explicit ai_run_id -> Forbidden
+    assert!(matches!(
+        store
+            .record_approval_decision(ApprovalDecisionInput {
+                approval_id: "appr-5".to_string(),
+                decision: "maybe".to_string(),
+                project_id: None,
+                ai_run_id: None,
+                message_id: None,
+                tool_name: None,
+                user_id: None,
+            })
+            .await,
+        Err(DbError::BadData(_))
+    ));
+    assert!(matches!(
+        store
+            .record_approval_decision(ApprovalDecisionInput {
+                approval_id: "appr-6".to_string(),
+                decision: "approve".to_string(),
+                project_id: Some(project_b.to_string()),
+                ai_run_id: Some(run_id.to_string()),
+                message_id: None,
+                tool_name: None,
+                user_id: None,
+            })
+            .await,
+        Err(DbError::Forbidden(_))
+    ));
+    // Explicit message_id + ai_run_id where message belongs to project_a and no project_id passed
+    let rec_both = store
+        .record_approval_decision(ApprovalDecisionInput {
+            approval_id: "appr-7".to_string(),
+            decision: "reject".to_string(),
+            project_id: Some(project_a.to_string()),
+            ai_run_id: Some(run_id.to_string()),
+            message_id: Some(msg_id.to_string()),
+            tool_name: Some("create_monitor".to_string()),
+            user_id: None,
+        })
+        .await?;
+    assert!(rec_both.message_updated);
+
+    // 6. has_active_investigation: invalid subject_kind & invalid uuid -> false; Incident & Alert false
+    assert!(
+        !store
+            .pg_has_active_investigation("monitor", &Uuid::new_v4().to_string())
+            .await?
+    );
+    assert!(
+        !store
+            .pg_has_active_investigation("incident", "not-a-uuid")
+            .await?
+    );
+    assert!(
+        !store
+            .pg_has_active_investigation("incident", &Uuid::new_v4().to_string())
+            .await?
+    );
+    assert!(
+        !store
+            .pg_has_active_investigation("alert", &Uuid::new_v4().to_string())
+            .await?
+    );
     Ok(())
 }
