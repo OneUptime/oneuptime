@@ -26,6 +26,7 @@ use ou_cli::prompt::{ScriptedPrompter, SharedPrompter};
 use ou_cli::{run_cli, CliOutput, CliRuntime};
 use ou_config::{AppConfig, EnvSource};
 use ou_db_ch::ClickHouseClient;
+use ou_http_kit::trusting_process_roots;
 use ou_runtime::{RuntimeState, StartupGate};
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use serde_json::value::RawValue;
@@ -577,7 +578,8 @@ impl RealServer {
         api_key: &str,
         body: Option<Value>,
     ) -> TestResult<(u16, Value)> {
-        let mut request = reqwest::Client::new()
+        let mut request = trusting_process_roots(reqwest::Client::builder())
+            .build()?
             .request(method, format!("{}{path}", self.url))
             .header("APIKey", api_key);
         if let Some(body) = body {

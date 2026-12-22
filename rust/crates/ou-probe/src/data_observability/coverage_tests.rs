@@ -413,7 +413,8 @@ async fn sql_server_collect_runs_full_primary_and_busy_replica_fallback_paths() 
     );
     let work = sample_work("sqlserver");
     let secrets = connection_secrets(&conn_str);
-    let snap = collect_sql_server(&conn_str, &work, &secrets).await?;
+    let policy = default_data_observability_ssrf_policy();
+    let snap = collect_sql_server(&conn_str, &work, &secrets, &policy).await?;
     assert_eq!(snap.engine, "sqlserver");
     assert_eq!(snap.tables.len(), 2);
     assert_eq!(snap.seconds_since_stats_reset, Some(86400));
@@ -485,7 +486,7 @@ async fn sql_server_collect_runs_full_primary_and_busy_replica_fallback_paths() 
         "mssql://sa:pw@127.0.0.1:{}/app?encrypt=false",
         srv2.addr.port()
     );
-    let snap2 = collect_sql_server(&conn_str2, &work, &[]).await?;
+    let snap2 = collect_sql_server(&conn_str2, &work, &[], &policy).await?;
     assert!(snap2.check_results.is_none());
     assert!(snap2.warnings.iter().any(|w| w.contains("read replica")));
     assert!(snap2
@@ -667,7 +668,9 @@ async fn redshift_postgres_and_mysql_collectors_cover_fallbacks_checks_and_fresh
         rs_srv.addr.port()
     );
     let rs_work = sample_work("redshift");
-    let rs_snap = collect_redshift(&rs_url, &rs_work, &connection_secrets(&rs_url)).await?;
+    let policy = default_data_observability_ssrf_policy();
+    let rs_snap =
+        collect_redshift(&rs_url, &rs_work, &connection_secrets(&rs_url), &policy).await?;
     assert_eq!(rs_snap.engine, "redshift");
     assert_eq!(rs_snap.tables.len(), 2);
     assert!(rs_snap
@@ -715,17 +718,20 @@ async fn redshift_postgres_and_mysql_collectors_cover_fallbacks_checks_and_fresh
         .as_deref()
         .is_some_and(|e| e.contains("determine the database engine")));
 
-    let unsupported = collect_store(
+    // Oracle is now wired (all 12 engines supported), so a cloud-IMDS target is refused by SSRF
+    // (never "not yet supported") and its password is scrubbed.
+    let oracle_ssrf = collect_store(
         &json!({ "dataStoreId": "s4", "engine": "oracle", "probeConnectionVariable": "MY_DB_URL" }),
-        &|_| Some("oracle://u:p@h/db".to_string()),
+        &|_| Some("oracle://u:SecretOraclePw99@169.254.169.254:1521/ORCL".to_string()),
         &cas,
     )
     .await
-    .ok_or("expected unsupported report")?;
-    assert!(unsupported
-        .error
-        .as_deref()
-        .is_some_and(|e| e.contains("not yet supported")));
+    .ok_or("expected oracle ssrf report")?;
+    let oracle_err = oracle_ssrf.error.as_deref().unwrap_or_default();
+    assert!(
+        oracle_err.contains("SSRF") && !oracle_err.contains("SecretOraclePw99"),
+        "expected SSRF refusal with scrubbed password, got: {oracle_err}"
+    );
 
     // Target parsing, secrets, lineage rows, work parsing edge cases
     assert!(read_connection_target("postgresql", "").is_none());
@@ -859,7 +865,7 @@ async fn redshift_postgres_and_mysql_collectors_cover_fallbacks_checks_and_fresh
     }
     my_work.wait_when_busy = false;
     my_work.query_history_lookback_in_seconds = 0;
-    let _ = collect_postgres_or_mysql(false, &my_url, &my_work, &[]).await;
+    let _ = collect_postgres_or_mysql(false, &my_url, &my_work, &[], &policy).await;
 
     Ok(())
 }
@@ -1080,7 +1086,15 @@ async fn clickhouse_connection_parsing_and_http_collection_cover_fallbacks_and_e
     let ch_url = format!("http://reader:chpass@127.0.0.1:{port}/dbo");
     let ch_work = sample_work("clickhouse");
     let cas = TrustedCas::default();
-    let snap = collect_clickhouse(&ch_url, &ch_work, &connection_secrets(&ch_url), &cas).await?;
+    let policy = default_data_observability_ssrf_policy();
+    let snap = collect_clickhouse(
+        &ch_url,
+        &ch_work,
+        &connection_secrets(&ch_url),
+        &cas,
+        &policy,
+    )
+    .await?;
     assert_eq!(snap.engine, "clickhouse");
     assert_eq!(snap.tables.len(), 3);
     assert!(snap.warnings.iter().any(|w| w.contains("system.parts")));
@@ -1111,13 +1125,13 @@ async fn clickhouse_connection_parsing_and_http_collection_cover_fallbacks_and_e
         let _ = axum::serve(el, err_app).await;
     });
     let eurl = format!("http://default:@127.0.0.1:{eport}/dbo");
-    assert!(collect_clickhouse(&eurl, &ch_work, &[], &cas)
+    assert!(collect_clickhouse(&eurl, &ch_work, &[], &cas, &policy)
         .await
         .is_err());
-    assert!(collect_clickhouse(&eurl, &ch_work, &[], &cas)
+    assert!(collect_clickhouse(&eurl, &ch_work, &[], &cas, &policy)
         .await
         .is_err());
-    assert!(collect_clickhouse(&eurl, &ch_work, &[], &cas)
+    assert!(collect_clickhouse(&eurl, &ch_work, &[], &cas, &policy)
         .await
         .is_err());
 

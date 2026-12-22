@@ -16,8 +16,16 @@
 //!    `POST /probe/data-observability/result`, scrubbing all connection string secrets
 //!    from any warning or error message and never sending credentials.
 
+mod athena;
+mod bigquery;
 mod clickhouse;
+mod databricks;
+mod dataverse;
+mod egress;
+mod mongodb;
+mod oracle;
 mod redshift;
+mod snowflake;
 mod sql_server;
 
 use crate::trusted_ca::TrustedCas;
@@ -68,9 +76,26 @@ use tokio::net::TcpStream;
 use tokio_util::compat::TokioAsyncWriteCompatExt;
 use url::Url;
 
+use athena::collect_athena;
+pub use athena::{read_athena_connection, AthenaConnection};
+use bigquery::collect_bigquery;
+pub use bigquery::{read_bigquery_connection, BigQueryConnection};
 use clickhouse::collect_clickhouse;
 pub use clickhouse::{read_clickhouse_connection, ClickHouseConnection};
+use databricks::collect_databricks;
+pub use databricks::{read_databricks_connection, DatabricksConnection};
+use dataverse::collect_dataverse;
+pub use dataverse::{read_dataverse_connection, DataverseConnection};
+pub use egress::default_data_observability_ssrf_policy;
+use egress::{resolve_and_pin_host, CollectCtx};
+use mongodb::collect_mongodb;
+pub use mongodb::{read_mongo_uri, MongoUri, MongoUriHost};
+use oracle::{collect_oracle, read_oracle_hosts};
+pub use oracle::{read_oracle_connection, OracleConnectAttributes};
+use ou_http_kit::SsrfPolicy;
 use redshift::collect_redshift;
+use snowflake::{collect_snowflake, get_snowflake_host};
+pub use snowflake::{read_snowflake_connection, SnowflakeConnection};
 use sql_server::collect_sql_server;
 pub use sql_server::{parse_sql_server_connection_string, ParsedSqlServerConfig};
 
@@ -193,6 +218,18 @@ pub fn infer_engine_from_connection_string(connection_string: &str) -> Option<&'
     }
     if lower.starts_with("redshift://") {
         return Some("redshift");
+    }
+    if lower.starts_with("snowflake://") {
+        return Some("snowflake");
+    }
+    if lower.starts_with("databricks://") {
+        return Some("databricks");
+    }
+    if lower.starts_with("oracle://") {
+        return Some("oracle");
+    }
+    if lower.starts_with("mongodb://") || lower.starts_with("mongodb+srv://") {
+        return Some("mongodb");
     }
     if lower.starts_with("mssql://")
         || lower.starts_with("sqlserver://")
@@ -499,6 +536,75 @@ pub fn read_connection_target(engine: &str, connection_string: &str) -> Option<T
             database_name: read_target_name(parsed.database.as_deref()),
             host: read_target_name(Some(host)),
             port: Some(parsed.port),
+        });
+    }
+
+    if engine == "snowflake" {
+        let sf = read_snowflake_connection(value).ok()?;
+        let host = get_snowflake_host(&sf.account);
+        return Some(TableHealthTarget {
+            database_name: read_target_name(Some(&sf.database)),
+            host: read_target_name(Some(&host)),
+            port: Some(443),
+        });
+    }
+
+    if engine == "bigquery" {
+        let bq = read_bigquery_connection(value).ok()?;
+        return Some(TableHealthTarget {
+            database_name: read_target_name(Some(&bq.dataset)),
+            host: read_target_name(Some("bigquery.googleapis.com")),
+            port: Some(443),
+        });
+    }
+
+    if engine == "databricks" {
+        let dbx = read_databricks_connection(value).ok()?;
+        return Some(TableHealthTarget {
+            database_name: read_target_name(Some(&dbx.catalog)),
+            host: read_target_name(Some(&dbx.host)),
+            port: Some(443),
+        });
+    }
+
+    if engine == "athena" {
+        let ath = read_athena_connection(value).ok()?;
+        let host = format!("athena.{}.amazonaws.com", ath.region);
+        return Some(TableHealthTarget {
+            database_name: read_target_name(Some(&ath.database)),
+            host: read_target_name(Some(&host)),
+            port: Some(443),
+        });
+    }
+
+    if engine == "oracle" {
+        let ora = read_oracle_connection(value).ok()?;
+        let first_host = read_oracle_hosts(&ora.connect_string).into_iter().next();
+        return Some(TableHealthTarget {
+            database_name: None,
+            host: first_host
+                .as_ref()
+                .and_then(|(h, _)| read_target_name(Some(h))),
+            port: first_host.map(|(_, p)| p),
+        });
+    }
+
+    if engine == "mongodb" {
+        let mongo = read_mongo_uri(value)?;
+        let first = mongo.hosts.first();
+        return Some(TableHealthTarget {
+            database_name: read_target_name(mongo.database.as_deref()),
+            host: first.and_then(|h| read_target_name(Some(&h.host))),
+            port: first.and_then(|h| h.port),
+        });
+    }
+
+    if engine == "dataverse" {
+        let dv = read_dataverse_connection(value).ok()?;
+        return Some(TableHealthTarget {
+            database_name: None,
+            host: read_target_name(Some(&dv.host)),
+            port: Some(443),
         });
     }
 
@@ -1101,8 +1207,19 @@ pub async fn collect_store(
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
     trusted_cas: &TrustedCas,
 ) -> Option<DataObservabilityProbeResultReport> {
+    let policy = default_data_observability_ssrf_policy();
+    collect_store_with_policy(raw_work, env_lookup, trusted_cas, &policy).await
+}
+
+/// Collects one store for Data Observability enforcing an explicit [`SsrfPolicy`]. Never panics.
+pub async fn collect_store_with_policy(
+    raw_work: &Value,
+    env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
+    trusted_cas: &TrustedCas,
+    ssrf_policy: &SsrfPolicy,
+) -> Option<DataObservabilityProbeResultReport> {
     let work = read_probe_collect_work(raw_work)?;
-    Some(collect_parsed_store(&work, env_lookup, trusted_cas).await)
+    Some(collect_parsed_store_with_policy(&work, env_lookup, trusted_cas, ssrf_policy).await)
 }
 
 /// Collects one already-parsed [`DataObservabilityProbeStoreWork`] item.
@@ -1110,6 +1227,17 @@ pub async fn collect_parsed_store(
     work: &DataObservabilityProbeStoreWork,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
     trusted_cas: &TrustedCas,
+) -> DataObservabilityProbeResultReport {
+    let policy = default_data_observability_ssrf_policy();
+    collect_parsed_store_with_policy(work, env_lookup, trusted_cas, &policy).await
+}
+
+/// Collects one already-parsed [`DataObservabilityProbeStoreWork`] item enforcing `ssrf_policy`.
+pub async fn collect_parsed_store_with_policy(
+    work: &DataObservabilityProbeStoreWork,
+    env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
+    trusted_cas: &TrustedCas,
+    ssrf_policy: &SsrfPolicy,
 ) -> DataObservabilityProbeResultReport {
     let started_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let var_name = work.probe_connection_variable.as_str();
@@ -1155,7 +1283,7 @@ pub async fn collect_parsed_store(
         };
     };
 
-    match collect_table_health(engine, &connection_string, work, trusted_cas).await {
+    match collect_table_health(engine, &connection_string, work, trusted_cas, ssrf_policy).await {
         Ok(snapshot) => DataObservabilityProbeResultReport {
             data_store_id: work.data_store_id.clone(),
             started_at,
@@ -1179,16 +1307,37 @@ async fn collect_table_health(
     connection_string: &str,
     work: &DataObservabilityProbeStoreWork,
     trusted_cas: &TrustedCas,
+    ssrf_policy: &SsrfPolicy,
 ) -> Result<TableHealthSnapshot, String> {
     let secrets = connection_secrets(connection_string);
+    let ctx = CollectCtx {
+        connection_string,
+        work,
+        secrets: &secrets,
+        trusted_cas,
+        policy: ssrf_policy,
+    };
     let result = match engine {
-        "postgresql" => collect_postgres_or_mysql(true, connection_string, work, &secrets).await,
-        "mysql" => collect_postgres_or_mysql(false, connection_string, work, &secrets).await,
-        "sqlserver" => collect_sql_server(connection_string, work, &secrets).await,
-        "redshift" => collect_redshift(connection_string, work, &secrets).await,
-        "clickhouse" => collect_clickhouse(connection_string, work, &secrets, trusted_cas).await,
+        "postgresql" => {
+            collect_postgres_or_mysql(true, connection_string, work, &secrets, ssrf_policy).await
+        }
+        "mysql" => {
+            collect_postgres_or_mysql(false, connection_string, work, &secrets, ssrf_policy).await
+        }
+        "sqlserver" => collect_sql_server(connection_string, work, &secrets, ssrf_policy).await,
+        "redshift" => collect_redshift(connection_string, work, &secrets, ssrf_policy).await,
+        "clickhouse" => {
+            collect_clickhouse(connection_string, work, &secrets, trusted_cas, ssrf_policy).await
+        }
+        "snowflake" => collect_snowflake(&ctx).await,
+        "bigquery" => collect_bigquery(&ctx).await,
+        "databricks" => collect_databricks(&ctx).await,
+        "athena" => collect_athena(&ctx).await,
+        "oracle" => collect_oracle(connection_string, work, &secrets, ssrf_policy).await,
+        "mongodb" => collect_mongodb(connection_string, work, &secrets, ssrf_policy).await,
+        "dataverse" => collect_dataverse(&ctx).await,
         other => Err(format!(
-            "Table health collection for engine \"{other}\" is not yet supported by the Rust probe."
+            "Table health collection for engine \"{other}\" is not supported by the Rust probe."
         )),
     };
     result.map_err(|err| sanitize_error_message(&err, &secrets))
@@ -1335,16 +1484,27 @@ async fn collect_postgres_or_mysql(
     connection_string: &str,
     work: &DataObservabilityProbeStoreWork,
     secrets: &[String],
+    policy: &SsrfPolicy,
 ) -> Result<TableHealthSnapshot, String> {
     let mut session = if is_postgres {
-        let options =
+        let mut options =
             PgConnectOptions::from_str(connection_string.trim()).map_err(|e| e.to_string())?;
+        let pinned_ips =
+            resolve_and_pin_host(options.get_host(), options.get_port(), policy).await?;
+        if let Some(&ip) = pinned_ips.first() {
+            options = options.hostaddr(ip);
+        }
         ReadOnlySession::open_postgres(options)
             .await
             .map_err(|e| e.to_string())?
     } else {
         let normalized = without_mariadb_scheme(connection_string);
-        let options = MySqlConnectOptions::from_str(&normalized).map_err(|e| e.to_string())?;
+        let mut options = MySqlConnectOptions::from_str(&normalized).map_err(|e| e.to_string())?;
+        let pinned_ips =
+            resolve_and_pin_host(options.get_host(), options.get_port(), policy).await?;
+        if let Some(&ip) = pinned_ips.first() {
+            options = options.host(&ip.to_string());
+        }
         ReadOnlySession::open_mysql(options)
             .await
             .map_err(|e| e.to_string())?

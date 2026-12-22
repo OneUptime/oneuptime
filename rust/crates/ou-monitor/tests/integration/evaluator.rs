@@ -1322,3 +1322,142 @@ async fn maintenance_suppression_silences_whole_database_monitor_while_updating_
     );
     Ok(())
 }
+
+/// Regression test for `#16622` (`R3-T8-13`):
+/// A Metrics monitor reading `oneuptime.managed_device.check_in.age` must NOT auto-resolve
+/// open alerts when a check window contains zero readings (MDM/Esper connection outage),
+/// and MUST auto-resolve once readings return below threshold.
+#[tokio::test]
+async fn managed_device_check_in_silence_preserves_open_alert_until_readings_return() -> TestResult
+{
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let (severity_id, created_alert_state_id) = seed_alert_states_and_severity(&pool).await?;
+    let now = Utc::now();
+
+    let mdm_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "defaultMonitorStatusId": { "_type": "ObjectID", "value": ONLINE },
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-mdm",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "crit-stale-checkin",
+                                    "name": "Device Stopped Checking In",
+                                    "filterCondition": "All",
+                                    "filters": [{
+                                        "checkOn": "Metric Value",
+                                        "metricMonitorOptions": { "metricAlias": "age" },
+                                        "filterType": "Greater Than",
+                                        "value": 60
+                                    }],
+                                    "changeMonitorStatus": true,
+                                    "monitorStatusId": { "_type": "ObjectID", "value": OFFLINE },
+                                    "createAlerts": true,
+                                    "alerts": [{
+                                        "id": "alert-mdm-checkin",
+                                        "title": "Managed device stopped checking in",
+                                        "description": "No check-in for > 60 minutes",
+                                        "alertSeverityId": severity_id.to_string(),
+                                        "autoResolveAlert": true
+                                    }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+
+    let monitor_id = seed_monitor(&pool, &json!({ "monitorSteps": mdm_steps }), "Metrics").await?;
+    let (store, state) = domain();
+    store.insert_monitor(MonitorRecord {
+        monitor_type: "Metrics".to_string(),
+        ..monitor_record(monitor_id)
+    });
+    let eval = evaluator_with_alerts(
+        &pool,
+        Arc::new(CoreStatusWriter::new(state)),
+        created_alert_state_id,
+    )?;
+
+    let view_config = json!({
+        "queryConfigs": [{
+            "metricAliasData": { "metricVariable": "age" },
+            "metricQueryData": {
+                "filterData": { "metricName": "oneuptime.managed_device.check_in.age" }
+            }
+        }],
+        "formulaConfigs": []
+    });
+
+    // 1. Stale device reading (90 min > 60) -> opens alert and sets monitor OFFLINE.
+    let stale_payload = json!({
+        "monitorId": monitor_id.to_string(),
+        "monitorStepId": "step-mdm",
+        "metricViewConfig": view_config,
+        "metricResult": [{ "alias": "age", "data": [{ "value": 90.0 }] }]
+    });
+    let opened = eval
+        .evaluate_telemetry_response(monitor_id, Some("step-mdm"), &stale_payload, now)
+        .await?;
+    assert_eq!(opened.alerts_opened.len(), 1);
+    assert_eq!(opened.status_changed_to.as_deref(), Some(OFFLINE));
+
+    // 2. MDM connection outage (empty metricResult) -> silence is NOT recovery!
+    let quiet_payload = json!({
+        "monitorId": monitor_id.to_string(),
+        "monitorStepId": "step-mdm",
+        "metricViewConfig": view_config,
+        "metricResult": [{ "alias": "age", "data": [] }]
+    });
+    let during_outage = eval
+        .evaluate_telemetry_response(
+            monitor_id,
+            Some("step-mdm"),
+            &quiet_payload,
+            now + chrono::Duration::seconds(60),
+        )
+        .await?;
+    assert!(
+        during_outage.alerts_resolved.is_empty(),
+        "open MDM alert must NOT auto-resolve during an empty reading window"
+    );
+    assert!(
+        during_outage.status_changed_to.is_none(),
+        "monitor status must stay unchanged during MDM connection silence"
+    );
+
+    // 3. Readings resume healthy (5 min <= 60) -> open alert auto-resolves and status returns to ONLINE.
+    let recovered_payload = json!({
+        "monitorId": monitor_id.to_string(),
+        "monitorStepId": "step-mdm",
+        "metricViewConfig": view_config,
+        "metricResult": [{ "alias": "age", "data": [{ "value": 5.0 }] }]
+    });
+    let recovered = eval
+        .evaluate_telemetry_response(
+            monitor_id,
+            Some("step-mdm"),
+            &recovered_payload,
+            now + chrono::Duration::seconds(120),
+        )
+        .await?;
+    assert_eq!(
+        recovered.alerts_resolved.len(),
+        1,
+        "open MDM alert must auto-resolve once fresh healthy readings return"
+    );
+    assert_eq!(recovered.status_changed_to.as_deref(), Some(ONLINE));
+    Ok(())
+}

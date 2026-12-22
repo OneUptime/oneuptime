@@ -1,6 +1,8 @@
 //! SQL Server table-health collection (`tiberius`, read-only intent).
 
+use super::egress::resolve_and_pin_host;
 use super::*;
+use ou_http_kit::SsrfPolicy;
 
 // ============================================================================
 // SQL Server (tiberius, read-only intent + LOCK_TIMEOUT + DEADLOCK_PRIORITY LOW)
@@ -321,9 +323,14 @@ pub(super) async fn collect_sql_server(
     connection_string: &str,
     work: &DataObservabilityProbeStoreWork,
     secrets: &[String],
+    policy: &SsrfPolicy,
 ) -> Result<TableHealthSnapshot, String> {
     let parsed = parse_sql_server_connection_string(connection_string)?;
     let host_only = parsed.server.split('\\').next().unwrap_or(&parsed.server);
+    let pinned_ips = resolve_and_pin_host(host_only, parsed.port, policy).await?;
+    let pinned_ip = *pinned_ips
+        .first()
+        .ok_or_else(|| format!("SQL Server host {host_only} resolved to no IP addresses."))?;
     let mut cfg = TdsConfig::new();
     cfg.host(host_only);
     cfg.port(parsed.port);
@@ -349,7 +356,7 @@ pub(super) async fn collect_sql_server(
     }
 
     let mut client = tokio::time::timeout(CONNECT_TIMEOUT, async {
-        let tcp = TcpStream::connect((host_only, parsed.port))
+        let tcp = TcpStream::connect((pinned_ip, parsed.port))
             .await
             .map_err(|e| e.to_string())?;
         tcp.set_nodelay(true).ok();

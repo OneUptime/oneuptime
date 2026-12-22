@@ -1,0 +1,645 @@
+//! Google BigQuery REST API v2 table-health collector with Service Account RS256 OAuth2
+//! (`BigQueryApi.ts` and `BigQueryCatalog` in `TableHealthCollector.ts`).
+
+use super::egress::{
+    execute_checks_and_freshness, json_map_to_row, stringify_json, CheckQueryRunner, CollectCtx,
+    GuardedHttpClient,
+};
+use super::*;
+use async_trait::async_trait;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use http::Method;
+use ou_http_kit::SsrfPolicy;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::PrivateKeyDer;
+use uuid::Uuid;
+
+const BIGQUERY_API_ORIGIN: &str = "https://bigquery.googleapis.com";
+const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+const BIGQUERY_READ_SCOPE: &str = "https://www.googleapis.com/auth/bigquery.readonly";
+const QUERY_WAIT_MS: u64 = 30_000;
+const QUERY_MAX_ROWS: usize = 10_000;
+const MAX_CALLS: usize = 30;
+
+/// Parsed Google BigQuery JSON connection (`BigQueryConnection`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct BigQueryConnection {
+    /// GCP project ID.
+    pub project_id: String,
+    /// BigQuery dataset ID.
+    pub dataset: String,
+    /// Optional BigQuery location (e.g. `US`, `EU`, `us-central1`).
+    pub location: Option<String>,
+    /// Raw Google Service Account JSON containing `client_email` and `private_key`.
+    pub service_account_json: String,
+}
+
+impl std::fmt::Debug for BigQueryConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BigQueryConnection")
+            .field("project_id", &self.project_id)
+            .field("dataset", &self.dataset)
+            .field("location", &self.location)
+            .finish_non_exhaustive()
+    }
+}
+
+fn is_valid_gcp_project_id(id: &str) -> bool {
+    (6..=30).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_lowercase()
+        && id.as_bytes()[id.len() - 1].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn is_valid_dataset(dataset: &str) -> bool {
+    !dataset.is_empty()
+        && dataset.len() <= 1024
+        && dataset
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Parses a BigQuery JSON connection string (`readBigQueryConnection`).
+pub fn read_bigquery_connection(value: &str) -> Result<BigQueryConnection, String> {
+    let raw = serde_json::from_str::<Value>(value.trim())
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let read_str = |key: &str| {
+        raw.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let service_account_json = match raw.get("serviceAccountJson") {
+        Some(Value::String(s)) => s.clone(),
+        Some(v @ Value::Object(_)) => v.to_string(),
+        _ => String::new(),
+    };
+    let conn = BigQueryConnection {
+        project_id: read_str("projectId"),
+        dataset: read_str("dataset"),
+        location: Some(read_str("location")).filter(|s| !s.is_empty()),
+        service_account_json,
+    };
+    if !is_valid_gcp_project_id(&conn.project_id) {
+        return Err("The BigQuery connection needs its projectId.".to_string());
+    }
+    if !is_valid_dataset(&conn.dataset) {
+        return Err("The BigQuery connection needs its dataset.".to_string());
+    }
+    if !conn.service_account_json.contains("private_key") {
+        return Err(
+            "The BigQuery connection needs a service account key (serviceAccountJson).".to_string(),
+        );
+    }
+    Ok(conn)
+}
+
+struct ServiceAccountKey {
+    client_email: String,
+    private_key_pem: String,
+    token_uri: String,
+}
+
+fn parse_service_account(json_text: &str) -> Result<ServiceAccountKey, String> {
+    let parsed: Value = serde_json::from_str(json_text.trim())
+        .map_err(|_| "BigQuery serviceAccountJson is not valid JSON.".to_string())?;
+    let email = parsed
+        .get("client_email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "BigQuery serviceAccountJson is missing client_email.".to_string())?
+        .to_string();
+    let private_key_pem = parsed
+        .get("private_key")
+        .and_then(Value::as_str)
+        .filter(|s| s.contains("-----BEGIN "))
+        .ok_or_else(|| "BigQuery serviceAccountJson is missing private_key PEM.".to_string())?
+        .to_string();
+    Ok(ServiceAccountKey {
+        client_email: email,
+        private_key_pem,
+        token_uri: GOOGLE_TOKEN_URL.to_string(),
+    })
+}
+
+fn sign_google_jwt(
+    account: &ServiceAccountKey,
+    audience: &str,
+    now: DateTime<Utc>,
+) -> Result<String, String> {
+    let der = PrivateKeyDer::from_pem_slice(account.private_key_pem.as_bytes()).map_err(|_| {
+        "BigQuery service account private_key PEM could not be decoded.".to_string()
+    })?;
+    let key_pair = match der {
+        PrivateKeyDer::Pkcs8(pkcs8) => RsaKeyPair::from_pkcs8(pkcs8.secret_pkcs8_der()),
+        PrivateKeyDer::Pkcs1(pkcs1) => RsaKeyPair::from_der(pkcs1.secret_pkcs1_der()),
+        _ => return Err("BigQuery service account private_key must be an RSA key.".to_string()),
+    }
+    .map_err(|_| "BigQuery service account RSA private key is invalid.".to_string())?;
+
+    let iat = now.timestamp();
+    let header = URL_SAFE_NO_PAD.encode(json!({ "alg": "RS256", "typ": "JWT" }).to_string());
+    let claims = URL_SAFE_NO_PAD.encode(
+        json!({
+            "iss": account.client_email,
+            "scope": BIGQUERY_READ_SCOPE,
+            "aud": audience,
+            "iat": iat,
+            "exp": iat + 3600,
+        })
+        .to_string(),
+    );
+    let signing_input = format!("{header}.{claims}");
+    let mut sig = vec![0u8; key_pair.public_modulus_len()];
+    key_pair
+        .sign(
+            &RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            signing_input.as_bytes(),
+            &mut sig,
+        )
+        .map_err(|_| "Failed to sign BigQuery OAuth2 JWT assertion.".to_string())?;
+    Ok(format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(&sig)))
+}
+
+fn read_bigquery_rows(
+    body: &Map<String, Value>,
+    schema: Option<&Map<String, Value>>,
+) -> Vec<Map<String, Value>> {
+    let fields: Vec<String> = schema
+        .and_then(|s| s.get("fields"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|f| {
+                    f.get("name")
+                        .and_then(Value::as_str)
+                        .map(|n| n.trim().to_ascii_lowercase())
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(raw_rows) = body.get("rows").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(raw_rows.len());
+    for row_val in raw_rows {
+        let Some(cells) = row_val.get("f").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut map = Map::new();
+        for (idx, name) in fields.iter().enumerate() {
+            let cell = cells
+                .get(idx)
+                .and_then(|c| c.get("v"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            map.insert(name.clone(), cell);
+        }
+        out.push(map);
+    }
+    out
+}
+
+fn read_bigquery_kind(ty: Option<&Value>) -> Option<&'static str> {
+    match stringify_json(ty, 10).as_str() {
+        "1" => Some(asset_kind::TABLE),
+        "2" => Some(asset_kind::VIEW),
+        _ => None,
+    }
+}
+
+struct BigQueryApiClient {
+    connection: BigQueryConnection,
+    account: ServiceAccountKey,
+    api_origin: String,
+    token_url: String,
+    http: GuardedHttpClient,
+    token: Option<(String, i64)>,
+}
+
+impl BigQueryApiClient {
+    fn new(
+        connection: BigQueryConnection,
+        api_origin: String,
+        token_url: String,
+        trusted_cas: &TrustedCas,
+        policy: &SsrfPolicy,
+    ) -> Result<Self, String> {
+        let account = parse_service_account(&connection.service_account_json)?;
+        Ok(Self {
+            connection,
+            account,
+            api_origin: api_origin.trim_end_matches('/').to_string(),
+            token_url,
+            http: GuardedHttpClient::new(
+                trusted_cas,
+                policy,
+                Duration::from_millis(QUERY_WAIT_MS + 15_000),
+            ),
+            token: None,
+        })
+    }
+
+    async fn access_token(&mut self) -> Result<String, String> {
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        if let Some((tok, exp_ms)) = &self.token {
+            if *exp_ms - 60_000 > now_ms {
+                return Ok(tok.clone());
+            }
+        }
+        let assertion = sign_google_jwt(&self.account, &self.account.token_uri, now)?;
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
+            .append_pair("assertion", &assertion)
+            .finish();
+        let headers = vec![
+            (
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
+            ("Accept".to_string(), "application/json".to_string()),
+        ];
+        let resp = self
+            .http
+            .send(
+                Method::POST,
+                &self.token_url,
+                &headers,
+                Some(form.into_bytes()),
+                None,
+            )
+            .await
+            .map_err(|e| format!("Google BigQuery OAuth2 sign-in failed: {e}"))?;
+        if resp.status >= 400 {
+            return Err(format!(
+                "Google BigQuery OAuth2 sign-in returned HTTP {}: {}",
+                resp.status,
+                utf16_prefix(&resp.body_text, 200)
+            ));
+        }
+        let parsed: Value = serde_json::from_str(&resp.body_text)
+            .map_err(|_| "Google OAuth2 did not return valid JSON.".to_string())?;
+        let token = parsed
+            .get("access_token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| "Google OAuth2 response contained no access_token.".to_string())?
+            .to_string();
+        let lifetime = parsed
+            .get("expires_in")
+            .and_then(Value::as_i64)
+            .filter(|s| *s > 0)
+            .unwrap_or(3600);
+        self.token = Some((token.clone(), now_ms + lifetime * 1000));
+        Ok(token)
+    }
+
+    async fn request(
+        &mut self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+        operation: &str,
+    ) -> Result<Map<String, Value>, String> {
+        let token = self.access_token().await?;
+        let headers = vec![("Authorization".to_string(), format!("Bearer {token}"))];
+        let resp = self
+            .http
+            .send_json(method, url, &headers, body, None)
+            .await
+            .map_err(|e| format!("BigQuery could not be reached while {operation}: {e}"))?;
+        if (300..400).contains(&resp.status) {
+            return Err(format!(
+                "BigQuery returned HTTP {} redirect while {operation}; redirects are not followed.",
+                resp.status
+            ));
+        }
+        let parsed = serde_json::from_str::<Value>(&resp.body_text)
+            .ok()
+            .and_then(|v| v.as_object().cloned());
+        if resp.status >= 400 {
+            let msg = parsed
+                .as_ref()
+                .and_then(|o| o.get("error"))
+                .and_then(|e| e.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or(&resp.body_text);
+            return Err(format!(
+                "BigQuery returned HTTP {} while {operation}: {msg}",
+                resp.status
+            ));
+        }
+        parsed.ok_or_else(|| {
+            format!(
+                "BigQuery returned non-JSON body (HTTP {}) while {operation}.",
+                resp.status
+            )
+        })
+    }
+
+    async fn query(
+        &mut self,
+        statement: &str,
+        params: &[String],
+        maximum_bytes_billed: Option<u64>,
+        operation: &str,
+    ) -> Result<Vec<Map<String, Value>>, String> {
+        let encoded_project: String =
+            url::form_urlencoded::byte_serialize(self.connection.project_id.as_bytes()).collect();
+        let base = format!(
+            "{}/bigquery/v2/projects/{encoded_project}/queries",
+            self.api_origin
+        );
+        let mut payload = Map::new();
+        payload.insert("requestId".to_string(), json!(Uuid::new_v4().to_string()));
+        payload.insert("query".to_string(), json!(statement));
+        payload.insert("useLegacySql".to_string(), json!(false));
+        payload.insert("timeoutMs".to_string(), json!(QUERY_WAIT_MS));
+        payload.insert("maxResults".to_string(), json!(QUERY_MAX_ROWS));
+        if let Some(max_bytes) = maximum_bytes_billed.filter(|b| *b > 0) {
+            payload.insert(
+                "maximumBytesBilled".to_string(),
+                json!(max_bytes.to_string()),
+            );
+        }
+        if let Some(loc) = &self.connection.location {
+            payload.insert("location".to_string(), json!(loc));
+        }
+        if !params.is_empty() {
+            payload.insert("parameterMode".to_string(), json!("POSITIONAL"));
+            payload.insert(
+                "queryParameters".to_string(),
+                Value::Array(
+                    params
+                        .iter()
+                        .map(|val| {
+                            json!({
+                                "parameterType": { "type": "STRING" },
+                                "parameterValue": { "value": val }
+                            })
+                        })
+                        .collect(),
+                ),
+            );
+        }
+
+        let mut answer = self
+            .request(
+                Method::POST,
+                &base,
+                Some(&Value::Object(payload)),
+                operation,
+            )
+            .await?;
+        let job_ref = answer.get("jobReference").and_then(Value::as_object);
+        let job_id = job_ref
+            .and_then(|j| j.get("jobId"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let encoded_job_id: String =
+            url::form_urlencoded::byte_serialize(job_id.as_bytes()).collect();
+        let location = job_ref
+            .and_then(|j| j.get("location"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        let mut rows = Vec::new();
+        let mut schema: Option<Map<String, Value>> = None;
+        let mut seen_tokens: HashSet<String> = HashSet::new();
+        for _ in 0..MAX_CALLS {
+            if let Some(s) = answer.get("schema").and_then(Value::as_object) {
+                if s.get("fields")
+                    .and_then(Value::as_array)
+                    .is_some_and(|f| !f.is_empty())
+                {
+                    schema = Some(s.clone());
+                }
+            }
+            if answer.get("jobComplete") != Some(&Value::Bool(false)) {
+                rows.extend(read_bigquery_rows(&answer, schema.as_ref()));
+                let page_token = answer
+                    .get("pageToken")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_string();
+                if page_token.is_empty() || !seen_tokens.insert(page_token.clone()) {
+                    return Ok(rows);
+                }
+                let qs = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("location", &location)
+                    .append_pair("pageToken", &page_token)
+                    .append_pair("maxResults", &QUERY_MAX_ROWS.to_string())
+                    .append_pair("timeoutMs", &QUERY_WAIT_MS.to_string())
+                    .finish();
+                answer = self
+                    .request(
+                        Method::GET,
+                        &format!("{base}/{encoded_job_id}?{qs}"),
+                        None,
+                        operation,
+                    )
+                    .await?;
+                continue;
+            }
+            let qs = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("location", &location)
+                .append_pair("maxResults", &QUERY_MAX_ROWS.to_string())
+                .append_pair("timeoutMs", &QUERY_WAIT_MS.to_string())
+                .finish();
+            answer = self
+                .request(
+                    Method::GET,
+                    &format!("{base}/{encoded_job_id}?{qs}"),
+                    None,
+                    operation,
+                )
+                .await?;
+        }
+        Err("The BigQuery query did not finish in time.".to_string())
+    }
+}
+
+#[async_trait]
+impl CheckQueryRunner for BigQueryApiClient {
+    async fn run_check_query(
+        &mut self,
+        sql: &str,
+        params: &[String],
+        max_bytes_scanned: Option<u64>,
+    ) -> Result<Vec<Row>, String> {
+        let rows = self
+            .query(sql, params, max_bytes_scanned, "running a check")
+            .await?;
+        Ok(rows.iter().map(json_map_to_row).collect())
+    }
+}
+
+pub(super) async fn collect_bigquery(ctx: &CollectCtx<'_>) -> Result<TableHealthSnapshot, String> {
+    let connection = read_bigquery_connection(ctx.connection_string)?;
+    collect_bigquery_at(
+        connection,
+        BIGQUERY_API_ORIGIN.to_string(),
+        GOOGLE_TOKEN_URL.to_string(),
+        ctx,
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(super) async fn collect_bigquery_with_endpoints(
+    connection_string: &str,
+    api_origin: &str,
+    token_url: &str,
+    work: &DataObservabilityProbeStoreWork,
+    trusted_cas: &TrustedCas,
+    policy: &SsrfPolicy,
+) -> Result<TableHealthSnapshot, String> {
+    let secrets = connection_secrets(connection_string);
+    let connection = read_bigquery_connection(connection_string)?;
+    let ctx = CollectCtx {
+        connection_string,
+        work,
+        secrets: &secrets,
+        trusted_cas,
+        policy,
+    };
+    collect_bigquery_at(
+        connection,
+        api_origin.to_string(),
+        token_url.to_string(),
+        &ctx,
+    )
+    .await
+}
+
+async fn collect_bigquery_at(
+    connection: BigQueryConnection,
+    api_origin: String,
+    token_url: String,
+    ctx: &CollectCtx<'_>,
+) -> Result<TableHealthSnapshot, String> {
+    let CollectCtx {
+        connection_string,
+        work,
+        secrets,
+        trusted_cas,
+        policy,
+    } = *ctx;
+    let ds_ref = format!("`{}.{}`", connection.project_id, connection.dataset);
+    let dataset = connection.dataset.clone();
+    let mut api = BigQueryApiClient::new(connection, api_origin, token_url, trusted_cas, policy)?;
+    let collected_at = Utc::now();
+    let mut warnings = Vec::new();
+    let mut tables = Vec::new();
+
+    for row_map in api
+        .query(
+            &format!(
+                "SELECT table_id, type, row_count, size_bytes,
+                   TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), TIMESTAMP_MILLIS(last_modified_time), SECOND) AS seconds_since_change
+                 FROM {ds_ref}.__TABLES__
+                 ORDER BY table_id
+                 LIMIT {}",
+                work.max_tables
+            ),
+            &[],
+            None,
+            "listing tables (__TABLES__)",
+        )
+        .await?
+    {
+        let Some(kind) = read_bigquery_kind(row_map.get("type")) else {
+            continue;
+        };
+        let row = json_map_to_row(&row_map);
+        let name = utf16_prefix(&row.get("table_id").as_text().unwrap_or_default(), MAX_IDENTIFIER_LENGTH).to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let is_table = kind == asset_kind::TABLE;
+        tables.push(RawTable {
+            schema: dataset.clone(),
+            name,
+            kind: kind.to_string(),
+            estimated_rows: is_table.then(|| read_count(row.get("row_count"))).flatten(),
+            size_in_bytes: is_table.then(|| read_count(row.get("size_bytes"))).flatten(),
+            write_count: None,
+            seconds_since_change: is_table
+                .then(|| read_count(row.get("seconds_since_change")))
+                .flatten(),
+            read_count: None,
+            seconds_since_read: None,
+            columns: None,
+            is_change_time_from_data: None,
+        });
+    }
+
+    let mut columns: Vec<ColumnRow> = Vec::new();
+    match api
+        .query(
+            &format!(
+                "SELECT table_name, column_name, data_type, is_nullable, ordinal_position
+                 FROM {ds_ref}.INFORMATION_SCHEMA.COLUMNS
+                 ORDER BY table_name, ordinal_position
+                 LIMIT {}",
+                work.max_columns
+            ),
+            &[],
+            None,
+            "reading columns (INFORMATION_SCHEMA.COLUMNS)",
+        )
+        .await
+    {
+        Ok(col_rows) => {
+            for mut row_map in col_rows {
+                row_map.insert("table_schema".to_string(), Value::String(dataset.clone()));
+                if let Some(col) = read_column_row(&json_map_to_row(&row_map)) {
+                    columns.push(col);
+                }
+            }
+        }
+        Err(err) => warnings.push(format!(
+            "Columns were left out (INFORMATION_SCHEMA.COLUMNS could not be read): {}",
+            utf16_prefix(&err, 200)
+        )),
+    }
+
+    let (extra_warnings, check_results, freshness_ages) =
+        execute_checks_and_freshness(work, secrets, collected_at, &mut api).await;
+
+    let catalog = CatalogRead {
+        tables,
+        columns,
+        warnings,
+        seconds_since_stats_reset: None,
+    };
+    Ok(finalize_snapshot(SnapshotInputs {
+        engine: "bigquery",
+        connection_string,
+        collected_at,
+        catalog,
+        lineage: None,
+        check_results,
+        freshness_ages: &freshness_ages,
+        extra_warnings,
+        work,
+        secrets,
+    }))
+}

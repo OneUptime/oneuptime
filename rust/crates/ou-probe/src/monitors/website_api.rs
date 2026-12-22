@@ -45,8 +45,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error as StdError;
+use std::fmt::Write as _;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -69,6 +70,111 @@ pub const DEFAULT_MAX_REDIRECTS: usize = 10;
 /// Responses slower than 10 seconds are retried unless the step's criteria ignore response time
 /// (`SLOW_RESPONSE_RETRY_AFTER_MS` in `MonitorRetry.ts`).
 pub const SLOW_RESPONSE_RETRY_AFTER_MS: f64 = 10_000.0;
+/// Duration a target refusing `HEAD` with `405`/`501` is remembered so subsequent checks
+/// issue `GET` straight away (`HEAD_REFUSAL_REMEMBERED_FOR_MS` in `HeadRequestRefusals.ts`).
+pub const HEAD_REFUSAL_TTL: Duration = Duration::from_secs(60 * 60);
+/// Maximum number of `(monitor_id, url)` HEAD refusals retained in probe memory
+/// (`HEAD_REFUSALS_KEPT` in `HeadRequestRefusals.ts`).
+pub const HEAD_REFUSALS_MAX_ENTRIES: usize = 10_000;
+
+#[derive(Debug, Default)]
+struct HeadRefusalTable {
+    /// Hashed `(monitor_id, url)` -> `(insertion_seq, expires_at)`.
+    entries: HashMap<String, (u64, Instant)>,
+    /// Insertion-order index so oldest entries are evicted first in O(log n).
+    order: BTreeMap<u64, String>,
+    next_seq: u64,
+}
+
+/// Bounded in-memory cache of targets that rejected `HEAD` with `405` or `501`
+/// (`HeadRequestRefusals.ts`). Keys are SHA-256 digests of `monitor_id + "\n" + url` so
+/// secret values interpolated into monitor URLs are never kept in plaintext.
+#[derive(Debug, Default)]
+pub struct HeadRequestRefusals {
+    table: Mutex<HeadRefusalTable>,
+}
+
+impl HeadRequestRefusals {
+    /// Creates an empty refusal cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns `true` when `status_code` indicates the target does not implement `HEAD`
+    /// (`405 Method Not Allowed` or `501 Not Implemented`).
+    pub const fn is_refusal_status(status_code: u16) -> bool {
+        matches!(status_code, 405 | 501)
+    }
+
+    /// Records that `(monitor_id, url)` refused `HEAD` for [`HEAD_REFUSAL_TTL`].
+    pub fn note(&self, monitor_id: Option<&str>, url: &str) {
+        self.note_at(monitor_id, url, Instant::now());
+    }
+
+    /// Returns `true` if `(monitor_id, url)` refused `HEAD` within the last [`HEAD_REFUSAL_TTL`].
+    pub fn is_refused(&self, monitor_id: Option<&str>, url: &str) -> bool {
+        self.is_refused_at(monitor_id, url, Instant::now())
+    }
+
+    /// Returns the number of currently stored entries.
+    pub fn count_remembered(&self) -> usize {
+        self.table.lock().entries.len()
+    }
+
+    pub(crate) fn note_at(&self, monitor_id: Option<&str>, url: &str, now: Instant) {
+        let Some(key) = Self::key_of(monitor_id, url) else {
+            return;
+        };
+        let mut guard = self.table.lock();
+        if let Some((old_seq, _)) = guard.entries.remove(&key) {
+            guard.order.remove(&old_seq);
+        }
+        let seq = guard.next_seq;
+        guard.next_seq = guard.next_seq.wrapping_add(1);
+        let until = now + HEAD_REFUSAL_TTL;
+        guard.entries.insert(key.clone(), (seq, until));
+        guard.order.insert(seq, key);
+
+        while guard.entries.len() > HEAD_REFUSALS_MAX_ENTRIES {
+            let Some((&oldest_seq, _)) = guard.order.iter().next() else {
+                break;
+            };
+            if let Some(oldest_key) = guard.order.remove(&oldest_seq) {
+                guard.entries.remove(&oldest_key);
+            }
+        }
+    }
+
+    pub(crate) fn is_refused_at(&self, monitor_id: Option<&str>, url: &str, now: Instant) -> bool {
+        let Some(key) = Self::key_of(monitor_id, url) else {
+            return false;
+        };
+        let mut guard = self.table.lock();
+        let Some(&(seq, until)) = guard.entries.get(&key) else {
+            return false;
+        };
+        if until <= now {
+            guard.entries.remove(&key);
+            guard.order.remove(&seq);
+            return false;
+        }
+        true
+    }
+
+    fn key_of(monitor_id: Option<&str>, url: &str) -> Option<String> {
+        let id = monitor_id.filter(|s| !s.is_empty())?;
+        let mut hasher = Sha256::new();
+        hasher.update(id.as_bytes());
+        hasher.update(b"\n");
+        hasher.update(url.as_bytes());
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        Some(hex)
+    }
+}
 
 /// Inclusive HTTP status code range (`StatusCodeRange` in `Common/Types/Monitor/StatusCodeRanges.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +291,10 @@ pub struct HttpMonitorRequestConfig {
     /// Whether slow answers (`> 10s`) should be retried (`MonitorStep.retrySlowResponses`).
     /// `None` defaults to `true`, matching Node's `MonitorRetry.isRetriedSlowResponse`.
     pub retry_slow_responses: Option<bool>,
+    /// Monitor identifier used to scope [`HeadRequestRefusals`] caching (unset for online checks).
+    pub monitor_id: Option<String>,
+    /// Shared cache of targets that refused `HEAD` with `405` or `501` within the last hour.
+    pub head_refusals: Option<Arc<HeadRequestRefusals>>,
 }
 
 impl HttpMonitorRequestConfig {
@@ -215,6 +325,8 @@ impl HttpMonitorRequestConfig {
             private_network_hint: None,
             healthy_error_status_codes: None,
             retry_slow_responses: None,
+            monitor_id: None,
+            head_refusals: None,
         }
     }
 
@@ -252,6 +364,8 @@ impl HttpMonitorRequestConfig {
             private_network_hint: None,
             healthy_error_status_codes: None,
             retry_slow_responses: None,
+            monitor_id: None,
+            head_refusals: None,
         }
     }
 
@@ -935,6 +1049,113 @@ fn collect_response_headers(
     header_map
 }
 
+struct RedirectStepState {
+    url: String,
+    method: Method,
+    headers: HeaderMap,
+    body: Option<Bytes>,
+    redirects_followed: usize,
+    include_client_identity: bool,
+}
+
+/// Evaluates whether a 3xx response should redirect and updates `state` with per-hop SSRF
+/// origin isolation (`HttpMonitorRequest.getRedirectRequest`). Returns `Ok(true)` when a
+/// redirect hop should be followed.
+fn apply_http_redirect(
+    config: &HttpMonitorRequestConfig,
+    validated_url: &Url,
+    status: StatusCode,
+    resp_headers: &HeaderMap,
+    state: &mut RedirectStepState,
+) -> Result<bool, AttemptFailure> {
+    if !config.follow_redirects
+        || !matches!(
+            status,
+            StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT
+        )
+    {
+        return Ok(false);
+    }
+    let Some(loc) = resp_headers
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return Ok(false);
+    };
+    if state.redirects_followed >= config.max_redirects {
+        let msg = format!("exceeded maximum redirect limit ({})", config.max_redirects);
+        return Err(AttemptFailure {
+            phase: RequestFailedPhase::ServerResponse,
+            error_code: Some("MAX_REDIRECTS".to_string()),
+            failure_cause: msg.clone(),
+            error_description: format!("Request failed: {msg}"),
+            raw_error_message: Some(msg),
+            is_timeout: false,
+            refusal: None,
+        });
+    }
+    let next_url = validated_url.join(loc).map_err(|e| {
+        let msg = format!("invalid redirect Location '{loc}': {e}");
+        AttemptFailure {
+            phase: RequestFailedPhase::ServerResponse,
+            error_code: Some("INVALID_REDIRECT".to_string()),
+            failure_cause: msg.clone(),
+            error_description: format!("Request failed: {msg}"),
+            raw_error_message: Some(msg),
+            is_timeout: false,
+            refusal: None,
+        }
+    })?;
+
+    // Node `HttpMonitorRequest.getRedirectRequest`:
+    // - 303 rewrites any method except GET/HEAD to GET (dropping body).
+    // - 301/302 rewrites ONLY POST to GET (PUT/PATCH/DELETE keep method and body).
+    let mut rewrote_to_get = false;
+    if (status == StatusCode::SEE_OTHER
+        && state.method != Method::GET
+        && state.method != Method::HEAD)
+        || ((status == StatusCode::MOVED_PERMANENTLY || status == StatusCode::FOUND)
+            && state.method == Method::POST)
+    {
+        state.method = Method::GET;
+        state.body = None;
+        rewrote_to_get = true;
+    }
+
+    if validated_url.origin() != next_url.origin() {
+        if state.body.is_some() || !matches!(state.method, Method::GET | Method::HEAD) {
+            let msg = "Monitor target returned an unsafe cross-origin redirect for a request with a method or body that cannot be forwarded.".to_string();
+            return Err(AttemptFailure {
+                phase: RequestFailedPhase::ServerResponse,
+                error_code: Some("UNSAFE_CROSS_ORIGIN_REDIRECT".to_string()),
+                failure_cause: msg.clone(),
+                error_description: format!("Request failed: {msg}"),
+                raw_error_message: Some(msg),
+                is_timeout: false,
+                refusal: Some(Refusal::InvalidTarget),
+            });
+        }
+        // Strip custom headers (Authorization, Cookie, etc.) on cross-origin redirect.
+        state.headers.clear();
+        apply_default_headers(&mut state.headers, config.is_api_monitor, None);
+        // Never send client certificate after crossing origins (even if redirected back).
+        state.include_client_identity = false;
+    }
+
+    state.headers.remove(header::HOST);
+    if rewrote_to_get {
+        state.headers.remove(header::CONTENT_LENGTH);
+        state.headers.remove(header::CONTENT_TYPE);
+    }
+    state.url = next_url.to_string();
+    state.redirects_followed += 1;
+    Ok(true)
+}
+
 async fn run_single_http_attempt(
     config: &HttpMonitorRequestConfig,
     timeout: Duration,
@@ -953,12 +1174,27 @@ async fn run_single_http_attempt(
     let initial_body = body_bytes.clone();
 
     let mut overall_start = Instant::now();
-    let mut current_url = expanded_url;
-    let mut current_method = config.method.clone();
-    let mut current_headers = req_headers;
-    let mut current_body = body_bytes;
-    let mut redirects_followed = 0usize;
-    let mut include_client_identity = true;
+    // Skip HEAD straight to GET for a target that refused HEAD with 405/501 in the last hour
+    // (`HeadRequestRefusals`, keyed by the monitor's own URL so TOTP/dynamic tokens don't vary it).
+    let initial_method = if config.method == Method::HEAD
+        && config.fallback_head_to_get
+        && config
+            .head_refusals
+            .as_ref()
+            .is_some_and(|cache| cache.is_refused(config.monitor_id.as_deref(), &config.url))
+    {
+        Method::GET
+    } else {
+        config.method.clone()
+    };
+    let mut hop = RedirectStepState {
+        url: expanded_url,
+        method: initial_method,
+        headers: req_headers,
+        body: body_bytes,
+        redirects_followed: 0,
+        include_client_identity: true,
+    };
     let mut first_dns_ms: Option<f64> = None;
     let mut answered_hop_certs: Vec<RecordedHopCert> = Vec::new();
     let attempt_deadline = Instant::now() + timeout;
@@ -968,7 +1204,7 @@ async fn run_single_http_attempt(
         let (validated_url, resolved_ips, dns_ms) = tokio::time::timeout(
             remaining,
             resolve_and_validate_ssrf(
-                &current_url,
+                &hop.url,
                 &config.ssrf_policy,
                 config.private_network_hint.as_deref(),
                 MONITOR_TARGET_LABEL,
@@ -989,7 +1225,7 @@ async fn run_single_http_attempt(
             && initial_parsed_url
                 .as_ref()
                 .is_some_and(|orig| same_hostname(orig, &validated_url));
-        let hop_client_identity = if include_client_identity {
+        let hop_client_identity = if hop.include_client_identity {
             parsed_client_identity
         } else {
             None
@@ -1028,7 +1264,7 @@ async fn run_single_http_attempt(
                 builder,
                 &validated_url,
                 &resolved_ips,
-                current_headers.clone(),
+                hop.headers.clone(),
                 &config.proxy,
                 config.trusted_cas.certificates(),
                 remaining,
@@ -1041,11 +1277,11 @@ async fn run_single_http_attempt(
         let send_start = Instant::now();
         let mut req = pinned
             .client
-            .request(current_method.clone(), pinned.url.clone())
+            .request(hop.method.clone(), pinned.url.clone())
             .headers(pinned.headers.clone());
-        if let Some(ref b) = current_body {
+        if let Some(ref b) = hop.body {
             // Node's ApiMonitor/axios sends bodies on GET too; only HEAD omits a body.
-            if current_method != Method::HEAD {
+            if hop.method != Method::HEAD {
                 req = req.body(b.clone());
             }
         }
@@ -1064,110 +1300,31 @@ async fn run_single_http_attempt(
 
         // HEAD-to-GET automatic fallback on any 4xx/5xx (matching WebsiteMonitor.ts & ApiMonitor.ts).
         if config.fallback_head_to_get
-            && current_method == Method::HEAD
+            && hop.method == Method::HEAD
             && (400..600).contains(&status.as_u16())
         {
+            // Remember 405/501 HEAD refusals for an hour so subsequent checks issue GET directly.
+            if HeadRequestRefusals::is_refusal_status(status.as_u16()) {
+                if let Some(cache) = config.head_refusals.as_ref() {
+                    cache.note(config.monitor_id.as_deref(), &config.url);
+                }
+            }
             overall_start = Instant::now();
-            current_url = initial_url_str.clone();
-            current_method = Method::GET;
-            current_headers = initial_headers.clone();
-            current_body = initial_body.clone();
-            redirects_followed = 0;
-            include_client_identity = true;
+            hop = RedirectStepState {
+                url: initial_url_str.clone(),
+                method: Method::GET,
+                headers: initial_headers.clone(),
+                body: initial_body.clone(),
+                redirects_followed: 0,
+                include_client_identity: true,
+            };
             first_dns_ms = None;
             answered_hop_certs.clear();
             continue;
         }
 
-        // Redirect handling with per-hop SSRF re-validation and origin isolation
-        // (matching HttpMonitorRequest.getRedirectRequest).
-        if config.follow_redirects
-            && matches!(
-                status,
-                StatusCode::MOVED_PERMANENTLY
-                    | StatusCode::FOUND
-                    | StatusCode::SEE_OTHER
-                    | StatusCode::TEMPORARY_REDIRECT
-                    | StatusCode::PERMANENT_REDIRECT
-            )
-        {
-            if let Some(loc) = resp_headers
-                .get(header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-            {
-                if redirects_followed >= config.max_redirects {
-                    let msg = format!("exceeded maximum redirect limit ({})", config.max_redirects);
-                    return Err(AttemptFailure {
-                        phase: RequestFailedPhase::ServerResponse,
-                        error_code: Some("MAX_REDIRECTS".to_string()),
-                        failure_cause: msg.clone(),
-                        error_description: format!("Request failed: {msg}"),
-                        raw_error_message: Some(msg),
-                        is_timeout: false,
-                        refusal: None,
-                    });
-                }
-                let next_url = validated_url.join(loc).map_err(|e| {
-                    let msg = format!("invalid redirect Location '{loc}': {e}");
-                    AttemptFailure {
-                        phase: RequestFailedPhase::ServerResponse,
-                        error_code: Some("INVALID_REDIRECT".to_string()),
-                        failure_cause: msg.clone(),
-                        error_description: format!("Request failed: {msg}"),
-                        raw_error_message: Some(msg),
-                        is_timeout: false,
-                        refusal: None,
-                    }
-                })?;
-
-                // Node `HttpMonitorRequest.getRedirectRequest`:
-                // - 303 rewrites any method except GET/HEAD to GET (dropping body).
-                // - 301/302 rewrites ONLY POST to GET (PUT/PATCH/DELETE keep method and body).
-                let mut rewrote_to_get = false;
-                if (status == StatusCode::SEE_OTHER
-                    && current_method != Method::GET
-                    && current_method != Method::HEAD)
-                    || ((status == StatusCode::MOVED_PERMANENTLY || status == StatusCode::FOUND)
-                        && current_method == Method::POST)
-                {
-                    current_method = Method::GET;
-                    current_body = None;
-                    rewrote_to_get = true;
-                }
-
-                let crosses_origin = validated_url.origin() != next_url.origin();
-                if crosses_origin {
-                    if current_body.is_some()
-                        || !matches!(current_method, Method::GET | Method::HEAD)
-                    {
-                        let msg = "Monitor target returned an unsafe cross-origin redirect for a request with a method or body that cannot be forwarded.".to_string();
-                        return Err(AttemptFailure {
-                            phase: RequestFailedPhase::ServerResponse,
-                            error_code: Some("UNSAFE_CROSS_ORIGIN_REDIRECT".to_string()),
-                            failure_cause: msg.clone(),
-                            error_description: format!("Request failed: {msg}"),
-                            raw_error_message: Some(msg),
-                            is_timeout: false,
-                            refusal: Some(Refusal::InvalidTarget),
-                        });
-                    }
-                    // Strip custom headers (Authorization, Cookie, etc.) on cross-origin redirect.
-                    current_headers.clear();
-                    apply_default_headers(&mut current_headers, config.is_api_monitor, None);
-                    // Never send client certificate after crossing origins (even if redirected back).
-                    include_client_identity = false;
-                }
-
-                current_headers.remove(header::HOST);
-                if rewrote_to_get {
-                    current_headers.remove(header::CONTENT_LENGTH);
-                    current_headers.remove(header::CONTENT_TYPE);
-                }
-
-                current_url = next_url.to_string();
-                redirects_followed += 1;
-                continue;
-            }
+        if apply_http_redirect(config, &validated_url, status, &resp_headers, &mut hop)? {
+            continue;
         }
 
         let remaining = remaining_attempt_budget(attempt_deadline)?;

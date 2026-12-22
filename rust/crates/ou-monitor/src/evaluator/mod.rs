@@ -608,21 +608,38 @@ impl StatusMove {
     }
 }
 
-/// Whether a telemetry check of an infrastructure monitor read nothing at all
-/// (`MonitorResourceUtil.isSilentInfrastructureWindow`, `#14425` Finding 5):
-/// agent/collector silence is NOT recovery, so open incidents/alerts must stay
-/// open and the monitor must keep its current status until data returns.
-pub fn is_silent_infrastructure_window(monitor_type_str: &str, check: &Value) -> bool {
-    if matches!(
-        monitor_type_str,
-        monitor_type::TRACES | monitor_type::METRICS
-    ) && check.get("isQuietWindow") == Some(&Value::Bool(true))
-    {
-        return true;
-    }
-    if !is_infrastructure_monitor_type(monitor_type_str) {
+/// Every metric written by a device management (MDM/Esper/Intune/Workspace ONE/SOTI)
+/// connection about its devices or about its own read age (`ManagedDeviceCheckInSilence.ts`).
+/// A Metrics monitor querying ONLY these metrics treats an empty window as a connection
+/// outage (silence is not recovery), keeping open alerts/incidents open until readings return.
+pub const MANAGED_DEVICE_CHECK_IN_METRIC_NAMES: [&str; 6] = [
+    "oneuptime.managed_device.check_in.age",
+    "oneuptime.managed_device.security_patch.age",
+    "oneuptime.managed_device.battery.level",
+    "oneuptime.managed_device.battery.charging",
+    "oneuptime.managed_device.storage.used",
+    "oneuptime.managed_device.connection.read.age",
+];
+
+/// Returns `true` when every configured metric query on `check` reads a managed-device
+/// connection metric (`ManagedDeviceCheckInSilence.readsCheckIns`).
+pub fn reads_managed_device_check_ins(check: &Value) -> bool {
+    let Some(query_configs) = check
+        .pointer("/metricViewConfig/queryConfigs")
+        .or_else(|| check.pointer("/metricViewConfig/value/queryConfigs"))
+        .and_then(Value::as_array)
+        .filter(|configs| !configs.is_empty())
+    else {
         return false;
-    }
+    };
+    query_configs.iter().all(|qc| {
+        qc.pointer("/metricQueryData/filterData/metricName")
+            .and_then(Value::as_str)
+            .is_some_and(|name| MANAGED_DEVICE_CHECK_IN_METRIC_NAMES.contains(&name))
+    })
+}
+
+fn metric_check_has_no_readings(check: &Value) -> bool {
     let Some(metric_result) = check.get("metricResult").and_then(Value::as_array) else {
         return false;
     };
@@ -647,6 +664,34 @@ pub fn is_silent_infrastructure_window(monitor_type_str: &str, check: &Value) ->
             })
         });
     !series_has_data
+}
+
+/// Returns `true` when a `Metrics` monitor reading managed-device connection metrics
+/// received zero data points across all queries and series (`ManagedDeviceCheckInSilence.isQuietWindow`).
+pub fn is_managed_device_quiet_window(check: &Value) -> bool {
+    reads_managed_device_check_ins(check) && metric_check_has_no_readings(check)
+}
+
+/// Whether a telemetry check of an infrastructure monitor read nothing at all
+/// (`MonitorResourceUtil.isSilentInfrastructureWindow`, `#14425` Finding 5,
+/// `ManagedDeviceCheckInSilence`, `#16622`): agent/collector/MDM-connection
+/// silence is NOT recovery, so open incidents/alerts must stay open and the
+/// monitor must keep its current status until data returns.
+pub fn is_silent_infrastructure_window(monitor_type_str: &str, check: &Value) -> bool {
+    if matches!(
+        monitor_type_str,
+        monitor_type::TRACES | monitor_type::METRICS
+    ) && check.get("isQuietWindow") == Some(&Value::Bool(true))
+    {
+        return true;
+    }
+    if monitor_type_str == monitor_type::METRICS && is_managed_device_quiet_window(check) {
+        return true;
+    }
+    if !is_infrastructure_monitor_type(monitor_type_str) {
+        return false;
+    }
+    metric_check_has_no_readings(check)
 }
 
 /// Whether a Network Device check carries no fresh positive measurement (`#14425` Finding 6):
@@ -1442,5 +1487,102 @@ mod silent_window_tests {
                 "seriesBreakdown": [{ "aggregatedResults": [{ "data": [] }] }]
             })
         ));
+    }
+
+    #[test]
+    fn managed_device_check_in_silence_protects_all_six_mdm_metrics_only_when_empty() {
+        for metric_name in MANAGED_DEVICE_CHECK_IN_METRIC_NAMES {
+            // Empty window on any managed-device metric -> silent (preserve open alerts).
+            let empty = json!({
+                "metricResult": [{ "alias": "a", "data": [] }],
+                "seriesBreakdown": [],
+                "metricViewConfig": {
+                    "queryConfigs": [{
+                        "metricQueryData": { "filterData": { "metricName": metric_name } }
+                    }]
+                }
+            });
+            assert!(
+                reads_managed_device_check_ins(&empty),
+                "expected reads_managed_device_check_ins for {metric_name}"
+            );
+            assert!(
+                is_managed_device_quiet_window(&empty),
+                "expected quiet window for {metric_name}"
+            );
+            assert!(
+                is_silent_infrastructure_window(monitor_type::METRICS, &empty),
+                "expected silent window for Metrics monitor reading {metric_name}"
+            );
+
+            // Non-empty reading in metricResult -> NOT silent (normal resolution allowed).
+            let with_data = json!({
+                "metricResult": [{ "alias": "a", "data": [{ "value": 0.0 }] }],
+                "metricViewConfig": {
+                    "queryConfigs": [{
+                        "metricQueryData": { "filterData": { "metricName": metric_name } }
+                    }]
+                }
+            });
+            assert!(!is_silent_infrastructure_window(
+                monitor_type::METRICS,
+                &with_data
+            ));
+
+            // Non-empty reading in seriesBreakdown -> NOT silent.
+            let with_series = json!({
+                "metricResult": [],
+                "seriesBreakdown": [{ "aggregatedResults": [{ "data": [{ "value": 5.0 }] }] }],
+                "metricViewConfig": {
+                    "queryConfigs": [{
+                        "metricQueryData": { "filterData": { "metricName": metric_name } }
+                    }]
+                }
+            });
+            assert!(!is_silent_infrastructure_window(
+                monitor_type::METRICS,
+                &with_series
+            ));
+        }
+
+        // Mixed query (managed-device metric + ordinary metric) -> NOT treated as MDM-only silence.
+        let mixed = json!({
+            "metricResult": [{ "alias": "a", "data": [] }, { "alias": "b", "data": [] }],
+            "metricViewConfig": {
+                "queryConfigs": [
+                    { "metricQueryData": { "filterData": { "metricName": "oneuptime.managed_device.check_in.age" } } },
+                    { "metricQueryData": { "filterData": { "metricName": "system.cpu.utilization" } } }
+                ]
+            }
+        });
+        assert!(!reads_managed_device_check_ins(&mixed));
+        assert!(!is_silent_infrastructure_window(
+            monitor_type::METRICS,
+            &mixed
+        ));
+
+        // Ordinary Metrics monitor with empty metricResult -> NOT treated as silent.
+        let ordinary = json!({
+            "metricResult": [{ "alias": "a", "data": [] }],
+            "metricViewConfig": {
+                "queryConfigs": [
+                    { "metricQueryData": { "filterData": { "metricName": "http.server.duration" } } }
+                ]
+            }
+        });
+        assert!(!is_silent_infrastructure_window(
+            monitor_type::METRICS,
+            &ordinary
+        ));
+
+        // Missing metricResult array -> NOT quiet.
+        let no_result = json!({
+            "metricViewConfig": {
+                "queryConfigs": [
+                    { "metricQueryData": { "filterData": { "metricName": "oneuptime.managed_device.check_in.age" } } }
+                ]
+            }
+        });
+        assert!(!is_managed_device_quiet_window(&no_result));
     }
 }

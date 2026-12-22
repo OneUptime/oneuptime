@@ -1,0 +1,434 @@
+//! Shared SSRF/IP-pinning egress guard, custom-CA HTTP client, and check/freshness runner
+//! for all 12 Data Observability engines on the probe.
+
+use super::*;
+use async_trait::async_trait;
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_http_kit::{
+    classify_ip, is_forbidden_hostname, is_private_hostname, trusting_process_roots, AddressTier,
+    AllowlistEntry, PinnedDnsResolver, SsrfPolicy,
+};
+use std::net::IpAddr;
+use std::sync::Arc;
+
+/// Maximum HTTP response body size accepted from a Data Observability HTTP API (`32 MiB`).
+pub(super) const MAX_DO_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// Default timeout for DNS resolution before opening a database or API connection.
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Shared collection context passed across engine collectors to avoid wide argument lists.
+pub(super) struct CollectCtx<'a> {
+    pub(super) connection_string: &'a str,
+    pub(super) work: &'a DataObservabilityProbeStoreWork,
+    pub(super) secrets: &'a [String],
+    pub(super) trusted_cas: &'a TrustedCas,
+    pub(super) policy: &'a SsrfPolicy,
+}
+
+/// Default SSRF policy for probe-local Data Observability collections:
+/// permits public networks, RFC 1918 private VPCs, and local host-networked databases
+/// (`127.0.0.0/8`, `::1`, `localhost`), while strictly rejecting cloud metadata / link-local
+/// / unspecified / multicast addresses (`169.254.169.254`, `169.254.0.0/16`, `fe80::/10`,
+/// `fd00:ec2::254`, `0.0.0.0`, `metadata.google.internal`, etc.).
+pub fn default_data_observability_ssrf_policy() -> SsrfPolicy {
+    SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: [
+            AllowlistEntry::parse("127.0.0.0/8"),
+            AllowlistEntry::parse("::1/128"),
+            AllowlistEntry::parse("localhost"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        ..SsrfPolicy::default()
+    }
+}
+
+fn is_host_allowlisted(host: &str, policy: &SsrfPolicy) -> bool {
+    policy
+        .allowlist
+        .iter()
+        .any(|entry| entry.matches_host(host))
+}
+
+fn is_ip_allowed(ip: IpAddr, policy: &SsrfPolicy) -> bool {
+    if policy.allowlist.iter().any(|entry| entry.matches_ip(ip)) {
+        return true;
+    }
+    match classify_ip(ip) {
+        AddressTier::Public => true,
+        AddressTier::Private => policy.allow_private_networks,
+        AddressTier::Forbidden => false,
+    }
+}
+
+/// Validates `host` against `policy`, resolves DNS if needed, rejects any forbidden or
+/// disallowed IP address (including cloud IMDS / link-local), and returns deduplicated
+/// IPv4-first pinned IP addresses so callers never suffer TOCTOU DNS rebinding.
+pub(super) async fn resolve_and_pin_host(
+    host: &str,
+    port: u16,
+    policy: &SsrfPolicy,
+) -> Result<Vec<IpAddr>, String> {
+    let bare = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if bare.is_empty() {
+        return Err("Database host is empty.".to_string());
+    }
+
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if !is_ip_allowed(ip, policy) {
+            return Err(format!(
+                "Refused connection to disallowed address {bare} (SSRF policy)."
+            ));
+        }
+        return Ok(vec![ip]);
+    }
+
+    if !is_host_allowlisted(bare, policy) {
+        if is_forbidden_hostname(bare) {
+            return Err(format!(
+                "Refused connection to forbidden host {bare} (SSRF policy)."
+            ));
+        }
+        if !policy.allow_private_networks && is_private_hostname(bare) {
+            return Err(format!(
+                "Refused connection to private host {bare} (SSRF policy)."
+            ));
+        }
+    }
+
+    let lookup = tokio::time::timeout(DNS_LOOKUP_TIMEOUT, tokio::net::lookup_host((bare, port)))
+        .await
+        .map_err(|_| format!("Timed out resolving database host {bare}."))?
+        .map_err(|err| format!("Could not resolve database host {bare}: {err}"))?;
+
+    let mut ipv4 = Vec::new();
+    let mut ipv6 = Vec::new();
+    let mut saw_any = false;
+    for addr in lookup {
+        saw_any = true;
+        let ip = addr.ip();
+        if !is_ip_allowed(ip, policy) {
+            return Err(format!(
+                "Refused connection to host {bare}: resolved to disallowed address {ip} (SSRF policy)."
+            ));
+        }
+        if ip.is_ipv4() {
+            if !ipv4.contains(&ip) {
+                ipv4.push(ip);
+            }
+        } else if !ipv6.contains(&ip) {
+            ipv6.push(ip);
+        }
+    }
+    if !saw_any {
+        return Err(format!("Database host {bare} resolved to no IP addresses."));
+    }
+    ipv4.extend(ipv6);
+    Ok(ipv4)
+}
+
+/// Validates a URL's scheme (`http`/`https`) and host against `policy`, returning
+/// `(parsed_url, bare_host, pinned_ips)`.
+pub(super) async fn validate_and_pin_url(
+    raw_url: &str,
+    policy: &SsrfPolicy,
+) -> Result<(Url, String, Vec<IpAddr>), String> {
+    let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err(format!("Refused unsupported URL scheme \"{scheme}\"."));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL has no host.".to_string())?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let pinned = resolve_and_pin_host(host, port, policy).await?;
+    let bare = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    Ok((parsed, bare, pinned))
+}
+
+/// Guarded HTTP response with bounded UTF-8 body text and lowercased header lookup.
+#[derive(Debug, Clone)]
+pub(super) struct GuardedHttpResponse {
+    pub(super) status: u16,
+    pub(super) headers: HeaderMap,
+    pub(super) body_text: String,
+}
+
+impl GuardedHttpResponse {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+}
+
+/// Outbound HTTP client for Data Observability engines honoring `SsrfPolicy`, DNS IP pinning,
+/// zero redirect following, bounded body reads, process roots (`NODE_EXTRA_CA_CERTS`), and
+/// explicit [`TrustedCas`].
+#[derive(Clone)]
+pub(super) struct GuardedHttpClient {
+    trusted_cas: TrustedCas,
+    policy: SsrfPolicy,
+    default_timeout: Duration,
+}
+
+impl GuardedHttpClient {
+    pub(super) fn new(
+        trusted_cas: &TrustedCas,
+        policy: &SsrfPolicy,
+        default_timeout: Duration,
+    ) -> Self {
+        Self {
+            trusted_cas: trusted_cas.clone(),
+            policy: policy.clone(),
+            default_timeout,
+        }
+    }
+
+    pub(super) async fn send(
+        &self,
+        method: Method,
+        raw_url: &str,
+        headers: &[(String, String)],
+        body: Option<Vec<u8>>,
+        timeout: Option<Duration>,
+    ) -> Result<GuardedHttpResponse, String> {
+        let (parsed, bare_host, pinned_ips) = validate_and_pin_url(raw_url, &self.policy).await?;
+        let req_timeout = timeout.unwrap_or(self.default_timeout);
+
+        let mut builder = self
+            .trusted_cas
+            .trusted_by(trusting_process_roots(Client::builder()))
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(req_timeout);
+
+        if bare_host.parse::<IpAddr>().is_err() {
+            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(bare_host, pinned_ips)));
+        }
+
+        let client = builder.build().map_err(|e| e.to_string())?;
+        let mut header_map = HeaderMap::new();
+        for (k, v) in headers {
+            if let (Ok(name), Ok(val)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
+                header_map.insert(name, val);
+            }
+        }
+
+        let mut req = client.request(method, parsed).headers(header_map);
+        if let Some(payload) = body {
+            req = req.body(payload);
+        }
+
+        let mut resp = req.send().await.map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let resp_headers = resp.headers().clone();
+
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+            if bytes.len().saturating_add(chunk.len()) > MAX_DO_HTTP_RESPONSE_BYTES {
+                return Err(format!(
+                    "Response body exceeded maximum allowed size ({MAX_DO_HTTP_RESPONSE_BYTES} bytes)."
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+
+        let body_text = String::from_utf8_lossy(&bytes).into_owned();
+        Ok(GuardedHttpResponse {
+            status,
+            headers: resp_headers,
+            body_text,
+        })
+    }
+
+    pub(super) async fn send_json(
+        &self,
+        method: Method,
+        raw_url: &str,
+        extra_headers: &[(String, String)],
+        json_body: Option<&Value>,
+        timeout: Option<Duration>,
+    ) -> Result<GuardedHttpResponse, String> {
+        let mut headers = Vec::with_capacity(extra_headers.len() + 2);
+        headers.push(("Accept".to_string(), "application/json".to_string()));
+        let body = if let Some(val) = json_body {
+            headers.push(("Content-Type".to_string(), "application/json".to_string()));
+            Some(val.to_string().into_bytes())
+        } else {
+            None
+        };
+        headers.extend(extra_headers.iter().cloned());
+        self.send(method, raw_url, &headers, body, timeout).await
+    }
+}
+
+/// Converts a JSON value to a [`Cell`] matching `ou-database-agent::rows::Cell`.
+pub(super) fn json_value_to_cell(val: &Value) -> Cell {
+    match val {
+        Value::Null => Cell::Null,
+        Value::Bool(b) => Cell::Bool(*b),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Cell::Int(i)
+            } else if let Some(u) = n.as_u64() {
+                Cell::UInt(u)
+            } else if let Some(f) = n.as_f64() {
+                Cell::Float(f)
+            } else {
+                Cell::Text(n.to_string())
+            }
+        }
+        Value::String(s) => Cell::Text(s.clone()),
+        other => Cell::Text(other.to_string()),
+    }
+}
+
+/// Converts a JSON object row (lowercased keys) into a [`Row`].
+pub(super) fn json_map_to_row(map: &Map<String, Value>) -> Row {
+    Row {
+        cells: map
+            .iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), json_value_to_cell(v)))
+            .collect(),
+    }
+}
+
+/// Parses a non-negative integer count from an optional JSON value.
+pub(super) fn read_count_json(value: Option<&Value>) -> Option<u64> {
+    let cell = json_value_to_cell(value?);
+    read_count(&cell)
+}
+
+/// Stringifies an optional JSON value, clamped to `max_utf16` code units.
+pub(super) fn stringify_json(value: Option<&Value>, max_utf16: usize) -> String {
+    let raw = match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(other) => other.to_string(),
+    };
+    utf16_prefix(raw.trim(), max_utf16).to_string()
+}
+
+/// Async query runner implemented by each Data Observability engine client for executing
+/// planned read-only aggregate checks, failing-row samples, and freshness column reads.
+#[async_trait]
+pub(super) trait CheckQueryRunner {
+    async fn run_check_query(
+        &mut self,
+        sql: &str,
+        params: &[String],
+        max_bytes_scanned: Option<u64>,
+    ) -> Result<Vec<Row>, String>;
+}
+
+/// Executes all planned checks (with failing-row sampling + masking) and freshness reads
+/// through `runner`.
+pub(super) async fn execute_checks_and_freshness<R: CheckQueryRunner>(
+    work: &DataObservabilityProbeStoreWork,
+    secrets: &[String],
+    collected_at: DateTime<Utc>,
+    runner: &mut R,
+) -> (
+    Vec<String>,
+    Option<Vec<DataCheckRunResult>>,
+    HashMap<String, Option<u64>>,
+) {
+    let mut extra_warnings = Vec::new();
+    let mut check_results = Vec::new();
+
+    for check in &work.checks {
+        let max_bytes = check.limits.as_ref().and_then(|l| l.max_bytes_scanned);
+        match runner
+            .run_check_query(&check.sql, &check.params, max_bytes)
+            .await
+        {
+            Ok(rows) => {
+                let values: Vec<DataCheckSegmentValue> =
+                    read_check_rows(&check.check_type, check.is_segmented, &rows)
+                        .into_iter()
+                        .map(Into::into)
+                        .collect();
+                let failing_rows = match &check.sample {
+                    None => None,
+                    Some(sample) => {
+                        if values.iter().any(|v| v.value > 0.0) {
+                            match runner
+                                .run_check_query(&sample.sql, &sample.params, max_bytes)
+                                .await
+                            {
+                                Ok(sample_rows) => {
+                                    Some(mask_failing_rows(&sample_rows, &sample.masked_columns))
+                                }
+                                Err(_) => None,
+                            }
+                        } else {
+                            Some(Vec::new())
+                        }
+                    }
+                };
+                check_results.push(DataCheckRunResult {
+                    check_id: check.check_id.clone(),
+                    values,
+                    error: None,
+                    failing_rows,
+                    restarted_after: None,
+                });
+            }
+            Err(error) => {
+                check_results.push(DataCheckRunResult {
+                    check_id: check.check_id.clone(),
+                    values: Vec::new(),
+                    error: Some(
+                        utf16_prefix(
+                            &sanitize_error_message(&error, secrets),
+                            MAX_CHECK_ERROR_LENGTH,
+                        )
+                        .to_string(),
+                    ),
+                    failing_rows: None,
+                    restarted_after: None,
+                });
+            }
+        }
+    }
+
+    let mut freshness_ages = HashMap::new();
+    for read in &work.freshness_reads {
+        let Some(sql) = read.sql.as_deref() else {
+            freshness_ages.insert(read.table_key.clone(), None);
+            continue;
+        };
+        let max_bytes = read.limits.as_ref().and_then(|l| l.max_bytes_scanned);
+        match runner.run_check_query(sql, &read.params, max_bytes).await {
+            Ok(rows) => {
+                let age = rows
+                    .first()
+                    .and_then(|row| read_freshness_age(row.get("value"), collected_at));
+                freshness_ages.insert(read.table_key.clone(), age);
+            }
+            Err(error) => {
+                extra_warnings.push(format!(
+                    "The freshness column of {} could not be read: {}",
+                    read.table_key,
+                    utf16_prefix(&sanitize_error_message(&error, secrets), 200),
+                ));
+            }
+        }
+    }
+
+    let reported_checks = (!work.checks.is_empty()).then_some(check_results);
+    (extra_warnings, reported_checks, freshness_ages)
+}
