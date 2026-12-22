@@ -267,11 +267,18 @@ pub(super) async fn exceptions_session_count(
     Ok((StatusCode::OK, Json(Value::Object(resp))).into_response())
 }
 
+/// Maximum fingerprints sent in a single `NOT IN`/`IN` ClickHouse parameter
+/// (`ExceptionMonitorExclusion.ts:WINDOW_FINGERPRINT_LIST_LIMIT`, #12264).
+const WINDOW_FINGERPRINT_LIST_LIMIT: usize = 1500;
+
+/// Loads ALL resolved and/or archived exception fingerprints (including merged member
+/// fingerprints whose survivor is resolved/archived) with no `LIMIT 1000` truncation,
+/// matching `TelemetryExceptionService.getResolvedOrArchivedFingerprints` (#12264).
 pub(super) async fn load_excluded_exception_fingerprints(
     state: &AnalyticsApiState,
     project_id: &str,
     body: &Map<String, Value>,
-) -> Result<Vec<String>, AnalyticsApiError> {
+) -> Result<HashSet<String>, AnalyticsApiError> {
     let include_resolved = body
         .get("includeResolved")
         .and_then(Value::as_bool)
@@ -281,74 +288,144 @@ pub(super) async fn load_excluded_exception_fingerprints(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if include_resolved && include_archived {
-        return Ok(Vec::new());
+        return Ok(HashSet::new());
     }
     let Some(pool) = state.pg_pool() else {
-        return Ok(Vec::new());
+        return Ok(HashSet::new());
     };
-    if Uuid::parse_str(project_id).is_err() {
-        return Ok(Vec::new());
+    let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+        return Ok(HashSet::new());
+    };
+    let service_uuids: Vec<Uuid> = extract_opt_string_vec(body, "telemetryServiceIds")
+        .or_else(|| extract_opt_string_vec(body, "serviceIds"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| Uuid::parse_str(s.trim()).ok())
+        .collect();
+
+    let rows: Vec<String> = match (!include_resolved, !include_archived, service_uuids.is_empty()) {
+        (true, true, true) => {
+            sqlx::query_scalar::<_, String>(
+                r#"WITH survivors AS (
+                       SELECT "_id", "fingerprint" FROM "TelemetryException"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                         AND ("isResolved" = true OR "isArchived" = true)
+                   )
+                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
+                   UNION
+                   SELECT m."fingerprint" FROM "TelemetryException" m
+                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
+                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
+            )
+            .bind(project_uuid)
+            .fetch_all(pool)
+            .await
+        }
+        (true, true, false) => {
+            sqlx::query_scalar::<_, String>(
+                r#"WITH survivors AS (
+                       SELECT "_id", "fingerprint" FROM "TelemetryException"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                         AND ("isResolved" = true OR "isArchived" = true)
+                         AND "primaryEntityId" = ANY($2)
+                   )
+                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
+                   UNION
+                   SELECT m."fingerprint" FROM "TelemetryException" m
+                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
+                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
+            )
+            .bind(project_uuid)
+            .bind(&service_uuids)
+            .fetch_all(pool)
+            .await
+        }
+        (true, false, true) => {
+            sqlx::query_scalar::<_, String>(
+                r#"WITH survivors AS (
+                       SELECT "_id", "fingerprint" FROM "TelemetryException"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                         AND "isResolved" = true
+                   )
+                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
+                   UNION
+                   SELECT m."fingerprint" FROM "TelemetryException" m
+                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
+                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
+            )
+            .bind(project_uuid)
+            .fetch_all(pool)
+            .await
+        }
+        (true, false, false) => {
+            sqlx::query_scalar::<_, String>(
+                r#"WITH survivors AS (
+                       SELECT "_id", "fingerprint" FROM "TelemetryException"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                         AND "isResolved" = true
+                         AND "primaryEntityId" = ANY($2)
+                   )
+                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
+                   UNION
+                   SELECT m."fingerprint" FROM "TelemetryException" m
+                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
+                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
+            )
+            .bind(project_uuid)
+            .bind(&service_uuids)
+            .fetch_all(pool)
+            .await
+        }
+        (false, true, true) => {
+            sqlx::query_scalar::<_, String>(
+                r#"WITH survivors AS (
+                       SELECT "_id", "fingerprint" FROM "TelemetryException"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                         AND "isArchived" = true
+                   )
+                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
+                   UNION
+                   SELECT m."fingerprint" FROM "TelemetryException" m
+                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
+                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
+            )
+            .bind(project_uuid)
+            .fetch_all(pool)
+            .await
+        }
+        (false, true, false) => {
+            sqlx::query_scalar::<_, String>(
+                r#"WITH survivors AS (
+                       SELECT "_id", "fingerprint" FROM "TelemetryException"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                         AND "isArchived" = true
+                         AND "primaryEntityId" = ANY($2)
+                   )
+                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
+                   UNION
+                   SELECT m."fingerprint" FROM "TelemetryException" m
+                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
+                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
+            )
+            .bind(project_uuid)
+            .bind(&service_uuids)
+            .fetch_all(pool)
+            .await
+        }
+        (false, false, _) => return Ok(HashSet::new()),
     }
-    let sql = match (!include_resolved, !include_archived) {
-        (true, true) => {
-            r#"SELECT "fingerprint" FROM "TelemetryException"
-               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
-                 AND ("isResolved" = true OR "isArchived" = true)
-                 AND "fingerprint" IS NOT NULL
-               ORDER BY "lastSeenAt" DESC NULLS LAST LIMIT 1000"#
-        }
-        (true, false) => {
-            r#"SELECT "fingerprint" FROM "TelemetryException"
-               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
-                 AND "isResolved" = true AND "fingerprint" IS NOT NULL
-               ORDER BY "lastSeenAt" DESC NULLS LAST LIMIT 1000"#
-        }
-        (false, true) => {
-            r#"SELECT "fingerprint" FROM "TelemetryException"
-               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
-                 AND "isArchived" = true AND "fingerprint" IS NOT NULL
-               ORDER BY "lastSeenAt" DESC NULLS LAST LIMIT 1000"#
-        }
-        (false, false) => return Ok(Vec::new()),
-    };
-    sqlx::query_scalar::<_, String>(sql)
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        .map_err(|err| {
-            AnalyticsApiError::Internal(format!(
-                "Failed to load excluded exception fingerprints: {err}"
-            ))
-        })
+    .map_err(|err| {
+        AnalyticsApiError::Internal(format!(
+            "Failed to load excluded exception fingerprints: {err}"
+        ))
+    })?;
+
+    Ok(rows.into_iter().filter(|fp| !fp.is_empty()).collect())
 }
 
 pub(super) async fn exceptions_monitor_preview(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_EXCEPTION, 1).await?;
-    let window_secs = req
-        .body
-        .get("lastXSecondsOfExceptions")
-        .and_then(Value::as_i64)
-        .unwrap_or(300)
-        .clamp(5, 86_400);
-    let excluded_fps =
-        load_excluded_exception_fingerprints(&st, &req.project_id, &req.body).await?;
-    run_bucketed_monitor_preview(&st, SIG_EXCEPTION, &req, window_secs, &excluded_fps).await
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct PreviewListQuery {
-    pub(super) skip: Option<u64>,
-    pub(super) limit: Option<u32>,
-}
-
-pub(super) async fn exceptions_monitor_preview_list(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Query(q): Query<PreviewListQuery>,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_EXCEPTION, 1).await?;
@@ -360,53 +437,362 @@ pub(super) async fn exceptions_monitor_preview_list(
     let window_secs = monitor_obj
         .get("lastXSecondsOfExceptions")
         .and_then(Value::as_i64)
+        .unwrap_or(60);
+    let excluded_fps =
+        load_excluded_exception_fingerprints(&st, &req.project_id, monitor_obj).await?;
+    run_bucketed_monitor_preview(
+        &st,
+        SIG_EXCEPTION,
+        &req,
+        monitor_obj,
+        window_secs,
+        &excluded_fps,
+    )
+    .await
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct PreviewListQuery {
+    pub(super) skip: Option<u64>,
+    pub(super) limit: Option<u32>,
+}
+
+const DEFAULT_EXCEPTION_PREVIEW_COLUMNS: &[&str] = &[
+    "_id",
+    "createdAt",
+    "projectId",
+    "primaryEntityId",
+    "primaryEntityType",
+    "time",
+    "exceptionType",
+    "message",
+    "stackTrace",
+    "fingerprint",
+    "traceId",
+    "spanId",
+    "sessionId",
+    "escaped",
+    "release",
+    "environment",
+    "parsedFrames",
+    "attributes",
+];
+
+fn extract_select_columns(table: &ChTableDescriptor, raw_select: Option<&Value>) -> Vec<String> {
+    let Some(obj) = raw_select.and_then(Value::as_object) else {
+        return DEFAULT_EXCEPTION_PREVIEW_COLUMNS
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+    };
+    let mut cols: Vec<String> = obj
+        .iter()
+        .filter(|(_, v)| v.as_bool() == Some(true))
+        .map(|(k, _)| k.clone())
+        .filter(|k| table.find_column(k).is_some())
+        .collect();
+    if cols.is_empty() {
+        return DEFAULT_EXCEPTION_PREVIEW_COLUMNS
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+    }
+    cols.sort();
+    cols
+}
+
+fn extract_sort_columns(
+    table: &ChTableDescriptor,
+    raw_sort: Option<&Value>,
+) -> Vec<(String, SortOrder)> {
+    let Some(obj) = raw_sort.and_then(Value::as_object) else {
+        return vec![("time".to_string(), SortOrder::Desc)];
+    };
+    let mut out = Vec::new();
+    for (k, v) in obj {
+        if table.find_column(k).is_none() {
+            continue;
+        }
+        let dir = match v {
+            Value::Number(n) if n.as_i64() == Some(1) => SortOrder::Asc,
+            Value::String(s) if s.eq_ignore_ascii_case("asc") || s == "1" => SortOrder::Asc,
+            _ => SortOrder::Desc,
+        };
+        out.push((k.clone(), dir));
+    }
+    if out.is_empty() {
+        out.push(("time".to_string(), SortOrder::Desc));
+    }
+    out
+}
+
+fn merge_exception_monitor_into_query(
+    query: &mut Map<String, Value>,
+    monitor_obj: &Map<String, Value>,
+    req: &ScopedSignalRequest,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) {
+    query.insert("projectId".into(), json!(req.project_id));
+    query.insert("duplicateOf".into(), json!(""));
+    if !query.contains_key("time") {
+        query.insert(
+            "time".into(),
+            json!({
+                "_type": "InBetween",
+                "startValue": start.to_rfc3339_opts(SecondsFormat::Millis, true),
+                "endValue": end.to_rfc3339_opts(SecondsFormat::Millis, true),
+            }),
+        );
+    }
+    // Enforce RBAC + monitor service scope on `primaryEntityId`.
+    if let Some(allowed) = &req.service_filter.service_ids {
+        query.insert(
+            "primaryEntityId".into(),
+            json!({ "_type": "Includes", "value": allowed }),
+        );
+    } else if let Some(excluded) = &req.service_filter.excluded_service_ids {
+        if !excluded.is_empty() {
+            query.insert(
+                "primaryEntityId".into(),
+                json!({ "_type": "IncludesNone", "value": excluded }),
+            );
+        }
+    }
+    if !query.contains_key("entityKeys") {
+        if let Some(ek) =
+            extract_opt_string_vec(monitor_obj, "entityKeys").filter(|v| !v.is_empty())
+        {
+            query.insert(
+                "entityKeys".into(),
+                json!({ "_type": "Includes", "value": ek }),
+            );
+        }
+    }
+    if !query.contains_key("environment") {
+        if let Some(envs) =
+            extract_opt_string_vec(monitor_obj, "environments").filter(|v| !v.is_empty())
+        {
+            query.insert(
+                "environment".into(),
+                json!({ "_type": "Includes", "value": envs }),
+            );
+        } else if let Some(ex) =
+            extract_opt_string_vec(monitor_obj, "excludedEnvironments").filter(|v| !v.is_empty())
+        {
+            query.insert(
+                "environment".into(),
+                json!({ "_type": "IncludesNone", "value": ex }),
+            );
+        }
+    }
+    if !query.contains_key("exceptionType") {
+        let kept = extract_opt_string_vec(monitor_obj, "exceptionTypes").unwrap_or_default();
+        let excluded: HashSet<String> =
+            extract_opt_string_vec(monitor_obj, "excludedExceptionTypes")
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+        if !kept.is_empty() {
+            let effective: Vec<String> =
+                kept.into_iter().filter(|t| !excluded.contains(t)).collect();
+            query.insert(
+                "exceptionType".into(),
+                json!({ "_type": "Includes", "value": effective }),
+            );
+        } else if !excluded.is_empty() {
+            let ex_vec: Vec<String> = excluded.into_iter().collect();
+            query.insert(
+                "exceptionType".into(),
+                json!({ "_type": "IncludesNone", "value": ex_vec }),
+            );
+        }
+    }
+    if !query.contains_key("escaped") {
+        if let Some(escaped) = monitor_obj.get("escaped").and_then(Value::as_bool) {
+            query.insert("escaped".into(), Value::Bool(escaped));
+        } else if monitor_obj.get("unhandledOnly").and_then(Value::as_bool) == Some(true) {
+            query.insert("escaped".into(), Value::Bool(true));
+        }
+    }
+    if !query.contains_key("message") {
+        if let Some(msg) = monitor_obj
+            .get("messageSearchText")
+            .or_else(|| monitor_obj.get("message"))
+            .or_else(|| monitor_obj.get("messageContains"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            query.insert("message".into(), json!({ "_type": "Search", "value": msg }));
+        }
+    }
+    if !query.contains_key("attributes") {
+        if let Some(attrs) = monitor_obj.get("attributes").and_then(Value::as_object) {
+            if !attrs.is_empty() {
+                query.insert("attributes".into(), Value::Object(attrs.clone()));
+            }
+        }
+    }
+    if let Some(ref ctx) = req.hashed_addresses {
+        for field in ["message", "stackTrace"] {
+            if let Some(existing) = query.get(field).cloned() {
+                query.insert(field.to_string(), ctx.bind_serialized_value(&existing));
+            }
+        }
+        if let Some(attrs) = query.get("attributes").and_then(Value::as_object).cloned() {
+            query.insert(
+                "attributes".into(),
+                Value::Object(ctx.bind_serialized_attributes(&attrs)),
+            );
+        }
+    }
+}
+
+pub(super) async fn exceptions_monitor_preview_list(
+    State(st): State<Arc<AnalyticsApiState>>,
+    h: RequestCaller,
+    Query(q): Query<PreviewListQuery>,
+    Json(b): Json<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_EXCEPTION, 1).await?;
+    let caller_query = req
+        .body
+        .get("query")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    // Reject caller-supplied `query.fingerprint` (`TelemetryRulePreviewService.ts:192`, #12661).
+    if caller_query
+        .get("fingerprint")
+        .is_some_and(|v| !v.is_null())
+    {
+        return Err(AnalyticsApiError::BadData(
+            "The list of an Exceptions monitor's matching exceptions takes no fingerprint filter."
+                .into(),
+        ));
+    }
+
+    let monitor_obj = req
+        .body
+        .get("exceptionMonitor")
+        .and_then(Value::as_object)
+        .unwrap_or(&req.body);
+    let window_secs = monitor_obj
+        .get("lastXSecondsOfExceptions")
+        .and_then(Value::as_i64)
         .unwrap_or(3600)
-        .clamp(5, 86_400);
+        .clamp(MIN_PREVIEW_WINDOW_SECS, MAX_PREVIEW_WINDOW_SECS);
     let end = Utc::now();
     let start = end - ChronoDuration::seconds(window_secs);
     let skip = q.skip.unwrap_or(0);
     let limit = q.limit.unwrap_or(20).clamp(1, 200);
+
+    if req.service_filter.denies_all() {
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "data": [],
+                "count": 0,
+                "skip": skip,
+                "limit": limit,
+                "hasMore": false,
+            })),
+        )
+            .into_response());
+    }
+
+    let table = schema_table("ExceptionItemV3")?;
+    let mut query = caller_query;
+    merge_exception_monitor_into_query(&mut query, monitor_obj, &req, start, end);
+
     let excluded_fps =
         load_excluded_exception_fingerprints(&st, &req.project_id, monitor_obj).await?;
+    let gen = StatementGenerator::new(table, st.client.database());
 
-    let mut stmt = Statement::from_sql(
-        "SELECT _id, createdAt, projectId, primaryEntityId, primaryEntityType, time, \
-         exceptionType, message, stackTrace, fingerprint, traceId, spanId, sessionId, \
-         escaped, release, environment, parsedFrames, attributes FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ExceptionItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id.clone());
-    stmt.push_sql(" AND time >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-    stmt.push_sql(" AND time <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-    stmt.push_sql(" AND retentionDate >= now() AND duplicateOf = ''");
-    req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId");
-    append_exception_filters(&mut stmt, monitor_obj, req.hashed_addresses.as_ref());
+    // Narrow excluded fingerprints to only those present in the window (`withExcludedOf`, #12264).
     if !excluded_fps.is_empty() {
-        stmt.push_sql(" AND fingerprint NOT IN ");
-        stmt.push_text_array_param(&excluded_fps, ParamOptions::plain());
+        let fp_compiled = gen.to_find_statement(&FindRequest {
+            query: query.clone(),
+            select: vec!["fingerprint".to_string()],
+            group_by: vec!["fingerprint".to_string()],
+            sort: vec![("fingerprint".to_string(), SortOrder::Asc)],
+            limit: 100_000,
+            skip: 0,
+        })?;
+        let fp_rows = st
+            .client
+            .query_statement_json_values(&fp_compiled.statement, &fp_compiled.settings)
+            .await?;
+        let mut window_fps: Vec<String> = fp_rows
+            .iter()
+            .filter_map(|r| r.get("fingerprint").and_then(Value::as_str))
+            .map(ToString::to_string)
+            .collect();
+        window_fps.sort();
+        window_fps.dedup();
+
+        let left_out: Vec<String> = window_fps
+            .iter()
+            .filter(|fp| excluded_fps.contains(*fp))
+            .cloned()
+            .collect();
+        if !left_out.is_empty() {
+            if left_out.len() <= WINDOW_FINGERPRINT_LIST_LIMIT {
+                query.insert(
+                    "fingerprint".into(),
+                    json!({ "_type": "IncludesNone", "value": left_out }),
+                );
+            } else {
+                let kept: Vec<String> = window_fps
+                    .into_iter()
+                    .filter(|fp| !excluded_fps.contains(fp))
+                    .collect();
+                if kept.len() <= WINDOW_FINGERPRINT_LIST_LIMIT {
+                    query.insert(
+                        "fingerprint".into(),
+                        json!({ "_type": "Includes", "value": kept }),
+                    );
+                } else {
+                    tracing::warn!(
+                        excluded = left_out.len(),
+                        kept = kept.len(),
+                        "Exception monitor preview window exceeded WINDOW_FINGERPRINT_LIST_LIMIT"
+                    );
+                    query.insert(
+                        "fingerprint".into(),
+                        json!({
+                            "_type": "IncludesNone",
+                            "value": left_out[..WINDOW_FINGERPRINT_LIST_LIMIT].to_vec(),
+                        }),
+                    );
+                }
+            }
+        }
     }
-    stmt.push_sql(&format!(
-        " ORDER BY time DESC LIMIT {} OFFSET {}",
-        limit + 1,
-        skip
-    ));
+
+    let select = extract_select_columns(table, req.body.get("select"));
+    let sort = extract_sort_columns(table, req.body.get("sort"));
+    let compiled = gen.to_find_statement(&FindRequest {
+        query,
+        select,
+        group_by: Vec::new(),
+        sort,
+        limit: limit.saturating_add(1),
+        skip,
+    })?;
 
     let mut rows = st
         .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .query_statement_json_values(&compiled.statement, &compiled.settings)
         .await?;
     let has_more = rows.len() > limit as usize;
     if has_more {
         rows.truncate(limit as usize);
     }
-    if let Ok(table) = schema_table("ExceptionItemV3") {
-        for row in &mut rows {
-            serialize_analytics_row_for_wire(table, row);
-        }
+    for row in &mut rows {
+        serialize_analytics_row_for_wire(table, row);
     }
     let count = skip
         .saturating_add(rows.len() as u64)

@@ -63,15 +63,15 @@ pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc
 pub(super) use ou_db_ch::{
     all_mutable_metric_names, any_kept_out_of_plan, append_attribute_filters, bare_identifier,
     escape_ilike_pattern, format_clickhouse_datetime, is_mutable_metric_name, parse_datetime_value,
-    rows_with_attribute, validate_and_canonicalize_timezone, ChParamType, ParamOptions,
-    QuerySettings, Statement, MAX_WILDCARD_PATTERNS,
+    rows_with_attribute, validate_and_canonicalize_timezone, ChParamType, FindRequest,
+    ParamOptions, QuerySettings, SortOrder, Statement, StatementGenerator, MAX_WILDCARD_PATTERNS,
 };
 pub(super) use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 pub(super) use ou_telemetry::mobile_app_telemetry::STORED_APP_INSTALL_SQL;
 pub(super) use ou_wire::copy_safe_json_value;
 pub(super) use serde::Deserialize;
 pub(super) use serde_json::{json, Map, Value};
-pub(super) use std::collections::{HashMap, HashSet};
+pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
 pub(super) use std::sync::Arc;
 pub(super) use tokio::task::JoinSet;
 pub(super) use uuid::Uuid;
@@ -791,7 +791,17 @@ pub(super) async fn prepare_signal_request_with_default_hours(
     let requested = extract_opt_string_vec(&body, "serviceIds")
         .or_else(|| extract_opt_string_vec(&body, "telemetryServiceIds"))
         .or_else(|| extract_opt_string_vec(&body, "rumApplicationIds"))
-        .or_else(|| extract_opt_string_vec(&body, "networkDeviceIds"));
+        .or_else(|| extract_opt_string_vec(&body, "networkDeviceIds"))
+        .or_else(|| {
+            ["exceptionMonitor", "logMonitor", "traceMonitor"]
+                .iter()
+                .find_map(|nested| {
+                    body.get(*nested).and_then(Value::as_object).and_then(|o| {
+                        extract_opt_string_vec(o, "telemetryServiceIds")
+                            .or_else(|| extract_opt_string_vec(o, "serviceIds"))
+                    })
+                })
+        });
     let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
     let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
 

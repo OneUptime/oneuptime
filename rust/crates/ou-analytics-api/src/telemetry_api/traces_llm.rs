@@ -671,13 +671,17 @@ pub(super) async fn traces_monitor_preview(
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&st, &h, b, SIG_TRACE).await?;
-    let window_secs = req
+    let monitor_obj = req
         .body
+        .get("traceMonitor")
+        .and_then(Value::as_object)
+        .unwrap_or(&req.body);
+    let window_secs = monitor_obj
         .get("lastXSecondsOfSpans")
         .and_then(Value::as_i64)
-        .unwrap_or(300)
-        .clamp(5, 86_400);
-    run_bucketed_monitor_preview(&st, SIG_TRACE, &req, window_secs, &[]).await
+        .unwrap_or(60);
+    let empty_fps = HashSet::new();
+    run_bucketed_monitor_preview(&st, SIG_TRACE, &req, monitor_obj, window_secs, &empty_fps).await
 }
 
 // ============================================================================

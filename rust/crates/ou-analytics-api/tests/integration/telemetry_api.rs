@@ -953,10 +953,11 @@ async fn exception_reads_count_one_crash_once_as_node_does(
     ] {
         let (status, answer) = read(&router, path, json!({})).await?;
         assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        let raw = sent();
         assert!(
-            sent().contains(" AND duplicateOf = ''"),
-            "{path}: {}",
-            sent()
+            raw.contains(" AND duplicateOf = ''")
+                || crate::common::inlined_statement(&raw).contains(" AND duplicateOf = ''"),
+            "{path}: {raw}"
         );
     }
     for path in [
@@ -4785,6 +4786,551 @@ async fn r3_t6_10_attribute_values_resource_scope_validation_and_filtering(
         v_all["values"],
         json!(["app-container-01", "k8s-pod-node-01", "web-host-01"])
     );
+
+    Ok(())
+}
+
+// ============================================================================
+// Audit Round 3 — Track 6 Phase 2 Regression Tests (#16587, #16592)
+// ============================================================================
+
+#[tokio::test]
+async fn r3_t6_03_monitor_preview_144_windows_unhandled_only_and_exception_list_parity(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+
+    let project_id = Uuid::new_v4().to_string();
+    let svc_a = Uuid::new_v4().to_string();
+    let svc_b = Uuid::new_v4().to_string();
+    let resolved_survivor_id = Uuid::new_v4().to_string();
+    let merged_member_id = Uuid::new_v4().to_string();
+
+    {
+        let mut conn = pool.acquire().await?;
+        sqlx::query("SET session_replication_role = replica")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+               VALUES ($1::uuid, NOW(), NOW(), 1, 'Preview Test', $2)"#,
+        )
+        .bind(&project_id)
+        .bind(format!("prev-{}", &project_id[..8]))
+        .execute(&mut *conn)
+        .await?;
+        // Seed 1,050 archived TelemetryException rows (> old LIMIT 1000 cap!) in one batch query
+        // plus 1 resolved survivor + 1 merged member.
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException"
+               ("_id", "version", "projectId", "primaryEntityId", "fingerprint", "isArchived", "isResolved", "lastSeenAt")
+               SELECT gen_random_uuid(), 1, $1::uuid, $2::uuid,
+                      'fp-archived-' || lpad(g::text, 4, '0'), true, false,
+                      NOW() - make_interval(mins => g)
+               FROM generate_series(0, 1049) AS g"#,
+        )
+        .bind(&project_id)
+        .bind(&svc_a)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException"
+               ("_id", "version", "projectId", "primaryEntityId", "fingerprint", "isResolved", "isArchived", "lastSeenAt")
+               VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'fp-resolved-survivor', true, false, NOW())"#,
+        )
+        .bind(&resolved_survivor_id)
+        .bind(&project_id)
+        .bind(&svc_a)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException"
+               ("_id", "version", "projectId", "primaryEntityId", "fingerprint", "isResolved", "isArchived", "mergedIntoTelemetryExceptionId", "lastSeenAt")
+               VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'fp-merged-into-resolved', false, false, $4::uuid, NOW())"#,
+        )
+        .bind(&merged_member_id)
+        .bind(&project_id)
+        .bind(&svc_a)
+        .bind(&resolved_survivor_id)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    let now = Utc::now();
+    let retention = format_clickhouse_datetime(now + ChronoDuration::days(7));
+    // Place logs 300s apart (5 min window -> 144 windows = 12h lookback!)
+    let t_recent = format_clickhouse_datetime(now - ChronoDuration::seconds(30));
+    let t_older = format_clickhouse_datetime(now - ChronoDuration::seconds(900));
+
+    insert_ch_rows(
+        &ch_client,
+        "LogItemV3",
+        &[
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": t_recent,
+                "projectId": project_id,
+                "primaryEntityId": svc_a,
+                "primaryEntityType": "OpenTelemetry",
+                "time": t_recent,
+                "timeUnixNano": (now - ChronoDuration::seconds(30)).timestamp_nanos_opt().unwrap_or(0),
+                "severityText": "ERROR",
+                "severityNumber": 17,
+                "body": "boom recent",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": t_older,
+                "projectId": project_id,
+                "primaryEntityId": svc_a,
+                "primaryEntityType": "OpenTelemetry",
+                "time": t_older,
+                "timeUnixNano": (now - ChronoDuration::seconds(900)).timestamp_nanos_opt().unwrap_or(0),
+                "severityText": "ERROR",
+                "severityNumber": 17,
+                "body": "boom older",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+        ],
+    )
+    .await?;
+
+    // Seed ExceptionItemV3: open unhandled (svc_a), open handled (svc_a), open on svc_b,
+    // archived past #1000 (`fp-archived-1049`), and merged member (`fp-merged-into-resolved`).
+    insert_ch_rows(
+        &ch_client,
+        "ExceptionItemV3",
+        &[
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": t_recent,
+                "projectId": project_id,
+                "primaryEntityId": svc_a,
+                "primaryEntityType": "OpenTelemetry",
+                "time": t_recent,
+                "timeUnixNano": (now - ChronoDuration::seconds(30)).timestamp_nanos_opt().unwrap_or(0),
+                "exceptionType": "CrashError",
+                "message": "unhandled crash",
+                "stackTrace": "at app.ts:1",
+                "fingerprint": "fp-open-unhandled",
+                "escaped": true,
+                "duplicateOf": "",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": t_recent,
+                "projectId": project_id,
+                "primaryEntityId": svc_a,
+                "primaryEntityType": "OpenTelemetry",
+                "time": t_recent,
+                "timeUnixNano": (now - ChronoDuration::seconds(30)).timestamp_nanos_opt().unwrap_or(0),
+                "exceptionType": "HandledError",
+                "message": "caught warning",
+                "stackTrace": "at app.ts:2",
+                "fingerprint": "fp-open-handled",
+                "escaped": false,
+                "duplicateOf": "",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": t_recent,
+                "projectId": project_id,
+                "primaryEntityId": svc_b,
+                "primaryEntityType": "OpenTelemetry",
+                "time": t_recent,
+                "timeUnixNano": (now - ChronoDuration::seconds(30)).timestamp_nanos_opt().unwrap_or(0),
+                "exceptionType": "CrashError",
+                "message": "svc_b crash",
+                "stackTrace": "at b.ts:1",
+                "fingerprint": "fp-open-svc-b",
+                "escaped": true,
+                "duplicateOf": "",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": t_recent,
+                "projectId": project_id,
+                "primaryEntityId": svc_a,
+                "primaryEntityType": "OpenTelemetry",
+                "time": t_recent,
+                "timeUnixNano": (now - ChronoDuration::seconds(30)).timestamp_nanos_opt().unwrap_or(0),
+                "exceptionType": "OldArchivedError",
+                "message": "archived past 1000",
+                "stackTrace": "at old.ts:1",
+                "fingerprint": "fp-archived-1049",
+                "escaped": true,
+                "duplicateOf": "",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": t_recent,
+                "projectId": project_id,
+                "primaryEntityId": svc_a,
+                "primaryEntityType": "OpenTelemetry",
+                "time": t_recent,
+                "timeUnixNano": (now - ChronoDuration::seconds(30)).timestamp_nanos_opt().unwrap_or(0),
+                "exceptionType": "MergedResolvedError",
+                "message": "merged into resolved",
+                "stackTrace": "at m.ts:1",
+                "fingerprint": "fp-merged-into-resolved",
+                "escaped": true,
+                "duplicateOf": "",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+        ],
+    )
+    .await?;
+
+    let state = Arc::new(
+        AnalyticsApiState::new(ch_client.clone(), Arc::new(HeaderCallers))
+            .with_pg_pool(pool.clone()),
+    );
+    let router = analytics_router(state);
+    let hdrs = [
+        ("tenantid", project_id.as_str()),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+
+    // 1. Logs monitor preview: 300s window -> 144 windows (43,200s range), returning BOTH recent and 900s-ago buckets!
+    let (st_lp, body_lp) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/monitor-preview",
+        &hdrs,
+        Some(json!({ "lastXSecondsOfLogs": 300 })),
+    )
+    .await?;
+    assert_eq!(st_lp, StatusCode::OK, "logs/monitor-preview: {body_lp}");
+    let lp: Value = serde_json::from_str(&body_lp)?;
+    let lp_start = chrono::DateTime::parse_from_rfc3339(lp["startTime"].as_str().ok_or("start")?)?;
+    let lp_end = chrono::DateTime::parse_from_rfc3339(lp["endTime"].as_str().ok_or("end")?)?;
+    assert_eq!((lp_end - lp_start).num_seconds(), 144 * 300);
+    assert_eq!(lp["buckets"].as_array().map(Vec::len), Some(2));
+
+    // 2. Exceptions monitor preview: unhandledOnly: false counts BOTH handled & unhandled (2 open on svc_a),
+    //    excludes archived past 1000 (`fp-archived-1049`) AND merged member (`fp-merged-into-resolved`)!
+    let (st_ep, body_ep) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/exceptions/monitor-preview",
+        &hdrs,
+        Some(json!({
+            "telemetryServiceIds": [svc_a],
+            "lastXSecondsOfExceptions": 300,
+            "unhandledOnly": false,
+            "includeResolved": false,
+            "includeArchived": false
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_ep,
+        StatusCode::OK,
+        "exceptions/monitor-preview: {body_ep}"
+    );
+    let ep: Value = serde_json::from_str(&body_ep)?;
+    let ep_total: u64 = ep["buckets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["value"].as_u64())
+        .sum();
+    assert_eq!(
+        ep_total, 2,
+        "unhandledOnly=false must include BOTH handled and unhandled open exceptions, excluding archived>1000 and merged: {body_ep}"
+    );
+
+    // 3. unhandledOnly: true counts ONLY unhandled open exception (1 on svc_a).
+    let (st_eu, body_eu) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/exceptions/monitor-preview",
+        &hdrs,
+        Some(json!({
+            "telemetryServiceIds": [svc_a],
+            "lastXSecondsOfExceptions": 300,
+            "unhandledOnly": true,
+            "includeResolved": false,
+            "includeArchived": false
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_eu,
+        StatusCode::OK,
+        "exceptions/monitor-preview unhandledOnly=true: {body_eu}"
+    );
+    let eu: Value = serde_json::from_str(&body_eu)?;
+    let eu_total: u64 = eu["buckets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["value"].as_u64())
+        .sum();
+    assert_eq!(
+        eu_total, 1,
+        "unhandledOnly=true must count only escaped=true: {body_eu}"
+    );
+
+    // 4. exceptions/monitor-preview/list:
+    //    (a) rejects caller query.fingerprint with 400 BadData (#12661)
+    let (st_fp, body_fp) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/exceptions/monitor-preview/list",
+        &hdrs,
+        Some(json!({
+            "exceptionMonitor": { "telemetryServiceIds": [svc_a] },
+            "query": { "fingerprint": "fp-open-unhandled" }
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_fp,
+        StatusCode::BAD_REQUEST,
+        "caller query.fingerprint must 400: {body_fp}"
+    );
+
+    //    (b) honors nested exceptionMonitor.telemetryServiceIds, excludes archived>1000 & merged, honors query/select/sort!
+    let (st_list, body_list) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/exceptions/monitor-preview/list",
+        &hdrs,
+        Some(json!({
+            "exceptionMonitor": {
+                "telemetryServiceIds": [svc_a],
+                "lastXSecondsOfExceptions": 300,
+                "unhandledOnly": false,
+                "includeResolved": false,
+                "includeArchived": false
+            },
+            "query": {},
+            "select": { "fingerprint": true, "exceptionType": true },
+            "sort": { "fingerprint": 1 }
+        })),
+    )
+    .await?;
+    assert_eq!(st_list, StatusCode::OK, "monitor-preview/list: {body_list}");
+    let list_val: Value = serde_json::from_str(&body_list)?;
+    let list_fps: Vec<&str> = list_val["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["fingerprint"].as_str())
+        .collect();
+    assert_eq!(
+        list_fps,
+        vec!["fp-open-handled", "fp-open-unhandled"],
+        "must filter by nested telemetryServiceIds, exclude archived>1000 & merged, and apply sort: {body_list}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_t6_08_lowercase_log_error_patterns_same_bucket_correlation_and_partial_resilience(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let state = Arc::new(AnalyticsApiState::new(
+        ch_client.clone(),
+        Arc::new(HeaderCallers),
+    ));
+    let router = analytics_router(state);
+    let hdrs = owner_headers();
+
+    let now = Utc::now();
+    // Place bucket A at now - 20m, bucket B (separate 5-min bucket!) at now - 5m.
+    let bucket_a = now - ChronoDuration::minutes(20);
+    let bucket_b = now - ChronoDuration::minutes(5);
+    let ts_a = format_clickhouse_datetime(bucket_a);
+    let ts_b = format_clickhouse_datetime(bucket_b);
+    let start = (now - ChronoDuration::minutes(40)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let end = (now + ChronoDuration::minutes(5)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let retention = format_clickhouse_datetime(now + ChronoDuration::days(7));
+    let svc_id = Uuid::new_v4().to_string();
+
+    insert_ch_rows(
+        &ch_client,
+        "LogItemV3",
+        &[
+            // Target pattern: two raw bodies with timestamp, uuid, url, email, ip, 16-char hex, decimal num, newline whitespace!
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": ts_a,
+                "projectId": TEST_TENANT_ID,
+                "primaryEntityId": svc_id,
+                "primaryEntityType": "OpenTelemetry",
+                "time": ts_a,
+                "timeUnixNano": bucket_a.timestamp_nanos_opt().unwrap_or(0),
+                "severityText": "ERROR",
+                "severityNumber": 17,
+                "body": "2026-05-01T10:15:30Z req 550e8400-e29b-41d4-a716-446655440000\n  url https://api.example.com/v1/pay user alice@example.com ip 10.0.0.1 trace 0123456789abcdef99 took 42.5ms",
+                "retentionDate": retention,
+                "attributes": { "component": "payments" },
+                "attributeKeys": ["component"]
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": ts_a,
+                "projectId": TEST_TENANT_ID,
+                "primaryEntityId": svc_id,
+                "primaryEntityType": "OpenTelemetry",
+                "time": ts_a,
+                "timeUnixNano": bucket_a.timestamp_nanos_opt().unwrap_or(0),
+                "severityText": "ERROR",
+                "severityNumber": 17,
+                "body": "2026-05-01T10:15:31Z req 660e8400-e29b-41d4-a716-446655440001\n  url https://api.example.com/v2/pay user bob@example.com ip 10.0.0.2 trace fedcba9876543210aa took 99.1ms",
+                "retentionDate": retention,
+                "attributes": { "component": "payments" },
+                "attributeKeys": ["component"]
+            }),
+            // Same-bucket co-occurring error (bucket A)
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": ts_a,
+                "projectId": TEST_TENANT_ID,
+                "primaryEntityId": svc_id,
+                "primaryEntityType": "OpenTelemetry",
+                "time": ts_a,
+                "timeUnixNano": bucket_a.timestamp_nanos_opt().unwrap_or(0),
+                "severityText": "ERROR",
+                "severityNumber": 17,
+                "body": "downstream connection reset retry 3",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+            // Different-bucket unrelated error (bucket B) — MUST NOT appear in coOccurringPatterns!
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": ts_b,
+                "projectId": TEST_TENANT_ID,
+                "primaryEntityId": svc_id,
+                "primaryEntityType": "OpenTelemetry",
+                "time": ts_b,
+                "timeUnixNano": bucket_b.timestamp_nanos_opt().unwrap_or(0),
+                "severityText": "ERROR",
+                "severityNumber": 17,
+                "body": "unrelated cron failure code 7",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+        ],
+    )
+    .await?;
+
+    // 1. /telemetry/logs/error-patterns emits lowercase placeholders matching LogErrorPattern.ts!
+    let (st_p, body_p) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/error-patterns",
+        &hdrs,
+        Some(json!({ "startTime": start, "endTime": end })),
+    )
+    .await?;
+    assert_eq!(st_p, StatusCode::OK, "error-patterns: {body_p}");
+    let p_val: Value = serde_json::from_str(&body_p)?;
+    let expected_pattern =
+        "<timestamp> req <uuid> url <url> user <email> ip <ip> trace <hex> took <num>ms";
+    let target = p_val["patterns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["pattern"] == json!(expected_pattern))
+        .ok_or_else(|| format!("expected lowercase pattern not found: {body_p}"))?;
+    assert_eq!(target["count"], json!(2));
+
+    // 2. /telemetry/logs/error-pattern-correlation returns ONLY same-bucket co-occurring pattern!
+    let (st_c, body_c) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/error-pattern-correlation",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "pattern": expected_pattern,
+            "bucketSizeInMinutes": 5
+        })),
+    )
+    .await?;
+    assert_eq!(st_c, StatusCode::OK, "error-pattern-correlation: {body_c}");
+    let c_val: Value = serde_json::from_str(&body_c)?;
+    assert_eq!(c_val["failedReads"], json!([]));
+    assert_eq!(c_val["samples"].as_array().map(Vec::len), Some(2));
+    let co_pats: Vec<&str> = c_val["coOccurringPatterns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["pattern"].as_str())
+        .collect();
+    assert_eq!(
+        co_pats,
+        vec!["downstream connection reset retry <num>"],
+        "different-bucket error must NOT appear in coOccurringPatterns: {body_c}"
+    );
+
+    // 3. Partial degradation: when one panel fails, correlation still returns 200 OK with remaining panels + failedReads.
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("GLOBAL IN") {
+            (
+                504,
+                "Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_EXCEEDED)".to_string(),
+            )
+        } else if req.contains("GROUP BY time") {
+            (
+                200,
+                ndjson(&[json!({ "time": "2026-05-01 10:15:00", "count": 2 })]),
+            )
+        } else {
+            (200, String::new())
+        }
+    })
+    .await?;
+    let mock_router = mock.router()?;
+    let (st_part, body_part) = send_json(
+        &mock_router,
+        Method::POST,
+        "/telemetry/logs/error-pattern-correlation",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "pattern": expected_pattern,
+            "bucketSizeInMinutes": 5
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_part,
+        StatusCode::OK,
+        "partial failure must still return 200: {body_part}"
+    );
+    let part_val: Value = serde_json::from_str(&body_part)?;
+    assert_eq!(part_val["failedReads"], json!(["coOccurringPatterns"]));
+    assert_eq!(part_val["timeline"].as_array().map(Vec::len), Some(1));
+    assert_eq!(part_val["coOccurringPatterns"], json!([]));
 
     Ok(())
 }
