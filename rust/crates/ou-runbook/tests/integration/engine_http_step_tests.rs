@@ -12,16 +12,23 @@ use axum::{
 };
 use chrono::Utc;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_runbook::engine::MAX_STEP_OUTPUT_BYTES;
 use ou_runbook::{
     DefaultWorkerStepExecutor, InMemoryRunbookQueue, Runbook, RunbookExecutionEngine,
     RunbookExecutionStatus, RunbookStep, RunbookStepExecutionState, RunbookStepExecutionStatus,
-    RunbookStepType, RunbookTriggerType, StartRunbookRequest, WorkerStepExecutor,
+    RunbookStepType, RunbookTriggerType, RunbookVariableRecord, StartRunbookRequest,
+    WorkerStepExecutor, HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE,
 };
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
+use rustls::pki_types::PrivateKeyDer;
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -559,6 +566,494 @@ async fn the_steps_headers_go_as_axios_sends_them() -> TestResult {
         .await,
         "Invalid character in header content [\"x-split\"]"
     );
+    server.abort();
+    Ok(())
+}
+
+/// Runs a single HTTP step in an engine seeded with `variables`.
+async fn run_http_step_with_variables(
+    worker: DefaultWorkerStepExecutor,
+    payload: Value,
+    variables: Vec<RunbookVariableRecord>,
+) -> Result<
+    (
+        RunbookExecutionStatus,
+        Option<String>,
+        RunbookStepExecutionState,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let engine =
+        RunbookExecutionEngine::new(Arc::new(InMemoryRunbookQueue::new()), Arc::new(worker));
+    let project_id = variables
+        .first()
+        .map(|v| v.project_id)
+        .unwrap_or_else(Uuid::new_v4);
+    let runbook_id = variables
+        .iter()
+        .find_map(|v| v.runbook_id)
+        .unwrap_or_else(Uuid::new_v4);
+    for var in variables {
+        engine.upsert_runbook_variable(var);
+    }
+    engine.upsert_runbook(Runbook {
+        id: runbook_id,
+        project_id,
+        name: "HTTP with Variables".to_string(),
+        is_enabled: true,
+        is_webhook_enabled: false,
+        webhook_secret_key: None,
+        steps: vec![http_step(payload)],
+        next_scheduled_run_at: None,
+        schedule_interval_secs: None,
+    });
+    let now = Utc::now();
+    let execution = engine
+        .start_execution(
+            StartRunbookRequest {
+                runbook_id,
+                project_id,
+                trigger_type: RunbookTriggerType::Manual,
+                trigger_details: None,
+                inputs_body: None,
+                raw_body_len: None,
+                incident_id: None,
+                alert_id: None,
+                scheduled_maintenance_id: None,
+                triggered_by_user_id: None,
+            },
+            now,
+        )
+        .await?;
+    let done = engine.run_execution(execution.id, now).await?;
+    let step = done.step_executions[0].clone();
+    Ok((done.status, done.status_message, step))
+}
+
+#[tokio::test]
+async fn http_step_resolves_variables_redacts_secrets_and_fails_closed_on_missing() -> TestResult {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_echo = Arc::clone(&hits);
+    let hits_boundary = Arc::clone(&hits);
+    let secret = "super-secret/token+1=2";
+    let encoded_secret = "super-secret%2Ftoken%2B1%3D2";
+
+    let app = Router::new()
+        .route(
+            "/v1/deploy",
+            post(move |headers: HeaderMap, body: String| {
+                let hits = Arc::clone(&hits_echo);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let mut resp_headers = HeaderMap::new();
+                    if let Ok(val) = header::HeaderValue::from_str(&auth) {
+                        resp_headers.insert("x-echo-auth", val);
+                    }
+                    let resp_body = json!({
+                        "receivedAuth": auth,
+                        "receivedBody": body,
+                        "encodedEcho": format!("https://api.test/callback?token={encoded_secret}"),
+                    })
+                    .to_string();
+                    (resp_headers, resp_body)
+                }
+            }),
+        )
+        .route(
+            "/boundary",
+            get(move || {
+                let hits = Arc::clone(&hits_boundary);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    // Place the secret right across the 50,000-byte truncation boundary.
+                    let prefix_len = MAX_STEP_OUTPUT_BYTES.saturating_sub(150);
+                    format!("{}--{secret}--tail", "a".repeat(prefix_len))
+                }
+            }),
+        );
+
+    let (worker, port, server) = worker_for(app).await?;
+    let project_id = Uuid::new_v4();
+    let runbook_id = Uuid::new_v4();
+    let vars = vec![
+        RunbookVariableRecord {
+            id: Uuid::new_v4(),
+            project_id,
+            runbook_id: None,
+            name: "API_HOST".to_string(),
+            is_secret: false,
+            value: Some(format!("http://api.test:{port}")),
+            secret_value: None,
+            is_available_to_global_runners: false,
+            runner_ids: Vec::new(),
+        },
+        RunbookVariableRecord {
+            id: Uuid::new_v4(),
+            project_id,
+            runbook_id: None,
+            name: "API_TOKEN".to_string(),
+            is_secret: true,
+            value: None,
+            secret_value: Some(secret.to_string()),
+            is_available_to_global_runners: false,
+            runner_ids: Vec::new(),
+        },
+        RunbookVariableRecord {
+            id: Uuid::new_v4(),
+            project_id,
+            runbook_id: Some(runbook_id),
+            name: "DEPLOY_PATH".to_string(),
+            is_secret: false,
+            value: Some("v1/deploy".to_string()),
+            secret_value: None,
+            is_available_to_global_runners: false,
+            runner_ids: Vec::new(),
+        },
+        RunbookVariableRecord {
+            id: Uuid::new_v4(),
+            project_id,
+            runbook_id: Some(runbook_id),
+            name: "QUOTED_NOTE".to_string(),
+            is_secret: false,
+            value: Some("line1\n\"quoted\"".to_string()),
+            secret_value: None,
+            is_available_to_global_runners: false,
+            runner_ids: Vec::new(),
+        },
+    ];
+
+    // 1. Global + local variables resolve in URL, headersJson, and JSON body; echoed raw AND
+    // percent-encoded secrets are redacted in BOTH response headers and body.
+    let (status, _, step) = run_http_step_with_variables(
+        worker.clone_for_test(),
+        json!({
+            "url": "{{global.variables.API_HOST}}/{{local.variables.DEPLOY_PATH}}",
+            "method": "POST",
+            "headersJson": r#"{"Authorization": "Bearer {{global.variables.API_TOKEN}}"}"#,
+            "body": r#"{"token": "{{global.variables.API_TOKEN}}", "note": "{{local.variables.QUOTED_NOTE}}"}"#,
+        }),
+        vars.clone(),
+    )
+    .await?;
+    assert_eq!(status, RunbookExecutionStatus::Completed, "{step:?}");
+    let output = step.output.unwrap_or_default();
+    assert!(output.contains("[REDACTED]"), "{output}");
+    assert!(
+        !output.contains(secret),
+        "raw secret leaked in output: {output}"
+    );
+    assert!(
+        !output.contains(encoded_secret),
+        "percent-encoded secret leaked in output: {output}"
+    );
+    assert!(
+        output.contains("line1") && output.contains("quoted"),
+        "JSON variable substitution should preserve quotes/newlines cleanly: {output}"
+    );
+
+    // 2. Redaction runs BEFORE 50 KB truncation so a secret straddling the boundary cannot leak its prefix.
+    let (status, _, boundary_step) = run_http_step_with_variables(
+        worker.clone_for_test(),
+        json!({
+            "url": "{{global.variables.API_HOST}}/boundary",
+            "headersJson": r#"{"X-Token": "{{global.variables.API_TOKEN}}"}"#,
+        }),
+        vars.clone(),
+    )
+    .await?;
+    assert_eq!(
+        status,
+        RunbookExecutionStatus::Completed,
+        "{boundary_step:?}"
+    );
+    let boundary_out = boundary_step.output.unwrap_or_default();
+    assert!(boundary_out.contains("... [output truncated]"));
+    assert!(
+        !boundary_out.contains("super-secret"),
+        "secret prefix leaked across truncation boundary"
+    );
+
+    // 3. Error messages also redact resolved secrets (e.g. invalid URL built from secret).
+    let (status, _, err_step) = run_http_step_with_variables(
+        worker.clone_for_test(),
+        json!({
+            "url": "not a url {{global.variables.API_TOKEN}}",
+        }),
+        vars.clone(),
+    )
+    .await?;
+    assert_eq!(status, RunbookExecutionStatus::Failed);
+    let err_msg = err_step.error_message.unwrap_or_default();
+    assert!(err_msg.contains("[REDACTED]"), "{err_msg}");
+    assert!(
+        !err_msg.contains(secret),
+        "secret leaked in error: {err_msg}"
+    );
+
+    // 4. Missing variable fails closed BEFORE sending any request.
+    let hits_before_missing = hits.load(Ordering::SeqCst);
+    let (status, _, missing_step) = run_http_step_with_variables(
+        worker.clone_for_test(),
+        json!({
+            "url": "{{global.variables.API_HOST}}/v1/deploy",
+            "headersJson": r#"{"Authorization": "Bearer {{global.variables.DOES_NOT_EXIST}}"}"#,
+        }),
+        vars,
+    )
+    .await?;
+    assert_eq!(status, RunbookExecutionStatus::Failed);
+    assert_eq!(hits.load(Ordering::SeqCst), hits_before_missing);
+    assert!(
+        missing_step
+            .error_message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("DOES_NOT_EXIST"),
+        "{missing_step:?}"
+    );
+
+    // 5. Invoking execute_http_step directly (outside a runbook run) with variables refuses cleanly.
+    let outside = worker
+        .execute_http_step(&http_step(json!({
+            "url": "http://api.test/v1",
+            "headersJson": r#"{"X-Key": "{{global.variables.API_TOKEN}}"}"#,
+        })))
+        .await;
+    assert!(!outside.success);
+    assert_eq!(
+        outside.error_message.as_deref(),
+        Some(HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE)
+    );
+
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_step_self_hosted_private_network_policy_allows_rfc1918_and_blocks_loopback_imds(
+) -> TestResult {
+    // Cloud/SaaS default (allow_private_networks: false) refuses RFC1918 private IPs.
+    let saas_worker = DefaultWorkerStepExecutor::default();
+    let saas_reason = refusal(&saas_worker, json!({ "url": "http://10.0.0.5/health" })).await;
+    assert!(
+        saas_reason.contains("10.0.0.5") || saas_reason.to_ascii_lowercase().contains("private"),
+        "{saas_reason}"
+    );
+
+    // Self-hosted (allow_private_networks: true) permits RFC1918 private IPs while STILL
+    // unconditionally refusing loopback and cloud metadata (IMDS) addresses.
+    let self_hosted_policy = SsrfPolicy {
+        allow_private_networks: true,
+        ..SsrfPolicy::default()
+    };
+    assert!(
+        self_hosted_policy
+            .validate_url_and_ips(
+                "http://10.0.0.5/health",
+                &[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))],
+            )
+            .is_ok(),
+        "self-hosted SSRF policy must allow RFC1918 private networks"
+    );
+
+    let self_hosted_worker = DefaultWorkerStepExecutor {
+        ssrf_policy: self_hosted_policy,
+        fixed_ips: None,
+    };
+    let loopback_reason = refusal(
+        &self_hosted_worker,
+        json!({ "url": "http://127.0.0.1:80/secret" }),
+    )
+    .await;
+    assert!(loopback_reason.contains("127.0.0.1"), "{loopback_reason}");
+    let imds_reason = refusal(
+        &self_hosted_worker,
+        json!({ "url": "http://169.254.169.254/latest/meta-data/" }),
+    )
+    .await;
+    assert!(imds_reason.contains("169.254.169.254"), "{imds_reason}");
+    Ok(())
+}
+
+fn test_ca_params(name: &str) -> Result<CertificateParams, rcgen::Error> {
+    let mut params = CertificateParams::new(Vec::<String>::new())?;
+    params.distinguished_name.push(DnType::CommonName, name);
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    Ok(params)
+}
+
+async fn serve_https_api_test(
+) -> Result<(u16, String, String, JoinHandle<()>), Box<dyn std::error::Error>> {
+    let root_ca =
+        CertifiedIssuer::self_signed(test_ca_params("Runbook Private CA")?, KeyPair::generate()?)?;
+    let other_ca = CertifiedIssuer::self_signed(test_ca_params("Other CA")?, KeyPair::generate()?)?;
+
+    let leaf_key = KeyPair::generate()?;
+    let leaf_cert =
+        CertificateParams::new(vec!["api.test".to_string()])?.signed_by(&leaf_key, &root_ca)?;
+
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls_config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf_cert.der().clone()],
+            PrivateKeyDer::try_from(leaf_key.serialize_der())?,
+        )?;
+    let acceptor = TlsAcceptor::from(Arc::new(tls_config));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls_stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = tls_stream.read(&mut buf).await;
+                let body = r#"{"tls":"verified"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = tls_stream.write_all(resp.as_bytes()).await;
+                let _ = tls_stream.shutdown().await;
+            });
+        }
+    });
+    Ok((port, root_ca.pem(), other_ca.pem(), handle))
+}
+
+#[tokio::test]
+async fn http_step_honors_ca_certificate_variable_and_allow_self_signed() -> TestResult {
+    let (port, ca_pem, other_ca_pem, server) = serve_https_api_test().await?;
+    let url = format!("https://api.test:{port}/check");
+    let worker = DefaultWorkerStepExecutor {
+        ssrf_policy: SsrfPolicy {
+            allowlist: vec![AllowlistEntry::ExactHost("api.test".to_string())],
+            ..SsrfPolicy::default()
+        },
+        fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+    };
+
+    // 1. Default TLS rejects the private-CA certificate.
+    let res = worker
+        .execute_http_step(&http_step(json!({ "url": url })))
+        .await;
+    assert!(!res.success, "private CA should fail without caCertificate");
+
+    // 2. Inline caCertificate succeeds.
+    let res = worker
+        .execute_http_step(&http_step(json!({ "url": url, "caCertificate": ca_pem })))
+        .await;
+    assert!(res.success, "inline caCertificate should succeed: {res:?}");
+    assert!(
+        res.output.contains("\"tls\": \"verified\""),
+        "{}",
+        res.output
+    );
+
+    // 3. Unrelated caCertificate fails.
+    let res = worker
+        .execute_http_step(&http_step(
+            json!({ "url": url, "caCertificate": other_ca_pem }),
+        ))
+        .await;
+    assert!(!res.success, "unrelated CA should fail");
+
+    // 4. caCertificate referencing {{global.variables.INTERNAL_CA}} resolves and succeeds.
+    let project_id = Uuid::new_v4();
+    let ca_var = RunbookVariableRecord {
+        id: Uuid::new_v4(),
+        project_id,
+        runbook_id: None,
+        name: "INTERNAL_CA".to_string(),
+        is_secret: false,
+        value: Some(ca_pem.clone()),
+        secret_value: None,
+        is_available_to_global_runners: false,
+        runner_ids: Vec::new(),
+    };
+    let (status, _, step) = run_http_step_with_variables(
+        worker.clone_for_test(),
+        json!({ "url": url, "caCertificate": "{{global.variables.INTERNAL_CA}}" }),
+        vec![ca_var],
+    )
+    .await?;
+    assert_eq!(status, RunbookExecutionStatus::Completed, "{step:?}");
+
+    // 5. Boolean allowSelfSignedCertificates: true succeeds AND ignores a missing caCertificate variable.
+    let (status, _, step) = run_http_step_with_variables(
+        worker.clone_for_test(),
+        json!({
+            "url": url,
+            "allowSelfSignedCertificates": true,
+            "caCertificate": "{{global.variables.DELETED_CA}}",
+        }),
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(status, RunbookExecutionStatus::Completed, "{step:?}");
+
+    // 6. String "true" does NOT skip TLS checks.
+    let res = worker
+        .execute_http_step(&http_step(json!({
+            "url": url,
+            "allowSelfSignedCertificates": "true",
+        })))
+        .await;
+    assert!(
+        !res.success,
+        "string \"true\" must not disable TLS verification"
+    );
+
+    // 7. Private key in caCertificate (inline or via variable) is refused before sending.
+    let key_pem = KeyPair::generate()?.serialize_pem();
+    let inline_key_refusal =
+        refusal(&worker, json!({ "url": url, "caCertificate": key_pem })).await;
+    assert!(
+        inline_key_refusal.contains("private key"),
+        "{inline_key_refusal}"
+    );
+
+    let key_var = RunbookVariableRecord {
+        id: Uuid::new_v4(),
+        project_id,
+        runbook_id: None,
+        name: "BAD_CA".to_string(),
+        is_secret: true,
+        value: None,
+        secret_value: Some(key_pem.clone()),
+        is_available_to_global_runners: false,
+        runner_ids: Vec::new(),
+    };
+    let (status, _, bad_var_step) = run_http_step_with_variables(
+        worker.clone_for_test(),
+        json!({ "url": url, "caCertificate": "{{global.variables.BAD_CA}}" }),
+        vec![key_var],
+    )
+    .await?;
+    assert_eq!(status, RunbookExecutionStatus::Failed);
+    let var_err = bad_var_step.error_message.unwrap_or_default();
+    assert!(
+        var_err.contains("BAD_CA") && var_err.contains("private key"),
+        "{var_err}"
+    );
+    assert!(
+        !var_err.contains(&key_pem),
+        "private key value must not leak"
+    );
+
     server.abort();
     Ok(())
 }

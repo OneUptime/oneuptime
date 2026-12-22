@@ -8,11 +8,20 @@ use crate::governance::{
     RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
 };
 use crate::pg_store::{PgRunbookStore, StepRunnerResolution};
-use crate::variables::RunbookVariableRecord;
+use crate::variables::{
+    describe_runbook_variable_problems, fill_http_step_payload,
+    get_http_step_ca_certificate_run_refusal, get_http_step_ca_certificate_variable,
+    get_http_step_certificate_settings, get_http_step_variable_references,
+    redact_http_step_secrets, resolve_runbook_variables, RunbookVariableAccess,
+    RunbookVariableRecord, HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE,
+    HTTP_STEP_VARIABLES_UNREAD_MESSAGE,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use ou_http_kit::{send_pinned_request, HttpClientError, RetryConfig, SsrfPolicy};
+use ou_http_kit::{
+    CertificateCheck, HttpClientError, PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions,
+};
 use ou_runtime::app_metrics::automation;
 use parking_lot::RwLock;
 use serde::de::{self, Deserializer};

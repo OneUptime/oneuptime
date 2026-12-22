@@ -10,7 +10,10 @@ use axum::{
 use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState};
-use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{
+    InMemoryPgExecutor, PgService, PgServiceConfig, UserPermission, UserTenantAccessPermission,
+};
 use ou_runbook::{
     build_router, ExternalMcpServerConfig, InMemoryRunbookQueue, RegisteredRunner, Runbook,
     RunbookExecutionEngine, RunbookExecutionStatus, RunbookServerState, RunbookStep,
@@ -62,6 +65,7 @@ fn runbook(project_id: Uuid, steps: Vec<RunbookStep>) -> Runbook {
 
 struct Operator {
     app: Router,
+    state: Arc<RunbookServerState>,
     engine: Arc<RunbookExecutionEngine>,
     queue: Arc<InMemoryRunbookQueue>,
     project_id: Uuid,
@@ -72,9 +76,11 @@ impl Operator {
     fn new() -> Self {
         let (engine, queue) = RunbookExecutionEngine::in_memory();
         let engine = Arc::new(engine);
-        let app = build_router(Arc::new(RunbookServerState::new(engine.clone())));
+        let state = Arc::new(RunbookServerState::new(engine.clone()));
+        let app = build_router(Arc::clone(&state));
         Self {
             app,
+            state,
             engine,
             queue,
             project_id: Uuid::new_v4(),
@@ -951,6 +957,108 @@ async fn auth_resolver_rejects_forged_operator_headers() -> TestResult {
         json!({}),
     )
     .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn operator_routes_refuse_while_runbooks_product_is_switched_off_while_runner_ingest_stays_open(
+) -> TestResult {
+    let operator = Operator::new();
+    let rb = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    let rb_id = rb.id;
+    operator.engine.upsert_runbook(rb);
+    let run_id = operator
+        .started_run(vec![step("s1", RunbookStepType::Manual)])
+        .await?;
+
+    let runner_id = Uuid::new_v4();
+    let runner_key = "runner-secret-key-for-product-switch-test";
+    operator.state.upsert_runner(RegisteredRunner {
+        id: runner_id,
+        project_id: Some(operator.project_id),
+        key: runner_key.to_string(),
+        is_global_runner: false,
+        is_kubernetes_agent: false,
+        cluster_identifier: None,
+        capabilities: RunnerCapabilitySet::default(),
+        version: Some("18.8.0".to_string()),
+        host_info: json!({}),
+        takes_code_fixes: false,
+        connection_status: RunnerConnectionStatus::Connected,
+        last_alive: Some(Utc::now()),
+        diagnostic_log_lines: Vec::new(),
+    });
+
+    // Switch ProductKey::Runbooks OFF (only monitors & incidents enabled).
+    let svc = Arc::new(PgService::new(
+        Arc::new(InMemoryPgExecutor::new()),
+        PgServiceConfig::default(),
+    ));
+    let products_off = ServerProducts::new(Arc::clone(&svc), "monitors,incidents", false);
+    operator.state.set_server_products(products_off);
+    assert!(operator.state.has_server_products());
+
+    let operator_routes = [
+        format!("/runbook/run/{rb_id}"),
+        format!("/runbook/execution/{run_id}/step/s1/complete"),
+        format!("/runbook/execution/{run_id}/step/s1/skip"),
+        format!("/runbook/execution/{run_id}/cancel"),
+        format!("/runbook/webhook-secret/{rb_id}"),
+        format!("/runbook/webhook-secret/{rb_id}/reset"),
+    ];
+    for uri in &operator_routes {
+        let (status, body) = operator
+            .post(
+                uri,
+                Some("runbook:execute,runbook:manage-webhook"),
+                json!({}),
+            )
+            .await?;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "operator route {uri} must return 403 while Runbooks is off, got {body}"
+        );
+        let err_text = body["error"].as_str().unwrap_or_default();
+        assert!(
+            err_text.to_ascii_lowercase().contains("runbooks"),
+            "product-off refusal on {uri} should mention Runbooks, got {body}"
+        );
+    }
+
+    // Runner ingest routes remain unaffected while ProductKey::Runbooks is off.
+    let (hb_status, hb_body) = send(
+        &operator.app,
+        "/runner-ingest/heartbeat",
+        &[],
+        json!({
+            "agentId": runner_id.to_string(),
+            "agentKey": runner_key,
+            "agentVersion": "18.8.0",
+        }),
+    )
+    .await?;
+    assert_eq!(
+        hb_status,
+        StatusCode::OK,
+        "runner ingest heartbeat must stay open while ProductKey::Runbooks is off, got {hb_body}"
+    );
+
+    // Switching ProductKey::Runbooks back ON restores operator routes.
+    let products_on = ServerProducts::new(svc, "monitors,runbooks", false);
+    operator.state.set_server_products(products_on);
+    let (status, _) = operator
+        .post(
+            &format!("/runbook/webhook-secret/{rb_id}"),
+            Some("runbook:execute,runbook:manage-webhook"),
+            json!({}),
+        )
+        .await?;
     assert_eq!(status, StatusCode::OK);
 
     Ok(())

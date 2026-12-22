@@ -46,6 +46,44 @@ impl RunbookExecutionEngine {
         *self.pg_store.write() = Some(store);
     }
 
+    async fn build_http_step_context(
+        &self,
+        exec: &RunbookExecution,
+        step: &RunbookStep,
+    ) -> HttpStepExecutionContext {
+        let refs = get_http_step_variable_references(&step.payload);
+        let (variable_records, variable_load_error) = if refs.is_empty() {
+            (Vec::new(), None)
+        } else if let Some(pg) = self.attached_pg_store() {
+            match pg
+                .load_runbook_variables(exec.project_id, Some(exec.runbook_id), &refs)
+                .await
+            {
+                Ok(records) => (records, None),
+                Err(err) => {
+                    tracing::error!(
+                        project_id = %exec.project_id,
+                        runbook_id = %exec.runbook_id,
+                        error = %err,
+                        "HttpRequest step: could not read its variables"
+                    );
+                    (Vec::new(), Some(err.to_string()))
+                }
+            }
+        } else {
+            (
+                self.get_runbook_variables_for_project(exec.project_id),
+                None,
+            )
+        };
+        HttpStepExecutionContext {
+            project_id: exec.project_id,
+            runbook_id: exec.runbook_id,
+            variable_records,
+            variable_load_error,
+        }
+    }
+
     pub(super) fn attached_pg_store(&self) -> Option<Arc<PgRunbookStore>> {
         self.pg_store.read().clone()
     }
@@ -547,7 +585,10 @@ impl RunbookExecutionEngine {
                         exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
                         exec.step_executions[idx].started_at = Some(now);
                         let result = if step.step_type == RunbookStepType::HttpRequest {
-                            self.worker_executor.execute_http_step(&step).await
+                            let http_ctx = self.build_http_step_context(&exec, &step).await;
+                            self.worker_executor
+                                .execute_http_step_with_context(&http_ctx, &step)
+                                .await
                         } else {
                             let ai_ctx = AiStepExecutionContext {
                                 project_id: exec.project_id,

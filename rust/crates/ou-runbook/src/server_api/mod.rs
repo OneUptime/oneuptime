@@ -32,6 +32,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
 use ou_crypto::timing_safe_equal;
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::AuditEmitter;
 use ou_runtime::log_level::{RaisedLogLevel, RAISED_LOG_LEVEL_KEY_PREFIX};
 use ou_security::{
@@ -572,6 +573,9 @@ pub struct RunbookServerState {
     pub(super) ai_job_text_redactor: RwLock<Option<AiJobTextRedactor>>,
     /// Optional audit log emitter recording webhook secret rotations (`AuditLogService.recordUpdate`).
     pub(super) audit_emitter: RwLock<Option<Arc<dyn AuditEmitter>>>,
+    /// Optional server product switches enforcing Admin Dashboard > Settings > Products
+    /// (`ServerProductRoutes.refuseWhileOff(ProductKey.Runbooks)`).
+    pub(super) server_products: RwLock<Option<ServerProducts>>,
 }
 
 /// What a Database Agent's Data Observability conversation is answered with (#11148, Node's
@@ -602,6 +606,7 @@ impl std::fmt::Debug for RunbookServerState {
             .field("rate_limit_prefix", &self.rate_limit_prefix)
             .field("has_raised_log_levels", &self.raised_log_levels.is_some())
             .field("has_audit_emitter", &self.has_audit_emitter())
+            .field("has_server_products", &self.has_server_products())
             .finish_non_exhaustive()
     }
 }
@@ -638,7 +643,29 @@ impl RunbookServerState {
             data_observability: RwLock::new(None),
             ai_job_text_redactor: RwLock::new(None),
             audit_emitter: RwLock::new(None),
+            server_products: RwLock::new(None),
         }
+    }
+
+    /// Attaches [`ServerProducts`] so operator Runbook API routes refuse requests while
+    /// `ProductKey::Runbooks` is switched off (`ServerProductRoutes.refuseWhileOff`).
+    pub fn with_server_products(self, products: ServerProducts) -> Self {
+        *self.server_products.write() = Some(products);
+        self
+    }
+
+    /// Sets [`ServerProducts`] enforcing `ProductKey::Runbooks` on operator Runbook routes.
+    pub fn set_server_products(&self, products: ServerProducts) {
+        *self.server_products.write() = Some(products);
+    }
+
+    /// Returns whether [`ServerProducts`] is wired on this runbook server state.
+    pub fn has_server_products(&self) -> bool {
+        self.server_products.read().is_some()
+    }
+
+    pub(super) fn server_products(&self) -> Option<ServerProducts> {
+        self.server_products.read().clone()
     }
 
     /// Attaches an [`AuditEmitter`] so webhook secret rotations are recorded in the project's

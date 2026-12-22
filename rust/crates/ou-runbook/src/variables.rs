@@ -6,11 +6,12 @@
 //! `RunbookJobVariables` (`JobVariables.ts`), `SshHostKey.ts`, and
 //! `SshHostKeyFingerprint.ts`.
 
-use crate::governance::{RunbookStepType, RunnerJob};
+use crate::governance::{redact_secret_values, RunbookStepType, RunnerJob};
 use crate::kubectl_policy::js_trim;
 use crate::ssh_step::SshHostKey;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine as _;
+use ou_http_kit::tls::is_certificate_pem;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -1134,4 +1135,379 @@ pub fn prepare_job_variables(
             secret_values: resolution.secret_values,
         },
     }
+}
+
+// ============================================================================
+// HTTP Request Step Variables, Secret Redaction & CA Certificates
+// (`HttpStepVariables.ts`, `HttpStepCertificates.ts`, `HttpStepCaCertificate.ts`)
+// ============================================================================
+
+/// Maximum UTF-16 length of a runbook HTTP step's CA certificate PEM (`HTTP_STEP_CA_CERTIFICATE_MAX_LENGTH`).
+pub const HTTP_STEP_CA_CERTIFICATE_MAX_LENGTH: usize = 64 * 1024;
+
+/// Refusal when an HTTP request step referencing runbook variables is invoked outside a runbook run.
+pub const HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE: &str =
+    "This step names runbook variables, which are read only when its runbook runs.";
+
+/// Refusal when an HTTP request step's runbook variables could not be loaded from storage.
+pub const HTTP_STEP_VARIABLES_UNREAD_MESSAGE: &str =
+    "This step's variables could not be read, so it was not sent. Try again in a moment.";
+
+const PEM_CERT_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+const PEM_CERT_END: &str = "-----END CERTIFICATE-----";
+
+/// How an HTTP request step validates the remote server's TLS certificate
+/// (`HttpStepCertificateSettings`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpStepCertificateSettings {
+    /// Whether TLS certificate checks are bypassed (`allowSelfSignedCertificates === true`).
+    pub skips_certificate_checks: bool,
+    /// Custom CA certificate PEM trusted exclusively while checks are enabled.
+    pub ca_certificate: Option<String>,
+}
+
+/// What is wrong with a runbook HTTP step's CA certificate (`CaCertificateProblem`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaCertificateProblem {
+    /// No valid PEM certificate block, or a block failed X.509 parsing.
+    NotACertificate,
+    /// Contains a PEM private key header (`-----BEGIN ... PRIVATE KEY-----`).
+    PrivateKey,
+    /// Exceeds [`HTTP_STEP_CA_CERTIFICATE_MAX_LENGTH`] UTF-16 code units.
+    TooLong,
+    /// Mixes a runbook variable reference alongside other text.
+    VariableAmongText,
+}
+
+/// Reads an HTTP request step's certificate verification settings (`getHttpStepCertificateSettings`).
+pub fn get_http_step_certificate_settings(payload: &Value) -> HttpStepCertificateSettings {
+    let skips_certificate_checks =
+        payload.get("allowSelfSignedCertificates") == Some(&Value::Bool(true));
+    let ca_certificate = if skips_certificate_checks {
+        None
+    } else {
+        payload
+            .get("caCertificate")
+            .and_then(Value::as_str)
+            .map(js_trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    HttpStepCertificateSettings {
+        skips_certificate_checks,
+        ca_certificate,
+    }
+}
+
+/// Returns the single runbook variable named in `caCertificate`, or `None` when
+/// `allowSelfSignedCertificates` is enabled or `caCertificate` is not a single variable reference
+/// (`getHttpStepCaCertificateVariable`).
+pub fn get_http_step_ca_certificate_variable(payload: &Value) -> Option<RunbookVariableReference> {
+    if get_http_step_certificate_settings(payload).skips_certificate_checks {
+        return None;
+    }
+    let raw = payload.get("caCertificate").and_then(Value::as_str)?;
+    parse_single_runbook_variable_reference(raw)
+}
+
+fn contains_pem_private_key_header(text: &str) -> bool {
+    let mut cursor = text;
+    while let Some(pos) = cursor.find("-----BEGIN ") {
+        let rest = &cursor[pos + "-----BEGIN ".len()..];
+        if let Some(end) = rest.find("PRIVATE KEY-----") {
+            let label = &rest[..end];
+            if label
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ')
+            {
+                return true;
+            }
+        }
+        cursor = rest;
+    }
+    false
+}
+
+fn extract_pem_certificate_blocks(text: &str) -> Vec<&str> {
+    let mut blocks = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(PEM_CERT_BEGIN) {
+        let after_start = &rest[start..];
+        let Some(end_rel) = after_start.find(PEM_CERT_END) else {
+            break;
+        };
+        let end = end_rel + PEM_CERT_END.len();
+        blocks.push(&after_start[..end]);
+        rest = &after_start[end..];
+    }
+    blocks
+}
+
+/// Validates resolved CA certificate PEM text (`getCaCertificatePemProblem`): rejects private keys,
+/// >64 KiB UTF-16 text, empty text, or any unparsable PEM certificate block.
+pub fn get_ca_certificate_pem_problem(pem: &str) -> Option<CaCertificateProblem> {
+    if contains_pem_private_key_header(pem) {
+        return Some(CaCertificateProblem::PrivateKey);
+    }
+    if pem.encode_utf16().count() > HTTP_STEP_CA_CERTIFICATE_MAX_LENGTH {
+        return Some(CaCertificateProblem::TooLong);
+    }
+    let blocks = extract_pem_certificate_blocks(pem);
+    if blocks.is_empty() || !blocks.iter().all(|block| is_certificate_pem(block)) {
+        return Some(CaCertificateProblem::NotACertificate);
+    }
+    None
+}
+
+/// Validates a step's stored `caCertificate` text (`getCaCertificateProblem`): empty text and a
+/// single runbook variable reference are allowed; otherwise checks private key, length,
+/// variable-among-text, and PEM parsing.
+pub fn get_ca_certificate_problem(text: &str) -> Option<CaCertificateProblem> {
+    if js_trim(text).is_empty() || parse_single_runbook_variable_reference(text).is_some() {
+        return None;
+    }
+    let pem_problem = get_ca_certificate_pem_problem(text);
+    if !matches!(
+        pem_problem,
+        Some(CaCertificateProblem::PrivateKey | CaCertificateProblem::TooLong)
+    ) && !find_runbook_variable_references(text).is_empty()
+    {
+        return Some(CaCertificateProblem::VariableAmongText);
+    }
+    pem_problem
+}
+
+/// Exact Node refusal message when an HTTP request step's CA certificate cannot be used at runtime
+/// (`getHttpStepCaCertificateRunRefusal`).
+pub fn get_http_step_ca_certificate_run_refusal(
+    settings: &HttpStepCertificateSettings,
+    variable: Option<&RunbookVariableReference>,
+) -> Option<String> {
+    if settings.skips_certificate_checks {
+        return None;
+    }
+    if let Some(reference) = variable {
+        let pem = settings.ca_certificate.as_deref().unwrap_or("");
+        let problem = get_ca_certificate_pem_problem(pem)?;
+        let where_kept = match reference.scope {
+            RunbookVariableScope::Local => "the runbook's Settings \u{2192} Variables",
+            RunbookVariableScope::Global => "Runbooks \u{2192} Settings \u{2192} Global Variables",
+        };
+        let var_label = format!("the variable \"{}\"", reference.name);
+        return Some(match problem {
+            CaCertificateProblem::NotACertificate | CaCertificateProblem::VariableAmongText => {
+                format!(
+                    "This step's CA certificate, {var_label}, is not a certificate in PEM, so the request was not sent. Under {where_kept}, replace its value with the CA's certificate, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----."
+                )
+            }
+            CaCertificateProblem::PrivateKey => {
+                format!(
+                    "This step's CA certificate, {var_label}, holds a private key, so the request was not sent. Under {where_kept}, replace its value with only the certificate, and keep the key on the server."
+                )
+            }
+            CaCertificateProblem::TooLong => {
+                format!(
+                    "This step's CA certificate, {var_label}, is longer than 64 KB, so the request was not sent. Under {where_kept}, replace its value with only the certificate of the CA that signed the server's certificate."
+                )
+            }
+        });
+    }
+    let ca_text = settings.ca_certificate.as_deref()?;
+    let problem = get_ca_certificate_problem(ca_text)?;
+    Some(
+        match problem {
+            CaCertificateProblem::NotACertificate => {
+                "This step's CA certificate is not a certificate in PEM, so the request was not sent. Under the step's More fields, paste the CA's certificate, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----."
+            }
+            CaCertificateProblem::PrivateKey => {
+                "This step's CA certificate holds a private key, so the request was not sent. Under the step's More fields, paste only the certificate, and keep the key on the server."
+            }
+            CaCertificateProblem::TooLong => {
+                "This step's CA certificate is longer than 64 KB, so the request was not sent. Under the step's More fields, paste only the certificate of the CA that signed the server's certificate."
+            }
+            CaCertificateProblem::VariableAmongText => {
+                "This step's CA certificate names a runbook variable beside other text, so the request was not sent. Under the step's More fields, write only the variable that holds the certificate, or paste only the certificate."
+            }
+        }
+        .to_string(),
+    )
+}
+
+fn collect_json_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    match value {
+        Value::String(s) => out.push(s.as_str()),
+        Value::Array(items) => {
+            for item in items {
+                collect_json_strings(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                out.push(key.as_str());
+                collect_json_strings(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Returns all text slices on an `HttpRequest` step payload that may contain runbook variable
+/// references (`getHttpStepVariableTexts`).
+pub fn get_http_step_variable_texts(payload: &Value) -> Vec<&str> {
+    let mut texts = vec![
+        payload_str(payload, "url"),
+        payload_str(payload, "headersJson"),
+        payload_str(payload, "body"),
+    ];
+    if let Some(headers) = payload.get("headers") {
+        collect_json_strings(headers, &mut texts);
+    }
+    if get_http_step_ca_certificate_variable(payload).is_some() {
+        texts.push(payload_str(payload, "caCertificate"));
+    }
+    texts
+}
+
+/// Returns all unique runbook variable references named in an `HttpRequest` step payload in
+/// order of first appearance.
+pub fn get_http_step_variable_references(payload: &Value) -> Vec<RunbookVariableReference> {
+    let texts = get_http_step_variable_texts(payload);
+    find_runbook_variable_references_in(&texts)
+}
+
+fn fill_json_value<'a, F>(value: &Value, get_value: &F) -> Value
+where
+    F: Fn(&RunbookVariableReference) -> Option<&'a str>,
+{
+    match value {
+        Value::String(text) => Value::String(replace_runbook_variable_references(text, get_value)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|i| fill_json_value(i, get_value))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut filled = Map::with_capacity(map.len());
+            for (k, v) in map {
+                let new_key = replace_runbook_variable_references(k, get_value);
+                filled.insert(new_key, fill_json_value(v, get_value));
+            }
+            Value::Object(filled)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Fills runbook variables in a JSON headers/body string (`fillHttpStepJsonText`): when the input
+/// parses as a JSON object or array, substitutes inside every JSON string/key and re-serializes so
+/// quotes and newlines stay valid JSON; otherwise substitutes as plain text.
+pub fn fill_http_step_json_text<'a, F>(text: &str, get_value: F) -> String
+where
+    F: Fn(&RunbookVariableReference) -> Option<&'a str>,
+{
+    if !text.contains("{{") {
+        return text.to_string();
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(parsed @ (Value::Object(_) | Value::Array(_))) => {
+            let filled = fill_json_value(&parsed, &get_value);
+            serde_json::to_string(&filled)
+                .unwrap_or_else(|_| replace_runbook_variable_references(text, &get_value))
+        }
+        _ => replace_runbook_variable_references(text, &get_value),
+    }
+}
+
+/// Fills resolved runbook variables into an `HttpRequest` step's payload (`fillHttpStepConfig`).
+pub fn fill_http_step_payload<'a, F>(payload: &Value, get_value: F) -> Value
+where
+    F: Fn(&RunbookVariableReference) -> Option<&'a str>,
+{
+    let Some(obj) = payload.as_object() else {
+        return payload.clone();
+    };
+    let mut out = obj.clone();
+    if let Some(url) = obj.get("url").and_then(Value::as_str) {
+        out.insert(
+            "url".to_string(),
+            Value::String(replace_runbook_variable_references(url, &get_value)),
+        );
+    }
+    if let Some(headers_json) = obj
+        .get("headersJson")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert(
+            "headersJson".to_string(),
+            Value::String(fill_http_step_json_text(headers_json, &get_value)),
+        );
+    }
+    if let Some(headers_obj) = obj.get("headers").filter(|v| v.is_object()) {
+        out.insert(
+            "headers".to_string(),
+            fill_json_value(headers_obj, &get_value),
+        );
+    }
+    if let Some(body) = obj
+        .get("body")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert(
+            "body".to_string(),
+            Value::String(fill_http_step_json_text(body, &get_value)),
+        );
+    }
+    if let Some(ca_var) = get_http_step_ca_certificate_variable(payload) {
+        if let Some(ca_value) = get_value(&ca_var) {
+            out.insert(
+                "caCertificate".to_string(),
+                Value::String(ca_value.to_string()),
+            );
+        }
+    }
+    Value::Object(out)
+}
+
+/// ECMAScript `encodeURIComponent` for URL-encoded secret redaction (`HttpStepVariables.ts`).
+fn encode_uri_component(text: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(text.len());
+    for byte in text.as_bytes() {
+        let keep = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if keep {
+            out.push(char::from(*byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    out
+}
+
+/// Redacts every resolved secret value (both literal and `encodeURIComponent`-encoded) from an HTTP
+/// request step's recorded response or error message (`redactHttpStepSecrets`).
+pub fn redact_http_step_secrets(text: &str, secret_values: &[String]) -> String {
+    if secret_values.is_empty() || text.is_empty() {
+        return text.to_string();
+    }
+    let mut forms = Vec::with_capacity(secret_values.len() * 2);
+    for value in secret_values {
+        if value.is_empty() {
+            continue;
+        }
+        forms.push(value.clone());
+        let encoded = encode_uri_component(value);
+        if encoded != *value {
+            forms.push(encoded);
+        }
+    }
+    redact_secret_values(text, &forms)
 }

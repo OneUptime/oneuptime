@@ -5,11 +5,12 @@ use std::sync::Arc;
 use ou_ai::code_task::readiness::CodeFixReadiness;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::AuthResolver;
-use ou_config::FeatureSet;
+use ou_config::{EnvSource, FeatureSet};
+use ou_http_kit::SsrfPolicy;
 use ou_runbook::{
     redact_secrets, truncate_step_output, AiStepExecutionContext, DefaultWorkerStepExecutor,
-    PgRunbookServerState, RunbookStep, RunbookStepExecutionState, RunnerJobResult,
-    ServerSecurityConfig, WorkerStepExecutor,
+    HttpStepExecutionContext, PgRunbookServerState, RunbookStep, RunbookStepExecutionState,
+    RunnerJobResult, ServerSecurityConfig, WorkerStepExecutor,
 };
 use ou_security::{CacheRateLimitStore, ClientIpResolver, RateLimitStore, WrongComponentKeyLimit};
 
@@ -38,6 +39,33 @@ impl AiBackedRunbookStepExecutor {
             http: DefaultWorkerStepExecutor::default(),
             llm,
         }
+    }
+
+    pub(crate) fn with_ssrf_policy(mut self, ssrf_policy: SsrfPolicy) -> Self {
+        self.http.ssrf_policy = ssrf_policy;
+        self
+    }
+}
+
+/// Outbound SSRF policy for worker-side Runbook HTTP Request steps (matching Node's
+/// `DataSourceEgressGuard`, `EgressGuard.ts:36-45`): permits RFC1918 private networks on
+/// self-hosted installs (`BILLING_ENABLED=false`) unless `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`;
+/// loopback, link-local, and cloud metadata (`169.254.169.254`) remain unconditionally forbidden.
+pub(crate) fn runbook_http_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
+    let billing_enabled = crate::billing_enabled(env);
+    let mut warnings = Vec::new();
+    let block_private = env.parse_switch(
+        "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+        billing_enabled,
+        false,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    SsrfPolicy {
+        allow_private_networks: !billing_enabled && !block_private,
+        ..SsrfPolicy::default()
     }
 }
 
@@ -94,6 +122,14 @@ fn build_previous_steps_summary(steps: &[RunbookStepExecutionState]) -> String {
 impl WorkerStepExecutor for AiBackedRunbookStepExecutor {
     async fn execute_http_step(&self, step: &RunbookStep) -> RunnerJobResult {
         self.http.execute_http_step(step).await
+    }
+
+    async fn execute_http_step_with_context(
+        &self,
+        ctx: &HttpStepExecutionContext,
+        step: &RunbookStep,
+    ) -> RunnerJobResult {
+        self.http.execute_http_step_with_context(ctx, step).await
     }
 
     async fn execute_ai_step(
@@ -235,11 +271,17 @@ impl WorkerStepExecutor for AiBackedRunbookStepExecutor {
     }
 }
 
-/// The production `WorkerStepExecutor` for `workers.rs`: runbook AI steps through `ai_service`.
+/// The production `WorkerStepExecutor` for `workers.rs`: runbook AI steps through `ai_service`,
+/// and HTTP Request steps honoring the server's `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` /
+/// `BILLING_ENABLED` egress policy.
 pub(crate) fn runbook_step_executor_on(
     ai_service: Arc<ou_ai::AiService>,
 ) -> Arc<dyn WorkerStepExecutor> {
-    Arc::new(AiBackedRunbookStepExecutor::new(ai_service))
+    let env = EnvSource::from_process_env().unwrap_or_default();
+    Arc::new(
+        AiBackedRunbookStepExecutor::new(ai_service)
+            .with_ssrf_policy(runbook_http_ssrf_policy(&env)),
+    )
 }
 
 /// The project's AI service (`ou_ai::AiService`) for the background jobs: the runbook AI steps
@@ -444,8 +486,10 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
             ),
     );
     let ai_core = build_ai_core(context);
-    let step_executor: Arc<dyn WorkerStepExecutor> =
-        Arc::new(AiBackedRunbookStepExecutor::new(ai_core.ai_service));
+    let step_executor: Arc<dyn WorkerStepExecutor> = Arc::new(
+        AiBackedRunbookStepExecutor::new(ai_core.ai_service)
+            .with_ssrf_policy(runbook_http_ssrf_policy(context.env)),
+    );
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
         step_executor,
@@ -455,6 +499,21 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
         "runbook:",
         context.datastores.cache_backend(),
     );
+    if let Some(audit) = context.database.emitters().audit {
+        pg_runbook.server_state().set_audit_emitter(audit);
+    }
+    let mut product_warnings = Vec::new();
+    let server_products = ou_db_pg::server_products::ServerProducts::from_env(
+        context.database.service(),
+        context.env,
+        &mut product_warnings,
+    );
+    for warning in &product_warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    pg_runbook
+        .server_state()
+        .set_server_products(server_products);
     // The different wrong Runner keys each client sends, counted in Valkey with every other
     // route that takes a Runner's or an AI agent's key.
     pg_runbook
@@ -490,6 +549,14 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
         (
             "redacts_ai_job_text_for_models",
             pg_runbook.server_state().redacts_ai_job_text_for_models(),
+        ),
+        (
+            "enforces_server_products",
+            pg_runbook.server_state().has_server_products(),
+        ),
+        (
+            "records_audit_events",
+            pg_runbook.server_state().has_audit_emitter(),
         ),
     ];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
@@ -696,5 +763,31 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains("provider unavailable"));
+    }
+
+    #[test]
+    fn runbook_http_ssrf_policy_matches_self_hosted_and_cloud_rules() {
+        // Self-hosted default (BILLING_ENABLED unset/false): private RFC1918 allowed.
+        let self_hosted = runbook_http_ssrf_policy(&EnvSource::new());
+        assert!(self_hosted.allow_private_networks);
+
+        // Self-hosted opt-in block: private RFC1918 blocked.
+        let self_hosted_blocked = runbook_http_ssrf_policy(&EnvSource::from_pairs([(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            "true",
+        )]));
+        assert!(!self_hosted_blocked.allow_private_networks);
+
+        // Cloud / SaaS (BILLING_ENABLED=true): private RFC1918 always blocked even if
+        // DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false.
+        let cloud_default =
+            runbook_http_ssrf_policy(&EnvSource::from_pairs([("BILLING_ENABLED", "true")]));
+        assert!(!cloud_default.allow_private_networks);
+
+        let cloud_override = runbook_http_ssrf_policy(&EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        assert!(!cloud_override.allow_private_networks);
     }
 }
