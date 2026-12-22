@@ -233,7 +233,14 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
     // 3. Traces (6 routes)
     for (path, payload) in [
         ("/telemetry/traces/histogram", window.clone()),
-        ("/telemetry/traces/health", window.clone()),
+        (
+            "/telemetry/traces/health",
+            json!({
+                "serviceId": "00000000-0000-0000-0000-000000000001",
+                "startTime": "2026-05-01T10:00:00Z",
+                "endTime": "2026-05-01T11:00:00Z"
+            }),
+        ),
         (
             "/telemetry/traces/facets",
             json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "facetKeys": ["name", "statusCode"]}),
@@ -890,7 +897,14 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
     assert_eq!(drop_est["matchingLogs"], json!(0));
     assert_eq!(drop_est["estimatedReductionPercent"], json!(0.0));
 
-    let (st, trace_health) = read(&router, "/telemetry/traces/health", json!({})).await?;
+    let (st_missing_svc, _) = read(&router, "/telemetry/traces/health", json!({})).await?;
+    assert_eq!(st_missing_svc, StatusCode::BAD_REQUEST);
+    let (st, trace_health) = read(
+        &router,
+        "/telemetry/traces/health",
+        json!({"serviceId": pa_app_id}),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(trace_health["spanCount"], json!(0));
     assert_eq!(trace_health["traceCount"], json!(0));
@@ -5331,6 +5345,569 @@ async fn r3_t6_08_lowercase_log_error_patterns_same_bucket_correlation_and_parti
     assert_eq!(part_val["failedReads"], json!(["coOccurringPatterns"]));
     assert_eq!(part_val["timeline"].as_array().map(Vec::len), Some(1));
     assert_eq!(part_val["coOccurringPatterns"], json!([]));
+
+    Ok(())
+}
+
+// ============================================================================
+// Audit Round 3 — Track 6 Phase 3 Regression Tests (#16591, #16588)
+// ============================================================================
+
+#[tokio::test]
+async fn r3_t6_07_traces_health_orphan_spans_multi_service_traces_and_invalid_trace_id_logs(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let state = Arc::new(AnalyticsApiState::new(
+        ch_client.clone(),
+        Arc::new(HeaderCallers),
+    ));
+    let router = analytics_router(state);
+    let hdrs = owner_headers();
+
+    let now = Utc::now();
+    let ts_in = format_clickhouse_datetime(now - ChronoDuration::minutes(10));
+    let ts_pad = format_clickhouse_datetime(now - ChronoDuration::minutes(32)); // 2 min before start (within ±5m padding!)
+    let start = (now - ChronoDuration::minutes(30)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let end = (now + ChronoDuration::minutes(5)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let retention = format_clickhouse_datetime(now + ChronoDuration::days(7));
+
+    let svc_a = Uuid::new_v4().to_string();
+    let svc_b = Uuid::new_v4().to_string();
+
+    // Validation: missing/invalid serviceId and inverted/invalid dates return 400.
+    for bad_body in [
+        json!({ "startTime": start, "endTime": end }),
+        json!({ "serviceId": "not-a-uuid", "startTime": start, "endTime": end }),
+        json!({ "serviceId": svc_a, "startTime": end, "endTime": start }),
+        json!({ "serviceId": svc_a, "startTime": "not-a-date", "endTime": end }),
+    ] {
+        let (st_bad, body_bad) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/traces/health",
+            &hdrs,
+            Some(bad_body),
+        )
+        .await?;
+        assert_eq!(
+            st_bad,
+            StatusCode::BAD_REQUEST,
+            "must reject invalid input: {body_bad}"
+        );
+    }
+
+    // Seed 2 traces for svc_a:
+    // - Trace 1 (multi-service!): 1 span in svc_a whose parent is in svc_b (2 min BEFORE window start, inside ±5m padding!) -> NOT orphan, NOT single-span!
+    // - Trace 2 (orphan + single-span!): 1 span in svc_a with parentSpanId pointing at a dropped/missing span -> orphan AND single-span!
+    insert_ch_rows(
+        &ch_client,
+        "SpanItemV3",
+        &[
+            json!({
+                "createdAt": ts_pad,
+                "projectId": TEST_TENANT_ID,
+                "primaryEntityId": svc_b,
+                "primaryEntityType": "OpenTelemetry",
+                "startTime": ts_pad,
+                "endTime": ts_pad,
+                "startTimeUnixNano": (now - ChronoDuration::minutes(32)).timestamp_nanos_opt().unwrap_or(0),
+                "endTimeUnixNano": (now - ChronoDuration::minutes(32)).timestamp_nanos_opt().unwrap_or(0),
+                "durationUnixNano": 5_000_000,
+                "traceId": "11111111111111111111111111111111",
+                "spanId": "aaaaaaaaaaaaaaaa",
+                "parentSpanId": "",
+                "isRootSpan": true,
+                "name": "svc_b.root",
+                "kind": "SPAN_KIND_SERVER",
+                "statusCode": 1,
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+            json!({
+                "createdAt": ts_in,
+                "projectId": TEST_TENANT_ID,
+                "primaryEntityId": svc_a,
+                "primaryEntityType": "OpenTelemetry",
+                "startTime": ts_in,
+                "endTime": ts_in,
+                "startTimeUnixNano": (now - ChronoDuration::minutes(10)).timestamp_nanos_opt().unwrap_or(0),
+                "endTimeUnixNano": (now - ChronoDuration::minutes(10)).timestamp_nanos_opt().unwrap_or(0),
+                "durationUnixNano": 3_000_000,
+                "traceId": "11111111111111111111111111111111",
+                "spanId": "bbbbbbbbbbbbbbbb",
+                "parentSpanId": "aaaaaaaaaaaaaaaa",
+                "isRootSpan": false,
+                "name": "svc_a.child",
+                "kind": "SPAN_KIND_SERVER",
+                "statusCode": 1,
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+            json!({
+                "createdAt": ts_in,
+                "projectId": TEST_TENANT_ID,
+                "primaryEntityId": svc_a,
+                "primaryEntityType": "OpenTelemetry",
+                "startTime": ts_in,
+                "endTime": ts_in,
+                "startTimeUnixNano": (now - ChronoDuration::minutes(10)).timestamp_nanos_opt().unwrap_or(0),
+                "endTimeUnixNano": (now - ChronoDuration::minutes(10)).timestamp_nanos_opt().unwrap_or(0),
+                "durationUnixNano": 2_000_000,
+                "traceId": "22222222222222222222222222222222",
+                "spanId": "cccccccccccccccc",
+                "parentSpanId": "deadbeefdeadbeef",
+                "isRootSpan": false,
+                "name": "svc_a.orphan",
+                "kind": "SPAN_KIND_SERVER",
+                "statusCode": 1,
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+        ],
+    )
+    .await?;
+
+    // Seed 3 logs for svc_a: 1 valid traceId, 1 empty traceId, 1 OTel INVALID_TRACE_ID (all zeros -> MUST count as unlinked!)
+    insert_ch_rows(
+        &ch_client,
+        "LogItemV3",
+        &[
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": ts_in,
+                "projectId": TEST_TENANT_ID,
+                "primaryEntityId": svc_a,
+                "primaryEntityType": "OpenTelemetry",
+                "time": ts_in,
+                "timeUnixNano": (now - ChronoDuration::minutes(10)).timestamp_nanos_opt().unwrap_or(0),
+                "severityText": "INFO",
+                "severityNumber": 9,
+                "body": "linked log",
+                "traceId": "11111111111111111111111111111111",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": ts_in,
+                "projectId": TEST_TENANT_ID,
+                "primaryEntityId": svc_a,
+                "primaryEntityType": "OpenTelemetry",
+                "time": ts_in,
+                "timeUnixNano": (now - ChronoDuration::minutes(10)).timestamp_nanos_opt().unwrap_or(0),
+                "severityText": "INFO",
+                "severityNumber": 9,
+                "body": "zero-trace log",
+                "traceId": "00000000000000000000000000000000",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": ts_in,
+                "projectId": TEST_TENANT_ID,
+                "primaryEntityId": svc_a,
+                "primaryEntityType": "OpenTelemetry",
+                "time": ts_in,
+                "timeUnixNano": (now - ChronoDuration::minutes(10)).timestamp_nanos_opt().unwrap_or(0),
+                "severityText": "INFO",
+                "severityNumber": 9,
+                "body": "unlinked log",
+                "traceId": "",
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+        ],
+    )
+    .await?;
+
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/traces/health",
+        &hdrs,
+        Some(json!({ "serviceId": svc_a, "startTime": start, "endTime": end })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "traces/health: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v["spanCount"], json!(2));
+    assert_eq!(v["traceCount"], json!(2));
+    // 1 of 2 spans is orphan (0.5 > 0.05 -> MissingParentSpans)
+    assert!(
+        (v["orphanSpanShare"].as_f64().unwrap_or(0.0) - 0.5).abs() < 1e-6,
+        "{body}"
+    );
+    // 1 of 2 traces is single-span because Trace 1 has 2 spans across svc_a + svc_b (0.5 > 0.30 -> OneSpanTraces)
+    assert!(
+        (v["singleSpanTraceShare"].as_f64().unwrap_or(0.0) - 0.5).abs() < 1e-6,
+        "multi-service trace must NOT be classified as single-span: {body}"
+    );
+    // 1 of 3 logs linked (0000...0000 excluded; 1/3 < 0.50 -> UnlinkedLogs)
+    assert_eq!(v["logCount"], json!(3));
+    assert!(
+        (v["logsLinkedShare"].as_f64().unwrap_or(0.0) - (1.0 / 3.0)).abs() < 1e-6,
+        "INVALID_TRACE_ID must be unlinked: {body}"
+    );
+    assert_eq!(
+        v["hints"],
+        json!(["MissingParentSpans", "OneSpanTraces", "UnlinkedLogs"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_t6_04_llm_cumulative_increase_wrapper_dedup_merge_and_full_setup_check(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+
+    let project_id = Uuid::new_v4().to_string();
+    let svc_app = Uuid::new_v4().to_string();
+    let svc_claude = Uuid::new_v4().to_string();
+    let svc_codex = Uuid::new_v4().to_string();
+    let svc_copilot = Uuid::new_v4().to_string();
+    let svc_uninst = Uuid::new_v4().to_string();
+    let conn_id = Uuid::new_v4().to_string();
+
+    {
+        let mut conn = pool.acquire().await?;
+        sqlx::query("SET session_replication_role = replica")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+               VALUES ($1::uuid, NOW(), NOW(), 1, 'LLM Parity Test', $2)"#,
+        )
+        .bind(&project_id)
+        .bind(format!("llm-{}", &project_id[..8]))
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "LlmObservabilityConnection"
+               ("_id", "version", "projectId", "name", "provider", "secrets", "isEnabled", "lastError", "lastPullResult")
+               VALUES ($1::uuid, 1, $2::uuid, 'OpenAI Prod', 'openai', '{}', true, 'Bearer sk-secret123 failed', $3)"#,
+        )
+        .bind(&conn_id)
+        .bind(&project_id)
+        .bind(json!({ "status": "failed", "failureKind": "authentication", "resources": 2 }))
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    let now = Utc::now();
+    let start = now - ChronoDuration::minutes(30);
+    let end = now + ChronoDuration::minutes(5);
+    let start_iso = start.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let end_iso = end.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let retention = format_clickhouse_datetime(now + ChronoDuration::days(7));
+
+    // 1. Cumulative counter [1.0, 2.5, 0.5, 1.5] (series started inside window -> 1.0 + 1.5 + 0.5 + 1.0 = 4.0;
+    //    or started BEFORE window -> 1.5 + 0.5 + 1.0 = 3.0!)
+    //    Put startTime BEFORE `start` so growth is 1.5 + 0.5 + 1.0 = 3.00 (NOT naive sum 5.50!).
+    let series_start = format_clickhouse_datetime(start - ChronoDuration::minutes(10));
+    let series_start_ns = (start - ChronoDuration::minutes(10))
+        .timestamp_nanos_opt()
+        .unwrap_or(0);
+    let mut metric_rows = Vec::new();
+    for (i, val) in [1.0f64, 2.5, 0.5, 1.5].iter().enumerate() {
+        let pt_time = now - ChronoDuration::minutes(20 - (i as i64 * 2));
+        let pt_ts = format_clickhouse_datetime(pt_time);
+        metric_rows.push(json!({
+            "createdAt": pt_ts,
+            "projectId": project_id,
+            "primaryEntityId": svc_claude,
+            "primaryEntityType": "OpenTelemetry",
+            "name": "claude_code.cost.usage",
+            "metricPointType": "Sum",
+            "aggregationTemporality": "Cumulative",
+            "time": pt_ts,
+            "startTime": series_start,
+            "timeUnixNano": pt_time.timestamp_nanos_opt().unwrap_or(0),
+            "startTimeUnixNano": series_start_ns,
+            "value": val,
+            "retentionDate": retention,
+            "attributes": { "model": "claude-sonnet-4" },
+            "attributeKeys": ["model"]
+        }));
+    }
+    // Claude Code cacheRead + output tokens (Delta)
+    let t_pt = format_clickhouse_datetime(now - ChronoDuration::minutes(5));
+    let t_pt_ns = (now - ChronoDuration::minutes(5))
+        .timestamp_nanos_opt()
+        .unwrap_or(0);
+    metric_rows.push(json!({
+        "createdAt": t_pt,
+        "projectId": project_id,
+        "primaryEntityId": svc_claude,
+        "primaryEntityType": "OpenTelemetry",
+        "name": "claude_code.token.usage",
+        "metricPointType": "Sum",
+        "aggregationTemporality": "Delta",
+        "time": t_pt,
+        "timeUnixNano": t_pt_ns,
+        "value": 600.0,
+        "retentionDate": retention,
+        "attributes": { "type": "cacheRead", "model": "claude-sonnet-4" },
+        "attributeKeys": ["type", "model"]
+    }));
+    // Codex micro-USD cost = 500_000 -> $0.50!
+    metric_rows.push(json!({
+        "createdAt": t_pt,
+        "projectId": project_id,
+        "primaryEntityId": svc_codex,
+        "primaryEntityType": "OpenTelemetry",
+        "name": "codex.turn.cost_microusd",
+        "metricPointType": "Sum",
+        "aggregationTemporality": "Delta",
+        "time": t_pt,
+        "timeUnixNano": t_pt_ns,
+        "value": 500_000.0,
+        "retentionDate": retention,
+        "attributes": { "model": "gpt-5" },
+        "attributeKeys": ["model"]
+    }));
+    // Copilot metric under `copilot_chat.` prefix (for setup-check!)
+    metric_rows.push(json!({
+        "createdAt": t_pt,
+        "projectId": project_id,
+        "primaryEntityId": svc_copilot,
+        "primaryEntityType": "OpenTelemetry",
+        "name": "copilot_chat.suggestions",
+        "metricPointType": "Sum",
+        "aggregationTemporality": "Delta",
+        "time": t_pt,
+        "timeUnixNano": t_pt_ns,
+        "value": 12.0,
+        "retentionDate": retention,
+        "attributes": {},
+        "attributeKeys": []
+    }));
+    insert_ch_rows(&ch_client, "MetricItemV3", &metric_rows).await?;
+
+    // 2. Spans for svc_app: wrapper parent span repeating child tokens/cost (MUST be deduplicated!)
+    //    + child answer span with NO llmUserMessagePreview (so setup-check probes logs for contentInLogs!)
+    insert_ch_rows(
+        &ch_client,
+        "SpanItemV3",
+        &[
+            json!({
+                "createdAt": t_pt,
+                "projectId": project_id,
+                "primaryEntityId": svc_app,
+                "primaryEntityType": "OpenTelemetry",
+                "startTime": t_pt,
+                "endTime": t_pt,
+                "startTimeUnixNano": t_pt_ns,
+                "endTimeUnixNano": t_pt_ns + 1_000_000,
+                "durationUnixNano": 1_000_000,
+                "traceId": "99999999999999999999999999999999",
+                "spanId": "parent0000000001",
+                "parentSpanId": "",
+                "name": "agent.run",
+                "kind": "SPAN_KIND_INTERNAL",
+                "statusCode": 1,
+                "isLlmSpan": true,
+                "llmCallKind": "agent",
+                "llmSystem": "openai",
+                "llmRequestModel": "gpt-4o",
+                "llmInputTokens": 1000,
+                "llmOutputTokens": 200,
+                "llmTotalTokens": 1200,
+                "llmCost": 0.20,
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+            json!({
+                "createdAt": t_pt,
+                "projectId": project_id,
+                "primaryEntityId": svc_app,
+                "primaryEntityType": "OpenTelemetry",
+                "startTime": t_pt,
+                "endTime": t_pt,
+                "startTimeUnixNano": t_pt_ns + 100,
+                "endTimeUnixNano": t_pt_ns + 500_000,
+                "durationUnixNano": 499_900,
+                "traceId": "99999999999999999999999999999999",
+                "spanId": "child00000000002",
+                "parentSpanId": "parent0000000001",
+                "name": "chat gpt-4o",
+                "kind": "SPAN_KIND_CLIENT",
+                "statusCode": 1,
+                "isLlmSpan": true,
+                "llmCallKind": "answer",
+                "llmSystem": "openai",
+                "llmRequestModel": "gpt-4o",
+                "llmUserMessagePreview": "",
+                "llmInputTokens": 1000,
+                "llmOutputTokens": 200,
+                "llmTotalTokens": 1200,
+                "llmCost": 0.20,
+                "retentionDate": retention,
+                "attributes": {},
+                "attributeKeys": []
+            }),
+        ],
+    )
+    .await?;
+
+    // GenAI content event in LogItemV3 -> setup-check must detect contentInLogs = true!
+    insert_ch_rows(
+        &ch_client,
+        "LogItemV3",
+        &[json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": t_pt,
+            "projectId": project_id,
+            "primaryEntityId": svc_app,
+            "primaryEntityType": "OpenTelemetry",
+            "time": t_pt,
+            "timeUnixNano": t_pt_ns,
+            "severityText": "INFO",
+            "severityNumber": 9,
+            "body": r#"{"role":"user","content":"Hello LLM"}"#,
+            "retentionDate": retention,
+            "attributes": { "event.name": "gen_ai.user.message" },
+            "attributeKeys": ["event.name"]
+        })],
+    )
+    .await?;
+
+    let state = Arc::new(
+        AnalyticsApiState::new(ch_client.clone(), Arc::new(HeaderCallers))
+            .with_pg_pool(pool.clone()),
+    );
+    let router = analytics_router(state);
+    let hdrs = [
+        ("tenantid", project_id.as_str()),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+
+    // 1. /telemetry/llm/metric-usage: cumulative counter growth = 3.00 + codex 0.50 = 3.50; claude cacheRead = 600 inputTokens.
+    let (st_mu, body_mu) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/metric-usage",
+        &hdrs,
+        Some(json!({ "startTime": start_iso, "endTime": end_iso, "dimension": "model" })),
+    )
+    .await?;
+    assert_eq!(st_mu, StatusCode::OK, "llm/metric-usage: {body_mu}");
+    let mu: Value = serde_json::from_str(&body_mu)?;
+    assert!(
+        (mu["totals"]["costUsd"].as_f64().unwrap_or(0.0) - 3.50).abs() < 1e-6,
+        "expected 3.00 cumulative + 0.50 codex microUSD = 3.50: {body_mu}"
+    );
+    assert_eq!(mu["totals"]["inputTokens"], json!(600));
+
+    // 2. /telemetry/llm/usage: merges svc_app deduplicated spans ($0.20, 1000 in, 200 out) + svc_claude ($3.00, 600 in) + svc_codex ($0.50)!
+    let (st_u, body_u) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/usage",
+        &hdrs,
+        Some(json!({ "startTime": start_iso, "endTime": end_iso, "dimension": "service" })),
+    )
+    .await?;
+    assert_eq!(st_u, StatusCode::OK, "llm/usage: {body_u}");
+    let u: Value = serde_json::from_str(&body_u)?;
+    assert!(
+        (u["totals"]["costUsd"].as_f64().unwrap_or(0.0) - 3.70).abs() < 1e-6,
+        "expected 0.20 deduped span + 3.00 claude + 0.50 codex = 3.70: {body_u}"
+    );
+    assert_eq!(u["totals"]["inputTokens"], json!(1600));
+    assert_eq!(u["totals"]["outputTokens"], json!(200));
+    assert_eq!(u["totals"]["tokenSource"], json!("both"));
+    assert_eq!(u["totals"]["costSource"], json!("both"));
+    assert_eq!(u["metricsLeftOut"], json!(false));
+
+    // 3. /telemetry/llm/setup-check: callsInWindow, contentInLogs=true, copilot_chat source, PG connections (with secret scrubbed!)
+    let (st_sc, body_sc) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/setup-check",
+        &hdrs,
+        Some(json!({ "startTime": start_iso, "endTime": end_iso })),
+    )
+    .await?;
+    assert_eq!(st_sc, StatusCode::OK, "llm/setup-check: {body_sc}");
+    let sc: Value = serde_json::from_str(&body_sc)?;
+    assert_eq!(sc["apps"]["callsInWindow"], json!(2));
+    assert_eq!(sc["apps"]["contentInLogs"], json!(true));
+    let sources: Vec<&str> = sc["metrics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["source"].as_str())
+        .collect();
+    assert!(
+        sources.contains(&"copilot"),
+        "copilot_chat.* must map to copilot: {body_sc}"
+    );
+    assert_eq!(sc["connections"].as_array().map(Vec::len), Some(1));
+    assert_eq!(sc["connections"][0]["connectionId"], json!(conn_id));
+    assert_eq!(sc["connections"][0]["failureKind"], json!("authentication"));
+    assert!(
+        !sc["connections"][0]["lastError"]
+            .as_str()
+            .unwrap_or("")
+            .contains("sk-secret123"),
+        "connection lastError must scrub secrets: {body_sc}"
+    );
+
+    // 4. Uninstrumented AI HTTP call probe when scoped to a service with 0 LLM spans (`svc_uninst`).
+    insert_ch_rows(
+        &ch_client,
+        "SpanItemV3",
+        &[json!({
+            "createdAt": t_pt,
+            "projectId": project_id,
+            "primaryEntityId": svc_uninst,
+            "primaryEntityType": "OpenTelemetry",
+            "startTime": t_pt,
+            "endTime": t_pt,
+            "startTimeUnixNano": t_pt_ns,
+            "endTimeUnixNano": t_pt_ns + 1_000,
+            "durationUnixNano": 1_000,
+            "traceId": "88888888888888888888888888888888",
+            "spanId": "http000000000001",
+            "name": "POST /v1/chat/completions",
+            "kind": "SPAN_KIND_CLIENT",
+            "statusCode": 1,
+            "isLlmSpan": false,
+            "retentionDate": retention,
+            "attributes": { "server.address": "api.openai.com" },
+            "attributeKeys": ["server.address"]
+        })],
+    )
+    .await?;
+    let (st_un, body_un) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/setup-check",
+        &hdrs,
+        Some(json!({ "serviceId": svc_uninst })),
+    )
+    .await?;
+    assert_eq!(
+        st_un,
+        StatusCode::OK,
+        "setup-check uninstrumented: {body_un}"
+    );
+    let un: Value = serde_json::from_str(&body_un)?;
+    assert_eq!(
+        un["apps"]["uninstrumented"][0]["host"],
+        json!("api.openai.com")
+    );
+    assert_eq!(un["apps"]["uninstrumented"][0]["provider"], json!("openai"));
 
     Ok(())
 }

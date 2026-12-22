@@ -62,9 +62,10 @@ pub(super) use axum::{Json, Router};
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 pub(super) use ou_db_ch::{
     all_mutable_metric_names, any_kept_out_of_plan, append_attribute_filters, bare_identifier,
-    escape_ilike_pattern, format_clickhouse_datetime, is_mutable_metric_name, parse_datetime_value,
-    rows_with_attribute, validate_and_canonicalize_timezone, ChParamType, FindRequest,
-    ParamOptions, QuerySettings, SortOrder, Statement, StatementGenerator, MAX_WILDCARD_PATTERNS,
+    escape_ilike_pattern, format_clickhouse_datetime, format_clickhouse_datetime64,
+    is_mutable_metric_name, parse_datetime_value, rows_with_attribute,
+    validate_and_canonicalize_timezone, ChParamType, FindRequest, ParamOptions, QuerySettings,
+    SortOrder, Statement, StatementGenerator, MAX_WILDCARD_PATTERNS,
 };
 pub(super) use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 pub(super) use ou_telemetry::mobile_app_telemetry::STORED_APP_INSTALL_SQL;
