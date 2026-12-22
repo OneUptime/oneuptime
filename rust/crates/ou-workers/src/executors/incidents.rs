@@ -5,7 +5,7 @@ use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
 };
 use crate::cron::{HandlerError, WorkerJobContext};
-use crate::execution::JobDeadline;
+use crate::execution::{CronRunReport, JobDeadline};
 use crate::executors::status_page_subscribers::{
     run_subscriber_notification_job, SubscriberNotificationJobKind,
 };
@@ -16,6 +16,7 @@ use crate::user_notifications::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::{find_table, DeleteBy, InteractionProps, PgService};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::whatsapp_templates::{
     build_whatsapp_template_message, clean_whatsapp_record_number, WhatsAppTemplateId,
@@ -25,8 +26,8 @@ use ou_realtime::postmortem::{
     PostmortemMentionNotifier, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
     POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
 };
-use serde_json::{Map, Value};
-use sqlx::{PgPool, Row};
+use serde_json::{json, Map, Value};
+use sqlx::Row;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
@@ -37,6 +38,8 @@ const MAX_RETENTION_BATCHES_PER_PROJECT: usize = 50;
 const RETENTION_PROJECTS_PER_PAGE: i64 = 100;
 const RETENTION_TIME_BUDGET: StdDuration = StdDuration::from_secs(10 * 60);
 const RETENTION_CURSOR_TTL: StdDuration = StdDuration::from_secs(30 * 24 * 60 * 60);
+const EPISODE_TITLE_MAX_LENGTH: usize = 500;
+const MAX_EPISODE_TEXT_SYNC_ATTEMPTS: usize = 10;
 const POSTMORTEM_COMMENT_MENTION_BATCH: i64 = 200;
 const POSTMORTEM_EXCERPT_MAX_CHARS: usize = 280;
 
@@ -81,10 +84,10 @@ impl DomainJobExecutor for IncidentsExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         let count = match spec.name {
             "Incident:DeleteResolvedIncidents" => {
-                delete_resolved_incidents(&self.deps, &ctx.deadline).await?
+                delete_resolved_incidents(&self.deps, &ctx.deadline, &ctx.report).await?
             }
             "Alert:DeleteResolvedAlerts" => {
-                delete_resolved_alerts(&self.deps, &ctx.deadline).await?
+                delete_resolved_alerts(&self.deps, &ctx.deadline, &ctx.report).await?
             }
             "AlertEpisode:AutoResolve"
             | "AlertEpisode:ResolveInactiveEpisodes"
@@ -353,20 +356,302 @@ impl ResolvedRetentionTables {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn purge_project_resolved_record_batches(
-    pool: &PgPool,
+struct ProjectRetentionCtx<'a> {
+    deps: &'a ExecutorDeps,
     kind: ResolvedRetentionKind,
-    tables: &ResolvedRetentionTables,
+    tables: &'a ResolvedRetentionTables,
     project_id: Uuid,
-    resolved_states: &[Uuid],
-    kept_pm_ids: &[Uuid],
+    resolved_states: &'a [Uuid],
     cutoff: DateTime<Utc>,
-    is_out_of_time: &(dyn Fn() -> bool + Sync),
-) -> (u64, HashSet<Uuid>) {
+    is_out_of_time: &'a (dyn Fn() -> bool + Sync),
+}
+
+async fn hard_delete_resolved_batch(
+    service: &PgService,
+    table_name: &str,
+    project_id: Uuid,
+    state_col: &str,
+    resolved_states: &[Uuid],
+    ids: &[Uuid],
+) -> Result<u64, String> {
+    let table =
+        find_table(table_name).ok_or_else(|| format!("{table_name} is no table of the schema"))?;
+    let mut query = Map::new();
+    query.insert("projectId".to_string(), json!(project_id.to_string()));
+    query.insert(
+        "_id".to_string(),
+        json!({
+            "_type": "Includes",
+            "value": ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+        }),
+    );
+    query.insert(
+        state_col.to_string(),
+        json!({
+            "_type": "Includes",
+            "value": resolved_states.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+        }),
+    );
+    let mut delete_by = DeleteBy::new(query, InteractionProps::root());
+    delete_by.limit = u32::try_from(ids.len()).unwrap_or(100);
+    service
+        .hard_delete_by(table, delete_by)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+fn count_placeholder(kind: ResolvedRetentionKind) -> &'static str {
+    match kind {
+        ResolvedRetentionKind::Incident => "{{incidentCount}}",
+        ResolvedRetentionKind::Alert => "{{alertCount}}",
+    }
+}
+
+/// Clears every `{{...}}` placeholder while leaving unclosed `{{` sequences untouched,
+/// matching Node `clearPlaceholders`.
+fn clear_placeholders(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let run = after.find('}').unwrap_or(after.len());
+        let tail = &after[run..];
+        if run > 0 && tail.starts_with("}}") {
+            rest = &tail[2..];
+        } else {
+            out.push_str(&rest[start..start + 2 + run]);
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Truncates `text` to at most `EPISODE_TITLE_MAX_LENGTH` UTF-16 code units, matching
+/// Node `fitEpisodeTitle`.
+fn fit_episode_title(text: &str) -> String {
+    let mut units = 0usize;
+    let mut out = String::new();
+    for ch in text.chars() {
+        units += ch.len_utf16();
+        if units > EPISODE_TITLE_MAX_LENGTH {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn render_episode_texts_for_count(
+    kind: ResolvedRetentionKind,
+    count: i32,
+    title_template: Option<&str>,
+    description_template: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let placeholder = count_placeholder(kind);
+    let count_str = count.to_string();
+
+    let rendered_title = title_template.filter(|t| !t.is_empty()).map(|tpl| {
+        let rendered = clear_placeholders(&tpl.replace(placeholder, &count_str));
+        let non_empty = if rendered.is_empty() {
+            "Untitled Episode".to_string()
+        } else {
+            rendered
+        };
+        fit_episode_title(&non_empty)
+    });
+
+    let rendered_desc = description_template
+        .filter(|t| !t.is_empty())
+        .map(|tpl| clear_placeholders(&tpl.replace(placeholder, &count_str)));
+
+    (rendered_title, rendered_desc)
+}
+
+struct EpisodeTextRow {
+    id: Uuid,
+    count: i32,
+    title: Option<String>,
+    description: Option<String>,
+    title_template: Option<String>,
+    description_template: Option<String>,
+}
+
+async fn read_episode_text_row(
+    ctx: &ProjectRetentionCtx<'_>,
+    episode_id: Uuid,
+) -> Result<Option<EpisodeTextRow>, sqlx::Error> {
+    let sql = format!(
+        r#"SELECT "_id",
+                  "{episode_count_col}" AS member_count,
+                  "title",
+                  "description",
+                  "titleTemplate",
+                  "descriptionTemplate"
+           FROM "{episode_table}"
+           WHERE "_id" = $1
+             AND "projectId" = $2
+             AND "deletedAt" IS NULL"#,
+        episode_table = ctx.tables.episode_table,
+        episode_count_col = ctx.tables.episode_count_col,
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(episode_id)
+        .bind(ctx.project_id)
+        .fetch_optional(&ctx.deps.pool)
+        .await?;
+    row.map(|r| {
+        Ok(EpisodeTextRow {
+            id: r.try_get("_id")?,
+            count: r.try_get("member_count")?,
+            title: r.try_get("title").ok().flatten(),
+            description: r.try_get("description").ok().flatten(),
+            title_template: r.try_get("titleTemplate").ok().flatten(),
+            description_template: r.try_get("descriptionTemplate").ok().flatten(),
+        })
+    })
+    .transpose()
+}
+
+async fn sync_single_episode_texts(
+    ctx: &ProjectRetentionCtx<'_>,
+    initial: EpisodeTextRow,
+) -> Result<(), String> {
+    let episode_id = initial.id;
+    let mut current = Some(initial);
+    let cas_sql = format!(
+        r#"UPDATE "{episode_table}"
+           SET "title" = CASE WHEN $6 THEN $7 ELSE "title" END,
+               "description" = CASE WHEN $8 THEN $9 ELSE "description" END,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1
+             AND "projectId" = $2
+             AND "deletedAt" IS NULL
+             AND "{episode_count_col}" = $3
+             AND (NOT $6 OR "titleTemplate" IS NOT DISTINCT FROM $4)
+             AND (NOT $8 OR "descriptionTemplate" IS NOT DISTINCT FROM $5)"#,
+        episode_table = ctx.tables.episode_table,
+        episode_count_col = ctx.tables.episode_count_col,
+    );
+
+    for _attempt in 0..MAX_EPISODE_TEXT_SYNC_ATTEMPTS {
+        let ep = match current.take() {
+            Some(row) => row,
+            None => match read_episode_text_row(ctx, episode_id).await {
+                Ok(Some(row)) => row,
+                Ok(None) => return Ok(()),
+                Err(err) => return Err(err.to_string()),
+            },
+        };
+
+        let (rendered_title, rendered_desc) = render_episode_texts_for_count(
+            ctx.kind,
+            ep.count,
+            ep.title_template.as_deref(),
+            ep.description_template.as_deref(),
+        );
+        let update_title = rendered_title
+            .as_deref()
+            .is_some_and(|next| ep.title.as_deref() != Some(next));
+        let update_desc = rendered_desc
+            .as_deref()
+            .is_some_and(|next| ep.description.as_deref() != Some(next));
+
+        if !update_title && !update_desc {
+            return Ok(());
+        }
+
+        let res = sqlx::query(sqlx::AssertSqlSafe(cas_sql.as_str()))
+            .bind(episode_id)
+            .bind(ctx.project_id)
+            .bind(ep.count)
+            .bind(ep.title_template.as_deref())
+            .bind(ep.description_template.as_deref())
+            .bind(update_title)
+            .bind(rendered_title.as_deref())
+            .bind(update_desc)
+            .bind(rendered_desc.as_deref())
+            .execute(&ctx.deps.pool)
+            .await
+            .map_err(|err| err.to_string())?;
+        if res.rows_affected() > 0 {
+            return Ok(());
+        }
+    }
+
+    tracing::warn!(
+        project_id = %ctx.project_id,
+        table = ctx.tables.episode_table,
+        episode_id = %episode_id,
+        "Surviving episode templated texts could not be refreshed after repeated concurrent updates"
+    );
+    Ok(())
+}
+
+async fn sync_surviving_episode_texts(
+    ctx: &ProjectRetentionCtx<'_>,
+    surviving_ep_ids: &[Uuid],
+) -> Result<(), String> {
+    let sql = format!(
+        r#"SELECT "_id",
+                  "{episode_count_col}" AS member_count,
+                  "title",
+                  "description",
+                  "titleTemplate",
+                  "descriptionTemplate"
+           FROM "{episode_table}"
+           WHERE "_id" = ANY($1::uuid[])
+             AND "projectId" = $2
+             AND "deletedAt" IS NULL
+             AND (COALESCE("titleTemplate", '') <> '' OR COALESCE("descriptionTemplate", '') <> '')"#,
+        episode_table = ctx.tables.episode_table,
+        episode_count_col = ctx.tables.episode_count_col,
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(surviving_ep_ids)
+        .bind(ctx.project_id)
+        .fetch_all(&ctx.deps.pool)
+        .await
+        .map_err(|err| err.to_string())?;
+
+    let mut first_error: Option<String> = None;
+    for row in rows {
+        let ep = EpisodeTextRow {
+            id: row.try_get("_id").map_err(|err| err.to_string())?,
+            count: row.try_get("member_count").map_err(|err| err.to_string())?,
+            title: row.try_get("title").ok().flatten(),
+            description: row.try_get("description").ok().flatten(),
+            title_template: row.try_get("titleTemplate").ok().flatten(),
+            description_template: row.try_get("descriptionTemplate").ok().flatten(),
+        };
+        if let Err(err) = sync_single_episode_texts(ctx, ep).await {
+            tracing::error!(
+                project_id = %ctx.project_id,
+                table = ctx.tables.episode_table,
+                error = %err,
+                "Resolved record retention failed to refresh surviving episode templated texts"
+            );
+            if first_error.is_none() {
+                first_error = Some(err);
+            }
+        }
+    }
+
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+async fn purge_project_resolved_record_batches(
+    ctx: &ProjectRetentionCtx<'_>,
+    kept_pm_ids: &[Uuid],
+) -> (u64, HashSet<Uuid>, Option<String>) {
     let mut deleted_total = 0u64;
     let mut touched_episode_ids: HashSet<Uuid> = HashSet::new();
-    let extra_filter = match kind {
+    let mut first_error: Option<String> = None;
+    let extra_filter = match ctx.kind {
         ResolvedRetentionKind::Incident if !kept_pm_ids.is_empty() => {
             r#"AND (r."postmortemStatusId" IS NULL OR NOT (r."postmortemStatusId" = ANY($5::uuid[])))"#
         }
@@ -384,7 +669,7 @@ async fn purge_project_resolved_record_batches(
     };
 
     for batch in 0..MAX_RETENTION_BATCHES_PER_PROJECT {
-        if batch > 0 && is_out_of_time() {
+        if batch > 0 && (ctx.is_out_of_time)() {
             break;
         }
         let select_sql = format!(
@@ -412,33 +697,33 @@ async fn purge_project_resolved_record_batches(
                  )
                  {extra_filter}
                LIMIT $4"#,
-            record_table = tables.record_table,
-            state_col = tables.state_col,
-            timeline_table = tables.timeline_table,
-            timeline_record_col = tables.timeline_record_col,
-            member_table = tables.member_table,
-            episode_table = tables.episode_table,
-            member_episode_col = tables.member_episode_col,
-            member_record_col = tables.member_record_col,
+            record_table = ctx.tables.record_table,
+            state_col = ctx.tables.state_col,
+            timeline_table = ctx.tables.timeline_table,
+            timeline_record_col = ctx.tables.timeline_record_col,
+            member_table = ctx.tables.member_table,
+            episode_table = ctx.tables.episode_table,
+            member_episode_col = ctx.tables.member_episode_col,
+            member_record_col = ctx.tables.member_record_col,
         );
 
         let due_ids_res: Result<Vec<Uuid>, sqlx::Error> =
-            if kind == ResolvedRetentionKind::Incident && !kept_pm_ids.is_empty() {
+            if ctx.kind == ResolvedRetentionKind::Incident && !kept_pm_ids.is_empty() {
                 sqlx::query_scalar(sqlx::AssertSqlSafe(select_sql.as_str()))
-                    .bind(project_id)
-                    .bind(resolved_states)
-                    .bind(cutoff)
+                    .bind(ctx.project_id)
+                    .bind(ctx.resolved_states)
+                    .bind(ctx.cutoff)
                     .bind(RETENTION_BATCH_SIZE)
                     .bind(kept_pm_ids)
-                    .fetch_all(pool)
+                    .fetch_all(&ctx.deps.pool)
                     .await
             } else {
                 sqlx::query_scalar(sqlx::AssertSqlSafe(select_sql.as_str()))
-                    .bind(project_id)
-                    .bind(resolved_states)
-                    .bind(cutoff)
+                    .bind(ctx.project_id)
+                    .bind(ctx.resolved_states)
+                    .bind(ctx.cutoff)
                     .bind(RETENTION_BATCH_SIZE)
-                    .fetch_all(pool)
+                    .fetch_all(&ctx.deps.pool)
                     .await
             };
 
@@ -446,11 +731,14 @@ async fn purge_project_resolved_record_batches(
             Ok(ids) => ids,
             Err(err) => {
                 tracing::error!(
-                    project_id = %project_id,
-                    table = tables.record_table,
+                    project_id = %ctx.project_id,
+                    table = ctx.tables.record_table,
                     error = %err,
                     "Resolved record retention select failed; skipping remaining batches for project"
                 );
+                if first_error.is_none() {
+                    first_error = Some(err.to_string());
+                }
                 break;
             }
         };
@@ -465,49 +753,50 @@ async fn purge_project_resolved_record_batches(
                FROM "{member_table}" AS m
                WHERE m."{member_record_col}" = ANY($1::uuid[])
                  AND m."deletedAt" IS NULL"#,
-            member_episode_col = tables.member_episode_col,
-            member_table = tables.member_table,
-            member_record_col = tables.member_record_col,
+            member_episode_col = ctx.tables.member_episode_col,
+            member_table = ctx.tables.member_table,
+            member_record_col = ctx.tables.member_record_col,
         );
         match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(ep_of_records_sql.as_str()))
             .bind(&due_ids)
-            .fetch_all(pool)
+            .fetch_all(&ctx.deps.pool)
             .await
         {
             Ok(ep_ids) => touched_episode_ids.extend(ep_ids),
             Err(err) => {
                 tracing::warn!(
-                    project_id = %project_id,
-                    table = tables.member_table,
+                    project_id = %ctx.project_id,
+                    table = ctx.tables.member_table,
                     error = %err,
                     "Resolved record retention failed to look up episodes of deleted records"
                 );
+                if first_error.is_none() {
+                    first_error = Some(err.to_string());
+                }
             }
         }
 
-        let del_sql = format!(
-            r#"DELETE FROM "{record_table}"
-               WHERE "_id" = ANY($1::uuid[])
-                 AND "projectId" = $2
-                 AND "{state_col}" = ANY($3::uuid[])"#,
-            record_table = tables.record_table,
-            state_col = tables.state_col,
-        );
-        let deleted = match sqlx::query(sqlx::AssertSqlSafe(del_sql.as_str()))
-            .bind(&due_ids)
-            .bind(project_id)
-            .bind(resolved_states)
-            .execute(pool)
-            .await
+        let deleted = match hard_delete_resolved_batch(
+            &ctx.deps.service,
+            ctx.tables.record_table,
+            ctx.project_id,
+            ctx.tables.state_col,
+            ctx.resolved_states,
+            &due_ids,
+        )
+        .await
         {
-            Ok(res) => res.rows_affected(),
+            Ok(count) => count,
             Err(err) => {
                 tracing::error!(
-                    project_id = %project_id,
-                    table = tables.record_table,
+                    project_id = %ctx.project_id,
+                    table = ctx.tables.record_table,
                     error = %err,
                     "Resolved record retention delete failed; skipping remaining batches for project"
                 );
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
                 break;
             }
         };
@@ -518,29 +807,23 @@ async fn purge_project_resolved_record_batches(
         }
     }
 
-    (deleted_total, touched_episode_ids)
+    (deleted_total, touched_episode_ids, first_error)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn purge_project_resolved_episodes_and_refresh(
-    pool: &PgPool,
-    kind: ResolvedRetentionKind,
-    tables: &ResolvedRetentionTables,
-    project_id: Uuid,
-    resolved_states: &[Uuid],
+    ctx: &ProjectRetentionCtx<'_>,
     keep_completed: bool,
-    cutoff: DateTime<Utc>,
     touched_episode_ids: HashSet<Uuid>,
-    is_out_of_time: &(dyn Fn() -> bool + Sync),
-) -> u64 {
+) -> (u64, Option<String>) {
     let mut deleted_total = 0u64;
     let mut deleted_episode_ids: HashSet<Uuid> = HashSet::new();
+    let mut first_error: Option<String> = None;
 
     for _ in 0..MAX_RETENTION_BATCHES_PER_PROJECT {
-        if is_out_of_time() {
+        if (ctx.is_out_of_time)() {
             break;
         }
-        let ep_pm_filter = if kind == ResolvedRetentionKind::Incident && keep_completed {
+        let ep_pm_filter = if ctx.kind == ResolvedRetentionKind::Incident && keep_completed {
             r#"AND COALESCE(btrim(e."postmortemNote"), '') = ''"#
         } else {
             ""
@@ -569,30 +852,33 @@ async fn purge_project_resolved_episodes_and_refresh(
                  )
                  {ep_pm_filter}
                LIMIT $4"#,
-            episode_table = tables.episode_table,
-            episode_state_col = tables.episode_state_col,
-            episode_timeline_table = tables.episode_timeline_table,
-            episode_timeline_col = tables.episode_timeline_col,
-            member_table = tables.member_table,
-            member_episode_col = tables.member_episode_col,
+            episode_table = ctx.tables.episode_table,
+            episode_state_col = ctx.tables.episode_state_col,
+            episode_timeline_table = ctx.tables.episode_timeline_table,
+            episode_timeline_col = ctx.tables.episode_timeline_col,
+            member_table = ctx.tables.member_table,
+            member_episode_col = ctx.tables.member_episode_col,
         );
         let ep_ids =
             match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(ep_select_sql.as_str()))
-                .bind(project_id)
-                .bind(resolved_states)
-                .bind(cutoff)
+                .bind(ctx.project_id)
+                .bind(ctx.resolved_states)
+                .bind(ctx.cutoff)
                 .bind(RETENTION_BATCH_SIZE)
-                .fetch_all(pool)
+                .fetch_all(&ctx.deps.pool)
                 .await
             {
                 Ok(ids) => ids,
                 Err(err) => {
                     tracing::error!(
-                        project_id = %project_id,
-                        table = tables.episode_table,
+                        project_id = %ctx.project_id,
+                        table = ctx.tables.episode_table,
                         error = %err,
                         "Resolved episode retention select failed"
                     );
+                    if first_error.is_none() {
+                        first_error = Some(err.to_string());
+                    }
                     break;
                 }
             };
@@ -600,29 +886,27 @@ async fn purge_project_resolved_episodes_and_refresh(
             break;
         }
         let fetched_len = ep_ids.len();
-        let ep_del_sql = format!(
-            r#"DELETE FROM "{episode_table}"
-               WHERE "_id" = ANY($1::uuid[])
-                 AND "projectId" = $2
-                 AND "{episode_state_col}" = ANY($3::uuid[])"#,
-            episode_table = tables.episode_table,
-            episode_state_col = tables.episode_state_col,
-        );
-        let deleted = match sqlx::query(sqlx::AssertSqlSafe(ep_del_sql.as_str()))
-            .bind(&ep_ids)
-            .bind(project_id)
-            .bind(resolved_states)
-            .execute(pool)
-            .await
+        let deleted = match hard_delete_resolved_batch(
+            &ctx.deps.service,
+            ctx.tables.episode_table,
+            ctx.project_id,
+            ctx.tables.episode_state_col,
+            ctx.resolved_states,
+            &ep_ids,
+        )
+        .await
         {
-            Ok(res) => res.rows_affected(),
+            Ok(count) => count,
             Err(err) => {
                 tracing::error!(
-                    project_id = %project_id,
-                    table = tables.episode_table,
+                    project_id = %ctx.project_id,
+                    table = ctx.tables.episode_table,
                     error = %err,
                     "Resolved episode retention delete failed"
                 );
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
                 break;
             }
         };
@@ -650,34 +934,47 @@ async fn purge_project_resolved_episodes_and_refresh(
                WHERE e."_id" = ANY($1::uuid[])
                  AND e."projectId" = $2
                  AND e."deletedAt" IS NULL"#,
-            episode_table = tables.episode_table,
-            episode_count_col = tables.episode_count_col,
-            member_table = tables.member_table,
-            member_episode_col = tables.member_episode_col,
+            episode_table = ctx.tables.episode_table,
+            episode_count_col = ctx.tables.episode_count_col,
+            member_table = ctx.tables.member_table,
+            member_episode_col = ctx.tables.member_episode_col,
         );
-        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(refresh_sql.as_str()))
+        match sqlx::query(sqlx::AssertSqlSafe(refresh_sql.as_str()))
             .bind(&surviving_ep_ids)
-            .bind(project_id)
-            .execute(pool)
+            .bind(ctx.project_id)
+            .execute(&ctx.deps.pool)
             .await
         {
-            tracing::error!(
-                project_id = %project_id,
-                table = tables.episode_table,
-                count = surviving_ep_ids.len(),
-                error = %err,
-                "Resolved record retention failed to refresh surviving episode member counts"
-            );
+            Ok(_) => {
+                if let Err(err) = sync_surviving_episode_texts(ctx, &surviving_ep_ids).await {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::error!(
+                    project_id = %ctx.project_id,
+                    table = ctx.tables.episode_table,
+                    count = surviving_ep_ids.len(),
+                    error = %err,
+                    "Resolved record retention failed to refresh surviving episode member counts"
+                );
+                if first_error.is_none() {
+                    first_error = Some(err.to_string());
+                }
+            }
         }
     }
 
-    deleted_total
+    (deleted_total, first_error)
 }
 
 /// - hard-deletes in bounded batches of 100 (up to 50 batches per project).
 async fn purge_resolved_records(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
+    report: &CronRunReport,
     kind: ResolvedRetentionKind,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
@@ -688,6 +985,9 @@ async fn purge_resolved_records(
     let now = Utc::now();
     let server_max = read_server_max_retention_days(&deps.pool, kind).await?;
     let mut total_deleted = 0u64;
+    let mut projects_attempted = 0u64;
+    let mut failed_projects = 0u64;
+    let mut first_error: Option<String> = None;
     let tables = ResolvedRetentionTables::for_kind(kind);
 
     // Resume after the last project started by the previous run, wrapping around
@@ -781,6 +1081,7 @@ async fn purge_resolved_records(
                 if effective_days < 1 {
                     continue;
                 }
+                projects_attempted = projects_attempted.saturating_add(1);
 
                 // Persist cursor as each project starts (matching Node `ResolvedRecordRetention.ts`).
                 if let Err(err) = deps
@@ -808,6 +1109,10 @@ async fn purge_resolved_records(
                             error = %err,
                             "Resolved record retention failed to load resolved states; skipping project"
                         );
+                        failed_projects = failed_projects.saturating_add(1);
+                        if first_error.is_none() {
+                            first_error = Some(err.to_string());
+                        }
                         continue;
                     }
                 };
@@ -834,6 +1139,10 @@ async fn purge_resolved_records(
                                 error = %err,
                                 "Resolved incident retention failed to load postmortem statuses; skipping project"
                             );
+                            failed_projects = failed_projects.saturating_add(1);
+                            if first_error.is_none() {
+                                first_error = Some(err.to_string());
+                            }
                             continue;
                         }
                     }
@@ -842,38 +1151,48 @@ async fn purge_resolved_records(
                 };
 
                 let cutoff = now - ChronoDuration::days(effective_days);
-                let (deleted_records, touched_episode_ids) = purge_project_resolved_record_batches(
-                    &deps.pool,
+                let project_ctx = ProjectRetentionCtx {
+                    deps,
                     kind,
-                    &tables,
+                    tables: &tables,
                     project_id,
-                    &resolved_states,
-                    &kept_pm_ids,
+                    resolved_states: &resolved_states,
                     cutoff,
-                    &is_out_of_time,
-                )
-                .await;
+                    is_out_of_time: &is_out_of_time,
+                };
+                let (deleted_records, touched_episode_ids, record_err) =
+                    purge_project_resolved_record_batches(&project_ctx, &kept_pm_ids).await;
                 total_deleted = total_deleted.saturating_add(deleted_records);
 
-                let deleted_episodes = purge_project_resolved_episodes_and_refresh(
-                    &deps.pool,
-                    kind,
-                    &tables,
-                    project_id,
-                    &resolved_states,
+                let (deleted_episodes, episode_err) = purge_project_resolved_episodes_and_refresh(
+                    &project_ctx,
                     keep_completed,
-                    cutoff,
                     touched_episode_ids,
-                    &is_out_of_time,
                 )
                 .await;
                 total_deleted = total_deleted.saturating_add(deleted_episodes);
+
+                if let Some(err) = record_err.or(episode_err) {
+                    failed_projects = failed_projects.saturating_add(1);
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
             }
 
             if i64::try_from(page_len).unwrap_or(0) < RETENTION_PROJECTS_PER_PAGE {
                 break;
             }
         }
+    }
+
+    if failed_projects > 0 {
+        report.partial(
+            "projects",
+            failed_projects,
+            projects_attempted.saturating_sub(failed_projects),
+            first_error,
+        );
     }
 
     Ok(total_deleted)
@@ -883,16 +1202,18 @@ async fn purge_resolved_records(
 async fn delete_resolved_incidents(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
+    report: &CronRunReport,
 ) -> Result<u64, HandlerError> {
-    purge_resolved_records(deps, deadline, ResolvedRetentionKind::Incident).await
+    purge_resolved_records(deps, deadline, report, ResolvedRetentionKind::Incident).await
 }
 
 /// Hard-deletes resolved alerts past each project's effective retention.
 async fn delete_resolved_alerts(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
+    report: &CronRunReport,
 ) -> Result<u64, HandlerError> {
-    purge_resolved_records(deps, deadline, ResolvedRetentionKind::Alert).await
+    purge_resolved_records(deps, deadline, report, ResolvedRetentionKind::Alert).await
 }
 
 /// Bridges `ou-realtime`'s [`PostmortemMentionNotifier`] hook into `ou-workers`'s
@@ -1361,8 +1682,56 @@ mod tests {
     use crate::execution::DeadlineReason;
     use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
     use chrono::Duration as ChronoDuration;
+    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_db_pg::{
+        DbError, HookContext, ModelHooks, OnDelete, PgHookRegistry, PgServiceConfig, SqlxPgExecutor,
+    };
     use serde_json::json;
+    use std::sync::Mutex as StdMutex;
     use std::time::Duration;
+
+    struct RecordingDeleteHook {
+        hard_deleted: Arc<StdMutex<Vec<(String, Uuid)>>>,
+        fail_project: Option<Uuid>,
+    }
+
+    #[async_trait]
+    impl ModelHooks for RecordingDeleteHook {
+        async fn on_before_delete(
+            &self,
+            _ctx: HookContext<'_>,
+            delete_by: DeleteBy,
+        ) -> Result<OnDelete, DbError> {
+            if let Some(fail_pid) = self.fail_project {
+                let fail_str = fail_pid.to_string();
+                if delete_by
+                    .query
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| p == fail_str)
+                {
+                    return Err(DbError::Database(
+                        "simulated storage cleanup hook failure".to_string(),
+                    ));
+                }
+            }
+            Ok(OnDelete::new(delete_by))
+        }
+
+        async fn on_hard_delete_success(
+            &self,
+            ctx: HookContext<'_>,
+            _on_delete: &mut OnDelete,
+            deleted_ids: &[Uuid],
+        ) -> Result<(), DbError> {
+            if let Ok(mut guard) = self.hard_deleted.lock() {
+                for id in deleted_ids {
+                    guard.push((ctx.table.table_name.to_string(), *id));
+                }
+            }
+            Ok(())
+        }
+    }
 
     #[test]
     fn clip_excerpt_and_uuid_array_helpers_handle_edge_cases() {
@@ -1374,6 +1743,37 @@ mod tests {
             vec![id]
         );
         assert!(parse_uuid_array_json(None).is_empty());
+
+        // Episode template rendering matches Node's clearPlaceholders + fitEpisodeTitle.
+        assert_eq!(
+            render_episode_texts_for_count(
+                ResolvedRetentionKind::Incident,
+                3,
+                Some("API outage ({{incidentCount}} incidents) {{monitorName}}"),
+                Some("Count={{incidentCount}} left={{unclosed"),
+            ),
+            (
+                Some("API outage (3 incidents) ".to_string()),
+                Some("Count=3 left={{unclosed".to_string()),
+            )
+        );
+        assert_eq!(
+            render_episode_texts_for_count(
+                ResolvedRetentionKind::Alert,
+                1,
+                Some("{{monitorName}}"),
+                None,
+            ),
+            (Some("Untitled Episode".to_string()), None)
+        );
+        let long_tpl = "x".repeat(600);
+        let (fitted, _) = render_episode_texts_for_count(
+            ResolvedRetentionKind::Incident,
+            2,
+            Some(&long_tpl),
+            None,
+        );
+        assert_eq!(fitted.as_deref().map(str::len), Some(500));
     }
 
     #[tokio::test]
@@ -1594,13 +1994,15 @@ mod tests {
             .await
             .ok();
 
-        let del_inc = delete_resolved_incidents(&deps, &deadline).await?;
+        let report = CronRunReport::default();
+        let del_inc = delete_resolved_incidents(&deps, &deadline, &report).await?;
         assert!(
             del_inc >= 2,
             "expected old incident + old resolved episode deleted, got {del_inc}"
         );
-        let del_alrt = delete_resolved_alerts(&deps, &deadline).await?;
+        let del_alrt = delete_resolved_alerts(&deps, &deadline, &report).await?;
         assert!(del_alrt >= 1);
+        assert!(!report.has_failed());
 
         // Surviving episode count refreshed from 2 -> 1
         let ep_count: i32 =
@@ -1804,8 +2206,15 @@ mod tests {
             kept_postmortem_status_ids_for_project(&pool, proj_id, true, &[chosen_id]).await?,
             vec![chosen_id]
         );
-        assert_eq!(delete_resolved_incidents(&deps, &deadline).await?, 0);
-        assert_eq!(delete_resolved_alerts(&deps, &deadline).await?, 0);
+        let empty_report = CronRunReport::default();
+        assert_eq!(
+            delete_resolved_incidents(&deps, &deadline, &empty_report).await?,
+            0
+        );
+        assert_eq!(
+            delete_resolved_alerts(&deps, &deadline, &empty_report).await?,
+            0
+        );
 
         // PostmortemDocument:Settle (empty run) + expired deadline guards across all jobs
         let settle_spec =
@@ -1815,8 +2224,14 @@ mod tests {
 
         let expired = JobDeadline::none();
         expired.end(DeadlineReason::Timeout("expired".into()));
-        assert_eq!(delete_resolved_incidents(&deps, &expired).await?, 0);
-        assert_eq!(delete_resolved_alerts(&deps, &expired).await?, 0);
+        assert_eq!(
+            delete_resolved_incidents(&deps, &expired, &empty_report).await?,
+            0
+        );
+        assert_eq!(
+            delete_resolved_alerts(&deps, &expired, &empty_report).await?,
+            0
+        );
         assert_eq!(settle_postmortem_documents(&deps, &expired).await?, 0);
         assert_eq!(
             send_postmortem_mention_notifications(&deps, &expired).await?,
@@ -1834,6 +2249,527 @@ mod tests {
             let c = WorkerJobContext::new(sp.name, sp.queue, json!({}), JobDeadline::none());
             assert!(exec.execute(sp, &c).await.is_err());
         }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resolved_retention_runs_pg_service_hooks_refreshes_episode_templates_and_reports_partial_failures(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let now = Utc::now();
+        let old_at = now - ChronoDuration::days(30);
+
+        // Two projects: project_a succeeds (exercising hooks + surviving episode template sync),
+        // project_b fails inside on_before_delete (exercising partial failure reporting).
+        let project_a = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "Project",
+                json!({
+                    "name": "RetentionHooksA",
+                    "incidentRetentionInDays": 7,
+                    "alertRetentionInDays": 7,
+                    "keepIncidentsWithCompletedPostmortem": false
+                }),
+            )
+            .await?,
+        )?;
+        let project_b = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "Project",
+                json!({
+                    "name": "RetentionHooksB",
+                    "incidentRetentionInDays": 7,
+                    "alertRetentionInDays": 7,
+                    "keepIncidentsWithCompletedPostmortem": false
+                }),
+            )
+            .await?,
+        )?;
+
+        let pa = project_a.to_string();
+        let pb = project_b.to_string();
+
+        // Seed Project A: Incident + IncidentEpisode (deleted) + surviving IncidentEpisode with templates
+        // plus Alert + AlertEpisode (deleted) + surviving AlertEpisode with templates.
+        let a_inc_sev = seed_row(
+            &pool,
+            &pa,
+            "IncidentSeverity",
+            json!({ "name": "Sev1", "color": "#dc2626", "order": 1 }),
+        )
+        .await?;
+        let a_inc_res = seed_row(
+            &pool,
+            &pa,
+            "IncidentState",
+            json!({ "name": "Resolved", "color": "#10b981", "order": 2, "isResolvedState": true }),
+        )
+        .await?;
+        let a_inc_open = seed_row(
+            &pool,
+            &pa,
+            "IncidentState",
+            json!({ "name": "Open", "color": "#f59e0b", "order": 1, "isResolvedState": false }),
+        )
+        .await?;
+        let a_old_inc = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pa,
+                "Incident",
+                json!({
+                    "title": "Old Inc A",
+                    "incidentNumber": 1,
+                    "incidentSeverityId": a_inc_sev,
+                    "currentIncidentStateId": a_inc_res,
+                    "createdAt": old_at,
+                    "updatedAt": old_at
+                }),
+            )
+            .await?,
+        )?;
+        let a_open_inc = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pa,
+                "Incident",
+                json!({
+                    "title": "Open Inc A",
+                    "incidentNumber": 2,
+                    "incidentSeverityId": a_inc_sev,
+                    "currentIncidentStateId": a_inc_open
+                }),
+            )
+            .await?,
+        )?;
+        let a_surviving_ep = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pa,
+                "IncidentEpisode",
+                json!({
+                    "title": "Outage (2 incidents)",
+                    "description": "Tracking 2 active incidents",
+                    "titleTemplate": "Outage ({{incidentCount}} incidents){{monitorName}}",
+                    "descriptionTemplate": "Tracking {{incidentCount}} active incidents",
+                    "episodeNumber": 1,
+                    "incidentSeverityId": a_inc_sev,
+                    "currentIncidentStateId": a_inc_open,
+                    "resolvedAt": old_at,
+                    "incidentCount": 2
+                }),
+            )
+            .await?,
+        )?;
+        seed_row(
+            &pool,
+            &pa,
+            "IncidentEpisodeMember",
+            json!({
+                "incidentEpisodeId": a_surviving_ep,
+                "incidentId": a_old_inc,
+                "addedBy": "manual",
+                "isFirstMembership": true,
+                "isOwnerNotifiedOfIncidentAdded": true
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pa,
+            "IncidentEpisodeMember",
+            json!({
+                "incidentEpisodeId": a_surviving_ep,
+                "incidentId": a_open_inc,
+                "addedBy": "manual",
+                "isFirstMembership": false,
+                "isOwnerNotifiedOfIncidentAdded": true
+            }),
+        )
+        .await?;
+        let a_old_ep = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pa,
+                "IncidentEpisode",
+                json!({
+                    "title": "Old Resolved Ep A",
+                    "episodeNumber": 2,
+                    "incidentSeverityId": a_inc_sev,
+                    "currentIncidentStateId": a_inc_res,
+                    "resolvedAt": old_at,
+                    "createdAt": old_at,
+                    "updatedAt": old_at
+                }),
+            )
+            .await?,
+        )?;
+        seed_row(
+            &pool,
+            &pa,
+            "IncidentStateTimeline",
+            json!({
+                "incidentId": a_old_inc,
+                "incidentStateId": a_inc_res,
+                "startsAt": old_at,
+                "createdAt": old_at
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pa,
+            "IncidentEpisodeStateTimeline",
+            json!({
+                "incidentEpisodeId": a_old_ep,
+                "incidentStateId": a_inc_res,
+                "startsAt": old_at,
+                "createdAt": old_at
+            }),
+        )
+        .await?;
+
+        // Alert + AlertEpisode for Project A
+        let a_alrt_sev = seed_row(
+            &pool,
+            &pa,
+            "AlertSeverity",
+            json!({ "name": "High", "color": "#dc2626", "order": 1 }),
+        )
+        .await?;
+        let a_alrt_res = seed_row(
+            &pool,
+            &pa,
+            "AlertState",
+            json!({ "name": "Resolved", "color": "#10b981", "order": 2, "isResolvedState": true }),
+        )
+        .await?;
+        let a_alrt_open = seed_row(
+            &pool,
+            &pa,
+            "AlertState",
+            json!({ "name": "Open", "color": "#f59e0b", "order": 1, "isResolvedState": false }),
+        )
+        .await?;
+        let a_old_alert = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pa,
+                "Alert",
+                json!({
+                    "title": "Old Alert A",
+                    "alertNumber": 1,
+                    "alertSeverityId": a_alrt_sev,
+                    "currentAlertStateId": a_alrt_res,
+                    "createdAt": old_at,
+                    "updatedAt": old_at
+                }),
+            )
+            .await?,
+        )?;
+        let a_open_alert = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pa,
+                "Alert",
+                json!({
+                    "title": "Open Alert A",
+                    "alertNumber": 2,
+                    "alertSeverityId": a_alrt_sev,
+                    "currentAlertStateId": a_alrt_open
+                }),
+            )
+            .await?,
+        )?;
+        let a_surviving_alrt_ep = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pa,
+                "AlertEpisode",
+                json!({
+                    "title": "Alerts (2)",
+                    "description": "2 alerts open",
+                    "titleTemplate": "Alerts ({{alertCount}})",
+                    "descriptionTemplate": "{{alertCount}} alerts open",
+                    "episodeNumber": 1,
+                    "alertSeverityId": a_alrt_sev,
+                    "currentAlertStateId": a_alrt_open,
+                    "resolvedAt": old_at,
+                    "alertCount": 2
+                }),
+            )
+            .await?,
+        )?;
+        seed_row(
+            &pool,
+            &pa,
+            "AlertEpisodeMember",
+            json!({
+                "alertEpisodeId": a_surviving_alrt_ep,
+                "alertId": a_old_alert,
+                "addedBy": "manual",
+                "isFirstMembership": true,
+                "isOwnerNotifiedOfAlertAdded": true
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pa,
+            "AlertEpisodeMember",
+            json!({
+                "alertEpisodeId": a_surviving_alrt_ep,
+                "alertId": a_open_alert,
+                "addedBy": "manual",
+                "isFirstMembership": false,
+                "isOwnerNotifiedOfAlertAdded": true
+            }),
+        )
+        .await?;
+        let a_old_alrt_ep = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pa,
+                "AlertEpisode",
+                json!({
+                    "title": "Old Resolved Alert Ep A",
+                    "episodeNumber": 2,
+                    "alertSeverityId": a_alrt_sev,
+                    "currentAlertStateId": a_alrt_res,
+                    "resolvedAt": old_at,
+                    "createdAt": old_at,
+                    "updatedAt": old_at
+                }),
+            )
+            .await?,
+        )?;
+        seed_row(
+            &pool,
+            &pa,
+            "AlertStateTimeline",
+            json!({
+                "alertId": a_old_alert,
+                "alertStateId": a_alrt_res,
+                "startsAt": old_at,
+                "createdAt": old_at
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pa,
+            "AlertEpisodeStateTimeline",
+            json!({
+                "alertEpisodeId": a_old_alrt_ep,
+                "alertStateId": a_alrt_res,
+                "startsAt": old_at,
+                "createdAt": old_at
+            }),
+        )
+        .await?;
+
+        // Seed Project B: an old resolved incident & alert whose delete hook will fail.
+        let b_inc_sev = seed_row(
+            &pool,
+            &pb,
+            "IncidentSeverity",
+            json!({ "name": "Sev1", "color": "#dc2626", "order": 1 }),
+        )
+        .await?;
+        let b_inc_res = seed_row(
+            &pool,
+            &pb,
+            "IncidentState",
+            json!({ "name": "Resolved", "color": "#10b981", "order": 2, "isResolvedState": true }),
+        )
+        .await?;
+        let b_old_inc = seed_row(
+            &pool,
+            &pb,
+            "Incident",
+            json!({
+                "title": "Old Inc B",
+                "incidentNumber": 1,
+                "incidentSeverityId": b_inc_sev,
+                "currentIncidentStateId": b_inc_res,
+                "createdAt": old_at,
+                "updatedAt": old_at
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pb,
+            "IncidentStateTimeline",
+            json!({
+                "incidentId": b_old_inc,
+                "incidentStateId": b_inc_res,
+                "startsAt": old_at,
+                "createdAt": old_at
+            }),
+        )
+        .await?;
+
+        let b_alrt_sev = seed_row(
+            &pool,
+            &pb,
+            "AlertSeverity",
+            json!({ "name": "High", "color": "#dc2626", "order": 1 }),
+        )
+        .await?;
+        let b_alrt_res = seed_row(
+            &pool,
+            &pb,
+            "AlertState",
+            json!({ "name": "Resolved", "color": "#10b981", "order": 2, "isResolvedState": true }),
+        )
+        .await?;
+        let b_old_alert = seed_row(
+            &pool,
+            &pb,
+            "Alert",
+            json!({
+                "title": "Old Alert B",
+                "alertNumber": 1,
+                "alertSeverityId": b_alrt_sev,
+                "currentAlertStateId": b_alrt_res,
+                "createdAt": old_at,
+                "updatedAt": old_at
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pb,
+            "AlertStateTimeline",
+            json!({
+                "alertId": b_old_alert,
+                "alertStateId": b_alrt_res,
+                "startsAt": old_at,
+                "createdAt": old_at
+            }),
+        )
+        .await?;
+
+        // Wire PgService with RecordingDeleteHook on all 4 retention tables.
+        let hard_deleted = Arc::new(StdMutex::new(Vec::<(String, Uuid)>::new()));
+        let mut hooks = PgHookRegistry::new();
+        for table in ["Incident", "IncidentEpisode", "Alert", "AlertEpisode"] {
+            hooks.register(
+                table,
+                Arc::new(RecordingDeleteHook {
+                    hard_deleted: Arc::clone(&hard_deleted),
+                    fail_project: Some(project_b),
+                }),
+            )?;
+        }
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        ));
+        let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+        let exec = IncidentsExecutor::new(deps);
+
+        // Execute Incident:DeleteResolvedIncidents via IncidentsExecutor::execute
+        let inc_spec = find_job_spec("Incident:DeleteResolvedIncidents", false)
+            .ok_or("missing incident retention spec")?;
+        let inc_ctx = WorkerJobContext::new(
+            inc_spec.name,
+            inc_spec.queue,
+            json!({}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        let inc_res = exec.execute(inc_spec, &inc_ctx).await?;
+        assert_eq!(inc_res.records_processed, 2);
+        assert!(
+            inc_ctx.report.has_failed(),
+            "partial project failure must mark CronRunReport failed"
+        );
+        let inc_failure = inc_ctx
+            .report
+            .into_failure()
+            .ok_or("expected incident partial failure report")?;
+        assert!(
+            inc_failure.message.contains("1 of 2 projects failed")
+                && inc_failure
+                    .message
+                    .contains("simulated storage cleanup hook failure"),
+            "unexpected partial failure message: {}",
+            inc_failure.message
+        );
+
+        // Execute Alert:DeleteResolvedAlerts via IncidentsExecutor::execute
+        let alrt_spec = find_job_spec("Alert:DeleteResolvedAlerts", false)
+            .ok_or("missing alert retention spec")?;
+        let alrt_ctx = WorkerJobContext::new(
+            alrt_spec.name,
+            alrt_spec.queue,
+            json!({}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        let alrt_res = exec.execute(alrt_spec, &alrt_ctx).await?;
+        assert_eq!(alrt_res.records_processed, 2);
+        assert!(
+            alrt_ctx.report.has_failed(),
+            "partial alert project failure must mark CronRunReport failed"
+        );
+        let alrt_failure = alrt_ctx
+            .report
+            .into_failure()
+            .ok_or("expected alert partial failure report")?;
+        assert!(
+            alrt_failure.message.contains("1 of 2 projects failed"),
+            "unexpected alert partial failure message: {}",
+            alrt_failure.message
+        );
+
+        // Verify PgService::hard_delete_by fired on_hard_delete_success for all 4 tables!
+        let recorded = hard_deleted
+            .lock()
+            .map_err(|_| "hard_deleted lock poisoned")?
+            .clone();
+        assert!(recorded.contains(&("Incident".to_string(), a_old_inc)));
+        assert!(recorded.contains(&("IncidentEpisode".to_string(), a_old_ep)));
+        assert!(recorded.contains(&("Alert".to_string(), a_old_alert)));
+        assert!(recorded.contains(&("AlertEpisode".to_string(), a_old_alrt_ep)));
+
+        // Verify surviving IncidentEpisode & AlertEpisode counts AND templated texts were updated!
+        let (ep_count, ep_title, ep_desc): (i32, String, Option<String>) = sqlx::query_as(
+            r#"SELECT "incidentCount", "title", "description" FROM "IncidentEpisode" WHERE "_id" = $1"#,
+        )
+        .bind(a_surviving_ep)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(ep_count, 1);
+        assert_eq!(ep_title, "Outage (1 incidents)");
+        assert_eq!(ep_desc.as_deref(), Some("Tracking 1 active incidents"));
+
+        let (aep_count, aep_title, aep_desc): (i32, String, Option<String>) = sqlx::query_as(
+            r#"SELECT "alertCount", "title", "description" FROM "AlertEpisode" WHERE "_id" = $1"#,
+        )
+        .bind(a_surviving_alrt_ep)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(aep_count, 1);
+        assert_eq!(aep_title, "Alerts (1)");
+        assert_eq!(aep_desc.as_deref(), Some("1 alerts open"));
+
+        // Project B's records were NOT deleted because its hook failed.
+        let b_inc_exists: bool =
+            sqlx::query_scalar(r#"SELECT EXISTS(SELECT 1 FROM "Incident" WHERE "_id" = $1)"#)
+                .bind(Uuid::parse_str(&b_old_inc)?)
+                .fetch_one(&pool)
+                .await?;
+        assert!(b_inc_exists);
 
         Ok(())
     }
