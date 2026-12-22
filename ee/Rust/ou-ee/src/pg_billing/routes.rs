@@ -604,17 +604,30 @@ async fn finish_settled_invoice_payment(
         .await;
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn resolve_open_invoice_payment_intent(
-    state: &PgBillingApiState,
-    provider: &dyn BillingProvider,
+struct OpenInvoicePaymentIntent<'a> {
+    state: &'a PgBillingApiState,
+    provider: &'a dyn BillingProvider,
     project_id: Uuid,
-    customer_id: &str,
-    invoice_id: &str,
-    pi_id: &str,
+    customer_id: &'a str,
+    invoice_id: &'a str,
+    pi_id: &'a str,
     now: DateTime<Utc>,
     require_client_secret_error: bool,
+}
+
+async fn resolve_open_invoice_payment_intent(
+    req: OpenInvoicePaymentIntent<'_>,
 ) -> Option<Response> {
+    let OpenInvoicePaymentIntent {
+        state,
+        provider,
+        project_id,
+        customer_id,
+        invoice_id,
+        pi_id,
+        now,
+        require_client_secret_error,
+    } = req;
     let pi = provider.get_payment_intent(pi_id).await.ok()?;
     if pi.status == "processing" {
         finish_settled_invoice_payment(
@@ -713,17 +726,18 @@ async fn pg_invoice_pay(
                     .ok()
                     .and_then(|i| i.payment_intent_id)
                 {
-                    if let Some(resp) = resolve_open_invoice_payment_intent(
-                        &state,
-                        provider.as_ref(),
-                        project_id,
-                        &cid,
-                        invoice_id,
-                        &pi_id,
-                        now,
-                        false,
-                    )
-                    .await
+                    if let Some(resp) =
+                        resolve_open_invoice_payment_intent(OpenInvoicePaymentIntent {
+                            state: &state,
+                            provider: provider.as_ref(),
+                            project_id,
+                            customer_id: &cid,
+                            invoice_id,
+                            pi_id: &pi_id,
+                            now,
+                            require_client_secret_error: false,
+                        })
+                        .await
                     {
                         return resp;
                     }
@@ -758,17 +772,18 @@ async fn pg_invoice_pay(
                 }
                 if inv.status == "open" {
                     if let Some(pi_id) = inv.payment_intent_id.as_deref() {
-                        if let Some(resp) = resolve_open_invoice_payment_intent(
-                            &state,
-                            provider.as_ref(),
-                            project_id,
-                            &cid,
-                            invoice_id,
-                            pi_id,
-                            now,
-                            true,
-                        )
-                        .await
+                        if let Some(resp) =
+                            resolve_open_invoice_payment_intent(OpenInvoicePaymentIntent {
+                                state: &state,
+                                provider: provider.as_ref(),
+                                project_id,
+                                customer_id: &cid,
+                                invoice_id,
+                                pi_id,
+                                now,
+                                require_client_secret_error: true,
+                            })
+                            .await
                         {
                             return resp;
                         }

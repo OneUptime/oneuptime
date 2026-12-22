@@ -32,6 +32,14 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
+struct LicenseNotificationContext<'a> {
+    reminder_days: i64,
+    one_uptime_copy: Option<&'a str>,
+    mailer: Option<&'a dyn BillingMailer>,
+    public_url: &'a str,
+    now: DateTime<Utc>,
+}
+
 impl PgLicenseStore {
     /// Marks `"isLicenseEmailPending" = true` for `license_id`, returning `true` if found.
     pub async fn mark_email_pending(&self, license_id: Uuid) -> Result<bool, sqlx::Error> {
@@ -419,18 +427,17 @@ impl PgLicenseStore {
         .await?;
 
         let mut run = LicenseNotificationRun::default();
+        let ctx = LicenseNotificationContext {
+            reminder_days,
+            one_uptime_copy: one_uptime_copy.as_deref(),
+            mailer,
+            public_url,
+            now,
+        };
         for row in rows {
             let license = row_to_license(row);
-            if let Err(err) = Box::pin(self.license_notifications_for(
-                &license,
-                reminder_days,
-                one_uptime_copy.as_deref(),
-                mailer,
-                public_url,
-                now,
-                &mut run,
-            ))
-            .await
+            if let Err(err) =
+                Box::pin(self.license_notifications_for(&license, &ctx, &mut run)).await
             {
                 let message = format!("EnterpriseLicense:SendLicenseNotificationEmails: Error while processing license of {}: {err}", license.company_name);
                 tracing::error!("{message}");
@@ -440,17 +447,19 @@ impl PgLicenseStore {
         Ok(run)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn license_notifications_for(
         &self,
         license: &PgEnterpriseLicense,
-        reminder_days: i64,
-        one_uptime_copy: Option<&str>,
-        mailer: Option<&dyn BillingMailer>,
-        public_url: &str,
-        now: DateTime<Utc>,
+        ctx: &LicenseNotificationContext<'_>,
         run: &mut LicenseNotificationRun,
     ) -> Result<(), sqlx::Error> {
+        let LicenseNotificationContext {
+            reminder_days,
+            one_uptime_copy,
+            mailer,
+            public_url,
+            now,
+        } = *ctx;
         let instances = self.list_instances(license.id).await?;
         let master_admins = master_admin_emails_of(&instances);
         let recipients =
