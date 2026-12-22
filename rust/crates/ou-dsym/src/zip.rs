@@ -5,9 +5,11 @@
 //! ZIP64) and inflates each requested entry lazily, bounding both per-entry and
 //! total uncompressed bytes against zip bombs.
 
-use flate2::{Crc, Decompress, FlushDecompress, Status};
+use flate2::read::DeflateDecoder;
+use flate2::Crc;
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::io::Read;
 
 /// Default maximum uncompressed bytes for one zip entry (CLI default: 512 MiB).
 pub const DEFAULT_MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
@@ -372,26 +374,161 @@ impl<'a> ZipArchive<'a> {
 }
 
 fn inflate(compressed: &[u8], name: &str, size: u64) -> Result<Vec<u8>, String> {
-    let limit = usize::try_from(size.max(1)).unwrap_or(usize::MAX);
-    let mut data = vec![0; limit.saturating_add(1)];
-    let mut inflater = Decompress::new(false);
-    let status = inflater.decompress(compressed, &mut data, FlushDecompress::Finish);
-    let produced = usize::try_from(inflater.total_out()).unwrap_or(usize::MAX);
-    if produced > limit {
+    // Stream deflation bounded to `size + 1` bytes so heap allocation grows only
+    // with actual inflated bytes instead of pre-allocating untrusted central-directory
+    // `uncompressed_size` headers (up to 256–512 MiB per request, #16415).
+    let mut data = Vec::new();
+    let max_read = size.saturating_add(1);
+    let mut decoder = DeflateDecoder::new(compressed).take(max_read);
+    decoder
+        .read_to_end(&mut data)
+        .map_err(|_| corrupt(&format!("{name} cannot be inflated")))?;
+    let produced = byte_len(&data);
+    if produced > size {
         return Err(format!(
             "{name} inflates past the {} bytes it says it holds: the zip file is corrupt or a zip bomb.",
             js_number(size)
         ));
     }
-    if !matches!(status, Ok(Status::StreamEnd)) {
-        return Err(corrupt(&format!("{name} cannot be inflated")));
-    }
-    data.truncate(produced);
-    if byte_len(&data) != size {
+    if produced != size {
         return Err(corrupt(&format!(
             "{name} inflates to {produced} bytes, not the {} it says it holds",
             js_number(size)
         )));
     }
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::DeflateEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    /// Builds a minimal single-entry ZIP archive with arbitrary declared
+    /// `uncompressed_size` and raw `compressed` bytes (for regression testing
+    /// header-vs-payload mismatches and OOM pre-allocation bombs).
+    fn craft_single_entry_zip(
+        name: &str,
+        declared_uncompressed_size: u32,
+        compressed: &[u8],
+        crc: u32,
+    ) -> Vec<u8> {
+        let name_bytes = name.as_bytes();
+        let name_len = u16::try_from(name_bytes.len()).unwrap_or(0);
+        let comp_len = u32::try_from(compressed.len()).unwrap_or(0);
+
+        let mut buf = Vec::new();
+        // Local file header (30 bytes + name + compressed data)
+        buf.extend_from_slice(&LOCAL_SIGNATURE.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        buf.extend_from_slice(&0u16.to_le_bytes()); // flags
+        buf.extend_from_slice(&METHOD_DEFLATED.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        buf.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&comp_len.to_le_bytes());
+        buf.extend_from_slice(&declared_uncompressed_size.to_le_bytes());
+        buf.extend_from_slice(&name_len.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        buf.extend_from_slice(name_bytes);
+        buf.extend_from_slice(compressed);
+
+        let cd_offset = u32::try_from(buf.len()).unwrap_or(0);
+        // Central directory header (46 bytes + name)
+        buf.extend_from_slice(&CENTRAL_SIGNATURE.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        buf.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        buf.extend_from_slice(&0u16.to_le_bytes()); // flags
+        buf.extend_from_slice(&METHOD_DEFLATED.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        buf.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&comp_len.to_le_bytes());
+        buf.extend_from_slice(&declared_uncompressed_size.to_le_bytes());
+        buf.extend_from_slice(&name_len.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        buf.extend_from_slice(&0u16.to_le_bytes()); // disk start
+        buf.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        buf.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        buf.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+        buf.extend_from_slice(name_bytes);
+
+        let cd_size = u32::try_from(buf.len()).unwrap_or(0) - cd_offset;
+        // End of central directory record (22 bytes)
+        buf.extend_from_slice(&END_SIGNATURE.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes()); // disk num
+        buf.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+        buf.extend_from_slice(&1u16.to_le_bytes()); // entries on disk
+        buf.extend_from_slice(&1u16.to_le_bytes()); // total entries
+        buf.extend_from_slice(&cd_size.to_le_bytes());
+        buf.extend_from_slice(&cd_offset.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        buf
+    }
+
+    fn deflate_bytes(plain: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(plain)?;
+        enc.finish()
+    }
+
+    /// Regression test for #16415 (`R2-T6-06`): a tiny crafted ZIP declaring
+    /// `uncompressed_size = 256 MiB` with 4 bytes of truncated deflate payload
+    /// MUST reject immediately via streaming inflation without pre-allocating 256 MiB.
+    #[test]
+    fn streaming_inflate_rejects_huge_declared_size_without_preallocation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Crafted 256 MiB header + 4 bytes of invalid/truncated deflate data.
+        let fake_256_mib = u32::try_from(DSYM_UPLOAD_MAX_ZIP_ENTRY_BYTES)?;
+        let crafted =
+            craft_single_entry_zip("bomb.bin", fake_256_mib, &[0x01, 0x02, 0x03, 0x04], 0);
+        assert!(crafted.len() < 256);
+        let archive = read_zip_entries(&crafted, DSYM_UPLOAD_ZIP_LIMITS)?;
+        let err = archive
+            .read(&archive.entries[0])
+            .err()
+            .ok_or("expected invalid deflate rejection")?;
+        assert!(err.contains("cannot be inflated"), "{err}");
+
+        // 2. Zip bomb inflating past declared size stops at `size + 1` bytes.
+        let compressed_big = deflate_bytes(&vec![b'A'; 4096])?;
+        let bomb_zip = craft_single_entry_zip("overrun.bin", 16, &compressed_big, 0);
+        let bomb_archive = read_zip_entries(&bomb_zip, DSYM_UPLOAD_ZIP_LIMITS)?;
+        let bomb_err = bomb_archive
+            .read(&bomb_archive.entries[0])
+            .err()
+            .ok_or("expected zip bomb rejection")?;
+        assert!(bomb_err.contains("inflates past"), "{bomb_err}");
+
+        // 3. Valid deflate stream shorter than declared size fails length check.
+        let short_compressed = deflate_bytes(b"hello")?;
+        let short_zip = craft_single_entry_zip("short.bin", 100, &short_compressed, 0);
+        let short_archive = read_zip_entries(&short_zip, DSYM_UPLOAD_ZIP_LIMITS)?;
+        let short_err = short_archive
+            .read(&short_archive.entries[0])
+            .err()
+            .ok_or("expected length mismatch rejection")?;
+        assert!(short_err.contains("inflates to 5 bytes"), "{short_err}");
+
+        // 4. Valid deflated entry inflates and passes CRC verification cleanly.
+        let payload = b"valid dsym payload bytes";
+        let valid_comp = deflate_bytes(payload)?;
+        let mut crc = Crc::new();
+        crc.update(payload);
+        let valid_zip = craft_single_entry_zip(
+            "App.dSYM/Contents/Resources/DWARF/App",
+            u32::try_from(payload.len())?,
+            &valid_comp,
+            crc.sum(),
+        );
+        let valid_archive = read_zip_entries(&valid_zip, DSYM_UPLOAD_ZIP_LIMITS)?;
+        assert_eq!(
+            valid_archive.read(&valid_archive.entries[0])?.as_ref(),
+            payload
+        );
+        Ok(())
+    }
 }
