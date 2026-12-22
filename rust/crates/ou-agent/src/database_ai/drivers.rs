@@ -12,15 +12,18 @@
 //!   outlived the job's time budget).
 //!
 //! MySQL never takes a `LOAD DATA LOCAL` request (sqlx does not offer the capability), so a
-//! hostile server can never ask the agent for a file. Its statements are sent as text, each
-//! value written into it as mysql2's `query()` wrote it ([`format_mysql_statement`]): several
-//! of them (`SHOW GLOBAL VARIABLES WHERE ...`, `KILL ...`) cannot be prepared.
+//! hostile server can never ask the agent for a file. Statements that MySQL supports preparing
+//! (`SELECT`, `SET`, etc.) are sent through parameterized `sqlx::query(...).bind(...)` with no
+//! string interpolation; only the two MySQL administrative statements that cannot be prepared
+//! (`KILL QUERY`/`KILL CONNECTION` with a strictly positive `i64` id, and
+//! `SHOW GLOBAL VARIABLES WHERE Variable_name = ?` with a strict `[A-Za-z0-9_.-]` setting name)
+//! use [`build_unpreparable_mysql_sql`].
 
 use super::net::{io_failure, DatabaseTlsOptions};
 use super::resp::{RespConnectOptions, RespConnection};
 use super::settings::DatabaseTlsMode;
 use super::types::DbError;
-use super::value::{iso_text, js_number_text, Obj, Val};
+use super::value::{iso_text, Obj, Val};
 use async_trait::async_trait;
 use chrono::{NaiveDate, NaiveDateTime};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
@@ -347,54 +350,59 @@ pub fn mysql_connect_options(options: &DatabaseConnectOptions) -> MySqlConnectOp
     mysql
 }
 
-/// A text as mysql2's `escape` writes it: quoted, with `\0 \b \t \n \r \x1a " ' \` escaped.
-pub fn escape_mysql_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('\'');
-    for c in text.chars() {
-        match c {
-            '\0' => out.push_str("\\0"),
-            '\u{8}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\u{1a}' => out.push_str("\\Z"),
-            '"' => out.push_str("\\\""),
-            '\'' => out.push_str("\\'"),
-            '\\' => out.push_str("\\\\"),
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
+/// Returns `true` when `sql` can be sent to MySQL/MariaDB via server-side parameterized
+/// `sqlx::query(...).bind(...)`. Administrative `SHOW` and `KILL` statements cannot be
+/// prepared by MySQL (`ER_UNSUPPORTED_PS`) and use [`build_unpreparable_mysql_sql`].
+pub fn is_preparable_mysql_statement(sql: &str) -> bool {
+    let first_word = sql
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    !matches!(first_word.as_str(), "SHOW" | "KILL")
 }
 
-/// `connection.query({ sql, values })` as mysql2 sent it: each `?` replaced, in order, by its
-/// value written as SQL (`NULL`, a number, an escaped text).
-pub fn format_mysql_statement(sql: &str, params: &[SqlParam]) -> String {
-    let mut out = String::with_capacity(sql.len() + 16);
-    let mut values = params.iter();
-    for c in sql.chars() {
-        if c != '?' {
-            out.push(c);
-            continue;
+/// Validates a MySQL system variable name strictly against `[A-Za-z0-9_.-]{1,128}`
+/// (matching `ou-resource-policy`'s `SettingName` rule, with zero quotes, wildcards,
+/// whitespace, or escape characters).
+fn is_safe_mysql_setting_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// Builds the exact SQL for MySQL statements that the server does not allow preparing
+/// (`SHOW ...` and `KILL ...`), rejecting arbitrary parameterization and validating
+/// setting names / integer session IDs strictly instead of hand-escaping arbitrary strings.
+pub fn build_unpreparable_mysql_sql(sql: &str, params: &[SqlParam]) -> Result<String, DbError> {
+    let trimmed = sql.trim();
+    if params.is_empty() {
+        if trimmed.contains('?') {
+            return Err(DbError::message(
+                "Missing parameter for unpreparable MySQL statement.",
+            ));
         }
-        match values.next() {
-            None => out.push('?'),
-            Some(SqlParam::Int(value)) => out.push_str(&value.to_string()),
-            Some(SqlParam::Float(value)) => out.push_str(&js_number_text(*value)),
-            Some(SqlParam::Text(None) | SqlParam::TextArray(None)) => out.push_str("NULL"),
-            Some(SqlParam::Text(Some(text))) => out.push_str(&escape_mysql_string(text)),
-            Some(SqlParam::TextArray(Some(items))) => out.push_str(
-                &items
-                    .iter()
-                    .map(|item| escape_mysql_string(item))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
-        }
+        return Ok(sql.to_string());
     }
-    out
+    match (trimmed, params) {
+        ("KILL QUERY ?", [SqlParam::Int(id)]) if *id > 0 => Ok(format!("KILL QUERY {id}")),
+        ("KILL CONNECTION ?", [SqlParam::Int(id)]) if *id > 0 => {
+            Ok(format!("KILL CONNECTION {id}"))
+        }
+        ("SHOW GLOBAL VARIABLES WHERE Variable_name = ?", [SqlParam::Text(Some(name))])
+            if is_safe_mysql_setting_name(name) =>
+        {
+            Ok(format!(
+                "SHOW GLOBAL VARIABLES WHERE Variable_name = '{name}'"
+            ))
+        }
+        _ => Err(DbError::message(
+            "Unsupported or unsafe parameter for unpreparable MySQL statement.",
+        )),
+    }
 }
 
 struct MySql {
@@ -404,7 +412,8 @@ struct MySql {
 
 /// A cell as mysql2 reads it with `supportBigNumbers`, `bigNumberStrings` and `dateStrings`:
 /// the smaller whole numbers and floats as numbers, a BIGINT and a DECIMAL as their text, dates
-/// as the server wrote them, bytes as their size, the rest as text.
+/// as the server wrote them, bytes as their size, the rest as text. Works identically for both
+/// binary prepared-statement rows (`sqlx::query`) and text-protocol rows (`sqlx::raw_sql`).
 fn mysql_cell(row: &MySqlRow, index: usize, type_name: &str) -> Val {
     let Ok(raw) = row.try_get_raw(index) else {
         return Val::Null;
@@ -412,24 +421,55 @@ fn mysql_cell(row: &MySqlRow, index: usize, type_name: &str) -> Val {
     if raw.is_null() {
         return Val::Null;
     }
-    let text = || {
-        row.try_get_unchecked::<Vec<u8>, _>(index)
-            .ok()
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-    };
-    match type_name.split(' ').next().unwrap_or_default() {
-        "BOOLEAN" | "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "YEAR" | "FLOAT" | "DOUBLE" => {
-            text()
-                .and_then(|text| text.trim().parse::<f64>().ok())
-                .map_or(Val::Null, Val::Num)
+    let unsigned = type_name.ends_with("UNSIGNED");
+    let base_type = type_name.split(' ').next().unwrap_or_default();
+    match base_type {
+        "BOOLEAN" | "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "YEAR" => {
+            if unsigned {
+                row.try_get_unchecked::<u64, _>(index)
+                    .map_or(Val::Null, |v| Val::Num(v as f64))
+            } else {
+                row.try_get_unchecked::<i64, _>(index)
+                    .map_or(Val::Null, |v| Val::Num(v as f64))
+            }
         }
+        "BIGINT" => {
+            if unsigned {
+                row.try_get_unchecked::<u64, _>(index)
+                    .map_or(Val::Null, |v| Val::Str(v.to_string()))
+            } else {
+                row.try_get_unchecked::<i64, _>(index)
+                    .map_or(Val::Null, |v| Val::Str(v.to_string()))
+            }
+        }
+        "FLOAT" => row
+            .try_get_unchecked::<f32, _>(index)
+            .map_or(Val::Null, |v| Val::Num(f64::from(v))),
+        "DOUBLE" => row
+            .try_get_unchecked::<f64, _>(index)
+            .map_or(Val::Null, Val::Num),
+        "DECIMAL" => row
+            .try_get_unchecked::<String, _>(index)
+            .map_or(Val::Null, Val::Str),
+        "DATETIME" | "TIMESTAMP" => row
+            .try_get_unchecked::<NaiveDateTime, _>(index)
+            .map_or(Val::Null, |dt| {
+                Val::Str(dt.format("%Y-%m-%d %H:%M:%S").to_string())
+            }),
+        "DATE" => row
+            .try_get_unchecked::<NaiveDate, _>(index)
+            .map_or(Val::Null, |d| Val::Str(d.format("%Y-%m-%d").to_string())),
         "BIT" | "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
         | "GEOMETRY" => row
             .try_get_unchecked::<Vec<u8>, _>(index)
             .map_or(Val::Null, |bytes| {
                 Val::Str(format!("<{} bytes>", bytes.len()))
             }),
-        _ => text().map_or(Val::Null, Val::Str),
+        _ => row
+            .try_get_unchecked::<Vec<u8>, _>(index)
+            .ok()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .map_or(Val::Null, Val::Str),
     }
 }
 
@@ -452,11 +492,31 @@ impl SqlConnection for MySql {
         let Some(connection) = self.connection.as_mut() else {
             return Err(DbError::message("Connection is closed."));
         };
-        let statement = format_mysql_statement(sql, params);
-        let rows = sqlx::raw_sql(AssertSqlSafe(statement))
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(|err| sql_error(err, &self.endpoint, true))?;
+        let rows = if is_preparable_mysql_statement(sql) {
+            let mut query = sqlx::query(AssertSqlSafe(sql.to_string())).persistent(false);
+            for param in params {
+                query = match param {
+                    SqlParam::Int(value) => query.bind(*value),
+                    SqlParam::Float(value) => query.bind(*value),
+                    SqlParam::Text(value) => query.bind(value.clone()),
+                    SqlParam::TextArray(_) => {
+                        return Err(DbError::message(
+                            "MySQL statements do not accept array bind parameters.",
+                        ));
+                    }
+                };
+            }
+            query
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|err| sql_error(err, &self.endpoint, true))?
+        } else {
+            let statement = build_unpreparable_mysql_sql(sql, params)?;
+            sqlx::raw_sql(AssertSqlSafe(statement))
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|err| sql_error(err, &self.endpoint, true))?
+        };
         Ok(rows.iter().map(mysql_row).collect())
     }
 
@@ -564,23 +624,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_mysql_statement_is_written_as_mysql2_wrote_it() {
+    fn mysql_statements_use_prepared_binds_and_strictly_validate_unpreparable_admin_sql() {
+        assert!(is_preparable_mysql_statement(
+            "SELECT * FROM information_schema.PROCESSLIST WHERE USER = ? LIMIT ?"
+        ));
+        assert!(is_preparable_mysql_statement(
+            "SET SESSION max_execution_time = ?"
+        ));
+        assert!(!is_preparable_mysql_statement(
+            "SHOW GLOBAL VARIABLES WHERE Variable_name = ?"
+        ));
+        assert!(!is_preparable_mysql_statement("KILL QUERY ?"));
+        assert!(!is_preparable_mysql_statement("KILL CONNECTION ?"));
+
         assert_eq!(
-            format_mysql_statement(
-                "SELECT ? AS a WHERE (? IS NULL OR USER = ?) LIMIT ?",
-                &[
-                    SqlParam::Float(9.5),
-                    SqlParam::Text(None),
-                    SqlParam::Text(Some("o'brien\\\n\u{0}".into())),
-                    SqlParam::Int(51),
-                ]
+            build_unpreparable_mysql_sql("SHOW GLOBAL VARIABLES", &[]),
+            Ok("SHOW GLOBAL VARIABLES".to_string())
+        );
+        assert_eq!(
+            build_unpreparable_mysql_sql("KILL QUERY ?", &[SqlParam::Int(42)]),
+            Ok("KILL QUERY 42".to_string())
+        );
+        assert_eq!(
+            build_unpreparable_mysql_sql("KILL CONNECTION ?", &[SqlParam::Int(9)]),
+            Ok("KILL CONNECTION 9".to_string())
+        );
+        assert_eq!(
+            build_unpreparable_mysql_sql(
+                "SHOW GLOBAL VARIABLES WHERE Variable_name = ?",
+                &[SqlParam::Text(Some("max_connections".into()))]
             ),
-            "SELECT 9.5 AS a WHERE (NULL IS NULL OR USER = 'o\\'brien\\\\\\n\\0') LIMIT 51"
+            Ok("SHOW GLOBAL VARIABLES WHERE Variable_name = 'max_connections'".to_string())
         );
-        assert_eq!(
-            format_mysql_statement("KILL QUERY ?", &[SqlParam::Int(42)]),
-            "KILL QUERY 42"
-        );
+
+        // Reject SQL injection attempts, invalid setting names, non-positive IDs, and arbitrary SQL.
+        assert!(build_unpreparable_mysql_sql(
+            "SHOW GLOBAL VARIABLES WHERE Variable_name = ?",
+            &[SqlParam::Text(Some("max_connections' OR '1'='1".into()))]
+        )
+        .is_err());
+        assert!(build_unpreparable_mysql_sql(
+            "SHOW GLOBAL VARIABLES WHERE Variable_name = ?",
+            &[SqlParam::Text(Some("-bad".into()))]
+        )
+        .is_err());
+        assert!(build_unpreparable_mysql_sql("KILL QUERY ?", &[SqlParam::Int(0)]).is_err());
+        assert!(build_unpreparable_mysql_sql("KILL QUERY ?", &[SqlParam::Int(-5)]).is_err());
+        assert!(build_unpreparable_mysql_sql("KILL QUERY ?", &[]).is_err());
+        assert!(build_unpreparable_mysql_sql(
+            "SHOW TABLES LIKE ?",
+            &[SqlParam::Text(Some("users".into()))]
+        )
+        .is_err());
     }
 
     #[test]
