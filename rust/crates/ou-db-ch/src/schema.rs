@@ -632,7 +632,8 @@ pub async fn plan_clickhouse_migrations(
     if migrations.is_empty() {
         return Ok(Vec::new());
     }
-    let applied = applied_migration_names(client, target).await?;
+    let cluster_hosts = query_cluster_hosts(client, target).await.ok();
+    let applied = applied_migration_names(client, target, cluster_hosts).await?;
     Ok(migrations
         .iter()
         .filter(|m| !applied.contains(m.name))
@@ -664,7 +665,8 @@ pub async fn apply_clickhouse_migrations(
             ClickHouseError::Schema(format!("creating {SCHEMA_MIGRATIONS_TABLE} failed: {err}"))
         })?;
 
-    let applied_existing = applied_migration_names(client, target).await?;
+    let cluster_hosts = query_cluster_hosts(client, target).await.ok();
+    let applied_existing = applied_migration_names(client, target, cluster_hosts).await?;
     let mut newly_applied = Vec::new();
     for migration in migrations {
         if applied_existing.contains(migration.name) {
@@ -698,15 +700,35 @@ pub async fn apply_clickhouse_migrations(
 async fn applied_migration_names(
     client: &ClickHouseClient,
     target: &ClusterTarget,
+    cluster_hosts: Option<ClusterHosts>,
 ) -> Result<BTreeSet<String>, ClickHouseError> {
+    let multi_node_hosts = cluster_hosts.filter(|h| h.hosts > 1 || (h.hosts > 0 && !h.is_local));
+    if let Some(hosts) = multi_node_hosts {
+        let cluster_exists_sql = format!(
+            "SELECT count() FROM clusterAllReplicas('{}', system.tables) \
+             WHERE database = '{}' AND name = '{}' FORMAT TSVRaw",
+            target.cluster, target.database, SCHEMA_MIGRATIONS_TABLE
+        );
+        let table_hosts = query_count(client, &cluster_exists_sql).await?;
+        if table_hosts == 0 {
+            return Ok(BTreeSet::new());
+        }
+        if table_hosts >= hosts.hosts {
+            let text = client
+                .execute_on_server(&format!(
+                    "SELECT DISTINCT name FROM clusterAllReplicas('{}', {}.{}) FORMAT TSVRaw",
+                    target.cluster, target.database, SCHEMA_MIGRATIONS_TABLE
+                ))
+                .await?;
+            return Ok(parse_non_empty_lines(&text));
+        }
+    }
+
     let exists_sql = format!(
         "SELECT count() FROM system.tables WHERE database = '{}' AND name = '{}'",
         target.database, SCHEMA_MIGRATIONS_TABLE
     );
-    let count = match client.execute_on_server(&exists_sql).await {
-        Ok(text) => parse_count(&text).unwrap_or(0),
-        Err(_) => return Ok(BTreeSet::new()),
-    };
+    let count = query_count(client, &exists_sql).await?;
     if count == 0 {
         return Ok(BTreeSet::new());
     }
@@ -716,12 +738,15 @@ async fn applied_migration_names(
             target.database, SCHEMA_MIGRATIONS_TABLE
         ))
         .await?;
-    Ok(text
-        .lines()
+    Ok(parse_non_empty_lines(&text))
+}
+
+fn parse_non_empty_lines(text: &str) -> BTreeSet<String> {
+    text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(str::to_string)
-        .collect())
+        .collect()
 }
 
 /// Looks at the server: what `apply_clickhouse_baseline` would do.
@@ -913,18 +938,27 @@ pub async fn apply_clickhouse_baseline(
                 continue;
             }
             let backup_name = format!("{}_preclustered", object.name);
-            if !engines.contains_key(&backup_name) {
-                let rename_sql = format!(
-                    "RENAME TABLE {}.{} TO {}.{} ON CLUSTER '{}'",
-                    target.database, object.name, target.database, backup_name, target.cluster
-                );
-                client.execute_on_server(&rename_sql).await.map_err(|err| {
-                    ClickHouseError::Schema(format!(
-                        "renaming legacy pre-clustered table {} to {} failed: {err}",
-                        object.name, backup_name
-                    ))
-                })?;
+            if engines.contains_key(&backup_name) {
+                return Err(ClickHouseError::Schema(format!(
+                    "cannot rename legacy non-Distributed table {}.{} to {}.{}: backup table {} already exists. Inspect and drop or move {} before retrying migration.",
+                    target.database,
+                    object.name,
+                    target.database,
+                    backup_name,
+                    backup_name,
+                    backup_name
+                )));
             }
+            let rename_sql = format!(
+                "RENAME TABLE {}.{} TO {}.{} ON CLUSTER '{}'",
+                target.database, object.name, target.database, backup_name, target.cluster
+            );
+            client.execute_on_server(&rename_sql).await.map_err(|err| {
+                ClickHouseError::Schema(format!(
+                    "renaming legacy pre-clustered table {} to {} failed: {err}",
+                    object.name, backup_name
+                ))
+            })?;
             force_create.insert(object.name.clone());
         }
     }
@@ -1239,6 +1273,12 @@ async fn inspect_cluster_state(
             parse_table_column_counts(&text).unwrap_or_default(),
             !text.trim().is_empty() || !table_host_counts.is_empty(),
         ),
+        Err(err) if is_unknown_projections_table_error(&err) => {
+            match inspect_cluster_projections_from_ddl(client, target).await {
+                Ok(counts) => (counts, true),
+                Err(_) => (BTreeMap::new(), false),
+            }
+        }
         Err(_) => (BTreeMap::new(), false),
     };
 
@@ -1432,17 +1472,162 @@ async fn existing_skip_indexes(
     Ok(parse_table_pair_set(&text))
 }
 
+#[derive(Deserialize)]
+struct TableCreateQueryRow {
+    name: String,
+    create_table_query: String,
+}
+
+fn is_unknown_projections_table_error(err: &ClickHouseError) -> bool {
+    let text = err.to_string();
+    text.contains("UNKNOWN_TABLE")
+        || text.contains("Code: 60")
+        || (text.contains("system.projections") && text.contains("does not exist"))
+}
+
+fn skip_sql_quoted(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != b'`' && b == b'\\' {
+            i += 2;
+            continue;
+        }
+        if b == quote {
+            if i + 1 < bytes.len() && bytes[i + 1] == quote {
+                i += 2;
+                continue;
+            }
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// Extracts `PROJECTION <name> (` identifiers from a ClickHouse `CREATE TABLE`
+/// statement, skipping single-, double-, and backtick-quoted strings. Used as
+/// the ClickHouse 24.8 fallback when `system.projections` does not exist.
+pub fn parse_projection_names_from_definition(definition: &str) -> Vec<String> {
+    let bytes = definition.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut names = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'\'' || b == b'"' || b == b'`' {
+            i = skip_sql_quoted(bytes, i, b);
+            continue;
+        }
+        let at_word_start =
+            i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if at_word_start
+            && definition[i..].starts_with("PROJECTION")
+            && i + 10 < len
+            && bytes[i + 10].is_ascii_whitespace()
+        {
+            let mut j = i + 10;
+            while j < len && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < len {
+                let (name, after_name) = if bytes[j] == b'`' {
+                    let end = skip_sql_quoted(bytes, j, b'`');
+                    let raw = &definition[j + 1..end.saturating_sub(1)];
+                    (raw.replace("``", "`"), end)
+                } else if bytes[j].is_ascii_alphabetic() || bytes[j] == b'_' {
+                    let start = j;
+                    while j < len && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                        j += 1;
+                    }
+                    (definition[start..j].to_string(), j)
+                } else {
+                    (String::new(), j)
+                };
+                if !name.is_empty() {
+                    let mut k = after_name;
+                    while k < len && bytes[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < len && bytes[k] == b'(' {
+                        names.push(name);
+                    }
+                    i = k;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    names
+}
+
+async fn inspect_cluster_projections_from_ddl(
+    client: &ClickHouseClient,
+    target: &ClusterTarget,
+) -> Result<BTreeMap<(String, String), u64>, ClickHouseError> {
+    let text = client
+        .execute_on_server(&format!(
+            "SELECT name, create_table_query FROM clusterAllReplicas('{}', system.tables) \
+             WHERE database = '{}' FORMAT JSONEachRow",
+            target.cluster, target.database
+        ))
+        .await?;
+    let mut counts: BTreeMap<(String, String), u64> = BTreeMap::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let row: TableCreateQueryRow = serde_json::from_str(line).map_err(|err| {
+            ClickHouseError::Protocol(format!(
+                "expected table DDL JSONEachRow, got {line:?}: {err}"
+            ))
+        })?;
+        let unique: BTreeSet<String> =
+            parse_projection_names_from_definition(&row.create_table_query)
+                .into_iter()
+                .collect();
+        for proj in unique {
+            *counts.entry((row.name.clone(), proj)).or_insert(0) += 1;
+        }
+    }
+    Ok(counts)
+}
+
 async fn existing_projections(
     client: &ClickHouseClient,
     target: &ClusterTarget,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, ClickHouseError> {
-    let text = client
+    match client
         .execute_on_server(&format!(
             "SELECT table, name FROM system.projections WHERE database = '{}' FORMAT TSVRaw",
             target.database
         ))
-        .await?;
-    Ok(parse_table_pair_set(&text))
+        .await
+    {
+        Ok(text) => Ok(parse_table_pair_set(&text)),
+        Err(err) if is_unknown_projections_table_error(&err) => {
+            let text = client
+                .execute_on_server(&format!(
+                    "SELECT name, create_table_query FROM system.tables \
+                     WHERE database = '{}' FORMAT JSONEachRow",
+                    target.database
+                ))
+                .await?;
+            let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let row: TableCreateQueryRow = serde_json::from_str(line).map_err(|e| {
+                    ClickHouseError::Protocol(format!(
+                        "expected table DDL JSONEachRow, got {line:?}: {e}"
+                    ))
+                })?;
+                let names = parse_projection_names_from_definition(&row.create_table_query);
+                if !names.is_empty() {
+                    out.entry(row.name).or_default().extend(names);
+                }
+            }
+            Ok(out)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn parse_table_pair_set(text: &str) -> BTreeMap<String, BTreeSet<String>> {
@@ -2389,10 +2574,11 @@ mod tests {
         let mock_cluster_mig_err = spawn_mock_schema_server(|sql| {
             if sql.contains("FROM system.clusters") {
                 ("200 OK", "2\t1\n".to_string())
-            } else if sql.contains("clusterAllReplicas('prod', system.databases)") {
+            } else if sql.contains("clusterAllReplicas('prod', system.databases)")
+                || (sql.contains("clusterAllReplicas('prod', system.tables)")
+                    && sql.contains("ou_ch_schema_migrations"))
+            {
                 ("200 OK", "2\n".to_string())
-            } else if sql.contains("FROM system.tables WHERE database") {
-                ("200 OK", "1\n".to_string())
             } else if sql.contains("SELECT DISTINCT name FROM") {
                 ("500 Internal Server Error", "mig read failed".to_string())
             } else {
@@ -2434,6 +2620,206 @@ mod tests {
             plan_clickhouse_baseline(&mock_cluster_denied.client, &log_baseline, &target).await?;
         assert_eq!(plan_denied.pending_migrations.len(), 1);
         mock_cluster_denied.handle.abort();
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clickhouse_24_8_projections_multishard_migrations_system_tables_err_and_preclustered_collision(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let with_proj = concat!(
+            "-- ou:statement TLocal\n",
+            "CREATE TABLE __OU_DATABASE__.TLocal\n",
+            "(\n",
+            "    `projectId` String,\n",
+            "    `severity` String,\n",
+            "    PROJECTION proj_sev\n",
+            "    (\n",
+            "        SELECT projectId, severity, count()\n",
+            "        GROUP BY projectId, severity\n",
+            "    ),\n",
+            "    PROJECTION proj_other\n",
+            "    (\n",
+            "        SELECT projectId, count()\n",
+            "        GROUP BY projectId\n",
+            "    )\n",
+            ")\n",
+            "ENGINE = ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')\n",
+            "ORDER BY projectId\n",
+        );
+        let baseline = ClickHouseBaseline::parse(with_proj)?;
+        let target = ClusterTarget::new("telemetry", "prod", None)?;
+
+        // 1. ClickHouse 24.8 single-node: system.projections returns Code: 60 UNKNOWN_TABLE ->
+        // falls back to system.tables.create_table_query so existing proj_sev is NOT re-added
+        // while missing proj_other IS detected!
+        let ddl_with_one_proj = serde_json::json!({
+            "name": "TLocal",
+            "create_table_query": "CREATE TABLE telemetry.TLocal (`projectId` String, `severity` String, PROJECTION `proj_sev` (SELECT projectId, severity, count() GROUP BY projectId, severity)) ENGINE = ReplicatedMergeTree ORDER BY projectId"
+        })
+        .to_string();
+        let mock_ch24_single = spawn_mock_schema_server(move |sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "1\t1\n".to_string())
+            } else if sql.contains("FROM system.databases") {
+                ("200 OK", "1\n".to_string())
+            } else if sql.contains("FROM system.tables AS t") {
+                ("200 OK", "TLocal\tprojectId\nTLocal\tseverity\n".to_string())
+            } else if sql.contains("FROM system.projections") {
+                (
+                    "404 Not Found",
+                    "Code: 60. DB::Exception: Table system.projections does not exist. (UNKNOWN_TABLE)".to_string(),
+                )
+            } else if sql.contains("SELECT name, create_table_query FROM system.tables") {
+                ("200 OK", format!("{ddl_with_one_proj}\n"))
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        let plan_24 =
+            plan_clickhouse_baseline(&mock_ch24_single.client, &baseline, &target).await?;
+        assert_eq!(plan_24.missing_projections["TLocal"], ["proj_other"]);
+        mock_ch24_single.handle.abort();
+
+        // 2. ClickHouse 24.8 multi-node cluster: clusterAllReplicas(..., system.projections) returns
+        // Code: 60 -> falls back to clusterAllReplicas(..., system.tables) create_table_query and
+        // detects replica skew (proj_sev on 2/2 nodes, proj_other on 1/2 nodes -> only proj_other missing!).
+        let ddl_node1 = serde_json::json!({
+            "name": "TLocal",
+            "create_table_query": "CREATE TABLE telemetry.TLocal (`projectId` String, `severity` String, PROJECTION proj_sev (SELECT 1), PROJECTION proj_other (SELECT 2)) ENGINE = ReplicatedMergeTree ORDER BY projectId"
+        })
+        .to_string();
+        let ddl_node2 = serde_json::json!({
+            "name": "TLocal",
+            "create_table_query": "CREATE TABLE telemetry.TLocal (`projectId` String, `severity` String, PROJECTION proj_sev (SELECT 1)) ENGINE = ReplicatedMergeTree ORDER BY projectId"
+        })
+        .to_string();
+        let mock_ch24_cluster = spawn_mock_schema_server(move |sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.databases)") {
+                ("200 OK", "2\n".to_string())
+            } else if sql.contains("SELECT name, count() FROM clusterAllReplicas('prod', system.tables)") {
+                ("200 OK", "TLocal\t2\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.columns)") {
+                (
+                    "200 OK",
+                    "TLocal\tprojectId\t2\nTLocal\tseverity\t2\n".to_string(),
+                )
+            } else if sql.contains("clusterAllReplicas('prod', system.projections)") {
+                (
+                    "404 Not Found",
+                    "Code: 60. DB::Exception: Table system.projections does not exist. (UNKNOWN_TABLE)".to_string(),
+                )
+            } else if sql.contains("SELECT name, create_table_query FROM clusterAllReplicas('prod', system.tables)") {
+                ("200 OK", format!("{ddl_node1}\n{ddl_node2}\n"))
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        let plan_24_cluster =
+            plan_clickhouse_baseline(&mock_ch24_cluster.client, &baseline, &target).await?;
+        assert_eq!(
+            plan_24_cluster.missing_projections["TLocal"],
+            ["proj_other"]
+        );
+        mock_ch24_cluster.handle.abort();
+
+        // 3. Multi-shard migration tracking: shard 2 reads via clusterAllReplicas and sees m_001
+        // recorded on shard 1, so it does NOT re-execute m_001.
+        let custom = [ClickHouseSchemaMigration {
+            name: "m_001",
+            description: "multi-shard migration",
+            required_tables: &["TLocal"],
+            statements: &[
+                "ALTER TABLE __OU_DATABASE__.TLocal ON CLUSTER '__OU_CLUSTER__' COMMENT TABLE 'should-not-rerun'",
+            ],
+        }];
+        let mock_multishard_mig = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.tables)")
+                && sql.contains("ou_ch_schema_migrations")
+            {
+                ("200 OK", "2\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', telemetry.ou_ch_schema_migrations)")
+            {
+                ("200 OK", "m_001\n".to_string())
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        assert!(
+            plan_clickhouse_migrations(&mock_multishard_mig.client, &target, &custom)
+                .await?
+                .is_empty()
+        );
+        let applied =
+            apply_clickhouse_migrations(&mock_multishard_mig.client, &target, &custom).await?;
+        assert!(applied.is_empty());
+        assert!(!mock_multishard_mig
+            .seen
+            .lock()
+            .iter()
+            .any(|q| q.contains("should-not-rerun")));
+        mock_multishard_mig.handle.abort();
+
+        // 4. system.tables error in applied_migration_names propagates instead of silently returning empty.
+        let mock_sys_tables_err = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "1\t1\n".to_string())
+            } else if sql.contains("FROM system.tables WHERE database") {
+                (
+                    "500 Internal Server Error",
+                    "system.tables unavailable".to_string(),
+                )
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        assert!(
+            plan_clickhouse_migrations(&mock_sys_tables_err.client, &target, &custom)
+                .await
+                .is_err()
+        );
+        assert!(
+            apply_clickhouse_migrations(&mock_sys_tables_err.client, &target, &custom)
+                .await
+                .is_err()
+        );
+        mock_sys_tables_err.handle.abort();
+
+        // 5. Pre-clustered rename collision: if legacy non-Distributed table AND `<Table>_preclustered`
+        // both exist, apply_clickhouse_baseline returns a clear Schema error instead of silently skipping.
+        let sample_baseline = ClickHouseBaseline::parse(SAMPLE)?;
+        let mock_collision = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "1\t1\n".to_string())
+            } else if sql.contains("FROM system.databases") {
+                ("200 OK", "1\n".to_string())
+            } else if sql.contains("SELECT name, engine FROM system.tables") {
+                (
+                    "200 OK",
+                    "Events\tMergeTree\nEvents_preclustered\tMergeTree\n".to_string(),
+                )
+            } else if sql.contains("FROM system.tables AS t") {
+                ("200 OK", "Events\tprojectId\nEvents\ttime\n".to_string())
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        let collision_err =
+            apply_clickhouse_baseline(&mock_collision.client, &sample_baseline, &target).await;
+        assert!(
+            matches!(collision_err, Err(ClickHouseError::Schema(ref m)) if m.contains("Events_preclustered") && m.contains("already exists")),
+            "expected pre-clustered collision error, got {collision_err:?}"
+        );
+        mock_collision.handle.abort();
 
         Ok(())
     }
