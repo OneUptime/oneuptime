@@ -42,7 +42,7 @@ pub(super) use crate::query_rewrites::{
     EXCLUDED_RESOURCE_FILTERS_KEY, RESOURCE_FILTERS_KEY,
 };
 pub(super) use crate::scope::{
-    authorize_and_scope_query, CallerContext, OperationKind, TelemetryReadScope,
+    authorize_and_scope_query, CallerContext, OperationKind, ScopeError, TelemetryReadScope,
     TelemetryServiceFilter,
 };
 pub(super) use crate::session_replay::{
@@ -530,7 +530,10 @@ pub(crate) fn authorize_guarded_reader(
     let mut dummy_query = Map::new();
     let scope =
         authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy_query, &[])
-            .map_err(|_| refused_as_nodes_guard(&caller))?;
+            .map_err(|err| match err {
+                ScopeError::PaymentRequired(_) => AnalyticsApiError::from(err),
+                _ => refused_as_nodes_guard(&caller),
+            })?;
     let project_id = caller
         .tenant_id
         .clone()

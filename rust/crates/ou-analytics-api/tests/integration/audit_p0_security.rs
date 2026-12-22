@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Instant;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -2280,6 +2281,600 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
     )
     .await;
     assert!(related["fields"].is_object());
+
+    Ok(())
+}
+
+// ============================================================================
+// #16528 (R3-T1-03): MultiSearch.fields Guard (AuditLog [HIDDEN] + CH Column RBAC)
+// ============================================================================
+
+#[tokio::test]
+async fn r3_t1_03_multi_search_fields_cannot_bypass_audit_log_hidden_guards_or_ch_column_rbac(
+) -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed_labeled_project_resources(&pool, TEST_TENANT_ID).await?;
+
+    let secret_mon_id = Uuid::new_v4().to_string();
+    let entry_id = Uuid::new_v4().to_string();
+    let now_str = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let future_str = (Utc::now() + Duration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+
+    let audit_row = json!({
+        "_id": entry_id,
+        "createdAt": now_str,
+        "projectId": TEST_TENANT_ID,
+        "time": now_str,
+        "actorType": "User",
+        "actorId": Uuid::new_v4().to_string(),
+        "actorName": "Admin",
+        "actorEmail": "admin@example.com",
+        "action": "Update",
+        "resourceType": "Monitor",
+        "resourceId": secret_mon_id,
+        "resourceName": "TopSecret-Monitor-Name",
+        "changes": serde_json::to_string(&json!([{
+            "field": "name",
+            "oldValue": "old-secret",
+            "newValue": "TopSecret-Change-Token"
+        }]))?,
+        "retentionDate": future_str,
+    });
+    ch_client
+        .insert_json_each_row_bytes("AuditLogV2", format!("{audit_row}\n").as_bytes())
+        .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("r3-t1-03-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: TEST_TENANT_ID.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+
+    // User reads AuditLog, and reads Monitor ONLY on LABEL_A (not project-wide),
+    // plus reads telemetry logs (where `retentionDate` is denied).
+    let uid = "aa110000-0000-4000-8000-000000000001";
+    let bearer = add_user(
+        &resolver,
+        TEST_TENANT_ID,
+        uid,
+        vec![
+            perm("ReadAuditLog", &[], false),
+            perm("ReadMonitor", &[LABEL_A], false),
+            perm("ReadTelemetryServiceLog", &[], false),
+        ],
+    )?;
+
+    let router = build_live_router(ch_client, resolver, pool, false);
+    let hdrs = [
+        ("authorization", bearer.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+
+    // 1. AuditLog get-list with top-level MultiSearch targeting hidden `changes` and `resourceName`
+    //    must hold the query to types read in full (Monitor is NOT read in full -> 0 rows).
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/audit-log/get-list",
+        &hdrs,
+        Some(json!({
+            "query": {
+                "action": {
+                    "_type": "MultiSearch",
+                    "fields": ["changes", "resourceName"],
+                    "value": "TopSecret"
+                }
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let list_json: Value = serde_json::from_str(&body)?;
+    assert_eq!(
+        list_json["data"].as_array().map(Vec::len),
+        Some(0),
+        "MultiSearch.fields must not oracle hidden AuditLog rows on get-list: {list_json}"
+    );
+
+    // 2. AuditLog count with MultiSearch targeting `changes` must return 0.
+    let (st_cnt, body_cnt) = send_json(
+        &router,
+        Method::POST,
+        "/audit-log/count",
+        &hdrs,
+        Some(json!({
+            "query": {
+                "action": {
+                    "_type": "MultiSearch",
+                    "fields": ["changes"],
+                    "value": "TopSecret-Change-Token"
+                }
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st_cnt, StatusCode::OK, "{body_cnt}");
+    let cnt_json: Value = serde_json::from_str(&body_cnt)?;
+    assert_eq!(
+        cnt_json["count"], 0,
+        "MultiSearch.fields must not oracle hidden AuditLog rows on count: {cnt_json}"
+    );
+
+    // 3. AuditLog aggregate with MultiSearch inside an operator array targeting `resourceName`
+    //    must return empty data.
+    let start_iso = (Utc::now() - Duration::hours(1)).to_rfc3339();
+    let end_iso = (Utc::now() + Duration::hours(1)).to_rfc3339();
+    let (st_agg, body_agg) = send_json(
+        &router,
+        Method::POST,
+        "/audit-log/aggregate",
+        &hdrs,
+        Some(json!({
+            "aggregateBy": {
+                "query": {
+                    "action": [
+                        { "_type": "NotNull" },
+                        {
+                            "_type": "MultiSearch",
+                            "fields": ["resourceName"],
+                            "value": "TopSecret-Monitor-Name"
+                        }
+                    ]
+                },
+                "startTimestamp": start_iso,
+                "endTimestamp": end_iso,
+                "aggregationType": "Count",
+                "aggregateColumnName": "_id",
+                "aggregationTimestampColumnName": "createdAt",
+                "aggregationInterval": "Hour"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st_agg, StatusCode::OK, "{body_agg}");
+    let agg_json: Value = serde_json::from_str(&body_agg)?;
+    assert_eq!(
+        agg_json["data"].as_array().map(Vec::len),
+        Some(0),
+        "MultiSearch.fields in operator array must not oracle hidden AuditLog rows on aggregate: {agg_json}"
+    );
+
+    // 4. ClickHouse column RBAC: placing denied `retentionDate` inside MultiSearch.fields
+    //    (both top-level and inside an operator array) must be refused with 422 NotAuthorized.
+    for query_payload in [
+        json!({
+            "body": {
+                "_type": "MultiSearch",
+                "fields": ["retentionDate"],
+                "value": "202"
+            }
+        }),
+        json!({
+            "body": [
+                { "_type": "NotNull" },
+                {
+                    "_type": "MultiSearch",
+                    "fields": ["retentionDate"],
+                    "value": "202"
+                }
+            ]
+        }),
+    ] {
+        let (st_col, body_col) = send_json(
+            &router,
+            Method::POST,
+            "/logs/get-list",
+            &hdrs,
+            Some(json!({ "query": query_payload })),
+        )
+        .await?;
+        assert_eq!(
+            st_col,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "MultiSearch.fields referencing denied column must be rejected with 422: {body_col}"
+        );
+    }
+
+    Ok(())
+}
+
+// ============================================================================
+// #16529 (R3-T1-04): ClickHouse TableBillingAccessControl & Unpaid Lockout
+// ============================================================================
+
+#[tokio::test]
+async fn r3_t1_04_clickhouse_table_billing_and_unpaid_lockout_enforced() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed_labeled_project_resources(&pool, TEST_TENANT_ID).await?;
+
+    let second_project = "22222222-2222-4222-8222-222222222222";
+    let now_str = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let future_str = (Utc::now() + Duration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let audit_a = json!({
+        "_id": Uuid::new_v4().to_string(),
+        "createdAt": now_str,
+        "projectId": TEST_TENANT_ID,
+        "time": now_str,
+        "actorType": "User",
+        "actorId": Uuid::new_v4().to_string(),
+        "actorName": "Owner",
+        "actorEmail": "owner@example.com",
+        "action": "Create",
+        "resourceType": "Monitor",
+        "resourceId": Uuid::new_v4().to_string(),
+        "resourceName": "Enterprise-Project-Monitor",
+        "changes": "[]",
+        "retentionDate": future_str,
+    });
+    let audit_b = json!({
+        "_id": Uuid::new_v4().to_string(),
+        "createdAt": now_str,
+        "projectId": second_project,
+        "time": now_str,
+        "actorType": "User",
+        "actorId": Uuid::new_v4().to_string(),
+        "actorName": "Owner",
+        "actorEmail": "owner@example.com",
+        "action": "Create",
+        "resourceType": "Monitor",
+        "resourceId": Uuid::new_v4().to_string(),
+        "resourceName": "Free-Project-Monitor",
+        "changes": "[]",
+        "retentionDate": future_str,
+    });
+    ch_client
+        .insert_json_each_row_bytes("AuditLogV2", format!("{audit_a}\n{audit_b}\n").as_bytes())
+        .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("r3-t1-04-secret"));
+    let owner_uid = "bb220000-0000-4000-8000-000000000001";
+    let admin_uid = "bb220000-0000-4000-8000-000000000002";
+
+    resolver.set_user_global_permissions(
+        owner_uid,
+        UserGlobalAccessPermission {
+            project_ids: vec![TEST_TENANT_ID.to_string(), second_project.to_string()],
+            global_permissions: Vec::new(),
+        },
+    );
+    for pid in [TEST_TENANT_ID, second_project] {
+        resolver.set_user_tenant_permissions(
+            owner_uid,
+            pid,
+            UserTenantAccessPermission {
+                permissions: vec![perm("ProjectOwner", &[], false)],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+    }
+    let owner_token = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: owner_uid.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let owner_bearer = format!("Bearer {owner_token}");
+
+    let admin_token = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: admin_uid.to_string(),
+        session_id: None,
+        is_master_admin: true,
+        exp: None,
+    })?;
+    let admin_bearer = format!("Bearer {admin_token}");
+
+    let billed_router =
+        build_live_router(ch_client.clone(), Arc::clone(&resolver), pool.clone(), true);
+    let self_hosted_router = build_live_router(ch_client, Arc::clone(&resolver), pool, false);
+    let owner_hdrs = [
+        ("authorization", owner_bearer.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+    let admin_hdrs = [
+        ("authorization", admin_bearer.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+
+    // 1. AuditLogV2 (Enterprise-gated) enforces plan tiers, unpaid lockout, and fail-closed unknown plan.
+    for (plan, unpaid, expected_status) in [
+        (Some(PlanType::Free), false, StatusCode::PAYMENT_REQUIRED),
+        (Some(PlanType::Growth), false, StatusCode::PAYMENT_REQUIRED),
+        (Some(PlanType::Scale), false, StatusCode::PAYMENT_REQUIRED),
+        (Some(PlanType::Enterprise), false, StatusCode::OK),
+        (
+            Some(PlanType::Enterprise),
+            true,
+            StatusCode::PAYMENT_REQUIRED,
+        ),
+        (None, false, StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        resolver.add_project(ProjectAuthState {
+            project_id: TEST_TENANT_ID.to_string(),
+            is_blocked: false,
+            current_plan: plan,
+            is_subscription_unpaid: unpaid,
+            requires_sso: false,
+        });
+        for path in ["/audit-log/get-list", "/audit-log/count"] {
+            let (st, body) = send_json(
+                &billed_router,
+                Method::POST,
+                path,
+                &owner_hdrs,
+                Some(json!({})),
+            )
+            .await?;
+            assert_eq!(
+                st, expected_status,
+                "{path} plan={plan:?} unpaid={unpaid}: {body}"
+            );
+        }
+    }
+
+    // 2. LogItemV3 (ungated table) still enforces unpaid subscription lockout (HTTP 402),
+    //    while allowing paid Free plan (HTTP 200).
+    resolver.add_project(ProjectAuthState {
+        project_id: TEST_TENANT_ID.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Free),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let (st_free_log, body_free_log) = send_json(
+        &billed_router,
+        Method::POST,
+        "/logs/get-list",
+        &owner_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_free_log, StatusCode::OK, "{body_free_log}");
+
+    resolver.add_project(ProjectAuthState {
+        project_id: TEST_TENANT_ID.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Free),
+        is_subscription_unpaid: true,
+        requires_sso: false,
+    });
+    let (st_unpaid_log, body_unpaid_log) = send_json(
+        &billed_router,
+        Method::POST,
+        "/logs/get-list",
+        &owner_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(
+        st_unpaid_log,
+        StatusCode::PAYMENT_REQUIRED,
+        "unpaid project must receive 402 on LogItemV3: {body_unpaid_log}"
+    );
+
+    // 3. Master admin bypasses billing & unpaid lockout; self-hosted (BILLING_ENABLED=false) bypasses too.
+    let (st_admin, body_admin) = send_json(
+        &billed_router,
+        Method::POST,
+        "/audit-log/get-list",
+        &admin_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_admin, StatusCode::OK, "{body_admin}");
+
+    let (st_sh, body_sh) = send_json(
+        &self_hosted_router,
+        Method::POST,
+        "/audit-log/get-list",
+        &owner_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_sh, StatusCode::OK, "{body_sh}");
+
+    // 4. Multi-tenant read filters out projects whose plan does not satisfy AuditLogV2 (Enterprise).
+    resolver.add_project(ProjectAuthState {
+        project_id: TEST_TENANT_ID.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.add_project(ProjectAuthState {
+        project_id: second_project.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Free),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let mt_hdrs = [
+        ("authorization", owner_bearer.as_str()),
+        ("is-multi-tenant-query", "true"),
+    ];
+    let (st_mt, body_mt) = send_json(
+        &billed_router,
+        Method::POST,
+        "/audit-log/get-list",
+        &mt_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_mt, StatusCode::OK, "{body_mt}");
+    let mt_json: Value = serde_json::from_str(&body_mt)?;
+    let mt_rows = mt_json["data"].as_array().ok_or("expected data array")?;
+    assert_eq!(
+        mt_rows.len(),
+        1,
+        "only Enterprise project's row should be returned: {mt_json}"
+    );
+    assert_eq!(mt_rows[0]["resourceName"], "Enterprise-Project-Monitor");
+
+    // 5. All 5 Growth-gated RUM ClickHouse models enforce Growth gate in authorize_and_scope_query.
+    for rum_table_name in [
+        "RumSessionV1",
+        "RumSessionChunkV1",
+        "RumProductAnalyticsEventV1",
+        "RumProductAnalyticsSessionV1",
+        "RumProductAnalyticsUserV1",
+    ] {
+        let desc = ou_schema_ir::find_ch_table(rum_table_name).ok_or(rum_table_name)?;
+        let mut free_caller =
+            ou_analytics_api::scope::CallerContext::project_owner(TEST_TENANT_ID, owner_uid);
+        free_caller.is_billing_enabled = true;
+        free_caller.current_plan = Some(PlanType::Free);
+        let mut q = serde_json::Map::new();
+        let err = ou_analytics_api::scope::authorize_and_scope_query(
+            &free_caller,
+            desc,
+            ou_analytics_api::scope::OperationKind::Read,
+            &mut q,
+            &[],
+        );
+        assert!(
+            matches!(
+                err,
+                Err(ou_analytics_api::scope::ScopeError::PaymentRequired(_))
+            ),
+            "{rum_table_name} must reject Free plan with PaymentRequired: {err:?}"
+        );
+
+        let mut growth_caller = free_caller.clone();
+        growth_caller.current_plan = Some(PlanType::Growth);
+        let mut q2 = serde_json::Map::new();
+        ou_analytics_api::scope::authorize_and_scope_query(
+            &growth_caller,
+            desc,
+            ou_analytics_api::scope::OperationKind::Read,
+            &mut q2,
+            &[],
+        )?;
+    }
+
+    Ok(())
+}
+
+// ============================================================================
+// #16595 (R3-T6-11): Session Replay Chunks Byte-Bounded Inside ClickHouse
+// ============================================================================
+
+#[tokio::test]
+async fn r3_t6_11_session_replay_chunks_bounded_inside_clickhouse() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed_labeled_project_resources(&pool, TEST_TENANT_ID).await?;
+
+    let session_id = "r3-t6-11-bounded-session";
+    let tab_id = "tab-main";
+    let now_str = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let future_str = (Utc::now() + Duration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+
+    // Seed RumSessionV1 header
+    let hdr_row = json!({
+        "_id": Uuid::new_v4().to_string(),
+        "createdAt": now_str,
+        "projectId": TEST_TENANT_ID,
+        "rumApplicationId": APP_A,
+        "primaryEntityId": APP_A,
+        "primaryEntityType": "RumApplication",
+        "startTime": now_str,
+        "endTime": now_str,
+        "sessionId": session_id,
+        "version": 1,
+        "isFinalized": true,
+        "retentionDate": future_str,
+    });
+    ch_client
+        .insert_json_each_row_bytes("RumSessionV1Local", format!("{hdr_row}\n").as_bytes())
+        .await?;
+
+    // Seed 3 chunks of 3 MiB each (MAX_SESSION_REPLAY_READ_BYTES = 8 MiB):
+    // - chunk 0 (3 MiB) + chunk 1 (3 MiB) = 6 MiB <= 8 MiB -> served
+    // - chunk 2 (3 MiB) pushes cumulative to 9 MiB > 8 MiB -> ClickHouse sets isServed=0, servedPayload=""
+    let payload_3m = "x".repeat(3 * 1024 * 1024);
+    for idx in 0_u32..3 {
+        let row = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": now_str,
+            "projectId": TEST_TENANT_ID,
+            "rumApplicationId": APP_A,
+            "primaryEntityId": APP_A,
+            "primaryEntityType": "RumApplication",
+            "sessionId": session_id,
+            "tabId": tab_id,
+            "chunkIndex": idx,
+            "version": 1,
+            "sessionStartTime": now_str,
+            "chunkStartTime": now_str,
+            "chunkEndTime": now_str,
+            "payloadEncoding": "raw",
+            "payload": payload_3m,
+            "payloadBytes": payload_3m.len(),
+            "retentionDate": future_str,
+        });
+        ch_client
+            .insert_json_each_row_bytes("RumSessionChunkV1Local", format!("{row}\n").as_bytes())
+            .await?;
+    }
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("r3-t6-11-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: TEST_TENANT_ID.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let uid = "cc330000-0000-4000-8000-000000000001";
+    let bearer = add_user(
+        &resolver,
+        TEST_TENANT_ID,
+        uid,
+        vec![perm("ProjectOwner", &[], false)],
+    )?;
+    let router = build_live_router(ch_client, resolver, pool, true);
+
+    let req = axum::http::Request::builder()
+        .method(Method::POST)
+        .uri("/telemetry/rum/session-replay/chunks")
+        .header("content-type", "application/json")
+        .header("authorization", bearer)
+        .header("tenantid", TEST_TENANT_ID)
+        .body(axum::body::Body::from(
+            json!({
+                "rumApplicationId": APP_A,
+                "sessionId": session_id,
+                "tabId": tab_id,
+                "chunkIndexes": [0, 1, 2],
+            })
+            .to_string(),
+        ))?;
+    let resp = router.oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let omitted = resp
+        .headers()
+        .get("x-oneuptime-replay-omitted-chunks")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    assert_eq!(
+        omitted.as_deref(),
+        Some("2"),
+        "chunk 2 must be omitted by ClickHouse window cap"
+    );
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 10 * 1024 * 1024).await?;
+    // Two served frames: 2 * (8-byte header + 3 MiB payload)
+    assert_eq!(body_bytes.len(), 2 * (8 + 3 * 1024 * 1024));
 
     Ok(())
 }

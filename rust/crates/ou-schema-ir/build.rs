@@ -190,6 +190,15 @@ struct ChColumn {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct TableBillingAccessControl {
+    create: Option<String>,
+    read: Option<String>,
+    update: Option<String>,
+    delete: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ChModel {
     class_name: String,
     table_name: String,
@@ -207,9 +216,14 @@ struct ChModel {
     enable_mcp: bool,
     is_operational_resource: bool,
     is_exported: bool,
+    #[serde(default)]
+    allow_access_if_subscription_is_unpaid: bool,
     /// The model's `accessControl`, null where it gives none.
     #[serde(default)]
     table_access_control: Option<AccessControl>,
+    /// The model's `tableBillingAccessControl`, null where it gives none.
+    #[serde(default)]
+    table_billing_access_control: Option<TableBillingAccessControl>,
     columns: Vec<ChColumn>,
     projections: Vec<String>,
     materialized_views: Vec<String>,
@@ -652,9 +666,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ch_crud_index.push((crud.clone(), ch_idx));
         }
 
+        let billing_lit = match &model.table_billing_access_control {
+            Some(bac) => format!(
+                "Some(ChTableBillingAccessControl {{ create: {}, read: {}, update: {}, delete: {} }})",
+                opt_str_lit(&bac.create),
+                opt_str_lit(&bac.read),
+                opt_str_lit(&bac.update),
+                opt_str_lit(&bac.delete),
+            ),
+            None => "None".to_string(),
+        };
+
         writeln!(
             ch_tables_out,
-            "    ChTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, table_engine: {:?}, crud_api_path: {}, partition_key: {:?}, primary_keys_id: {}, sort_keys_id: {}, sharding_key: {}, default_sort_column: {:?}, ttl_expression: {}, enable_documentation: {}, enable_mcp: {}, is_operational_resource: {}, is_exported: {}, columns_start: {}, columns_len: {}, column_order_id: {}, projections_id: {}, materialized_views_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {} }},",
+            "    ChTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, table_engine: {:?}, crud_api_path: {}, partition_key: {:?}, primary_keys_id: {}, sort_keys_id: {}, sharding_key: {}, default_sort_column: {:?}, ttl_expression: {}, enable_documentation: {}, enable_mcp: {}, is_operational_resource: {}, is_exported: {}, allow_access_if_subscription_is_unpaid: {}, table_billing_access_control: {}, columns_start: {}, columns_len: {}, column_order_id: {}, projections_id: {}, materialized_views_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {} }},",
             model.class_name,
             model.table_name,
             model.singular_name,
@@ -671,6 +696,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             model.enable_mcp,
             model.is_operational_resource,
             model.is_exported,
+            model.allow_access_if_subscription_is_unpaid,
+            billing_lit,
             start,
             len,
             column_order_id,

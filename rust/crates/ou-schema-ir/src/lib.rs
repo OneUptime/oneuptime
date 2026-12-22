@@ -522,6 +522,20 @@ impl ChColumnDescriptor {
     }
 }
 
+/// Static table-level billing plan gate for a ClickHouse analytics model
+/// (`tableBillingAccessControl` on `AnalyticsBaseModel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChTableBillingAccessControl {
+    /// Minimum plan for create (`"Free"`, `"Growth"`, `"Scale"`, `"Enterprise"`).
+    pub create: Option<&'static str>,
+    /// Minimum plan for read.
+    pub read: Option<&'static str>,
+    /// Minimum plan for update.
+    pub update: Option<&'static str>,
+    /// Minimum plan for delete.
+    pub delete: Option<&'static str>,
+}
+
 /// Static metadata descriptor for a ClickHouse analytics table/model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChTableDescriptor {
@@ -555,6 +569,10 @@ pub struct ChTableDescriptor {
     pub is_operational_resource: bool,
     /// Whether exported in `AnalyticsModels/Index.ts` (`false` for internal-only tables).
     pub is_exported: bool,
+    /// Whether access stays open when subscription is unpaid.
+    pub allow_access_if_subscription_is_unpaid: bool,
+    /// Table-level billing plan gating, if any.
+    pub table_billing_access_control: Option<ChTableBillingAccessControl>,
     columns_start: usize,
     columns_len: usize,
     column_order_id: u32,
@@ -984,6 +1002,50 @@ mod tests {
         let monitor = find_pg_table("Monitor").ok_or("missing Monitor")?;
         assert_eq!(monitor.crud_api_path, Some("/monitor"));
         assert!(monitor.slugify_column.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn clickhouse_tables_carry_billing_access_control_metadata(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let audit_log = find_ch_table("AuditLogV2").ok_or("missing AuditLogV2")?;
+        assert!(!audit_log.allow_access_if_subscription_is_unpaid);
+        assert_eq!(
+            audit_log.table_billing_access_control,
+            Some(ChTableBillingAccessControl {
+                create: Some("Enterprise"),
+                read: Some("Enterprise"),
+                update: Some("Enterprise"),
+                delete: Some("Enterprise"),
+            })
+        );
+
+        for rum_table in [
+            "RumSessionV1",
+            "RumSessionChunkV1",
+            "RumProductAnalyticsEventV1",
+            "RumProductAnalyticsSessionV1",
+            "RumProductAnalyticsUserV1",
+        ] {
+            let desc = find_ch_table(rum_table).ok_or(rum_table)?;
+            assert!(!desc.allow_access_if_subscription_is_unpaid);
+            assert_eq!(
+                desc.table_billing_access_control,
+                Some(ChTableBillingAccessControl {
+                    create: Some("Growth"),
+                    read: Some("Growth"),
+                    update: Some("Growth"),
+                    delete: Some("Growth"),
+                }),
+                "unexpected billing gate on {rum_table}"
+            );
+        }
+
+        for ungated in ["LogItemV3", "SpanItemV3", "MetricItemV3"] {
+            let desc = find_ch_table(ungated).ok_or(ungated)?;
+            assert!(!desc.allow_access_if_subscription_is_unpaid);
+            assert_eq!(desc.table_billing_access_control, None);
+        }
         Ok(())
     }
 

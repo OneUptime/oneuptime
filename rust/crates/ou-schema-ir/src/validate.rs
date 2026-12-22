@@ -75,6 +75,9 @@ const VALID_SERVER_OWNED: &[&str] = &["always", "after-create", "shared"];
 /// Allowed ClickHouse `tableEngine` values.
 const VALID_CH_ENGINES: &[&str] = &["MergeTree", "ReplacingMergeTree", "AggregatingMergeTree"];
 
+/// Allowed `tableBillingAccessControl` plan names (`PlanType`).
+const VALID_BILLING_PLANS: &[&str] = &["Free", "Growth", "Scale", "Enterprise"];
+
 /// Returns the expected ClickHouse base DDL type for a logical `TableColumnType` value
 /// (`packages/Common/Types/AnalyticsDatabase/TableColumnType.ts`), matching `ou-db-ch/baseline/schema.sql`.
 pub fn expected_clickhouse_base_type(column_type: &str) -> Option<&'static str> {
@@ -746,6 +749,26 @@ fn validate_clickhouse_models(
                 ),
             ));
         }
+
+        if let Some(ref bac) = model.table_billing_access_control {
+            for (op_name, plan) in [
+                ("create", &bac.create),
+                ("read", &bac.read),
+                ("update", &bac.update),
+                ("delete", &bac.delete),
+            ] {
+                if let Some(plan) = plan {
+                    if !VALID_BILLING_PLANS.contains(&plan.as_str()) {
+                        issues.push(SchemaValidationIssue::new(
+                            &subject,
+                            format!(
+                                "tableBillingAccessControl.{op_name} has invalid plan {plan:?}"
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     ch_columns_total
@@ -1048,6 +1071,16 @@ mod tests {
         let ch_empty = SchemaIrChModel {
             table_engine: "Memory".to_string(),
             crud_api_path: Some("no-slash".to_string()),
+            table_billing_access_control: Some(
+                crate::document::SchemaIrTableBillingAccessControl {
+                    create: Some("BogusPlan".to_string()),
+                    read: None,
+                    update: None,
+                    delete: None,
+                    readable_below_plan: false,
+                    delete_stays_gated: false,
+                },
+            ),
             ..SchemaIrChModel::default()
         };
 

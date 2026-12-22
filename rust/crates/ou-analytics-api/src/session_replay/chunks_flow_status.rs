@@ -100,47 +100,23 @@ pub(crate) async fn rum_replay_chunks(
         .or(requested_app_id)
         .unwrap_or_default();
 
-    let idx_list: String = chunk_indexes
-        .iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let mut stmt = Statement::from_sql("SELECT chunkIndex, payload FROM ");
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id);
-    if !resolved_app_id.is_empty() {
-        stmt.push_sql(" AND rumApplicationId = ");
-        stmt.push_param(ChParamType::String, resolved_app_id);
-    }
-    stmt.push_sql(" AND sessionId = ");
-    stmt.push_text_param(&session_id, ParamOptions::plain());
-    stmt.push_sql(" AND tabId = ");
-    stmt.push_text_param(&tab_id, ParamOptions::plain());
-    stmt.push_sql(&format!(
-        " AND chunkIndex IN ({idx_list}) AND retentionDate >= now() \
-         ORDER BY chunkIndex ASC, version DESC \
-         LIMIT 1 BY chunkIndex"
-    ));
+    let stmt = build_replay_chunks_statement(
+        state.client.database(),
+        &project_id,
+        &resolved_app_id,
+        &session_id,
+        &tab_id,
+        &chunk_indexes,
+        MAX_SESSION_REPLAY_READ_BYTES,
+    );
 
     let rows = state
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
 
-    let mut owned_chunks: Vec<(u32, String)> = Vec::with_capacity(rows.len());
-    for row in rows {
-        if let Some(obj) = row.as_object() {
-            let idx = u32::try_from(json_i64(obj, "chunkIndex")).unwrap_or(0);
-            let payload = json_str(obj, "payload");
-            owned_chunks.push((idx, payload));
-        }
-    }
-    owned_chunks.sort_by_key(|(idx, _)| *idx);
-    let borrowed: Vec<(u32, &str)> = owned_chunks.iter().map(|(i, s)| (*i, s.as_str())).collect();
     let (body_bytes, mut omitted) =
-        encode_replay_chunk_frames(&borrowed, MAX_SESSION_REPLAY_READ_BYTES);
+        encode_bounded_replay_chunk_rows(&rows, MAX_SESSION_REPLAY_READ_BYTES);
 
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(
@@ -168,6 +144,109 @@ pub(crate) async fn rum_replay_chunks(
     }
 
     Ok((StatusCode::OK, resp_headers, body_bytes).into_response())
+}
+
+/// Builds the ClickHouse two-level window query that bounds returned session replay
+/// chunk payload bytes inside ClickHouse before streaming over the wire
+/// (`SessionReplayReadService.ts:3741-3775`, `#16595`):
+/// - Innermost: deduplicates `ReplacingMergeTree` rows via `LIMIT 1 BY chunkIndex`.
+/// - Middle: computes cumulative `sum(length(payload))` in `chunkIndex` order and marks
+///   `isServed` when cumulative bytes `<= max_bytes` OR `row_number() = 1`.
+/// - Outermost: ships `if(isServed, payload, '') AS servedPayload` so omitted chunks keep
+///   their index for `X-OneUptime-Replay-Omitted-Chunks` without transferring bytes.
+pub(crate) fn build_replay_chunks_statement(
+    database: &str,
+    project_id: &str,
+    rum_application_id: &str,
+    session_id: &str,
+    tab_id: &str,
+    chunk_indexes: &[u32],
+    max_bytes: usize,
+) -> Statement {
+    let idx_list: String = chunk_indexes
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let mut stmt = Statement::from_sql(
+        "SELECT chunkIndex, if(isServed, payload, '') AS servedPayload, isServed FROM (\
+         SELECT chunkIndex, payload, (\
+         sum(length(payload)) OVER (ORDER BY chunkIndex ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) <= ",
+    );
+    stmt.push_param(ChParamType::UInt64, max_bytes.to_string());
+    stmt.push_sql(
+        " OR row_number() OVER (ORDER BY chunkIndex ASC) = 1) AS isServed FROM (\
+         SELECT chunkIndex, payload FROM ",
+    );
+    stmt.push_identifier(database);
+    stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id.to_string());
+    if !rum_application_id.is_empty() {
+        stmt.push_sql(" AND rumApplicationId = ");
+        stmt.push_param(ChParamType::String, rum_application_id.to_string());
+    }
+    stmt.push_sql(" AND sessionId = ");
+    stmt.push_text_param(session_id, ParamOptions::plain());
+    stmt.push_sql(" AND tabId = ");
+    stmt.push_text_param(tab_id, ParamOptions::plain());
+    stmt.push_sql(&format!(
+        " AND chunkIndex IN ({idx_list}) AND retentionDate >= now() \
+         ORDER BY chunkIndex ASC, version DESC \
+         LIMIT 1 BY chunkIndex)) ORDER BY chunkIndex ASC"
+    ));
+    stmt
+}
+
+fn row_is_served(obj: &Map<String, Value>) -> bool {
+    match obj.get("isServed") {
+        None => true,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_u64() != Some(0),
+        Some(Value::String(s)) => s == "1" || s.eq_ignore_ascii_case("true"),
+        Some(_) => false,
+    }
+}
+
+/// Applies both ClickHouse's `isServed` prefix decision and Rust-side `max_bytes`
+/// defense-in-depth cap before binary framing (`SessionReplayReadService.ts:3801-3835`).
+pub(crate) fn encode_bounded_replay_chunk_rows(
+    rows: &[Value],
+    max_bytes: usize,
+) -> (Vec<u8>, Vec<u32>) {
+    let mut parsed: Vec<(u32, String, bool)> = Vec::with_capacity(rows.len());
+    for row in rows {
+        if let Some(obj) = row.as_object() {
+            let idx = u32::try_from(json_i64(obj, "chunkIndex")).unwrap_or(0);
+            let payload = if obj.contains_key("servedPayload") {
+                json_str(obj, "servedPayload")
+            } else {
+                json_str(obj, "payload")
+            };
+            let served = row_is_served(obj);
+            parsed.push((idx, payload, served));
+        }
+    }
+    parsed.sort_by_key(|(idx, _, _)| *idx);
+
+    let mut served_prefix: Vec<(u32, &str)> = Vec::with_capacity(parsed.len());
+    let mut omitted: Vec<u32> = Vec::new();
+    for (idx, payload, is_served) in &parsed {
+        if !*is_served || !omitted.is_empty() {
+            omitted.push(*idx);
+            continue;
+        }
+        served_prefix.push((*idx, payload.as_str()));
+    }
+
+    let (body_bytes, cap_omitted) = encode_replay_chunk_frames(&served_prefix, max_bytes);
+    for idx in cap_omitted {
+        if !omitted.contains(&idx) {
+            omitted.push(idx);
+        }
+    }
+    omitted.sort_unstable();
+    (body_bytes, omitted)
 }
 
 /// `POST /telemetry/rum/session-replay/heartbeat`: updates caller's own
@@ -1587,4 +1666,59 @@ pub(crate) async fn rum_replay_users(
         Json(json!({ "users": users, "nextCursor": next_cursor })),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod replay_chunks_window_tests {
+    use super::*;
+
+    #[test]
+    fn replay_chunks_sql_bounds_cumulative_bytes_inside_clickhouse() {
+        let stmt = build_replay_chunks_statement(
+            "oneuptime",
+            "proj-1",
+            "app-1",
+            "sess-1",
+            "tab-1",
+            &[0, 1, 2],
+            MAX_SESSION_REPLAY_READ_BYTES,
+        );
+        assert!(
+            stmt.sql
+                .contains("if(isServed, payload, '') AS servedPayload, isServed"),
+            "SQL must project non-cyclic servedPayload and isServed: {}",
+            stmt.sql
+        );
+        assert!(
+            stmt.sql.contains(
+                "sum(length(payload)) OVER (ORDER BY chunkIndex ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+            ),
+            "SQL must bound cumulative payload bytes via ClickHouse window sum: {}",
+            stmt.sql
+        );
+        assert!(
+            stmt.sql
+                .contains("row_number() OVER (ORDER BY chunkIndex ASC) = 1"),
+            "SQL must always serve the first requested chunk: {}",
+            stmt.sql
+        );
+        assert!(
+            stmt.sql
+                .contains("ORDER BY chunkIndex ASC, version DESC LIMIT 1 BY chunkIndex"),
+            "SQL must deduplicate ReplacingMergeTree versions in inner subquery: {}",
+            stmt.sql
+        );
+    }
+
+    #[test]
+    fn bounded_replay_rows_stop_at_first_unserved_chunk_and_keep_defense_in_depth_cap() {
+        let rows = vec![
+            json!({ "chunkIndex": 0, "servedPayload": "aaaa", "isServed": 1 }),
+            json!({ "chunkIndex": 1, "servedPayload": "", "isServed": 0 }),
+            json!({ "chunkIndex": 2, "servedPayload": "bbbb", "isServed": 1 }),
+        ];
+        let (body, omitted) = encode_bounded_replay_chunk_rows(&rows, 1024);
+        assert_eq!(body.len(), 8 + 4);
+        assert_eq!(omitted, vec![1, 2]);
+    }
 }

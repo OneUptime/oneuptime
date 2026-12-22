@@ -361,6 +361,9 @@ impl From<ScopeError> for AnalyticsApiError {
         match err {
             ScopeError::BadData(m) => Self::BadData(m),
             ScopeError::NotAuthenticated(m) => Self::NotAuthenticated(m),
+            ScopeError::PaymentRequired(m) => {
+                Self::Refused(ExceptionCode::PaymentRequiredException, m)
+            }
             ScopeError::NotAuthorized(m) => Self::NotAuthorized(m),
         }
     }
@@ -481,7 +484,10 @@ impl<E: Into<AnalyticsApiError>> From<E> for RouteError {
 
 impl IntoResponse for RouteError {
     fn into_response(self) -> Response {
-        let field = match self.0 {
+        let field = match &self.0 {
+            AnalyticsApiError::Refused(ExceptionCode::PaymentRequiredException, _) => {
+                ErrorField::Error
+            }
             AnalyticsApiError::Refused(..) => ErrorField::Message,
             _ => ErrorField::Error,
         };
