@@ -3002,7 +3002,10 @@ mod tests {
                 ("PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS", "100"),
             ],
         )?;
-        let daemon = ProbeDaemon::new(cfg)?;
+        let daemon = ProbeDaemon::new(cfg.clone())?.with_executor(
+            MonitorExecutor::from_config(&cfg)
+                .with_ssrf_policy(crate::test_support::loopback_ssrf_policy()),
+        );
 
         // 1. 429 on /monitor/list sets ServerBusy backoff so a second immediate poll skips HTTP.
         let _ = daemon.poll_and_execute_monitors_once().await?;
@@ -3313,7 +3316,10 @@ mod tests {
             &format!("http://{addr}"),
             &[("PROBE_NETWORK_DEVICE_POLL_CONCURRENCY", "25")],
         )?;
-        let mut daemon = ProbeDaemon::new(cfg)?;
+        let mut daemon = ProbeDaemon::new(cfg.clone())?.with_executor(
+            MonitorExecutor::from_config(&cfg)
+                .with_ssrf_policy(crate::test_support::loopback_ssrf_policy()),
+        );
         // Override 10-minute deadline in test to 200ms so deadline enforcement executes fast.
         daemon.network_device_poll_deadline = Duration::from_millis(200);
 

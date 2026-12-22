@@ -269,6 +269,9 @@ impl AgentlessCoordinator {
     /// v1/v2c/v3, reverse DNS, NetBIOS NBSTAT, incremental progress uploads, and scan deadlines),
     /// and posts progress + final results to `POST /probe/discovery-scan/result`.
     pub async fn poll_discovery_scans_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
+        if !self.is_agentless_allowed() {
+            return Ok(0);
+        }
         let running: Vec<String> = self
             .running_discovery_scans
             .lock()
@@ -3896,6 +3899,48 @@ mod tests {
         assert_eq!(lc_rep["openStackCloudCheckId"], json!("chk-lc-1"));
         assert_eq!(lc_rep["lifecycle"][0]["status"], json!("Swept"));
         assert!(!serde_json::to_string(lc_rep)?.contains("ultra-secret-lc-chk"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn multi_tenant_global_probe_refuses_discovery_scans_without_polling() -> TestResult {
+        let list_hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = Arc::clone(&list_hits);
+        let app = Router::new().route(
+            "/probe-ingest/probe/discovery-scan/list",
+            post(move || {
+                let hits = Arc::clone(&hits_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([{ "id": "scan-blocked", "cidr": "169.254.169.254/32" }]))
+                }
+            }),
+        );
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-global-mt"),
+            ("PROBE_KEY", "a-strong-random-key-global-mt"),
+            ("REGISTER_PROBE_KEY", "a-strong-register-key-global-mt"),
+            ("BILLING_ENABLED", "true"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        assert!(cfg.is_multi_tenant_global_probe());
+        assert!(!cfg.allow_private_network_monitors);
+        let client = ProbeApiClient::new(&cfg)?;
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+        assert!(!coord.is_agentless_allowed());
+        assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 0);
+        assert_eq!(
+            list_hits.load(Ordering::SeqCst),
+            0,
+            "multi-tenant global probe must never poll /probe/discovery-scan/list"
+        );
         Ok(())
     }
 }

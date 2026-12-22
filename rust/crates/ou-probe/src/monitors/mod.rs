@@ -39,8 +39,8 @@ use crate::monitors::dns_monitor::{
 use crate::monitors::icmp_capability::{IcmpCapability, IcmpStatus};
 use crate::monitors::network::{
     check_port, check_port_with_options, check_port_with_resolver, query_ntp,
-    query_ntp_with_resolver, strip_ipv6_brackets, HostResolver, NetworkPathMonitor,
-    PinnedHostResolver, SystemResolver,
+    query_ntp_with_resolver, sanitize_trace_route_hops, strip_ipv6_brackets, HostResolver,
+    NetworkPathMonitor, PinnedHostResolver, SystemResolver,
 };
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
@@ -73,7 +73,7 @@ use crate::wire::{
 };
 use chrono::Utc;
 use http::Method;
-use ou_http_kit::SsrfPolicy;
+use ou_http_kit::{classify_ip, AddressTier, SsrfPolicy};
 use ou_runtime::app_metrics::probe as metrics;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -306,10 +306,75 @@ impl MonitorExecutor {
         }
     }
 
-    /// Runs a bounded ping check returning `(DeviceReachabilityCheck, Option<PingMonitorResponse>)`.
+    /// Returns whether ICMP fallback (TCP port probe) is currently active.
+    pub(crate) fn is_icmp_fallback_active(&self) -> bool {
+        self.icmp.is_fallback_active()
+    }
+
+    /// Returns the TCP port used when ICMP fallback is active.
+    pub(crate) fn icmp_fallback_port(&self) -> u16 {
+        self.icmp.fallback_port()
+    }
+
+    /// Filters a slice of IP addresses against `self.ssrf_policy`, returning permitted IPs
+    /// ordered IPv4-first and deduplicated.
+    pub(crate) fn filter_approved_ips(&self, ips: &[IpAddr]) -> Vec<IpAddr> {
+        let permitted = |ip: IpAddr| -> bool {
+            if self
+                .ssrf_policy
+                .allowlist
+                .iter()
+                .any(|entry| entry.matches_ip(ip))
+            {
+                return true;
+            }
+            match classify_ip(ip) {
+                AddressTier::Public => true,
+                AddressTier::Private => self.ssrf_policy.allow_private_networks,
+                AddressTier::Forbidden => false,
+            }
+        };
+        let (ipv4, ipv6): (Vec<IpAddr>, Vec<IpAddr>) = ips
+            .iter()
+            .copied()
+            .filter(|&ip| permitted(ip))
+            .partition(IpAddr::is_ipv4);
+        let mut out = Vec::with_capacity(ipv4.len() + ipv6.len());
+        for ip in ipv4.into_iter().chain(ipv6) {
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+        out
+    }
+
+    /// Runs a bounded, SSRF-validated and IP-pinned ping check returning
+    /// `(DeviceReachabilityCheck, Option<PingMonitorResponse>)`.
     pub async fn check_device_reachability(
         &self,
         host: &str,
+        timeout: Duration,
+    ) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
+        let port = if self.icmp.is_fallback_active() {
+            self.icmp.fallback_port()
+        } else {
+            80
+        };
+        let approved_ips = match self.validate_monitor_target_host(host, port, timeout).await {
+            Ok(ips) => ips,
+            Err(refusal) => {
+                return device_reachability_refused(refusal.failure_cause);
+            }
+        };
+        self.check_device_reachability_pinned(host, approved_ips.as_deref(), timeout)
+            .await
+    }
+
+    /// Runs a bounded ping check using pre-validated, pinned IP addresses (no unvalidated DNS).
+    pub(crate) async fn check_device_reachability_pinned(
+        &self,
+        host: &str,
+        approved_ips: Option<&[IpAddr]>,
         timeout: Duration,
     ) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
         let Some(target) = PingTarget::new(host) else {
@@ -330,23 +395,48 @@ impl MonitorExecutor {
             );
         };
         let target_is_dns = target.address().parse::<IpAddr>().is_err();
+        let permitted_ips = approved_ips.map(|ips| self.filter_approved_ips(ips));
+        if let Some(ref ips) = permitted_ips {
+            if ips.is_empty() {
+                let msg = if self.ssrf_policy.opaque_errors {
+                    "Target could not be reached.".to_string()
+                } else {
+                    format!("Monitor target host {host} is not allowed.")
+                };
+                return device_reachability_refused(msg);
+            }
+        } else if !self.ssrf_policy.allow_private_networks {
+            let msg = if self.ssrf_policy.opaque_errors {
+                "Target could not be reached.".to_string()
+            } else {
+                format!("Could not resolve '{host}'")
+            };
+            return device_reachability_refused(msg);
+        }
+
         if self.icmp.is_fallback_active() {
-            let out = check_port(target.address(), self.icmp.fallback_port(), timeout, 0).await;
+            let fallback_port = self.icmp.fallback_port();
+            let (out, resolved_address) = match permitted_ips.as_deref() {
+                Some(ips) if target_is_dns => {
+                    let pinned = PinnedHostResolver(ips.to_vec());
+                    let out = check_port_with_resolver(
+                        &pinned,
+                        target.address(),
+                        fallback_port,
+                        timeout,
+                        0,
+                        false,
+                    )
+                    .await;
+                    (out, ips.first().map(ToString::to_string))
+                }
+                _ => (
+                    check_port(target.address(), fallback_port, timeout, 0).await,
+                    None,
+                ),
+            };
             let failure =
                 (!out.is_online && !out.failure_cause.is_empty()).then_some(out.failure_cause);
-            let resolved_address = if target_is_dns {
-                tokio::time::timeout(
-                    timeout.min(Duration::from_secs(2)),
-                    tokio::net::lookup_host((target.address(), self.icmp.fallback_port())),
-                )
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .and_then(|mut iter| iter.next())
-                .map(|sock| sock.ip().to_string())
-            } else {
-                None
-            };
             let resolved_host = resolved_address
                 .as_ref()
                 .map(|_| target.address().to_string());
@@ -378,6 +468,15 @@ impl MonitorExecutor {
                 Some(ping_resp),
             );
         }
+        let pinned_ip = if target_is_dns {
+            permitted_ips
+                .as_deref()
+                .and_then(|ips| ips.first().copied())
+        } else {
+            None
+        };
+        let pinned_target = pinned_ip.map(PingTarget::from_ip);
+        let effective_target = pinned_target.as_ref().unwrap_or(&target);
         let check = PingCheck {
             program: &self.ping_program,
             timeout,
@@ -385,7 +484,7 @@ impl MonitorExecutor {
             monitor_id: None,
             online_check: None,
         };
-        match ping(&target, check).await {
+        match ping(effective_target, check).await {
             Some(out) => {
                 let avg = out
                     .ping_response
@@ -406,10 +505,10 @@ impl MonitorExecutor {
                     .map(|p| p.packets_received)
                     .or(out.packets_received);
                 let (resolved_host, resolved_address) = if target_is_dns {
-                    match out
-                        .resolved_address
-                        .filter(|ip| ip.parse::<IpAddr>().is_ok())
-                    {
+                    match pinned_ip.map(|ip| ip.to_string()).or_else(|| {
+                        out.resolved_address
+                            .filter(|ip| ip.parse::<IpAddr>().is_ok())
+                    }) {
                         Some(ip) => (Some(target.address().to_string()), Some(ip)),
                         None => (None, None),
                     }
@@ -446,9 +545,54 @@ impl MonitorExecutor {
         }
     }
 
-    /// Runs a traceroute path diagnostic using the executor's bounded `NetworkPathMonitor`.
+    /// Runs an SSRF-validated and IP-pinned traceroute path diagnostic using the executor's
+    /// bounded `NetworkPathMonitor`.
     pub async fn trace_network_path(&self, host: &str, timeout: Duration) -> NetworkPathTrace {
-        self.path_monitor.diagnose(host, true, timeout).await
+        match self.validate_monitor_target_host(host, 80, timeout).await {
+            Ok(approved_ips) => {
+                self.trace_network_path_pinned(host, approved_ips.as_deref(), timeout)
+                    .await
+            }
+            Err(refusal) => path_trace_refused(host, refusal.failure_cause),
+        }
+    }
+
+    /// Runs a traceroute path diagnostic against already-validated, pinned IP addresses without
+    /// performing an unpinned OS DNS lookup, and redacts non-public intermediate hops when
+    /// private networks are disallowed.
+    pub(crate) async fn trace_network_path_pinned(
+        &self,
+        destination: &str,
+        approved_ips: Option<&[IpAddr]>,
+        timeout: Duration,
+    ) -> NetworkPathTrace {
+        let permitted_ips = match approved_ips {
+            Some(ips) => self.filter_approved_ips(ips),
+            None => match self
+                .validate_monitor_target_host(destination, 80, timeout)
+                .await
+            {
+                Ok(Some(ips)) => self.filter_approved_ips(&ips),
+                Ok(None) => Vec::new(),
+                Err(refusal) => return path_trace_refused(destination, refusal.failure_cause),
+            },
+        };
+        if permitted_ips.is_empty() {
+            let reason = if self.ssrf_policy.opaque_errors {
+                "Target could not be reached.".to_string()
+            } else {
+                format!("No permitted target addresses available for '{destination}'")
+            };
+            return path_trace_refused(destination, reason);
+        }
+        let mut trace = self
+            .path_monitor
+            .diagnose_pinned(destination, &permitted_ips, true, timeout)
+            .await;
+        if let Some(ref mut tr) = trace.trace_route {
+            sanitize_trace_route_hops(tr, &self.ssrf_policy);
+        }
+        trace
     }
 
     /// How an SSL Certificate check asks a certificate's issuer whether it has revoked it;
@@ -468,9 +612,16 @@ impl MonitorExecutor {
         self.browser_runner.playwright_status()
     }
 
-    async fn trace_failed_network_path(&self, destination: &str) -> NetworkPathTrace {
+    async fn trace_failed_network_path(
+        &self,
+        destination: &str,
+        approved_ips: Option<&[IpAddr]>,
+    ) -> NetworkPathTrace {
         match check_budget::path_trace_timeout() {
-            Some(left) => self.path_monitor.diagnose(destination, true, left).await,
+            Some(left) => {
+                self.trace_network_path_pinned(destination, approved_ips, left)
+                    .await
+            }
             None => path_trace_skipped(destination),
         }
     }
@@ -667,13 +818,13 @@ impl MonitorExecutor {
 
 /// Why a non-HTTP monitor step refused to dial its target host.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct TargetRefusal {
-    failure_cause: String,
+pub(crate) struct TargetRefusal {
+    pub(crate) failure_cause: String,
     /// True when DNS resolution failed under strict policy (not a policy block),
     /// so an offline probe may still suppress reporting via `OnlineCheck`.
-    check_probe_online: bool,
+    pub(crate) check_probe_online: bool,
     /// True when DNS resolution itself timed out.
-    is_timeout: bool,
+    pub(crate) is_timeout: bool,
 }
 
 /// Why a configured server's name gave no address to query.
@@ -709,7 +860,7 @@ type ResolverFailure = (String, Option<bool>);
 
 impl MonitorExecutor {
     /// Validates a non-HTTP monitor target `host` against `self.ssrf_policy` before dialing.
-    async fn validate_monitor_target_host(
+    pub(crate) async fn validate_monitor_target_host(
         &self,
         host: &str,
         port: u16,
@@ -1125,6 +1276,52 @@ fn ntp_target(destination: &str, step_port: Option<u16>) -> (String, u16) {
     (host, port)
 }
 
+/// Refused reachability verdict when a target host violates `SsrfPolicy`.
+fn device_reachability_refused(
+    failure_cause: String,
+) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
+    (
+        DeviceReachabilityCheck {
+            is_online: false,
+            avg_rtt_ms: None,
+            packet_loss_percent: Some(100.0),
+            failure_cause: Some(failure_cause.clone()),
+            resolved_host: None,
+            resolved_address: None,
+            packets_sent: Some(0),
+            packets_received: Some(0),
+        },
+        Some(PingMonitorResponse {
+            packets_sent: 0,
+            packets_received: 0,
+            packet_loss_percent: 100.0,
+            min_round_trip_time_in_ms: None,
+            avg_round_trip_time_in_ms: None,
+            max_round_trip_time_in_ms: None,
+            jitter_in_ms: None,
+            is_reachable: Some(false),
+            failure_cause: Some(failure_cause),
+        }),
+    )
+}
+
+/// Refused path trace when a destination violates `SsrfPolicy` or has no approved IP.
+fn path_trace_refused(destination: &str, reason: String) -> NetworkPathTrace {
+    NetworkPathTrace {
+        dns_lookup: None,
+        trace_route: Some(TraceRoute {
+            hops: Vec::new(),
+            destination_address: destination.to_string(),
+            destination_host_name: None,
+            is_complete: false,
+            total_hops: 0,
+            failed_hop: None,
+            failure_message: Some(reason),
+        }),
+        timestamp: Utc::now(),
+    }
+}
+
 /// The path trace of a step whose check used the time its budget has (`Monitor.ts`).
 fn path_trace_skipped(destination: &str) -> NetworkPathTrace {
     NetworkPathTrace {
@@ -1247,16 +1444,19 @@ mod tests {
         FakeResolver, DNS_FLAG_AD, PING_ANSWERED, PING_UNANSWERED,
     };
     use crate::wire::PingFallbackCause;
+    use async_trait::async_trait;
     use axum::body::Bytes;
     use axum::http::{HeaderMap, Method as AxumMethod};
     use axum::routing::{any, get, post};
     use axum::{Json, Router};
     use ou_config::EnvSource;
+    use ou_http_kit::AllowlistEntry;
     use parking_lot::Mutex;
     use rustls::crypto::aws_lc_rs;
     use rustls::ServerConfig;
     use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use serde_json::json;
+    use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::net::{TcpListener, UdpSocket};
@@ -3972,6 +4172,256 @@ mod tests {
 
         tcp_task.abort();
         udp_task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sql_and_database_monitors_pin_validated_ips_across_retries_blocking_dns_rebinding(
+    ) -> TestResult {
+        #[derive(Debug)]
+        struct RebindingResolver {
+            calls: Arc<AtomicUsize>,
+            first: IpAddr,
+            second: IpAddr,
+        }
+        #[async_trait]
+        impl HostResolver for RebindingResolver {
+            async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                let ip = if n == 0 { self.first } else { self.second };
+                Ok(vec![SocketAddr::new(ip, port)])
+            }
+        }
+
+        // Bind a live sentinel on 127.0.0.1 (the rebound target) and find an unused port
+        // on 127.0.0.2 (the initially approved IP, which is closed so attempt 1 fails and
+        // retries after RETRY_PAUSE!).
+        let rebound_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = rebound_listener.local_addr()?.port();
+        let rebound_hits = Arc::new(AtomicUsize::new(0));
+        let rebound_hits_bg = Arc::clone(&rebound_hits);
+        let rebound_srv = tokio::spawn(async move {
+            while rebound_listener.accept().await.is_ok() {
+                rebound_hits_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let policy_allow_first_only = SsrfPolicy {
+            allow_private_networks: false,
+            opaque_errors: true,
+            allowlist: AllowlistEntry::parse("127.0.0.2/32").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+
+        for engine in ["PostgreSQL", "MySQL", "Microsoft SQL Server"] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let exec = executor_with(&[("PROBE_MONITOR_RETRY_LIMIT", "1")])?
+                .with_ssrf_policy(policy_allow_first_only.clone())
+                .with_host_resolver(RebindingResolver {
+                    calls: Arc::clone(&calls),
+                    first: IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
+                    second: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                });
+
+            // 1. SQL Query monitor with retries = 1 must resolve once and never touch 127.0.0.1.
+            let sql_res = run_step(
+                &exec,
+                "SQL Query",
+                json!({
+                    "retries": 1,
+                    "sqlMonitor": {
+                        "databaseType": engine,
+                        "host": "rebind-sql.invalid",
+                        "port": port,
+                        "databaseName": "app",
+                        "username": "monitor",
+                        "password": "secret",
+                        "query": "SELECT 1",
+                        "connectionTimeoutInMs": 300,
+                        "statementTimeoutInMs": 300
+                    }
+                }),
+            )
+            .await?;
+            assert_eq!(sql_res.is_online, Some(false), "engine={engine}");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "SQL Query ({engine}) must resolve only once and reuse pinned IPs across retries"
+            );
+            assert_eq!(
+                sql_res.total_attempts,
+                Some(2),
+                "SQL Query ({engine}) should have attempted initial + 1 retry against pinned IP"
+            );
+
+            // 2. Database monitor with retries = 1 must resolve once and never touch 127.0.0.1.
+            calls.store(0, Ordering::SeqCst);
+            let db_res = run_step(
+                &exec,
+                "Database",
+                json!({
+                    "retries": 1,
+                    "databaseMonitor": {
+                        "databaseType": engine,
+                        "host": "rebind-db.invalid",
+                        "port": port,
+                        "databaseName": "app",
+                        "username": "monitor",
+                        "password": "secret",
+                        "connectionTimeoutInMs": 300,
+                        "statementTimeoutInMs": 300
+                    }
+                }),
+            )
+            .await?;
+            assert_eq!(db_res.is_online, Some(false), "engine={engine}");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "Database ({engine}) must resolve only once and reuse pinned IPs across retries"
+            );
+            assert_eq!(
+                db_res.total_attempts,
+                Some(2),
+                "Database ({engine}) should have attempted initial + 1 retry against pinned IP"
+            );
+        }
+
+        assert_eq!(
+            rebound_hits.load(Ordering::SeqCst),
+            0,
+            "neither SQL Query nor Database monitors may dial a rebound IP on connect or retry"
+        );
+        rebound_srv.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_port_ping_and_ntp_steps_pin_traceroute_ips_and_redact_private_hops(
+    ) -> TestResult {
+        #[derive(Debug)]
+        struct RebindingResolver {
+            calls: Arc<AtomicUsize>,
+            first: IpAddr,
+            second: IpAddr,
+        }
+        #[async_trait]
+        impl HostResolver for RebindingResolver {
+            async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                let ip = if n == 0 { self.first } else { self.second };
+                Ok(vec![SocketAddr::new(ip, port)])
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        let args_log = dir.path().join("traceroute-args.log");
+        let fake_traceroute = write_script(
+            dir.path(),
+            "traceroute",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\necho 'traceroute to 93.184.216.34 (93.184.216.34), 15 hops max'\necho ' 1  10.96.0.1  0.3 ms'\necho ' 2  172.16.0.1  0.9 ms'\necho ' 3  93.184.216.34  12.4 ms'\n",
+                args_log.display()
+            ),
+        )?;
+        fake_ping(dir.path(), "ping", PING_UNANSWERED, 1)?;
+        let closed_port = std::net::TcpListener::bind("127.0.0.2:0")?
+            .local_addr()?
+            .port();
+        let silent_ntp = UdpSocket::bind("127.0.0.2:0").await?;
+        let ntp_port = silent_ntp.local_addr()?.port();
+
+        // Global-probe strict policy (`allow_private_networks = false`), allowlisting ONLY
+        // 127.0.0.2 as our simulated approved target IP; 169.254.169.254 is forbidden.
+        let strict_policy = SsrfPolicy {
+            allow_private_networks: false,
+            opaque_errors: true,
+            allowlist: AllowlistEntry::parse("127.0.0.2/32").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let exec = executor()?
+            .with_ssrf_policy(strict_policy)
+            .with_host_resolver(RebindingResolver {
+                calls: Arc::clone(&calls),
+                first: IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
+                second: IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            })
+            .with_traceroute_program(fake_traceroute)
+            .with_ping_program(PingProgram::in_dir(dir.path(), Duration::from_secs(1)));
+
+        for (monitor_type, step) in [
+            (
+                "Port",
+                json!({
+                    "monitorDestination": "rebind-trace.invalid",
+                    "monitorDestinationPort": closed_port,
+                    "requestTimeoutInMs": 500
+                }),
+            ),
+            (
+                "Ping",
+                json!({
+                    "monitorDestination": { "_type": "Hostname", "value": "rebind-trace.invalid" },
+                    "requestTimeoutInMs": 500
+                }),
+            ),
+            (
+                "NTP",
+                json!({
+                    "monitorDestination": "rebind-trace.invalid",
+                    "monitorDestinationPort": ntp_port,
+                    "requestTimeoutInMs": 150
+                }),
+            ),
+        ] {
+            calls.store(0, Ordering::SeqCst);
+            let res = run_step(&exec, monitor_type, step).await?;
+            assert_eq!(res.is_online, Some(false), "{monitor_type}");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "failed {monitor_type} check must not perform a second DNS lookup for traceroute"
+            );
+            let trace = res
+                .network_path_trace
+                .ok_or("expected network_path_trace on failed check")?;
+            let dns = trace.dns_lookup.ok_or("expected dns_lookup")?;
+            assert_eq!(
+                dns.resolved_addresses,
+                vec!["127.0.0.2".to_string()],
+                "{monitor_type} must keep only the pinned validated IP"
+            );
+            let tr = trace.trace_route.ok_or("expected trace_route")?;
+            assert_eq!(tr.hops.len(), 3);
+            assert_eq!(
+                tr.hops[0].address, None,
+                "private hop 10.96.0.1 must be redacted on global probe ({monitor_type})"
+            );
+            assert_eq!(
+                tr.hops[1].address, None,
+                "private hop 172.16.0.1 must be redacted on global probe ({monitor_type})"
+            );
+            assert_eq!(
+                tr.hops[2].address.as_deref(),
+                Some("93.184.216.34"),
+                "public destination hop must be preserved ({monitor_type})"
+            );
+        }
+
+        let invoked_args = std::fs::read_to_string(&args_log)?;
+        assert_eq!(invoked_args.lines().count(), 3);
+        for line in invoked_args.lines() {
+            assert!(
+                line.ends_with("127.0.0.2"),
+                "traceroute must only be called with pinned IP, got: {line}"
+            );
+            assert!(
+                !line.contains("169.254.169.254") && !line.contains("rebind-trace.invalid"),
+                "traceroute must never receive rebound IP or raw hostname: {line}"
+            );
+        }
         Ok(())
     }
 }

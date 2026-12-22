@@ -19,6 +19,7 @@ use serde_json::Value;
 #[cfg(ou_mssql_integrated_auth)]
 use std::future::Future;
 use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 use std::task::{Context as TaskContext, Poll};
@@ -371,6 +372,27 @@ async fn on_a_blocking_thread<T: Send + 'static>(
     .map_err(|error| stopped(error.to_string()))?
 }
 
+/// Connects TCP directly to one of `pinned_ips` without performing any OS DNS lookup,
+/// falling back to `(host, port)` only when no pinned IPs were supplied.
+async fn connect_tcp_pinned(
+    host: &str,
+    port: u16,
+    pinned_ips: Option<&[IpAddr]>,
+) -> io::Result<TcpStream> {
+    let Some(ips) = pinned_ips.filter(|ips| !ips.is_empty()) else {
+        return TcpStream::connect((host, port)).await;
+    };
+    let mut last_err = None;
+    for &ip in ips {
+        match TcpStream::connect(SocketAddr::new(ip, port)).await {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err
+        .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no pinned IP connected")))
+}
+
 async fn connect_with_options(
     config: &SqlConnectionConfig,
     extra_ca_pem: Option<&[u8]>,
@@ -401,15 +423,17 @@ async fn connect_with_options(
     let prelogin_error = Arc::new(Mutex::new(None::<DbError>));
     let said = Arc::new(Mutex::new(Vec::new()));
     let open = async {
-        let tcp = TcpStream::connect((host, port)).await.map_err(|error| {
-            DbError::coded(
-                format!(
-                    "Failed to connect to {host}:{port} - {}",
-                    socket_error_message(&error, host, port)
-                ),
-                "ESOCKET",
-            )
-        })?;
+        let tcp = connect_tcp_pinned(host, port, config.pinned_ips.as_deref())
+            .await
+            .map_err(|error| {
+                DbError::coded(
+                    format!(
+                        "Failed to connect to {host}:{port} - {}",
+                        socket_error_message(&error, host, port)
+                    ),
+                    "ESOCKET",
+                )
+            })?;
         let inspected =
             PreloginInspectingStream::new(tcp, config.use_ssl, Arc::clone(&prelogin_error));
         let sign_in = SERVER_ERRORS.scope(

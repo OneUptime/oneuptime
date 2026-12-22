@@ -148,6 +148,40 @@ async fn a_diagnostic_is_filled_in_from_its_device_and_its_probe_is_told() -> Te
         message_of(&body),
         "This device is already being walked. Wait for that walk to finish, then walk it again."
     );
+
+    // A global probe must refuse loopback/IMDS/metadata diagnostic targets right at create time.
+    let global_probe = self::probe(&api, None, None).await?;
+    for forbidden_host in ["169.254.169.254", "127.0.0.1", "metadata.google.internal"] {
+        let (st, dev) = api
+            .create(
+                "network-device",
+                json!({
+                    "name": format!("Forbidden {forbidden_host}"),
+                    "hostname": forbidden_host,
+                    "probeId": global_probe
+                }),
+            )
+            .await?;
+        assert_eq!(st, StatusCode::OK, "{dev}");
+        let dev_id = id_of(&dev);
+        for dtype in ["Ping", "Traceroute"] {
+            let (st, body) = api
+                .create(
+                    path,
+                    json!({ "networkDeviceId": dev_id, "diagnosticType": dtype }),
+                )
+                .await?;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "global probe must refuse {dtype} on {forbidden_host}: {body}"
+            );
+            assert_eq!(
+                message_of(&body),
+                ou_domain_core::probe_work_hooks::diagnostics::GLOBAL_PROBE_TARGET_NOT_ALLOWED_MESSAGE
+            );
+        }
+    }
     Ok(())
 }
 

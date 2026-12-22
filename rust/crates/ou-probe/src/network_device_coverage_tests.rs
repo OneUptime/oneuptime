@@ -40,7 +40,8 @@ async fn network_device_covers_poll_modes_diagnostics_and_batcher_fallbacks() ->
     assert!(batch.is_full_batch);
 
     let cfg = test_probe_config("http://127.0.0.1:9")?;
-    let executor = MonitorExecutor::from_config(&cfg);
+    let executor = MonitorExecutor::from_config(&cfg)
+        .with_ssrf_policy(crate::test_support::loopback_ssrf_policy());
 
     // Empty networkDeviceId -> None
     assert!(poll_network_device(

@@ -14,6 +14,7 @@ pub(crate) mod validator;
 use crate::monitors::custom_code::js_number_to_string;
 use chrono::{DateTime, Datelike, Utc};
 use serde_json::{Map, Value};
+use std::net::IpAddr;
 use std::time::Duration;
 
 /// A SQL Query check's statement timeout when its step sets none
@@ -61,6 +62,9 @@ pub(crate) struct SqlConnectionConfig {
     /// The engine as the step names it (`"PostgreSQL"` when it names none).
     pub(crate) database_type: String,
     pub(crate) host: String,
+    /// SSRF-validated IP addresses pinned for TCP dialing across retries (preserving `host`
+    /// for TLS SNI and certificate hostname verification).
+    pub(crate) pinned_ips: Option<Vec<IpAddr>>,
     /// The port, or the number the step gave that is no port.
     pub(crate) port: Result<u16, f64>,
     pub(crate) database_name: String,
@@ -104,6 +108,7 @@ impl SqlConnectionConfig {
         Self {
             database_type,
             host: js_string(config.get("host")),
+            pinned_ips: None,
             port,
             database_name: js_string(config.get("databaseName")),
             username: js_string(config.get("username")),
@@ -128,6 +133,15 @@ impl SqlConnectionConfig {
                 default_statement_timeout_ms
             },
         }
+    }
+
+    /// Bare hostname without surrounding IPv6 brackets, used for TLS SNI and certificate
+    /// hostname verification when dialing a pinned IP address.
+    pub(crate) fn tls_server_name(&self) -> &str {
+        self.host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
     }
 
     /// The engine, if the probe runs the one the step names.
@@ -668,6 +682,7 @@ mod tests {
             SqlConnectionConfig {
                 database_type: "PostgreSQL".to_string(),
                 host: String::new(),
+                pinned_ips: None,
                 port: Ok(5432),
                 database_name: String::new(),
                 username: String::new(),
