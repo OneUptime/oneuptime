@@ -262,15 +262,18 @@ impl MonitorExecutor {
             // Says it was a TCP connection to port 80, and why.
             resp.ping_fallback = Some(self.icmp.ping_fallback());
         } else {
-            let pinned_target = (!self.ssrf_policy.allow_private_networks
-                && target.address().parse::<IpAddr>().is_err())
-            .then(|| {
-                approved_ips
-                    .as_ref()
-                    .and_then(|ips| ips.first().copied())
-                    .map(PingTarget::from_ip)
-            })
-            .flatten();
+            // Always pin the SSRF-validated IP address for hostnames — even when
+            // `allow_private_networks` is enabled — so a DNS-rebinding record cannot
+            // pivot to a forbidden address (e.g., loopback or 169.254.169.254) on a
+            // second lookup performed by the `ping` binary.
+            let pinned_target = (target.address().parse::<IpAddr>().is_err())
+                .then(|| {
+                    approved_ips
+                        .as_ref()
+                        .and_then(|ips| ips.first().copied())
+                        .map(PingTarget::from_ip)
+                })
+                .flatten();
             let effective_target = pinned_target.as_ref().unwrap_or(&target);
             let check = PingCheck {
                 program: &self.ping_program,
@@ -301,7 +304,7 @@ impl MonitorExecutor {
         &self,
         ctx: &StepExecCtx<'_>,
         resp: &mut ProbeMonitorResponse,
-    ) {
+    ) -> Option<()> {
         let dest = extract_wrapped_str(ctx.step.get("monitorDestination")).unwrap_or_default();
         let (host, port) = parse_host_port(&dest, 443);
         resp.monitor_destination = Some(TaggedDestination::Url(dest));
@@ -311,6 +314,11 @@ impl MonitorExecutor {
         {
             Ok(ips) => ips,
             Err(refusal) => {
+                if refusal.check_probe_online
+                    && !self.online_check.can_probe_website_monitors().await
+                {
+                    return None;
+                }
                 resp.is_online = Some(false);
                 resp.is_timeout = Some(refusal.is_timeout);
                 resp.failure_cause = refusal.failure_cause;
@@ -321,7 +329,7 @@ impl MonitorExecutor {
                     certificate_validation_error_code: Some(String::new()),
                     ..SslMonitorResponse::default()
                 });
-                return;
+                return Some(());
             }
         };
         let out = match approved_ips.filter(|_| host.parse::<IpAddr>().is_err()) {
@@ -354,6 +362,9 @@ impl MonitorExecutor {
                 .await
             }
         };
+        if !out.is_online && !self.online_check.can_probe_website_monitors().await {
+            return None;
+        }
         resp.is_online = Some(out.is_online);
         resp.is_timeout = out.is_timeout;
         resp.failure_cause = out.failure_cause;
@@ -361,6 +372,7 @@ impl MonitorExecutor {
         resp.total_attempts = Some(u32::try_from(out.probe_attempts.len()).unwrap_or(u32::MAX));
         resp.probe_attempts = Some(out.probe_attempts);
         resp.ssl_response = Some(out.ssl_response);
+        Some(())
     }
 
     pub(super) async fn execute_dns_step(
@@ -461,7 +473,7 @@ impl MonitorExecutor {
         &self,
         ctx: &StepExecCtx<'_>,
         resp: &mut ProbeMonitorResponse,
-    ) {
+    ) -> Option<()> {
         let cfg = ctx.step.get("dnssecMonitor").unwrap_or(ctx.step);
         let domain = cfg
             .get("domainName")
@@ -481,21 +493,32 @@ impl MonitorExecutor {
         );
         let sec_res = match self.resolve_dnssec_resolvers(cfg, dnssec_timeout).await {
             Ok(resolvers) => {
-                query_dnssec(
+                let res = query_dnssec(
                     domain,
                     &resolvers,
                     dnssec_timeout,
                     dnssec_retries,
                     check_ns_consistency,
                 )
-                .await
+                .await;
+                if !res.is_online && !self.online_check.can_probe_website_monitors().await {
+                    return None;
+                }
+                res
             }
-            Err((failure_cause, is_timeout)) => DnssecMonitorResponse {
-                failure_cause,
-                domain_name: domain.to_string(),
-                is_timeout,
-                ..DnssecMonitorResponse::default()
-            },
+            Err(failure) => {
+                if failure.check_probe_online
+                    && !self.online_check.can_probe_website_monitors().await
+                {
+                    return None;
+                }
+                DnssecMonitorResponse {
+                    failure_cause: failure.failure_cause,
+                    domain_name: domain.to_string(),
+                    is_timeout: failure.is_timeout,
+                    ..DnssecMonitorResponse::default()
+                }
+            }
         };
         resp.is_online = Some(sec_res.is_online);
         resp.is_timeout = sec_res.is_timeout;
@@ -504,6 +527,7 @@ impl MonitorExecutor {
         resp.probe_attempts = sec_res.probe_attempts.clone();
         resp.total_attempts = sec_res.total_attempts;
         resp.dnssec_response = Some(sec_res);
+        Some(())
     }
 
     pub(super) async fn execute_domain_step(
@@ -922,7 +946,7 @@ impl MonitorExecutor {
         &self,
         ctx: &StepExecCtx<'_>,
         resp: &mut ProbeMonitorResponse,
-    ) {
+    ) -> Option<()> {
         let Some(cfg) = ctx
             .step
             .get("snmpMonitor")
@@ -936,7 +960,7 @@ impl MonitorExecutor {
                 "SNMP monitor configuration not specified"
             }
             .to_string();
-            return;
+            return Some(());
         };
         let mut snmp_cfg = SnmpPollConfig::from_json(cfg);
         if ctx
@@ -957,7 +981,7 @@ impl MonitorExecutor {
         if snmp_cfg.hostname.is_empty() {
             resp.is_online = Some(false);
             resp.failure_cause = "SNMP hostname not specified".to_string();
-            return;
+            return Some(());
         }
         snmp_cfg.timeout = resolve_timeout(ctx.step, cfg.get("timeout"), SHORT_REQUEST_TIMEOUT_MS);
         snmp_cfg.retries = resolve_retry_count(
@@ -974,6 +998,10 @@ impl MonitorExecutor {
         {
             Ok(ips) => ips,
             Err(refusal) => {
+                if refusal.check_probe_online && !self.online_check.can_probe_port_monitors().await
+                {
+                    return None;
+                }
                 let snmp_res = SnmpMonitorResponse {
                     is_online: false,
                     failure_cause: refusal.failure_cause.clone(),
@@ -984,16 +1012,21 @@ impl MonitorExecutor {
                 resp.is_timeout = Some(refusal.is_timeout);
                 resp.failure_cause = refusal.failure_cause;
                 resp.snmp_response = Some(snmp_res);
-                return;
+                return Some(());
             }
         };
-        if !self.ssrf_policy.allow_private_networks && snmp_cfg.hostname.parse::<IpAddr>().is_err()
-        {
+        // Always pin the SSRF-validated IP address for hostnames — even when
+        // `allow_private_networks` is enabled — so a DNS-rebinding record cannot
+        // pivot to a forbidden address (loopback / 169.254.169.254) during SNMP polling.
+        if snmp_cfg.hostname.parse::<IpAddr>().is_err() {
             if let Some(ip) = approved_ips.and_then(|ips| ips.into_iter().next()) {
                 snmp_cfg.hostname = ip.to_string();
             }
         }
         let snmp_res = poll_snmp_monitor(&snmp_cfg).await;
+        if !snmp_res.is_online && !self.online_check.can_probe_port_monitors().await {
+            return None;
+        }
         resp.is_online = Some(snmp_res.is_online);
         resp.is_timeout = snmp_res.is_timeout;
         resp.response_time_in_ms = Some(snmp_res.response_time_in_ms);
@@ -1001,6 +1034,7 @@ impl MonitorExecutor {
         resp.probe_attempts = snmp_res.probe_attempts.clone();
         resp.total_attempts = snmp_res.total_attempts;
         resp.snmp_response = Some(snmp_res);
+        Some(())
     }
 
     pub(super) async fn execute_synthetic_step(
