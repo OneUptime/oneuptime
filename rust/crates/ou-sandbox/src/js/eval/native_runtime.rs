@@ -337,10 +337,10 @@ impl Evaluator {
                     let Some(addr) = key.object_identity_addr() else {
                         return Ok(JsValue::Undefined);
                     };
-                    let val = entries_cell
-                        .lock()
-                        .iter()
-                        .find(|(k, _)| *k == addr)
+                    let guard = entries_cell.lock();
+                    let val = self
+                        .find_in_slice(&guard, |(k, _)| *k == addr)?
+                        .and_then(|idx| guard.get(idx))
                         .map(|(_, v)| v.clone())
                         .unwrap_or(JsValue::Undefined);
                     Ok(val)
@@ -350,9 +350,9 @@ impl Evaluator {
                     let Some(addr) = key.object_identity_addr() else {
                         return Ok(JsValue::Bool(false));
                     };
-                    Ok(JsValue::Bool(
-                        entries_cell.lock().iter().any(|(k, _)| *k == addr),
-                    ))
+                    let guard = entries_cell.lock();
+                    let found = self.find_in_slice(&guard, |(k, _)| *k == addr)?;
+                    Ok(JsValue::Bool(found.is_some()))
                 }
                 "set" => {
                     let key = args.first().unwrap_or(&JsValue::Undefined);
@@ -362,12 +362,23 @@ impl Evaluator {
                             "TypeError: Invalid value used as weak map key".to_string(),
                         ));
                     };
-                    let mut guard = entries_cell.lock();
-                    if let Some(existing) = guard.iter_mut().find(|(k, _)| *k == addr) {
-                        existing.1 = val;
-                    } else {
-                        guard.push((addr, val));
+                    {
+                        let mut guard = entries_cell.lock();
+                        if let Some(idx) = self.find_in_slice(&guard, |(k, _)| *k == addr)? {
+                            guard.edit(|entries| entries[idx].1 = val);
+                        } else {
+                            if guard.len() == guard.capacity() {
+                                let growth = guard.capacity().max(4).saturating_mul(size_of::<(
+                                    usize,
+                                    JsValue,
+                                )>(
+                                ));
+                                self.host.memory.ensure_room(growth)?;
+                            }
+                            guard.edit(|entries| entries.push((addr, val)));
+                        }
                     }
+                    self.host.memory.check()?;
                     Ok(JsValue::Native(NativeHandle::WeakMap(Arc::clone(
                         entries_cell,
                     ))))
@@ -379,7 +390,11 @@ impl Evaluator {
                     };
                     let mut guard = entries_cell.lock();
                     let before = guard.len();
-                    guard.retain(|(k, _)| *k != addr);
+                    if let Some(idx) = self.find_in_slice(&guard, |(k, _)| *k == addr)? {
+                        guard.edit(|entries| {
+                            entries.remove(idx);
+                        });
+                    }
                     Ok(JsValue::Bool(guard.len() < before))
                 }
                 _ => Err(callee.not_a_function()),
@@ -390,7 +405,9 @@ impl Evaluator {
                     let Some(addr) = key.object_identity_addr() else {
                         return Ok(JsValue::Bool(false));
                     };
-                    Ok(JsValue::Bool(values_cell.lock().contains(&addr)))
+                    let guard = values_cell.lock();
+                    let found = self.find_in_slice(&guard, |k| *k == addr)?;
+                    Ok(JsValue::Bool(found.is_some()))
                 }
                 "add" => {
                     let key = args.first().unwrap_or(&JsValue::Undefined);
@@ -399,10 +416,18 @@ impl Evaluator {
                             "TypeError: Invalid value used in weak set".to_string(),
                         ));
                     };
-                    let mut guard = values_cell.lock();
-                    if !guard.contains(&addr) {
-                        guard.push(addr);
+                    {
+                        let mut guard = values_cell.lock();
+                        if self.find_in_slice(&guard, |k| *k == addr)?.is_none() {
+                            if guard.len() == guard.capacity() {
+                                let growth =
+                                    guard.capacity().max(4).saturating_mul(size_of::<usize>());
+                                self.host.memory.ensure_room(growth)?;
+                            }
+                            guard.edit(|values| values.push(addr));
+                        }
                     }
+                    self.host.memory.check()?;
                     Ok(JsValue::Native(NativeHandle::WeakSet(Arc::clone(
                         values_cell,
                     ))))
@@ -414,7 +439,11 @@ impl Evaluator {
                     };
                     let mut guard = values_cell.lock();
                     let before = guard.len();
-                    guard.retain(|k| *k != addr);
+                    if let Some(idx) = self.find_in_slice(&guard, |k| *k == addr)? {
+                        guard.edit(|values| {
+                            values.remove(idx);
+                        });
+                    }
                     Ok(JsValue::Bool(guard.len() < before))
                 }
                 _ => Err(callee.not_a_function()),
@@ -537,10 +566,14 @@ impl Evaluator {
                 "slice" => {
                     let bytes = buf.lock();
                     let (start, end) = slice_bounds(bytes.len(), &args, true);
+                    let slice_len = end.saturating_sub(start);
+                    self.host
+                        .memory
+                        .ensure_room(slice_len.saturating_add(Tracked::<Vec<u8>>::HOLDER_BYTES))?;
                     let sliced = bytes.get(start..end).unwrap_or_default().to_vec();
-                    Ok(JsValue::Native(NativeHandle::ArrayBuffer(Arc::new(
-                        Mutex::new(sliced),
-                    ))))
+                    drop(bytes);
+                    let cell = self.alloc_array_buffer(sliced)?;
+                    Ok(JsValue::Native(NativeHandle::ArrayBuffer(cell)))
                 }
                 _ => Err(callee.not_a_function()),
             },

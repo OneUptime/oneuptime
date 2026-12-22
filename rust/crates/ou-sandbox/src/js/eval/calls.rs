@@ -706,24 +706,29 @@ impl Evaluator {
                             )
                         })?;
                     for pair in items {
+                        self.host.check_budget(1)?;
                         let k = self
                             .get_index_async(&pair, &JsValue::Number(0.0), depth + 1)
                             .await?;
                         let v = self
                             .get_index_async(&pair, &JsValue::Number(1.0), depth + 1)
                             .await?;
-                        if let Some(existing) =
-                            entries.iter_mut().find(|(ek, _)| ek.same_value_zero(&k))
+                        if let Some(idx) =
+                            self.find_in_slice(&entries, |(ek, _)| ek.same_value_zero(&k))?
                         {
-                            existing.1 = v;
+                            entries[idx].1 = v;
                         } else {
+                            let needed = entries
+                                .len()
+                                .saturating_add(1)
+                                .saturating_mul(size_of::<(JsValue, JsValue)>());
+                            self.host.memory.ensure_room(needed)?;
                             entries.push((k, v));
                         }
                     }
                 }
-                Ok(JsValue::Native(NativeHandle::Map(Arc::new(Mutex::new(
-                    entries,
-                )))))
+                let cell = self.alloc_map_cell(entries)?;
+                Ok(JsValue::Native(NativeHandle::Map(cell)))
             }
             JsValue::Native(NativeHandle::SetNs) => {
                 let mut values: Vec<JsValue> = Vec::new();
@@ -741,14 +746,22 @@ impl Evaluator {
                             )
                         })?;
                     for item in items {
-                        if !values.iter().any(|v| v.same_value_zero(&item)) {
+                        self.host.check_budget(1)?;
+                        if self
+                            .find_in_slice(&values, |v| v.same_value_zero(&item))?
+                            .is_none()
+                        {
+                            let needed = values
+                                .len()
+                                .saturating_add(1)
+                                .saturating_mul(size_of::<JsValue>());
+                            self.host.memory.ensure_room(needed)?;
                             values.push(item);
                         }
                     }
                 }
-                Ok(JsValue::Native(NativeHandle::Set(Arc::new(Mutex::new(
-                    values,
-                )))))
+                let cell = self.alloc_set_cell(values)?;
+                Ok(JsValue::Native(NativeHandle::Set(cell)))
             }
             JsValue::Native(NativeHandle::WeakMapNs) => {
                 let mut entries: Vec<(usize, JsValue)> = Vec::new();
@@ -759,6 +772,7 @@ impl Evaluator {
                 {
                     if let Some(items) = self.iterated_async(src, false, depth + 1).await? {
                         for pair in items {
+                            self.host.check_budget(1)?;
                             let k = self
                                 .get_index_async(&pair, &JsValue::Number(0.0), depth + 1)
                                 .await?;
@@ -770,17 +784,23 @@ impl Evaluator {
                                     "TypeError: Invalid value used as weak map key".to_string(),
                                 ));
                             };
-                            if let Some(existing) = entries.iter_mut().find(|(ek, _)| *ek == addr) {
-                                existing.1 = v;
+                            if let Some(idx) =
+                                self.find_in_slice(&entries, |(ek, _)| *ek == addr)?
+                            {
+                                entries[idx].1 = v;
                             } else {
+                                let needed = entries
+                                    .len()
+                                    .saturating_add(1)
+                                    .saturating_mul(size_of::<(usize, JsValue)>());
+                                self.host.memory.ensure_room(needed)?;
                                 entries.push((addr, v));
                             }
                         }
                     }
                 }
-                Ok(JsValue::Native(NativeHandle::WeakMap(Arc::new(
-                    Mutex::new(entries),
-                ))))
+                let cell = self.alloc_weak_map_cell(entries)?;
+                Ok(JsValue::Native(NativeHandle::WeakMap(cell)))
             }
             JsValue::Native(NativeHandle::WeakSetNs) => {
                 let mut values: Vec<usize> = Vec::new();
@@ -791,20 +811,25 @@ impl Evaluator {
                 {
                     if let Some(items) = self.iterated_async(src, false, depth + 1).await? {
                         for item in items {
+                            self.host.check_budget(1)?;
                             let Some(addr) = item.object_identity_addr() else {
                                 return Err(SandboxError::RuntimeError(
                                     "TypeError: Invalid value used in weak set".to_string(),
                                 ));
                             };
-                            if !values.contains(&addr) {
+                            if self.find_in_slice(&values, |ek| *ek == addr)?.is_none() {
+                                let needed = values
+                                    .len()
+                                    .saturating_add(1)
+                                    .saturating_mul(size_of::<usize>());
+                                self.host.memory.ensure_room(needed)?;
                                 values.push(addr);
                             }
                         }
                     }
                 }
-                Ok(JsValue::Native(NativeHandle::WeakSet(Arc::new(
-                    Mutex::new(values),
-                ))))
+                let cell = self.alloc_weak_set_cell(values)?;
+                Ok(JsValue::Native(NativeHandle::WeakSet(cell)))
             }
             JsValue::Native(NativeHandle::ArrayBufferNs) => {
                 let len = args.first().map_or(0.0, JsValue::to_number);
@@ -814,10 +839,8 @@ impl Evaluator {
                     ));
                 }
                 let byte_len = len.trunc() as usize;
-                self.host.memory.ensure_room(byte_len)?;
-                Ok(JsValue::Native(NativeHandle::ArrayBuffer(Arc::new(
-                    Mutex::new(vec![0u8; byte_len]),
-                ))))
+                let buf = self.alloc_zeroed_array_buffer(byte_len)?;
+                Ok(JsValue::Native(NativeHandle::ArrayBuffer(buf)))
             }
             JsValue::Native(NativeHandle::TypedArrayNs(kind)) => {
                 self.construct_typed_array(kind, args, depth).await

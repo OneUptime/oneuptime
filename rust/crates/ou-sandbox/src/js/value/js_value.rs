@@ -77,16 +77,16 @@ pub enum NativeHandle {
     Prototype(BuiltinProto),
     /// A mutable date `new Date(...)` made: milliseconds since 1970 UTC, NaN if invalid.
     Date(Arc<Mutex<f64>>),
-    /// ES6 `Map` instance (insertion-ordered key-value pairs).
-    Map(Arc<Mutex<Vec<(JsValue, JsValue)>>>),
-    /// ES6 `Set` instance (insertion-ordered unique values).
-    Set(Arc<Mutex<Vec<JsValue>>>),
-    /// ES6 `WeakMap` instance (keyed by object heap address).
-    WeakMap(Arc<Mutex<Vec<(usize, JsValue)>>>),
-    /// ES6 `WeakSet` instance (keyed by object heap address).
-    WeakSet(Arc<Mutex<Vec<usize>>>),
-    /// ES6 `ArrayBuffer` instance.
-    ArrayBuffer(Arc<Mutex<Vec<u8>>>),
+    /// ES6 `Map` instance (insertion-ordered key-value pairs, tracked & cycle-broken).
+    Map(MapCell),
+    /// ES6 `Set` instance (insertion-ordered unique values, tracked & cycle-broken).
+    Set(SetCell),
+    /// ES6 `WeakMap` instance (keyed by object heap address, tracked & cycle-broken).
+    WeakMap(WeakMapCell),
+    /// ES6 `WeakSet` instance (keyed by object heap address, tracked).
+    WeakSet(WeakSetCell),
+    /// ES6 `ArrayBuffer` instance (tracked in `MemoryTracker`).
+    ArrayBuffer(ArrayBufferCell),
     /// ES6 `TypedArray` view over an `ArrayBuffer`.
     TypedArray(Arc<TypedArrayData>),
     /// ES6 `DataView` over an `ArrayBuffer`.

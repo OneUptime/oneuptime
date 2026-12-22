@@ -3,9 +3,132 @@
 use super::*;
 
 impl Evaluator {
+    /// Checks memory room, allocates a zero-filled `ArrayBuffer` tracked in `MemoryTracker`,
+    /// and verifies the post-allocation memory budget.
+    pub(super) fn alloc_zeroed_array_buffer(
+        &self,
+        byte_len: usize,
+    ) -> Result<ArrayBufferCell, SandboxError> {
+        self.host
+            .memory
+            .ensure_room(byte_len.saturating_add(Tracked::<Vec<u8>>::HOLDER_BYTES))?;
+        let cell = heap::new_array_buffer(vec![0u8; byte_len]);
+        self.host.memory.check()?;
+        Ok(cell)
+    }
+
+    /// Checks memory room and wraps `bytes` in a tracked `ArrayBufferCell`.
+    pub(super) fn alloc_array_buffer(
+        &self,
+        bytes: Vec<u8>,
+    ) -> Result<ArrayBufferCell, SandboxError> {
+        self.host.memory.ensure_room(
+            bytes
+                .capacity()
+                .saturating_add(Tracked::<Vec<u8>>::HOLDER_BYTES),
+        )?;
+        let cell = heap::new_array_buffer(bytes);
+        self.host.memory.check()?;
+        Ok(cell)
+    }
+
+    /// Wraps `entries` in a tracked, cycle-broken `MapCell` after verifying memory budget.
+    pub(super) fn alloc_map_cell(
+        &self,
+        entries: Vec<(JsValue, JsValue)>,
+    ) -> Result<MapCell, SandboxError> {
+        let bytes = entries
+            .capacity()
+            .saturating_mul(size_of::<(JsValue, JsValue)>())
+            .saturating_add(Tracked::<Vec<(JsValue, JsValue)>>::HOLDER_BYTES);
+        self.host.memory.ensure_room(bytes)?;
+        let cell = heap::new_map_cell(entries);
+        self.host.memory.check()?;
+        Ok(cell)
+    }
+
+    /// Wraps `values` in a tracked, cycle-broken `SetCell` after verifying memory budget.
+    pub(super) fn alloc_set_cell(&self, values: Vec<JsValue>) -> Result<SetCell, SandboxError> {
+        let bytes = values
+            .capacity()
+            .saturating_mul(size_of::<JsValue>())
+            .saturating_add(Tracked::<Vec<JsValue>>::HOLDER_BYTES);
+        self.host.memory.ensure_room(bytes)?;
+        let cell = heap::new_set_cell(values);
+        self.host.memory.check()?;
+        Ok(cell)
+    }
+
+    /// Wraps `entries` in a tracked, cycle-broken `WeakMapCell` after verifying memory budget.
+    pub(super) fn alloc_weak_map_cell(
+        &self,
+        entries: Vec<(usize, JsValue)>,
+    ) -> Result<WeakMapCell, SandboxError> {
+        let bytes = entries
+            .capacity()
+            .saturating_mul(size_of::<(usize, JsValue)>())
+            .saturating_add(Tracked::<Vec<(usize, JsValue)>>::HOLDER_BYTES);
+        self.host.memory.ensure_room(bytes)?;
+        let cell = heap::new_weak_map_cell(entries);
+        self.host.memory.check()?;
+        Ok(cell)
+    }
+
+    /// Wraps `values` in a tracked `WeakSetCell` after verifying memory budget.
+    pub(super) fn alloc_weak_set_cell(
+        &self,
+        values: Vec<usize>,
+    ) -> Result<WeakSetCell, SandboxError> {
+        let bytes = values
+            .capacity()
+            .saturating_mul(size_of::<usize>())
+            .saturating_add(Tracked::<Vec<usize>>::HOLDER_BYTES);
+        self.host.memory.ensure_room(bytes)?;
+        let cell = heap::new_weak_set_cell(values);
+        self.host.memory.check()?;
+        Ok(cell)
+    }
+
+    /// Linearly searches `slice` while charging fuel proportional to the elements visited
+    /// (preventing quadratic CPU stalls under the fuel cap).
+    pub(super) fn find_in_slice<T>(
+        &self,
+        slice: &[T],
+        mut predicate: impl FnMut(&T) -> bool,
+    ) -> Result<Option<usize>, SandboxError> {
+        let mut pending: u64 = 0;
+        for (idx, item) in slice.iter().enumerate() {
+            pending += 1;
+            if pending >= 64 {
+                self.host.check_budget(pending)?;
+                pending = 0;
+            }
+            if predicate(item) {
+                if pending > 0 {
+                    self.host.check_budget(pending)?;
+                }
+                return Ok(Some(idx));
+            }
+        }
+        if pending > 0 {
+            self.host.check_budget(pending)?;
+        }
+        Ok(None)
+    }
+
+    /// Charges fuel proportional to `count` scanned items in bounded chunks of 64.
+    pub(super) fn charge_scan_count(&self, mut count: usize) -> Result<(), SandboxError> {
+        while count > 0 {
+            let step = count.min(64);
+            self.host.check_budget(step as u64)?;
+            count -= step;
+        }
+        Ok(())
+    }
+
     pub(super) async fn call_map_method(
         &self,
-        entries_cell: &Arc<Mutex<Vec<(JsValue, JsValue)>>>,
+        entries_cell: &MapCell,
         method: &str,
         args: Vec<JsValue>,
         depth: usize,
@@ -14,51 +137,68 @@ impl Evaluator {
         match method {
             "get" => {
                 let key = args.first().unwrap_or(&JsValue::Undefined);
-                let val = entries_cell
-                    .lock()
-                    .iter()
-                    .find(|(k, _)| k.same_value_zero(key))
+                let guard = entries_cell.lock();
+                let found = self.find_in_slice(&guard, |(k, _)| k.same_value_zero(key))?;
+                let val = found
+                    .and_then(|idx| guard.get(idx))
                     .map(|(_, v)| v.clone())
                     .unwrap_or(JsValue::Undefined);
                 Ok(val)
             }
             "has" => {
                 let key = args.first().unwrap_or(&JsValue::Undefined);
-                Ok(JsValue::Bool(
-                    entries_cell
-                        .lock()
-                        .iter()
-                        .any(|(k, _)| k.same_value_zero(key)),
-                ))
+                let guard = entries_cell.lock();
+                let found = self.find_in_slice(&guard, |(k, _)| k.same_value_zero(key))?;
+                Ok(JsValue::Bool(found.is_some()))
             }
             "set" => {
                 let key = args.first().cloned().unwrap_or(JsValue::Undefined);
                 let val = args.get(1).cloned().unwrap_or(JsValue::Undefined);
                 {
                     let mut guard = entries_cell.lock();
-                    if let Some(existing) = guard.iter_mut().find(|(k, _)| k.same_value_zero(&key))
+                    if let Some(idx) =
+                        self.find_in_slice(&guard, |(k, _)| k.same_value_zero(&key))?
                     {
-                        existing.1 = val;
+                        guard.edit(|entries| entries[idx].1 = val);
                     } else {
-                        guard.push((key, val));
+                        if guard.len() == guard.capacity() {
+                            let growth =
+                                guard
+                                    .capacity()
+                                    .max(4)
+                                    .saturating_mul(size_of::<(JsValue, JsValue)>());
+                            self.host.memory.ensure_room(growth)?;
+                        }
+                        guard.edit(|entries| entries.push((key, val)));
                     }
                 }
+                self.host.memory.check()?;
                 Ok(JsValue::Native(NativeHandle::Map(Arc::clone(entries_cell))))
             }
             "delete" => {
                 let key = args.first().unwrap_or(&JsValue::Undefined);
                 let mut guard = entries_cell.lock();
                 let before = guard.len();
-                guard.retain(|(k, _)| !k.same_value_zero(key));
+                if let Some(idx) = self.find_in_slice(&guard, |(k, _)| k.same_value_zero(key))? {
+                    guard.edit(|entries| {
+                        entries.remove(idx);
+                    });
+                }
                 Ok(JsValue::Bool(guard.len() < before))
             }
             "clear" => {
-                entries_cell.lock().clear();
+                let dropped = entries_cell.lock().edit(std::mem::take);
+                drop(dropped);
                 Ok(JsValue::Undefined)
             }
             "keys" => {
-                let items: Vec<JsValue> =
-                    entries_cell.lock().iter().map(|(k, _)| k.clone()).collect();
+                let guard = entries_cell.lock();
+                self.charge_scan_count(guard.len())?;
+                self.host
+                    .memory
+                    .ensure_room(guard.len().saturating_mul(size_of::<JsValue>()))?;
+                let items: Vec<JsValue> = guard.iter().map(|(k, _)| k.clone()).collect();
+                drop(guard);
                 Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
                     Mutex::new(GeneratorData {
                         items,
@@ -69,8 +209,13 @@ impl Evaluator {
                 ))))
             }
             "values" => {
-                let items: Vec<JsValue> =
-                    entries_cell.lock().iter().map(|(_, v)| v.clone()).collect();
+                let guard = entries_cell.lock();
+                self.charge_scan_count(guard.len())?;
+                self.host
+                    .memory
+                    .ensure_room(guard.len().saturating_mul(size_of::<JsValue>()))?;
+                let items: Vec<JsValue> = guard.iter().map(|(_, v)| v.clone()).collect();
+                drop(guard);
                 Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
                     Mutex::new(GeneratorData {
                         items,
@@ -81,11 +226,18 @@ impl Evaluator {
                 ))))
             }
             "entries" => {
-                let items: Vec<JsValue> = entries_cell
-                    .lock()
+                let guard = entries_cell.lock();
+                self.charge_scan_count(guard.len())?;
+                self.host.memory.ensure_room(
+                    guard
+                        .len()
+                        .saturating_mul(size_of::<JsValue>().saturating_mul(3)),
+                )?;
+                let items: Vec<JsValue> = guard
                     .iter()
                     .map(|(k, v)| JsValue::array(vec![k.clone(), v.clone()]))
                     .collect();
+                drop(guard);
                 Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
                     Mutex::new(GeneratorData {
                         items,
@@ -98,7 +250,7 @@ impl Evaluator {
             "forEach" => {
                 let cb = callback(args.first())?.clone();
                 let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let snapshot = entries_cell.lock().clone();
+                let snapshot = entries_cell.lock().to_vec();
                 let map_val = JsValue::Native(NativeHandle::Map(Arc::clone(entries_cell)));
                 for (k, v) in snapshot {
                     self.host.check_budget(1)?;
@@ -120,7 +272,7 @@ impl Evaluator {
 
     pub(super) async fn call_set_method(
         &self,
-        values_cell: &Arc<Mutex<Vec<JsValue>>>,
+        values_cell: &SetCell,
         method: &str,
         args: Vec<JsValue>,
         depth: usize,
@@ -129,33 +281,53 @@ impl Evaluator {
         match method {
             "has" => {
                 let val = args.first().unwrap_or(&JsValue::Undefined);
-                Ok(JsValue::Bool(
-                    values_cell.lock().iter().any(|v| v.same_value_zero(val)),
-                ))
+                let guard = values_cell.lock();
+                let found = self.find_in_slice(&guard, |v| v.same_value_zero(val))?;
+                Ok(JsValue::Bool(found.is_some()))
             }
             "add" => {
                 let val = args.first().cloned().unwrap_or(JsValue::Undefined);
                 {
                     let mut guard = values_cell.lock();
-                    if !guard.iter().any(|v| v.same_value_zero(&val)) {
-                        guard.push(val);
+                    if self
+                        .find_in_slice(&guard, |v| v.same_value_zero(&val))?
+                        .is_none()
+                    {
+                        if guard.len() == guard.capacity() {
+                            let growth =
+                                guard.capacity().max(4).saturating_mul(size_of::<JsValue>());
+                            self.host.memory.ensure_room(growth)?;
+                        }
+                        guard.edit(|values| values.push(val));
                     }
                 }
+                self.host.memory.check()?;
                 Ok(JsValue::Native(NativeHandle::Set(Arc::clone(values_cell))))
             }
             "delete" => {
                 let val = args.first().unwrap_or(&JsValue::Undefined);
                 let mut guard = values_cell.lock();
                 let before = guard.len();
-                guard.retain(|v| !v.same_value_zero(val));
+                if let Some(idx) = self.find_in_slice(&guard, |v| v.same_value_zero(val))? {
+                    guard.edit(|values| {
+                        values.remove(idx);
+                    });
+                }
                 Ok(JsValue::Bool(guard.len() < before))
             }
             "clear" => {
-                values_cell.lock().clear();
+                let dropped = values_cell.lock().edit(std::mem::take);
+                drop(dropped);
                 Ok(JsValue::Undefined)
             }
             "keys" | "values" => {
-                let items = values_cell.lock().clone();
+                let guard = values_cell.lock();
+                self.charge_scan_count(guard.len())?;
+                self.host
+                    .memory
+                    .ensure_room(guard.len().saturating_mul(size_of::<JsValue>()))?;
+                let items = guard.to_vec();
+                drop(guard);
                 Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
                     Mutex::new(GeneratorData {
                         items,
@@ -166,11 +338,18 @@ impl Evaluator {
                 ))))
             }
             "entries" => {
-                let items: Vec<JsValue> = values_cell
-                    .lock()
+                let guard = values_cell.lock();
+                self.charge_scan_count(guard.len())?;
+                self.host.memory.ensure_room(
+                    guard
+                        .len()
+                        .saturating_mul(size_of::<JsValue>().saturating_mul(3)),
+                )?;
+                let items: Vec<JsValue> = guard
                     .iter()
                     .map(|v| JsValue::array(vec![v.clone(), v.clone()]))
                     .collect();
+                drop(guard);
                 Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
                     Mutex::new(GeneratorData {
                         items,
@@ -183,7 +362,7 @@ impl Evaluator {
             "forEach" => {
                 let cb = callback(args.first())?.clone();
                 let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let snapshot = values_cell.lock().clone();
+                let snapshot = values_cell.lock().to_vec();
                 let set_val = JsValue::Native(NativeHandle::Set(Arc::clone(values_cell)));
                 for v in snapshot {
                     self.host.check_budget(1)?;
@@ -205,34 +384,60 @@ impl Evaluator {
                     .iterated_async(other, false, depth + 1)
                     .await?
                     .unwrap_or_default();
-                let mine = values_cell.lock().clone();
+                let mine = values_cell.lock().to_vec();
                 let mut out: Vec<JsValue> = Vec::new();
                 match method {
                     "union" => {
                         for v in mine.into_iter().chain(other_items) {
-                            if !out.iter().any(|x| x.same_value_zero(&v)) {
+                            self.host.check_budget(1)?;
+                            if self
+                                .find_in_slice(&out, |x| x.same_value_zero(&v))?
+                                .is_none()
+                            {
+                                let needed = out
+                                    .len()
+                                    .saturating_add(1)
+                                    .saturating_mul(size_of::<JsValue>());
+                                self.host.memory.ensure_room(needed)?;
                                 out.push(v);
                             }
                         }
                     }
                     "intersection" => {
                         for v in mine {
-                            if other_items.iter().any(|x| x.same_value_zero(&v)) {
+                            self.host.check_budget(1)?;
+                            if self
+                                .find_in_slice(&other_items, |x| x.same_value_zero(&v))?
+                                .is_some()
+                            {
+                                let needed = out
+                                    .len()
+                                    .saturating_add(1)
+                                    .saturating_mul(size_of::<JsValue>());
+                                self.host.memory.ensure_room(needed)?;
                                 out.push(v);
                             }
                         }
                     }
                     _ => {
                         for v in mine {
-                            if !other_items.iter().any(|x| x.same_value_zero(&v)) {
+                            self.host.check_budget(1)?;
+                            if self
+                                .find_in_slice(&other_items, |x| x.same_value_zero(&v))?
+                                .is_none()
+                            {
+                                let needed = out
+                                    .len()
+                                    .saturating_add(1)
+                                    .saturating_mul(size_of::<JsValue>());
+                                self.host.memory.ensure_room(needed)?;
                                 out.push(v);
                             }
                         }
                     }
                 }
-                Ok(JsValue::Native(NativeHandle::Set(Arc::new(Mutex::new(
-                    out,
-                )))))
+                let cell = self.alloc_set_cell(out)?;
+                Ok(JsValue::Native(NativeHandle::Set(cell)))
             }
             _ => Err(callee.not_a_function()),
         }
@@ -391,14 +596,17 @@ impl Evaluator {
     ) -> Result<JsValue, SandboxError> {
         let bpe = kind.bytes_per_element();
         match args.first() {
-            None | Some(JsValue::Undefined) => Ok(JsValue::Native(NativeHandle::TypedArray(
-                Arc::new(TypedArrayData {
-                    kind,
-                    buffer: Arc::new(Mutex::new(Vec::new())),
-                    byte_offset: 0,
-                    length: 0,
-                }),
-            ))),
+            None | Some(JsValue::Undefined) => {
+                let buffer = self.alloc_zeroed_array_buffer(0)?;
+                Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
+                    TypedArrayData {
+                        kind,
+                        buffer,
+                        byte_offset: 0,
+                        length: 0,
+                    },
+                ))))
+            }
             Some(JsValue::Native(NativeHandle::ArrayBuffer(buf))) => {
                 let total = buf.lock().len();
                 let byte_offset = args
@@ -436,11 +644,11 @@ impl Evaluator {
                     ));
                 };
                 let byte_len = len.saturating_mul(bpe);
-                self.host.memory.ensure_room(byte_len)?;
+                let buffer = self.alloc_zeroed_array_buffer(byte_len)?;
                 Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
                     TypedArrayData {
                         kind,
-                        buffer: Arc::new(Mutex::new(vec![0u8; byte_len])),
+                        buffer,
                         byte_offset: 0,
                         length: len,
                     },
@@ -463,15 +671,18 @@ impl Evaluator {
     ) -> Result<JsValue, SandboxError> {
         let bpe = kind.bytes_per_element();
         let byte_len = values.len().saturating_mul(bpe);
-        self.host.memory.ensure_room(byte_len)?;
+        self.host
+            .memory
+            .ensure_room(byte_len.saturating_add(Tracked::<Vec<u8>>::HOLDER_BYTES))?;
         let mut bytes = vec![0u8; byte_len];
         for (i, v) in values.iter().enumerate() {
             kind.write_element(&mut bytes, 0, i, v);
         }
+        let buffer = self.alloc_array_buffer(bytes)?;
         Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
             TypedArrayData {
                 kind,
-                buffer: Arc::new(Mutex::new(bytes)),
+                buffer,
                 byte_offset: 0,
                 length: values.len(),
             },
@@ -489,6 +700,11 @@ impl Evaluator {
         match method {
             "slice" => {
                 let (start, end) = slice_bounds(ta.length, &args, true);
+                let count = end.saturating_sub(start);
+                self.charge_scan_count(count)?;
+                self.host
+                    .memory
+                    .ensure_room(count.saturating_mul(size_of::<JsValue>()))?;
                 let vals: Vec<JsValue> = {
                     let bytes = ta.buffer.lock();
                     (start..end)
@@ -523,10 +739,12 @@ impl Evaluator {
                         "RangeError: offset is out of bounds".to_string(),
                     ));
                 }
+                self.charge_scan_count(items.len())?;
                 let mut bytes = ta.buffer.lock();
+                let slice = bytes.slice_mut();
                 for (i, item) in items.iter().enumerate() {
                     ta.kind
-                        .write_element(&mut bytes, ta.byte_offset, offset + i, item);
+                        .write_element(slice, ta.byte_offset, offset + i, item);
                 }
                 Ok(JsValue::Undefined)
             }
@@ -534,14 +752,20 @@ impl Evaluator {
                 let val = args.first().cloned().unwrap_or(JsValue::Number(0.0));
                 let slice_args: Vec<JsValue> = args.into_iter().skip(1).collect();
                 let (start, end) = slice_bounds(ta.length, &slice_args, true);
+                self.charge_scan_count(end.saturating_sub(start))?;
                 let mut bytes = ta.buffer.lock();
+                let slice = bytes.slice_mut();
                 for i in start..end {
-                    ta.kind.write_element(&mut bytes, ta.byte_offset, i, &val);
+                    ta.kind.write_element(slice, ta.byte_offset, i, &val);
                 }
                 Ok(JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta))))
             }
             "map" => {
                 let cb = callback(args.first())?.clone();
+                self.charge_scan_count(ta.length)?;
+                self.host
+                    .memory
+                    .ensure_room(ta.length.saturating_mul(size_of::<JsValue>()))?;
                 let snapshot: Vec<JsValue> = {
                     let bytes = ta.buffer.lock();
                     (0..ta.length)
@@ -551,6 +775,7 @@ impl Evaluator {
                 let mut out = Vec::with_capacity(snapshot.len());
                 let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
                 for (i, v) in snapshot.into_iter().enumerate() {
+                    self.host.check_budget(1)?;
                     out.push(
                         self.call_value(
                             &cb,
@@ -566,6 +791,10 @@ impl Evaluator {
             }
             "filter" => {
                 let cb = callback(args.first())?.clone();
+                self.charge_scan_count(ta.length)?;
+                self.host
+                    .memory
+                    .ensure_room(ta.length.saturating_mul(size_of::<JsValue>()))?;
                 let snapshot: Vec<JsValue> = {
                     let bytes = ta.buffer.lock();
                     (0..ta.length)
@@ -575,6 +804,7 @@ impl Evaluator {
                 let mut out = Vec::new();
                 let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
                 for (i, v) in snapshot.into_iter().enumerate() {
+                    self.host.check_budget(1)?;
                     if self
                         .call_value(
                             &cb,
@@ -593,6 +823,10 @@ impl Evaluator {
             }
             "reduce" => {
                 let cb = callback(args.first())?.clone();
+                self.charge_scan_count(ta.length)?;
+                self.host
+                    .memory
+                    .ensure_room(ta.length.saturating_mul(size_of::<JsValue>()))?;
                 let snapshot: Vec<JsValue> = {
                     let bytes = ta.buffer.lock();
                     (0..ta.length)
@@ -615,6 +849,7 @@ impl Evaluator {
                 };
                 let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
                 for (i, v) in iter {
+                    self.host.check_budget(1)?;
                     acc = self
                         .call_value(
                             &cb,
@@ -629,6 +864,10 @@ impl Evaluator {
             }
             "forEach" => {
                 let cb = callback(args.first())?.clone();
+                self.charge_scan_count(ta.length)?;
+                self.host
+                    .memory
+                    .ensure_room(ta.length.saturating_mul(size_of::<JsValue>()))?;
                 let snapshot: Vec<JsValue> = {
                     let bytes = ta.buffer.lock();
                     (0..ta.length)
@@ -637,6 +876,7 @@ impl Evaluator {
                 };
                 let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
                 for (i, v) in snapshot.into_iter().enumerate() {
+                    self.host.check_budget(1)?;
                     let _ = self
                         .call_value(
                             &cb,
@@ -652,14 +892,28 @@ impl Evaluator {
             "indexOf" | "includes" => {
                 let needle = args.first().unwrap_or(&JsValue::Undefined);
                 let bytes = ta.buffer.lock();
-                let found = (0..ta.length).position(|i| {
+                let mut pending: u64 = 0;
+                let mut found = None;
+                for i in 0..ta.length {
+                    pending += 1;
+                    if pending >= 64 {
+                        self.host.check_budget(pending)?;
+                        pending = 0;
+                    }
                     let elem = ta.kind.read_element(&bytes, ta.byte_offset, i);
-                    if method == "includes" {
+                    let matched = if method == "includes" {
                         elem.same_value_zero(needle)
                     } else {
                         elem.strict_eq(needle)
+                    };
+                    if matched {
+                        found = Some(i);
+                        break;
                     }
-                });
+                }
+                if pending > 0 {
+                    self.host.check_budget(pending)?;
+                }
                 if method == "includes" {
                     Ok(JsValue::Bool(found.is_some()))
                 } else {
@@ -721,7 +975,8 @@ impl Evaluator {
                 "RangeError: Offset is outside the bounds of the DataView".to_string(),
             )
         };
-        let mut bytes = dv.buffer.lock();
+        let mut guard = dv.buffer.lock();
+        let bytes = guard.slice_mut();
         let abs = dv.byte_offset.saturating_add(offset);
         let end_limit = dv
             .byte_offset
@@ -906,7 +1161,7 @@ impl Evaluator {
                     JsValue::Native(NativeHandle::ArrayBuffer(buf)) => {
                         let guard = buf.lock();
                         self.host.memory.ensure_room(guard.len())?;
-                        guard.clone()
+                        guard.to_vec()
                     }
                     JsValue::Native(NativeHandle::TypedArray(ta)) => {
                         let b = ta.buffer.lock();
@@ -997,7 +1252,11 @@ impl Evaluator {
                             (ta.byte_offset + ta.length * ta.kind.bytes_per_element()).min(b.len());
                         b.get(ta.byte_offset..end).unwrap_or_default().to_vec()
                     }
-                    Some(JsValue::Native(NativeHandle::ArrayBuffer(b))) => b.lock().clone(),
+                    Some(JsValue::Native(NativeHandle::ArrayBuffer(b))) => {
+                        let guard = b.lock();
+                        self.host.memory.ensure_room(guard.len())?;
+                        guard.to_vec()
+                    }
                     _ => Vec::new(),
                 };
                 let enc = args
@@ -1125,11 +1384,13 @@ mod tests {
             ])],
             b"AB",
         );
-        let ab = JsValue::Native(NativeHandle::ArrayBuffer(Arc::new(Mutex::new(vec![9, 8]))));
+        let ab = JsValue::Native(NativeHandle::ArrayBuffer(heap::new_array_buffer(vec![
+            9, 8,
+        ])));
         expect_bytes("from", vec![ab.clone()], &[9, 8]);
         let ta = JsValue::Native(NativeHandle::TypedArray(Arc::new(TypedArrayData {
             kind: TypedArrayKind::Uint8,
-            buffer: Arc::new(Mutex::new(vec![10, 20, 30])),
+            buffer: heap::new_array_buffer(vec![10, 20, 30]),
             byte_offset: 1,
             length: 2,
         })));
@@ -1213,5 +1474,183 @@ mod tests {
             Some(String::new())
         );
         assert!(call("noSuchMethod", vec![]).is_err());
+    }
+
+    #[tokio::test]
+    async fn array_buffer_typed_array_and_slice_enforce_memory_ceiling_and_release_on_drop() {
+        let mk_host = |limit: usize| {
+            Arc::new(HostRuntime::new(
+                5_000,
+                10_000_000,
+                limit,
+                SsrfPolicy::default(),
+                None,
+                None,
+            ))
+        };
+
+        // 1. Repeated `new ArrayBuffer(...)` must accumulate in MemoryTracker and fail at ceiling.
+        let host = mk_host(4 * 1024 * 1024);
+        let err = crate::js::execute_js(
+            "const a = []; for (let i = 0; i < 10; i++) a.push(new ArrayBuffer(2 * 1024 * 1024)); return a.length;",
+            &serde_json::json!({}),
+            Arc::clone(&host),
+        )
+        .await;
+        assert!(
+            matches!(err, Err(SandboxError::MemoryLimitExceeded { .. })),
+            "expected MemoryLimitExceeded for repeated ArrayBuffer allocations, got {err:?}"
+        );
+        assert!(
+            host.memory.peak_bytes() >= 2 * 1024 * 1024,
+            "first 2 MiB ArrayBuffer must have been recorded in MemoryTracker, peak={}",
+            host.memory.peak_bytes()
+        );
+        assert_eq!(
+            host.memory.current_bytes(),
+            0,
+            "all ArrayBuffer memory must be released after execution teardown"
+        );
+
+        // 2. Repeated `new Uint8Array(...)` & `new Float64Array(...)` must fail at ceiling.
+        let host2 = mk_host(4 * 1024 * 1024);
+        let err2 = crate::js::execute_js(
+            "const a = []; for (let i = 0; i < 10; i++) a.push(new Float64Array(256 * 1024)); return a.length;",
+            &serde_json::json!({}),
+            Arc::clone(&host2),
+        )
+        .await;
+        assert!(
+            matches!(err2, Err(SandboxError::MemoryLimitExceeded { .. })),
+            "expected MemoryLimitExceeded for repeated TypedArray allocations, got {err2:?}"
+        );
+        assert_eq!(host2.memory.current_bytes(), 0);
+
+        // 3. `ArrayBuffer.prototype.slice` must track and enforce memory ceiling.
+        let host3 = mk_host(4 * 1024 * 1024);
+        let err3 = crate::js::execute_js(
+            "const base = new ArrayBuffer(2 * 1024 * 1024); const a = [base]; for (let i = 0; i < 5; i++) a.push(base.slice(0)); return a.length;",
+            &serde_json::json!({}),
+            Arc::clone(&host3),
+        )
+        .await;
+        assert!(
+            matches!(err3, Err(SandboxError::MemoryLimitExceeded { .. })),
+            "expected MemoryLimitExceeded for ArrayBuffer.slice, got {err3:?}"
+        );
+        assert_eq!(host3.memory.current_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn map_and_set_track_memory_break_cycles_and_charge_fuel_on_linear_scans() {
+        // 1. Cyclic Map & Set holding ArrayBuffers must release all memory on teardown.
+        let host_cycle = Arc::new(HostRuntime::new(
+            5_000,
+            1_000_000,
+            8 * 1024 * 1024,
+            SsrfPolicy::default(),
+            None,
+            None,
+        ));
+        let res = crate::js::execute_js(
+            "const m = new Map(); m.set('self', m); m.set('buf', new ArrayBuffer(1024 * 1024));\n\
+             const s = new Set(); s.add(s); s.add(m); s.add(new Uint8Array(1024 * 1024));\n\
+             const wm = new WeakMap(); wm.set(wm, wm); wm.set(m, s);\n\
+             return m.size + s.size;",
+            &serde_json::json!({}),
+            Arc::clone(&host_cycle),
+        )
+        .await;
+        assert_eq!(res.ok().flatten(), Some(serde_json::json!(5)));
+        assert!(
+            host_cycle.memory.peak_bytes() >= 2 * 1024 * 1024,
+            "buffers inside Map/Set must be recorded in peak_bytes, got {}",
+            host_cycle.memory.peak_bytes()
+        );
+        assert_eq!(
+            host_cycle.memory.current_bytes(),
+            0,
+            "cyclic Map/Set/WeakMap graphs must be broken and release all tracked bytes"
+        );
+
+        // 2. Map & Set growth must enforce MemoryTracker ceiling.
+        let host_mem = Arc::new(HostRuntime::new(
+            5_000,
+            10_000_000,
+            128 * 1024,
+            SsrfPolicy::default(),
+            None,
+            None,
+        ));
+        let err_map = crate::js::execute_js(
+            "const m = new Map(); for (let i = 0; i < 5000; i++) m.set(i, i); return m.size;",
+            &serde_json::json!({}),
+            Arc::clone(&host_mem),
+        )
+        .await;
+        assert!(
+            matches!(err_map, Err(SandboxError::MemoryLimitExceeded { .. })),
+            "expected MemoryLimitExceeded when Map grows past 128 KiB, got {err_map:?}"
+        );
+        assert_eq!(host_mem.memory.current_bytes(), 0);
+
+        let host_set_mem = Arc::new(HostRuntime::new(
+            5_000,
+            10_000_000,
+            128 * 1024,
+            SsrfPolicy::default(),
+            None,
+            None,
+        ));
+        let err_set = crate::js::execute_js(
+            "const s = new Set(); for (let i = 0; i < 10000; i++) s.add(i); return s.size;",
+            &serde_json::json!({}),
+            Arc::clone(&host_set_mem),
+        )
+        .await;
+        assert!(
+            matches!(err_set, Err(SandboxError::MemoryLimitExceeded { .. })),
+            "expected MemoryLimitExceeded when Set grows past 128 KiB, got {err_set:?}"
+        );
+        assert_eq!(host_set_mem.memory.current_bytes(), 0);
+
+        // 3. Linear scans on Map & Set must consume fuel proportionally (O(N^2) hits FuelExhausted).
+        let host_fuel_map = Arc::new(HostRuntime::new(
+            5_000,
+            50_000,
+            8 * 1024 * 1024,
+            SsrfPolicy::default(),
+            None,
+            None,
+        ));
+        let err_fuel_map = crate::js::execute_js(
+            "const m = new Map(); for (let i = 0; i < 600; i++) m.set(i, i); return m.size;",
+            &serde_json::json!({}),
+            Arc::clone(&host_fuel_map),
+        )
+        .await;
+        assert!(
+            matches!(err_fuel_map, Err(SandboxError::FuelExhausted { .. })),
+            "expected FuelExhausted on quadratic Map linear scans, got {err_fuel_map:?}"
+        );
+
+        let host_fuel_set = Arc::new(HostRuntime::new(
+            5_000,
+            50_000,
+            8 * 1024 * 1024,
+            SsrfPolicy::default(),
+            None,
+            None,
+        ));
+        let err_fuel_set = crate::js::execute_js(
+            "const s = new Set(); for (let i = 0; i < 600; i++) s.add(i); return s.size;",
+            &serde_json::json!({}),
+            Arc::clone(&host_fuel_set),
+        )
+        .await;
+        assert!(
+            matches!(err_fuel_set, Err(SandboxError::FuelExhausted { .. })),
+            "expected FuelExhausted on quadratic Set linear scans, got {err_fuel_set:?}"
+        );
     }
 }
