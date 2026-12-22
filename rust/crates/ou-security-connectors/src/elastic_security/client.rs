@@ -277,3 +277,121 @@ fn hit_of(hit: &JsObject) -> Hit {
         record,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, timed_out, FakeApi};
+    use chrono::Utc;
+    use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn kibana_client_covers_errors_non_json_and_unrecognized_shapes() {
+        let api = FakeApi::new(|req, _| {
+            if req.url.contains("/s/timeout") {
+                return Err(timed_out());
+            }
+            if req.url.contains("/s/nonjson") {
+                return Ok(HttpResponse::new(
+                    200,
+                    "<html>hi</html>".to_owned(),
+                    BTreeMap::new(),
+                ));
+            }
+            if req.url.contains("/s/badshape") {
+                return Ok(answer(200, &json!({ "unexpected": 1 })));
+            }
+            if req.url.contains("/s/badhits") {
+                return Ok(answer(200, &json!({ "hits": { "hits": "nope" } })));
+            }
+            if req.url.contains("/s/nototal") {
+                return Ok(answer(200, &json!({ "hits": { "hits": [] } })));
+            }
+            if req.url.contains("/s/numtotal") {
+                return Ok(answer(
+                    200,
+                    &json!({ "hits": { "hits": [{ "_id": "1" }], "total": 7 } }),
+                ));
+            }
+            Ok(answer(401, &json!({ "message": "denied" })))
+        });
+
+        let now = Utc::now();
+        let window = FetchWindow {
+            start: now - chrono::Duration::minutes(5),
+            end: now,
+        };
+
+        let c_to = KibanaClient::new(
+            "https://kb.test",
+            "timeout",
+            "k".into(),
+            api.clone(),
+            Duration::from_secs(5),
+        );
+        assert!(format!("{c_to:?}").contains("KibanaClient"));
+        assert!(c_to.status().await.is_err());
+
+        let c_nj = KibanaClient::new(
+            "https://kb.test",
+            "nonjson",
+            "k".into(),
+            api.clone(),
+            Duration::from_secs(5),
+        );
+        assert!(c_nj.status().await.is_err());
+
+        let c_bs = KibanaClient::new(
+            "https://kb.test",
+            "badshape",
+            "k".into(),
+            api.clone(),
+            Duration::from_secs(5),
+        );
+        assert!(c_bs.status().await.is_err());
+
+        let c_bh = KibanaClient::new(
+            "https://kb.test",
+            "badhits",
+            "k".into(),
+            api.clone(),
+            Duration::from_secs(5),
+        );
+        assert!(c_bh
+            .alerts(
+                "2026-01-01T00:00:00Z",
+                "2026-01-02T00:00:00Z",
+                5,
+                &["id1".into()]
+            )
+            .await
+            .is_err());
+
+        let c_nt = KibanaClient::new(
+            "https://kb.test",
+            "nototal",
+            "k".into(),
+            api.clone(),
+            Duration::from_secs(5),
+        );
+        assert!(c_nt.count(window).await.is_err());
+
+        let c_num = KibanaClient::new(
+            "https://kb.test",
+            "numtotal",
+            "k".into(),
+            api.clone(),
+            Duration::from_secs(5),
+        );
+        assert_eq!(c_num.count(window).await.ok(), Some((7, true)));
+
+        let c_401 = KibanaClient::new(
+            "https://kb.test",
+            "default",
+            "k".into(),
+            api,
+            Duration::from_secs(5),
+        );
+        assert!(c_401.status().await.is_err());
+    }
+}

@@ -444,6 +444,198 @@ pub async fn rederive_series_severity(
     }
 }
 
+struct SeriesKindSchema {
+    table: &'static str,
+    sev_col: &'static str,
+    sev_table: &'static str,
+    feed_table: &'static str,
+    feed_id_col: &'static str,
+    feed_type_col: &'static str,
+    created_type: &'static str,
+    updated_type: &'static str,
+    change_marker: &'static str,
+    feed_sev_col: &'static str,
+    record_word: &'static str,
+}
+
+impl SeriesKindSchema {
+    fn for_kind(kind: SecurityRecordKind) -> Self {
+        match kind {
+            SecurityRecordKind::Alert => Self {
+                table: "Alert",
+                sev_col: "alertSeverityId",
+                sev_table: "AlertSeverity",
+                feed_table: "AlertFeed",
+                feed_id_col: "alertId",
+                feed_type_col: "alertFeedEventType",
+                created_type: AlertFeedEventType::ALERT_CREATED.as_str(),
+                updated_type: AlertFeedEventType::ALERT_UPDATED.as_str(),
+                change_marker: ALERT_SEVERITY_CHANGE_MARKER,
+                feed_sev_col: "alertSeverityId",
+                record_word: "alert",
+            },
+            SecurityRecordKind::Incident => Self {
+                table: "Incident",
+                sev_col: "incidentSeverityId",
+                sev_table: "IncidentSeverity",
+                feed_table: "IncidentFeed",
+                feed_id_col: "incidentId",
+                feed_type_col: "incidentFeedEventType",
+                created_type: IncidentFeedEventType::INCIDENT_CREATED.as_str(),
+                updated_type: IncidentFeedEventType::INCIDENT_UPDATED.as_str(),
+                change_marker: INCIDENT_SEVERITY_CHANGE_MARKER,
+                feed_sev_col: "incidentSeverityId",
+                record_word: "incident",
+            },
+        }
+    }
+}
+
+async fn rewrite_series_severity_feed(
+    pool: &PgPool,
+    project_id: Uuid,
+    record_id: Uuid,
+    schema: &SeriesKindSchema,
+    from_band: Uuid,
+    unscored: Uuid,
+) -> Result<String, String> {
+    let sev_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "name" FROM "{}"
+           WHERE "projectId" = $1 AND "_id" = ANY($2::uuid[])"#,
+        schema.sev_table
+    )))
+    .bind(project_id)
+    .bind(vec![from_band, unscored])
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("read {} names: {e}", schema.sev_table))?;
+
+    let mut names: HashMap<Uuid, String> = HashMap::new();
+    for row in sev_rows {
+        if let Ok(id) = row.try_get::<Uuid, _>("_id") {
+            let name = row
+                .try_get::<Option<String>, _>("name")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            names.insert(id, name);
+        }
+    }
+    let from_name = names.get(&from_band).map(String::as_str).unwrap_or("");
+    let unscored_name = names.get(&unscored).map(String::as_str).unwrap_or("");
+
+    if !from_name.is_empty() && !unscored_name.is_empty() {
+        let old_line = created_severity_line(from_name);
+        let new_line = created_severity_line(unscored_name);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{}"
+               SET "feedInfoInMarkdown" = replace("feedInfoInMarkdown", $4, $5)
+               WHERE "projectId" = $1 AND "{}" = $2 AND "{}" = $3
+                 AND strpos(COALESCE("feedInfoInMarkdown", ''), $4) > 0"#,
+            schema.feed_table, schema.feed_id_col, schema.feed_type_col
+        )))
+        .bind(project_id)
+        .bind(record_id)
+        .bind(schema.created_type)
+        .bind(&old_line)
+        .bind(&new_line)
+        .execute(pool)
+        .await
+        .map_err(|e| format!("rewrite {} severity line: {e}", schema.feed_table))?;
+    }
+
+    Ok(unscored_name.to_string())
+}
+
+async fn emit_series_severity_update(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    kind: SecurityRecordKind,
+    record_id: Uuid,
+    markdown: String,
+    now: DateTime<Utc>,
+) {
+    let record_str = record_id.to_string();
+    let project_str = project_id.to_string();
+    match kind {
+        SecurityRecordKind::Alert => {
+            let record_ref =
+                WorkspaceRecord::new(project_str, WorkspaceEventType::Alert, record_str);
+            let entry = RecordEntry::new(AlertFeedEventType::ALERT_UPDATED.as_str(), markdown)
+                .color(GRAY_500);
+            if let Err(error) = RecordFeeds::default()
+                .write_checked(service, &record_ref, entry)
+                .await
+            {
+                tracing::warn!(
+                    %project_id,
+                    alert_id = %record_id,
+                    %error,
+                    "SecurityUserErasureRederive: could not write alert severity feed item"
+                );
+            }
+            if let Err(error) = refresh_reminder_schedule(
+                pool,
+                ReminderRecordKind::Alert,
+                project_id,
+                record_id,
+                now,
+            )
+            .await
+            {
+                tracing::error!(
+                    alert_id = %record_id,
+                    %error,
+                    "SecurityUserErasureRederive: could not refresh alert reminders"
+                );
+            }
+        }
+        SecurityRecordKind::Incident => {
+            let record_ref =
+                WorkspaceRecord::new(project_str, WorkspaceEventType::Incident, record_str);
+            let entry =
+                RecordEntry::new(IncidentFeedEventType::INCIDENT_UPDATED.as_str(), markdown)
+                    .color(GRAY_500);
+            if let Err(error) = RecordFeeds::default()
+                .write_checked(service, &record_ref, entry)
+                .await
+            {
+                tracing::warn!(
+                    %project_id,
+                    incident_id = %record_id,
+                    %error,
+                    "SecurityUserErasureRederive: could not write incident severity feed item"
+                );
+            }
+            if let Err(error) = refresh_reminder_schedule(
+                pool,
+                ReminderRecordKind::Incident,
+                project_id,
+                record_id,
+                now,
+            )
+            .await
+            {
+                tracing::error!(
+                    incident_id = %record_id,
+                    %error,
+                    "SecurityUserErasureRederive: could not refresh incident reminders"
+                );
+            }
+            if let Err(error) =
+                recalculate_sla_for_incident(pool, service, project_id, record_id).await
+            {
+                tracing::error!(
+                    incident_id = %record_id,
+                    %error,
+                    "SecurityUserErasureRederive: could not recalculate incident SLA deadlines"
+                );
+            }
+        }
+    }
+}
+
 async fn rederive_one_series_severity(
     pool: &PgPool,
     service: &PgService,
@@ -459,50 +651,12 @@ async fn rederive_one_series_severity(
         return Ok(false);
     }
 
-    let (
-        table,
-        sev_col,
-        sev_table,
-        feed_table,
-        feed_id_col,
-        feed_type_col,
-        created_type,
-        updated_type,
-        change_marker,
-        feed_sev_col,
-        record_word,
-    ) = match kind {
-        SecurityRecordKind::Alert => (
-            "Alert",
-            "alertSeverityId",
-            "AlertSeverity",
-            "AlertFeed",
-            "alertId",
-            "alertFeedEventType",
-            AlertFeedEventType::ALERT_CREATED.as_str(),
-            AlertFeedEventType::ALERT_UPDATED.as_str(),
-            ALERT_SEVERITY_CHANGE_MARKER,
-            "alertSeverityId",
-            "alert",
-        ),
-        SecurityRecordKind::Incident => (
-            "Incident",
-            "incidentSeverityId",
-            "IncidentSeverity",
-            "IncidentFeed",
-            "incidentId",
-            "incidentFeedEventType",
-            IncidentFeedEventType::INCIDENT_CREATED.as_str(),
-            IncidentFeedEventType::INCIDENT_UPDATED.as_str(),
-            INCIDENT_SEVERITY_CHANGE_MARKER,
-            "incidentSeverityId",
-            "incident",
-        ),
-    };
+    let schema = SeriesKindSchema::for_kind(kind);
 
     let explicit_sev_id: Option<Uuid> = if let Some(feed_id) = record.feed_id {
         let sql = format!(
-            r#"SELECT "{feed_sev_col}" FROM "ThreatIntelFeed" WHERE "_id" = $1 AND "projectId" = $2"#
+            r#"SELECT "{}" FROM "ThreatIntelFeed" WHERE "_id" = $1 AND "projectId" = $2"#,
+            schema.feed_sev_col
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(feed_id)
@@ -510,7 +664,11 @@ async fn rederive_one_series_severity(
             .fetch_optional(pool)
             .await
             .map_err(|e| format!("read ThreatIntelFeed severity: {e}"))?
-            .and_then(|r| r.try_get::<Option<Uuid>, _>(feed_sev_col).ok().flatten())
+            .and_then(|r| {
+                r.try_get::<Option<Uuid>, _>(schema.feed_sev_col)
+                    .ok()
+                    .flatten()
+            })
     } else {
         None
     };
@@ -542,42 +700,45 @@ async fn rederive_one_series_severity(
     }
 
     let current_sev: Option<Uuid> = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "{sev_col}" FROM "{table}" WHERE "_id" = $1 AND "projectId" = $2"#
+        r#"SELECT "{}" FROM "{}" WHERE "_id" = $1 AND "projectId" = $2"#,
+        schema.sev_col, schema.table
     )))
     .bind(record.id)
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| format!("read {table} severity: {e}"))?
-    .and_then(|r| r.try_get::<Option<Uuid>, _>(sev_col).ok().flatten());
+    .map_err(|e| format!("read {} severity: {e}", schema.table))?
+    .and_then(|r| r.try_get::<Option<Uuid>, _>(schema.sev_col).ok().flatten());
 
     if current_sev != Some(from_band) {
         return Ok(false);
     }
 
     let manual_change = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "_id" FROM "{feed_table}"
-           WHERE "projectId" = $1 AND "{feed_id_col}" = $2 AND "{feed_type_col}" = $3
+        r#"SELECT "_id" FROM "{}"
+           WHERE "projectId" = $1 AND "{}" = $2 AND "{}" = $3
              AND strpos(COALESCE("feedInfoInMarkdown", ''), $4) > 0
-           LIMIT 1"#
+           LIMIT 1"#,
+        schema.feed_table, schema.feed_id_col, schema.feed_type_col
     )))
     .bind(project_id)
     .bind(record.id)
-    .bind(updated_type)
-    .bind(change_marker)
+    .bind(schema.updated_type)
+    .bind(schema.change_marker)
     .fetch_optional(pool)
     .await
-    .map_err(|e| format!("check {feed_table} manual severity change: {e}"))?;
+    .map_err(|e| format!("check {} manual severity change: {e}", schema.feed_table))?;
 
     if manual_change.is_some() {
         return Ok(false);
     }
 
     let written = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE "{table}"
-           SET "{sev_col}" = $3
-           WHERE "_id" = $1 AND "projectId" = $2 AND "{sev_col}" = $4
-           RETURNING "_id""#
+        r#"UPDATE "{}"
+           SET "{}" = $3
+           WHERE "_id" = $1 AND "projectId" = $2 AND "{}" = $4
+           RETURNING "_id""#,
+        schema.table, schema.sev_col, schema.sev_col
     )))
     .bind(record.id)
     .bind(project_id)
@@ -585,135 +746,17 @@ async fn rederive_one_series_severity(
     .bind(from_band)
     .fetch_optional(pool)
     .await
-    .map_err(|e| format!("update {table} severity: {e}"))?;
+    .map_err(|e| format!("update {} severity: {e}", schema.table))?;
 
     if written.is_none() {
         return Ok(false);
     }
 
-    let sev_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "_id", "name" FROM "{sev_table}"
-           WHERE "projectId" = $1 AND "_id" = ANY($2::uuid[])"#
-    )))
-    .bind(project_id)
-    .bind(vec![from_band, unscored])
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("read {sev_table} names: {e}"))?;
-
-    let mut names: HashMap<Uuid, String> = HashMap::new();
-    for row in sev_rows {
-        if let Ok(id) = row.try_get::<Uuid, _>("_id") {
-            let name = row
-                .try_get::<Option<String>, _>("name")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            names.insert(id, name);
-        }
-    }
-    let from_name = names.get(&from_band).map(String::as_str).unwrap_or("");
-    let unscored_name = names.get(&unscored).map(String::as_str).unwrap_or("");
-
-    if !from_name.is_empty() && !unscored_name.is_empty() {
-        let old_line = created_severity_line(from_name);
-        let new_line = created_severity_line(unscored_name);
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "{feed_table}"
-               SET "feedInfoInMarkdown" = replace("feedInfoInMarkdown", $4, $5)
-               WHERE "projectId" = $1 AND "{feed_id_col}" = $2 AND "{feed_type_col}" = $3
-                 AND strpos(COALESCE("feedInfoInMarkdown", ''), $4) > 0"#
-        )))
-        .bind(project_id)
-        .bind(record.id)
-        .bind(created_type)
-        .bind(&old_line)
-        .bind(&new_line)
-        .execute(pool)
-        .await
-        .map_err(|e| format!("rewrite {feed_table} severity line: {e}"))?;
-    }
-
-    let markdown = erased_severity_markdown(unscored_name, record_word);
-    let record_str = record.id.to_string();
-    let project_str = project_id.to_string();
-
-    match kind {
-        SecurityRecordKind::Alert => {
-            let record_ref =
-                WorkspaceRecord::new(project_str, WorkspaceEventType::Alert, record_str);
-            let entry = RecordEntry::new(AlertFeedEventType::ALERT_UPDATED.as_str(), markdown)
-                .color(GRAY_500);
-            if let Err(error) = RecordFeeds::default()
-                .write_checked(service, &record_ref, entry)
-                .await
-            {
-                tracing::warn!(
-                    %project_id,
-                    alert_id = %record.id,
-                    %error,
-                    "SecurityUserErasureRederive: could not write alert severity feed item"
-                );
-            }
-            if let Err(error) = refresh_reminder_schedule(
-                pool,
-                ReminderRecordKind::Alert,
-                project_id,
-                record.id,
-                now,
-            )
-            .await
-            {
-                tracing::error!(
-                    alert_id = %record.id,
-                    %error,
-                    "SecurityUserErasureRederive: could not refresh alert reminders"
-                );
-            }
-        }
-        SecurityRecordKind::Incident => {
-            let record_ref =
-                WorkspaceRecord::new(project_str, WorkspaceEventType::Incident, record_str);
-            let entry =
-                RecordEntry::new(IncidentFeedEventType::INCIDENT_UPDATED.as_str(), markdown)
-                    .color(GRAY_500);
-            if let Err(error) = RecordFeeds::default()
-                .write_checked(service, &record_ref, entry)
-                .await
-            {
-                tracing::warn!(
-                    %project_id,
-                    incident_id = %record.id,
-                    %error,
-                    "SecurityUserErasureRederive: could not write incident severity feed item"
-                );
-            }
-            if let Err(error) = refresh_reminder_schedule(
-                pool,
-                ReminderRecordKind::Incident,
-                project_id,
-                record.id,
-                now,
-            )
-            .await
-            {
-                tracing::error!(
-                    incident_id = %record.id,
-                    %error,
-                    "SecurityUserErasureRederive: could not refresh incident reminders"
-                );
-            }
-            if let Err(error) =
-                recalculate_sla_for_incident(pool, service, project_id, record.id).await
-            {
-                tracing::error!(
-                    incident_id = %record.id,
-                    %error,
-                    "SecurityUserErasureRederive: could not recalculate incident SLA deadlines"
-                );
-            }
-        }
-    }
+    let unscored_name =
+        rewrite_series_severity_feed(pool, project_id, record.id, &schema, from_band, unscored)
+            .await?;
+    let markdown = erased_severity_markdown(&unscored_name, schema.record_word);
+    emit_series_severity_update(pool, service, project_id, kind, record.id, markdown, now).await;
 
     Ok(true)
 }

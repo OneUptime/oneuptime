@@ -554,7 +554,6 @@ pub async fn rewrite_stamps(
 }
 
 /// `hasStampsLeft`: checks whether any threat-intel stamp about the erased person remains.
-#[allow(clippy::too_many_arguments)]
 pub async fn has_stamps_left(
     clickhouse: &ClickHouseClient,
     encryption_secret: &str,

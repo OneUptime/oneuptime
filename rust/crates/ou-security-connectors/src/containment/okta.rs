@@ -554,6 +554,8 @@ impl OktaResponseClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{answer, FakeApi};
+    use serde_json::json;
 
     #[test]
     fn build_base_url_enforces_https_and_rejects_credentials_query_and_fragment() {
@@ -568,5 +570,139 @@ mod tests {
         assert!(build_base_url("https://acme.okta.com?foo=bar").is_err());
         assert!(build_base_url("https://acme.okta.com#frag").is_err());
         assert!(build_base_url("   ").is_err());
+        assert!(okta_user_url("https://acme.okta.com", "u1")
+            .is_some_and(|u| u.contains("acme-admin.okta.com")));
+        assert!(okta_user_url("https://custom.example.com", "u1").is_none());
+        assert_eq!(read_okta_user_object(&json!("bad")).id, "");
+        let obj = read_okta_user_object(&json!({
+            "id": "f1",
+            "status": "ACTIVE",
+            "factorType": "push",
+            "profile": { "deviceName": "iPhone" }
+        }));
+        assert_eq!(obj.object_type, "push");
+        assert_eq!(obj.name, "iPhone");
+    }
+
+    #[tokio::test]
+    async fn okta_response_client_covers_read_back_and_error_branches() -> Result<(), String> {
+        let api = FakeApi::new(|req, _| {
+            if req.url.contains("/users/missing") {
+                return Ok(answer(404, &json!({})));
+            }
+            if req.url.contains("/users/denied") {
+                return Ok(answer(403, &json!({ "errorSummary": "denied" })));
+            }
+            if req.url.contains("/users/no-id") {
+                return Ok(answer(200, &json!({ "status": "ACTIVE" })));
+            }
+            if req.url.contains("/users/u1/factors") {
+                return Ok(answer(401, &json!({ "errorSummary": "unauthorized" })));
+            }
+            if req.url.contains("/users/u2/factors") {
+                return Ok(answer(
+                    200,
+                    &json!([{ "id": "f1", "status": "ACTIVE", "factorType": "token" }]),
+                ));
+            }
+            if req.url.contains("/api-tokens/gone") {
+                return Ok(answer(404, &json!({})));
+            }
+            if req.url.contains("/api-tokens/err") {
+                return Ok(answer(500, &json!({ "errorSummary": "boom" })));
+            }
+            if req.url.contains("/api-tokens/ok") {
+                return Ok(answer(200, &json!({ "id": "ok" })));
+            }
+            if req.url.contains("/lifecycle/suspend") {
+                if req.url.contains("/u-400/") {
+                    return Ok(answer(400, &json!({ "errorSummary": "bad state" })));
+                }
+                return Ok(answer(403, &json!({ "errorSummary": "forbidden" })));
+            }
+            if req.url.contains("/lifecycle/unsuspend") {
+                return Ok(answer(403, &json!({ "errorSummary": "forbidden" })));
+            }
+            if req.url.contains("/sessions") {
+                return Ok(answer(403, &json!({ "errorSummary": "forbidden" })));
+            }
+            if req.url.contains("/users/u1") {
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "id": "u1",
+                        "status": "ACTIVE",
+                        "statusChanged": "2026-04-01T10:00:00Z",
+                        "passwordChanged": "2026-04-01T09:00:00Z",
+                        "profile": { "login": "alice@acme.test" }
+                    }),
+                ));
+            }
+            Ok(answer(200, &json!([])))
+        });
+
+        let client = OktaResponseClient::new("https://acme.okta.com", "tok".into(), api)
+            .map_err(|e| e.message().to_owned())?;
+        assert!(format!("{client:?}").contains("OktaResponseClient"));
+        assert!(client.find_user("missing").await.ok().flatten().is_none());
+        assert!(client.find_user("denied").await.is_err());
+        assert!(client.find_user("no-id").await.is_err());
+        assert!(client
+            .read_user_state("missing")
+            .await
+            .ok()
+            .flatten()
+            .is_none());
+        assert!(client
+            .read_password_changed("missing")
+            .await
+            .ok()
+            .flatten()
+            .is_none());
+        let st = client
+            .read_user_state("u1")
+            .await
+            .map_err(|e| e.message().to_owned())?;
+        assert!(st.is_some_and(|(_, ts)| ts.is_some()));
+        let pw = client
+            .read_password_changed("u1")
+            .await
+            .map_err(|e| e.message().to_owned())?;
+        assert!(pw.is_some_and(|(_, ts)| ts.is_some()));
+
+        let u1 = OktaUser {
+            id: "u1".into(),
+            status: "ACTIVE".into(),
+            login: "alice@acme.test".into(),
+        };
+        let u2 = OktaUser {
+            id: "u2".into(),
+            status: "SUSPENDED".into(),
+            login: "bob@acme.test".into(),
+        };
+        let u_bad = OktaUser {
+            id: "u-400".into(),
+            status: String::new(),
+            login: "c@acme.test".into(),
+        };
+        assert!(client.list_factors(&u1).await.is_err());
+        assert_eq!(client.has_active_factor(&u2).await.ok(), Some(true));
+        assert_eq!(client.has_api_token("gone").await.ok(), Some(false));
+        assert_eq!(client.has_api_token("ok").await.ok(), Some(true));
+        assert!(client.has_api_token("err").await.is_err());
+
+        assert_eq!(
+            client.suspend_user(&u2).await.ok(),
+            Some(OktaContainmentOutcome::AlreadyDone)
+        );
+        assert!(client.suspend_user(&u1).await.is_err());
+        assert!(client.suspend_user(&u_bad).await.is_err());
+        assert_eq!(
+            client.unsuspend_user(&u1).await.ok(),
+            Some(OktaContainmentOutcome::AlreadyDone)
+        );
+        assert!(client.unsuspend_user(&u2).await.is_err());
+        assert!(client.end_sessions(&u1).await.is_err());
+        Ok(())
     }
 }

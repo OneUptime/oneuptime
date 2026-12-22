@@ -141,3 +141,124 @@ pub(super) fn why_refused(code: &str, host: &str, given: &Certificates) -> Optio
         _ => format!("The Local API refused the client certificate ({code}). Check that it is signed by the CA in api.server.tls.ca_cert_path of CrowdSec's config.yaml, and has not expired."),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_rejects_http_non_pem_key_in_cert_and_oversized_inputs() {
+        let with_ca = Certificates {
+            ca: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----".to_owned(),
+            ..Certificates::default()
+        };
+        assert!(with_ca.check(false).is_err());
+
+        let with_client_only = Certificates {
+            client_certificate: "not-a-pem".to_owned(),
+            ..Certificates::default()
+        };
+        assert!(with_client_only.check(false).is_err());
+        assert!(with_client_only.check(true).is_err());
+
+        let key_in_ca = Certificates {
+            ca: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----".to_owned(),
+            ..Certificates::default()
+        };
+        let err = key_in_ca.check(true).err();
+        assert!(err
+            .map(|e| e.message().to_owned())
+            .unwrap_or_default()
+            .contains("holds a private key"));
+
+        let oversized_ca = Certificates {
+            ca: "A".repeat(70_000),
+            ..Certificates::default()
+        };
+        let err = oversized_ca.check(true).err();
+        assert!(err
+            .map(|e| e.message().to_owned())
+            .unwrap_or_default()
+            .contains("longer than 64 KB"));
+
+        let invalid_ca = Certificates {
+            ca: "not a cert".to_owned(),
+            ..Certificates::default()
+        };
+        let err = invalid_ca.check(true).err();
+        assert!(err
+            .map(|e| e.message().to_owned())
+            .unwrap_or_default()
+            .contains("not a certificate in PEM"));
+    }
+
+    #[test]
+    fn why_refused_covers_all_tls_error_codes() {
+        let none = Certificates::default();
+        let with_ca = Certificates {
+            ca: "ca".to_owned(),
+            ..Certificates::default()
+        };
+        let with_client = Certificates {
+            client_certificate: "cert".to_owned(),
+            client_key: "key".to_owned(),
+            ..Certificates::default()
+        };
+
+        assert!(
+            why_refused("DEPTH_ZERO_SELF_SIGNED_CERT", "lapi.local", &with_ca)
+                .is_some_and(|s| s.contains("CA certificate the connection holds"))
+        );
+        assert!(
+            why_refused("UNABLE_TO_VERIFY_LEAF_SIGNATURE", "lapi.local", &none)
+                .is_some_and(|s| s.contains("does not trust"))
+        );
+        assert!(why_refused("CERT_HAS_EXPIRED", "lapi.local", &none)
+            .is_some_and(|s| s.contains("has expired")));
+        assert!(why_refused("CERT_NOT_YET_VALID", "lapi.local", &none)
+            .is_some_and(|s| s.contains("not valid yet")));
+        assert!(
+            why_refused("ERR_TLS_CERT_ALTNAME_INVALID", "lapi.local", &none)
+                .is_some_and(|s| s.contains("not for lapi.local"))
+        );
+        assert!(why_refused(
+            "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
+            "lapi.local",
+            &with_client
+        )
+        .is_some_and(|s| s.contains("did not take the client certificate")));
+        assert!(why_refused(
+            "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
+            "lapi.local",
+            &none
+        )
+        .is_some_and(|s| s.contains("takes no client without a certificate")));
+        assert!(why_refused("SOME_OTHER_ERROR", "lapi.local", &none).is_none());
+        assert!(
+            why_refused("ERR_SSL_TLSV1_ALERT_UNKNOWN_CA", "lapi.local", &none)
+                .is_some_and(|s| s.contains("TLS handshake"))
+        );
+        assert!(
+            why_refused("ERR_SSL_TLSV1_ALERT_UNKNOWN_CA", "lapi.local", &with_client)
+                .is_some_and(|s| s.contains("not signed by the CA"))
+        );
+        assert!(why_refused(
+            "ERR_SSL_SSLV3_ALERT_CERTIFICATE_EXPIRED",
+            "lapi.local",
+            &with_client
+        )
+        .is_some_and(|s| s.contains("expired")));
+        assert!(why_refused(
+            "ERR_SSL_SSLV3_ALERT_CERTIFICATE_REVOKED",
+            "lapi.local",
+            &with_client
+        )
+        .is_some_and(|s| s.contains("revoked")));
+        assert!(why_refused(
+            "ERR_SSL_TLSV1_ALERT_BAD_CERTIFICATE",
+            "lapi.local",
+            &with_client
+        )
+        .is_some_and(|s| s.contains("refused the client certificate")));
+    }
+}

@@ -431,3 +431,90 @@ fn available(day: &Page, week: &Page, started: Instant) -> ConnectorCheck {
         "hasMoreLast7d": week.next.is_some(),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::with_header;
+    use serde_json::Map;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn defender_settings_hints_and_available_cover_all_error_branches() {
+        let valid_guid = "11111111-1111-1111-1111-111111111111";
+        for (tenant, client, cloud, secret) in [
+            ("not valid tenant!", valid_guid, "public", "sec"),
+            (valid_guid, "bad-guid", "public", "sec"),
+            (valid_guid, valid_guid, "mars", "sec"),
+            (valid_guid, valid_guid, "public", ""),
+        ] {
+            let mut config = Map::new();
+            config.insert("tenantId".into(), json!(tenant));
+            config.insert("clientId".into(), json!(client));
+            config.insert("cloud".into(), json!(cloud));
+            let mut secrets = Map::new();
+            secrets.insert("clientSecret".into(), json!(secret));
+            let s = ConnectorSettings {
+                provider: Provider::MicrosoftDefenderXdr,
+                config,
+                secrets,
+                alerting_only: false,
+                blocking: None,
+            };
+            assert!(Settings::read(&s).is_err());
+        }
+
+        for (status, err_code) in [
+            (401, "invalid_client"),
+            (401, "unauthorized_client"),
+            (400, "invalid_tenant"),
+            (400, "invalid_scope"),
+            (429, "other"),
+            (503, "other"),
+            (404, "other"),
+            (418, "other"),
+        ] {
+            let refused = RefusedSignIn {
+                status,
+                error: err_code.to_owned(),
+                codes: Vec::new(),
+            };
+            let _ = sign_in_hint(&refused);
+        }
+
+        for status in [400, 401, 403, 404, 429, 500, 418] {
+            let resp = with_header(
+                HttpResponse::new(status, String::new(), BTreeMap::new()),
+                "retry-after",
+                "30",
+            );
+            let _ = read_hint(&resp);
+        }
+
+        for err in [
+            ConnectorError::new("a").with_status(403),
+            ConnectorError::new("a").with_status(401),
+            ConnectorError::new("a").with_status(429),
+            ConnectorError::new("request did not complete"),
+            ConnectorError::new("other"),
+        ] {
+            assert!(!read_remediation(&err).is_empty());
+        }
+
+        let empty_page = Page {
+            alerts: Vec::new(),
+            next: None,
+        };
+        assert_eq!(
+            available(&empty_page, &empty_page, Instant::now()).status,
+            CheckStatus::Warn
+        );
+        let more_page = Page {
+            alerts: Vec::new(),
+            next: Some("https://graph.microsoft.com/next".to_owned()),
+        };
+        let chk = available(&more_page, &more_page, Instant::now());
+        assert_eq!(chk.status, CheckStatus::Pass);
+        assert!(chk.message.contains("100+"));
+    }
+}

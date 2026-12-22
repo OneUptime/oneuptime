@@ -1395,14 +1395,23 @@ async fn mark_findings(pool: &PgPool, project_id: Uuid, plan: &ScrubPlan) {
             },
         )
         .is_some();
-        let _ = sqlx::query(
+        if let Err(error) = sqlx::query(
             r#"UPDATE "DataStoreFinding" SET "isScrubbed" = $1 WHERE "_id" = $2 AND "projectId" = $3"#,
         )
         .bind(covered)
         .bind(fid)
         .bind(project_id)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                finding_id = %fid,
+                %project_id,
+                covered,
+                %error,
+                "ScrubAction: could not update DataStoreFinding.isScrubbed"
+            );
+        }
     }
 }
 

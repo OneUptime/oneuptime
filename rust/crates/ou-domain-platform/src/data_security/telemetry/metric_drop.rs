@@ -431,7 +431,6 @@ async fn count_dropped_metrics(
 }
 
 /// Computes `POST /api/data-store-finding/:id/drop-metric-impact` (`getDropMetricImpact`).
-#[allow(clippy::too_many_arguments)]
 pub async fn get_drop_metric_impact(
     pool: &PgPool,
     service: &PgService,

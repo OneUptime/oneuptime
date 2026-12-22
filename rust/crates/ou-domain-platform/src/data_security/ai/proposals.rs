@@ -264,7 +264,6 @@ async fn read_same_subject(pool: &PgPool, proposal: &Proposal<'_>) -> Result<Vec
 }
 
 /// `writeTimelines`: what the issue's and the store's timelines say, once each.
-#[allow(clippy::too_many_arguments)]
 async fn write_timelines(
     deps: &ExecutorDeps,
     proposal: &Proposal<'_>,

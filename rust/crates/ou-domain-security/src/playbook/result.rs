@@ -453,6 +453,20 @@ mod tests {
             js::length(&clamp_text(&"x".repeat(TEXT_LIMIT + 5))),
             TEXT_LIMIT + 1
         );
+        assert_eq!(RunStatus::parse("Bogus"), None);
+        let rejected = json!([
+            {
+                "stepId": "a", "action": "Block Address", "status": "Rejected",
+                "approval": { "decision": "Rejected", "decidedByUserId": "u", "decidedAt": "2026-10-10T00:00:01.000Z" }
+            },
+            {
+                "stepId": "b", "action": "Preserve Evidence", "status": "Pending",
+                "approval": { "decision": "Maybe", "decidedByUserId": "u", "decidedAt": "2026-10-10T00:00:01.000Z" }
+            }
+        ]);
+        let parsed = read_results(Some(&rejected), &steps);
+        assert!(parsed[0].approval.as_ref().is_some_and(|a| !a.is_approved));
+        assert!(parsed[1].approval.is_none());
         Ok(())
     }
 }

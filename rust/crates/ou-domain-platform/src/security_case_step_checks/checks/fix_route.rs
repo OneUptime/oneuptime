@@ -6,9 +6,9 @@ use crate::security_case_step_checks::response_plan::RESPONSE_STEP_KINDS;
 use crate::security_case_step_checks::types::{
     evidence_of, get_done_since, is_still_regressed, iso_millis, plain_sentence,
     read_step_check_data_time, sentence, words, EvidenceBuilder, FixChangesReading, FixPullRequest,
-    ResponseLink, RouteAttackCounts, RouteAttacksReading, SecurityCaseStepCheckSentence,
-    SecurityCaseStepCheckState, SentenceExtras, StepCheck, StepCheckContext, StepCheckResult,
-    StepCheckTarget, STEP_CHECK_DOCS_PATH,
+    PluralTemplate, ResponseLink, RouteAttackCounts, RouteAttacksReading,
+    SecurityCaseStepCheckSentence, SecurityCaseStepCheckState, SentenceExtras, StepCheck,
+    StepCheckContext, StepCheckResult, StepCheckTarget, STEP_CHECK_DOCS_PATH,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -391,6 +391,255 @@ pub fn decide_nothing_shipped(
     }
 }
 
+struct FixRouteContext<'a> {
+    scope: &'a RouteAttackScope,
+    now: DateTime<Utc>,
+    target: &'a StepCheckTarget,
+    change: &'a ShippedChange,
+    is_kept_out: bool,
+    harmful_before: i64,
+    followed_before: i64,
+    harmful_after: i64,
+    stopped_after: i64,
+    shipped: [(&'static str, &'a str); 2],
+    stopped_template: PluralTemplate,
+    reading: &'a RouteAttacksReading,
+}
+
+fn decide_harmful_after_change(
+    ctx: &FixRouteContext<'_>,
+    facts: Vec<SecurityCaseStepCheckSentence>,
+    base_data: BTreeMap<String, Value>,
+) -> StepCheckResult {
+    let done_since = get_done_since(ctx.target);
+    let last_harm_at = if ctx.is_kept_out {
+        ctx.reading.last_harm_at
+    } else {
+        ctx.reading.last_through_at
+    };
+    let first_harm_after_at = if ctx.is_kept_out {
+        ctx.reading.first_harm_after_at
+    } else {
+        ctx.reading.first_through_after_at
+    };
+    let is_new = matches!((done_since, last_harm_at), (Some(ds), Some(lh)) if lh > ds);
+    if is_new || is_still_regressed(ctx.target) {
+        let prev_regressed = if !is_new {
+            ctx.target
+                .previous
+                .as_ref()
+                .and_then(|p| read_step_check_data_time(Some(&p.evidence.data), "regressedAt"))
+        } else {
+            None
+        };
+        let after_done = match (done_since, first_harm_after_at) {
+            (Some(ds), Some(fh)) if fh > ds => Some(fh),
+            _ => last_harm_at,
+        };
+        let regressed_at = prev_regressed.or(after_done).unwrap_or(ctx.now);
+        let mut data = base_data;
+        data.insert("regressedAt".to_string(), json!(iso_millis(regressed_at)));
+        return StepCheckResult {
+            state: SecurityCaseStepCheckState::Regressed,
+            evidence: evidence_of(EvidenceBuilder {
+                sentence: sentence(
+                    if ctx.is_kept_out {
+                        words::CHECK_FIX_ROUTE_REGRESSED_DATABASE
+                    } else {
+                        words::CHECK_FIX_ROUTE_REGRESSED
+                    },
+                    ctx.shipped,
+                    SentenceExtras {
+                        times: BTreeMap::from([("time".to_string(), Some(regressed_at))]),
+                        ..SentenceExtras::default()
+                    },
+                ),
+                facts,
+                links: vec![
+                    route_through_traces_link(ctx.reading),
+                    pr_link(ctx.change.pull_request.as_ref()),
+                ],
+                docs_path: None,
+                data,
+            }),
+            recheck_in_minutes: None,
+        };
+    }
+
+    StepCheckResult {
+        state: SecurityCaseStepCheckState::NotDone,
+        evidence: evidence_of(EvidenceBuilder {
+            sentence: sentence(
+                if ctx.is_kept_out {
+                    words::CHECK_FIX_ROUTE_STILL_DATABASE
+                } else {
+                    words::CHECK_FIX_ROUTE_STILL_THROUGH
+                },
+                ctx.shipped,
+                SentenceExtras {
+                    numbers: BTreeMap::from([("through".to_string(), ctx.harmful_after as f64)]),
+                    times: BTreeMap::from([("time".to_string(), Some(ctx.change.time))]),
+                    count: Some(ctx.reading.after.requests),
+                    ..SentenceExtras::default()
+                },
+            ),
+            facts,
+            links: vec![
+                route_through_traces_link(ctx.reading),
+                pr_link(ctx.change.pull_request.as_ref()),
+            ],
+            docs_path: None,
+            data: base_data,
+        }),
+        recheck_in_minutes: None,
+    }
+}
+
+fn decide_holding_route_change(
+    ctx: &FixRouteContext<'_>,
+    facts: Vec<SecurityCaseStepCheckSentence>,
+    mut holding: BTreeMap<String, Value>,
+) -> StepCheckResult {
+    let settled_at = get_settled_at(ctx.change);
+    let needed = get_needed_proof(ctx.harmful_before, ctx.followed_before);
+    let watch_until = ctx.change.time + Duration::days(FIX_ROUTE_WATCH_DAYS);
+    let links = vec![pr_link(ctx.change.pull_request.as_ref())];
+    holding.insert("doneSince".to_string(), json!(iso_millis(settled_at)));
+    holding.insert(
+        "needed".to_string(),
+        needed.map(|n| json!(n)).unwrap_or(Value::Null),
+    );
+    holding.insert("watchUntil".to_string(), json!(iso_millis(watch_until)));
+
+    let unfollowed = if ctx.reading.after.unknown > 0 {
+        vec![sentence(
+            words::CHECK_FIX_FACT_UNFOLLOWED,
+            Vec::<(&str, &str)>::new(),
+            SentenceExtras {
+                count: Some(ctx.reading.after.unknown),
+                ..SentenceExtras::default()
+            },
+        )]
+    } else {
+        Vec::new()
+    };
+
+    if needed.is_some_and(|n| ctx.stopped_after >= n) {
+        let mut all_facts = facts;
+        all_facts.extend(unfollowed);
+        return StepCheckResult {
+            state: SecurityCaseStepCheckState::Verified,
+            evidence: evidence_of(EvidenceBuilder {
+                sentence: sentence(
+                    ctx.stopped_template,
+                    ctx.shipped,
+                    SentenceExtras {
+                        times: BTreeMap::from([("time".to_string(), Some(ctx.change.time))]),
+                        count: Some(ctx.stopped_after),
+                        ..SentenceExtras::default()
+                    },
+                ),
+                facts: all_facts,
+                links,
+                docs_path: None,
+                data: holding,
+            }),
+            recheck_in_minutes: None,
+        };
+    }
+
+    let proof_fact = match needed {
+        None => plain_sentence(
+            if ctx.harmful_before > 0 {
+                words::CHECK_FIX_FACT_TOO_FEW_BEFORE
+            } else {
+                words::CHECK_FIX_FACT_NONE_BEFORE
+            },
+            [("route", ctx.scope.route.as_str())],
+        ),
+        Some(n) if ctx.now < watch_until => sentence(
+            if ctx.is_kept_out {
+                words::CHECK_FIX_FACT_WATCHING_DATABASE
+            } else {
+                words::CHECK_FIX_FACT_WATCHING
+            },
+            [("route", ctx.scope.route.as_str())],
+            SentenceExtras {
+                times: BTreeMap::from([("until".to_string(), Some(watch_until))]),
+                count: Some(n),
+                ..SentenceExtras::default()
+            },
+        ),
+        Some(_) => sentence(
+            words::CHECK_FIX_FACT_WATCH_ENDED,
+            [("route", ctx.scope.route.as_str())],
+            SentenceExtras {
+                times: BTreeMap::from([("until".to_string(), Some(watch_until))]),
+                ..SentenceExtras::default()
+            },
+        ),
+    };
+
+    if ctx.stopped_after == 0 && ctx.reading.after.unknown > 0 {
+        holding.insert("reason".to_string(), json!("NotFollowed"));
+        return StepCheckResult {
+            state: SecurityCaseStepCheckState::CannotTell,
+            evidence: evidence_of(EvidenceBuilder {
+                sentence: sentence(
+                    words::CHECK_FIX_CANNOT_NOT_FOLLOWED,
+                    ctx.shipped,
+                    SentenceExtras {
+                        count: Some(ctx.reading.after.unknown),
+                        ..SentenceExtras::default()
+                    },
+                ),
+                facts,
+                links,
+                docs_path: Some(STEP_CHECK_DOCS_PATH.to_string()),
+                data: holding,
+            }),
+            recheck_in_minutes: None,
+        };
+    }
+
+    let mut all_facts = vec![proof_fact];
+    all_facts.extend(facts);
+    if ctx.stopped_after > 0 {
+        all_facts.extend(unfollowed);
+    }
+    let main_line = if ctx.stopped_after == 0 {
+        sentence(
+            words::CHECK_FIX_ROUTE_NO_ATTEMPTS,
+            ctx.shipped,
+            SentenceExtras {
+                times: BTreeMap::from([("time".to_string(), Some(ctx.change.time))]),
+                ..SentenceExtras::default()
+            },
+        )
+    } else {
+        sentence(
+            ctx.stopped_template,
+            ctx.shipped,
+            SentenceExtras {
+                times: BTreeMap::from([("time".to_string(), Some(ctx.change.time))]),
+                count: Some(ctx.stopped_after),
+                ..SentenceExtras::default()
+            },
+        )
+    };
+    StepCheckResult {
+        state: SecurityCaseStepCheckState::LooksDone,
+        evidence: evidence_of(EvidenceBuilder {
+            sentence: main_line,
+            facts: all_facts,
+            links,
+            docs_path: None,
+            data: holding,
+        }),
+        recheck_in_minutes: None,
+    }
+}
+
 /// Pure decision function for `fix:public-app` after a change shipped (`decideFixRoute`).
 pub fn decide_fix_route(
     scope: &RouteAttackScope,
@@ -402,7 +651,6 @@ pub fn decide_fix_route(
     reading: &RouteAttacksReading,
 ) -> StepCheckResult {
     let is_kept_out = criterion == FixRouteCriterion::KeptOutOfDatabase;
-    let settled_at = get_settled_at(change);
     let harmful_before = count_harmful(&reading.before, criterion);
     let followed_before = reading.before.requests - reading.before.unknown;
     let harmful_after = count_harmful(&reading.after, criterion);
@@ -465,229 +713,26 @@ pub fn decide_fix_route(
         ),
     ]);
 
+    let ctx = FixRouteContext {
+        scope,
+        now,
+        target,
+        change,
+        is_kept_out,
+        harmful_before,
+        followed_before,
+        harmful_after,
+        stopped_after,
+        shipped,
+        stopped_template,
+        reading,
+    };
+
     if !is_holding && harmful_after > 0 {
-        let done_since = get_done_since(target);
-        let last_harm_at = if is_kept_out {
-            reading.last_harm_at
-        } else {
-            reading.last_through_at
-        };
-        let first_harm_after_at = if is_kept_out {
-            reading.first_harm_after_at
-        } else {
-            reading.first_through_after_at
-        };
-        let is_new = matches!((done_since, last_harm_at), (Some(ds), Some(lh)) if lh > ds);
-        if is_new || is_still_regressed(target) {
-            let prev_regressed = if !is_new {
-                target
-                    .previous
-                    .as_ref()
-                    .and_then(|p| read_step_check_data_time(Some(&p.evidence.data), "regressedAt"))
-            } else {
-                None
-            };
-            let after_done = match (done_since, first_harm_after_at) {
-                (Some(ds), Some(fh)) if fh > ds => Some(fh),
-                _ => last_harm_at,
-            };
-            let regressed_at = prev_regressed.or(after_done).unwrap_or(now);
-            let mut data = base_data;
-            data.insert("regressedAt".to_string(), json!(iso_millis(regressed_at)));
-            return StepCheckResult {
-                state: SecurityCaseStepCheckState::Regressed,
-                evidence: evidence_of(EvidenceBuilder {
-                    sentence: sentence(
-                        if is_kept_out {
-                            words::CHECK_FIX_ROUTE_REGRESSED_DATABASE
-                        } else {
-                            words::CHECK_FIX_ROUTE_REGRESSED
-                        },
-                        shipped,
-                        SentenceExtras {
-                            times: BTreeMap::from([("time".to_string(), Some(regressed_at))]),
-                            ..SentenceExtras::default()
-                        },
-                    ),
-                    facts,
-                    links: vec![
-                        route_through_traces_link(reading),
-                        pr_link(change.pull_request.as_ref()),
-                    ],
-                    docs_path: None,
-                    data,
-                }),
-                recheck_in_minutes: None,
-            };
-        }
-
-        return StepCheckResult {
-            state: SecurityCaseStepCheckState::NotDone,
-            evidence: evidence_of(EvidenceBuilder {
-                sentence: sentence(
-                    if is_kept_out {
-                        words::CHECK_FIX_ROUTE_STILL_DATABASE
-                    } else {
-                        words::CHECK_FIX_ROUTE_STILL_THROUGH
-                    },
-                    shipped,
-                    SentenceExtras {
-                        numbers: BTreeMap::from([("through".to_string(), harmful_after as f64)]),
-                        times: BTreeMap::from([("time".to_string(), Some(change.time))]),
-                        count: Some(reading.after.requests),
-                        ..SentenceExtras::default()
-                    },
-                ),
-                facts,
-                links: vec![
-                    route_through_traces_link(reading),
-                    pr_link(change.pull_request.as_ref()),
-                ],
-                docs_path: None,
-                data: base_data,
-            }),
-            recheck_in_minutes: None,
-        };
+        return decide_harmful_after_change(&ctx, facts, base_data);
     }
 
-    let needed = get_needed_proof(harmful_before, followed_before);
-    let watch_until = change.time + Duration::days(FIX_ROUTE_WATCH_DAYS);
-    let links = vec![pr_link(change.pull_request.as_ref())];
-    let mut holding = base_data;
-    holding.insert("doneSince".to_string(), json!(iso_millis(settled_at)));
-    holding.insert(
-        "needed".to_string(),
-        needed.map(|n| json!(n)).unwrap_or(Value::Null),
-    );
-    holding.insert("watchUntil".to_string(), json!(iso_millis(watch_until)));
-
-    let unfollowed = if reading.after.unknown > 0 {
-        vec![sentence(
-            words::CHECK_FIX_FACT_UNFOLLOWED,
-            Vec::<(&str, &str)>::new(),
-            SentenceExtras {
-                count: Some(reading.after.unknown),
-                ..SentenceExtras::default()
-            },
-        )]
-    } else {
-        Vec::new()
-    };
-
-    if needed.is_some_and(|n| stopped_after >= n) {
-        let mut all_facts = facts;
-        all_facts.extend(unfollowed);
-        return StepCheckResult {
-            state: SecurityCaseStepCheckState::Verified,
-            evidence: evidence_of(EvidenceBuilder {
-                sentence: sentence(
-                    stopped_template,
-                    shipped,
-                    SentenceExtras {
-                        times: BTreeMap::from([("time".to_string(), Some(change.time))]),
-                        count: Some(stopped_after),
-                        ..SentenceExtras::default()
-                    },
-                ),
-                facts: all_facts,
-                links,
-                docs_path: None,
-                data: holding,
-            }),
-            recheck_in_minutes: None,
-        };
-    }
-
-    let proof_fact = match needed {
-        None => plain_sentence(
-            if harmful_before > 0 {
-                words::CHECK_FIX_FACT_TOO_FEW_BEFORE
-            } else {
-                words::CHECK_FIX_FACT_NONE_BEFORE
-            },
-            [("route", scope.route.as_str())],
-        ),
-        Some(n) if now < watch_until => sentence(
-            if is_kept_out {
-                words::CHECK_FIX_FACT_WATCHING_DATABASE
-            } else {
-                words::CHECK_FIX_FACT_WATCHING
-            },
-            [("route", scope.route.as_str())],
-            SentenceExtras {
-                times: BTreeMap::from([("until".to_string(), Some(watch_until))]),
-                count: Some(n),
-                ..SentenceExtras::default()
-            },
-        ),
-        Some(_) => sentence(
-            words::CHECK_FIX_FACT_WATCH_ENDED,
-            [("route", scope.route.as_str())],
-            SentenceExtras {
-                times: BTreeMap::from([("until".to_string(), Some(watch_until))]),
-                ..SentenceExtras::default()
-            },
-        ),
-    };
-
-    if stopped_after == 0 && reading.after.unknown > 0 {
-        holding.insert("reason".to_string(), json!("NotFollowed"));
-        return StepCheckResult {
-            state: SecurityCaseStepCheckState::CannotTell,
-            evidence: evidence_of(EvidenceBuilder {
-                sentence: sentence(
-                    words::CHECK_FIX_CANNOT_NOT_FOLLOWED,
-                    shipped,
-                    SentenceExtras {
-                        count: Some(reading.after.unknown),
-                        ..SentenceExtras::default()
-                    },
-                ),
-                facts,
-                links,
-                docs_path: Some(STEP_CHECK_DOCS_PATH.to_string()),
-                data: holding,
-            }),
-            recheck_in_minutes: None,
-        };
-    }
-
-    let mut all_facts = vec![proof_fact];
-    all_facts.extend(facts);
-    if stopped_after > 0 {
-        all_facts.extend(unfollowed);
-    }
-    let main_line = if stopped_after == 0 {
-        sentence(
-            words::CHECK_FIX_ROUTE_NO_ATTEMPTS,
-            shipped,
-            SentenceExtras {
-                times: BTreeMap::from([("time".to_string(), Some(change.time))]),
-                ..SentenceExtras::default()
-            },
-        )
-    } else {
-        sentence(
-            stopped_template,
-            shipped,
-            SentenceExtras {
-                times: BTreeMap::from([("time".to_string(), Some(change.time))]),
-                count: Some(stopped_after),
-                ..SentenceExtras::default()
-            },
-        )
-    };
-    StepCheckResult {
-        state: SecurityCaseStepCheckState::LooksDone,
-        evidence: evidence_of(EvidenceBuilder {
-            sentence: main_line,
-            facts: all_facts,
-            links,
-            docs_path: None,
-            data: holding,
-        }),
-        recheck_in_minutes: None,
-    }
+    decide_holding_route_change(&ctx, facts, base_data)
 }
 
 /// `fix:public-app` step check (`FixRouteStepCheck`).

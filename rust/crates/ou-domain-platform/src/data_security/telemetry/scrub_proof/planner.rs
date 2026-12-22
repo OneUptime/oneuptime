@@ -127,15 +127,17 @@ pub async fn prove_metric_scrub_rule(
     let project_str = project_id.to_string();
 
     count_at_place(
-        clickhouse,
+        &PlaceCountRequest {
+            clickhouse,
+            project_id,
+            finding,
+            setup,
+            plan: &plan,
+            owner_id: service_id,
+            now,
+        },
         cache,
-        project_id,
-        finding,
-        setup,
-        &plan,
-        service_id,
         proof,
-        now,
         None,
         |row| {
             let attributes: BTreeMap<String, String> =
@@ -230,7 +232,6 @@ pub async fn read_project_data_type_pattern(
 
 /// Reads raw values at a finding's place split into `(holding, others)` for shaping
 /// (`readScrubPlaceValues`, never leaves the server).
-#[allow(clippy::too_many_arguments)]
 pub async fn read_scrub_place_values(
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
@@ -247,7 +248,16 @@ pub async fn read_scrub_place_values(
     let caps = TelemetrySampleCaps::for_source(plan.source, None);
     let mut cache = ProofRowCache::default();
     let loaded = load_proof_rows(
-        clickhouse, &mut cache, project_id, &plan, owner_id, finding, caps, now,
+        &ProofRowLoadRequest {
+            clickhouse,
+            project_id,
+            plan: &plan,
+            owner_id,
+            finding,
+            caps,
+            now,
+        },
+        &mut cache,
     )
     .await?;
     let mut all_values = Vec::new();
@@ -427,24 +437,27 @@ pub async fn plan_proven_scrub_rule_with_candidates(
     };
 
     for candidate in candidates {
+        let rule = ScrubProofRule {
+            signal: candidate.signal,
+            pattern_type: &candidate.pattern_type,
+            custom_regex: candidate.custom_regex.as_deref(),
+            attribute_keys: &candidate.attribute_keys,
+            scrub_action: &candidate.scrub_action,
+            fields_to_scrub: &candidate.fields_to_scrub,
+            service_id,
+        };
         let outcome = prove_scrub_rule_with_model(
-            ch,
-            &mut cache,
-            project_id,
-            &ScrubProofRule {
-                signal: candidate.signal,
-                pattern_type: &candidate.pattern_type,
-                custom_regex: candidate.custom_regex.as_deref(),
-                attribute_keys: &candidate.attribute_keys,
-                scrub_action: &candidate.scrub_action,
-                fields_to_scrub: &candidate.fields_to_scrub,
-                service_id,
+            &ScrubProofRequest {
+                clickhouse: ch,
+                project_id,
+                rule: &rule,
+                finding: &proof_finding,
+                setup,
+                owner_id,
+                encryption_secret,
+                now,
             },
-            &proof_finding,
-            setup,
-            owner_id,
-            encryption_secret,
-            now,
+            &mut cache,
             Some(&mut shared_model),
         )
         .await;

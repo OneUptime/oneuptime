@@ -299,7 +299,12 @@ mod tests {
         let values = CaseValues {
             number: "CASE-7".to_string(),
             title: "Odd [sign-ins] on *db-1* <b>".to_string(),
-            ..CaseValues::default()
+            priority: "High".to_string(),
+            status: "Open".to_string(),
+            assignee: "Ana".to_string(),
+            url: "https://dash.test/c".to_string(),
+            entities: "1.2.3.4".to_string(),
+            detections: "3".to_string(),
         };
         assert_eq!(
             values
@@ -307,5 +312,8 @@ mod tests {
                 .as_str(),
             "CASE-7: Odd \\[sign-ins\\] on *db-1* \\<b> {{case.owner}} {CASE-7 {{x}}"
         );
+        let all = values
+            .render("{{case.priority}}|{{case.status}}|{{case.assignee}}|{{case.url}}|{{case.entities}}|{{case.detections}}");
+        assert_eq!(all.as_str(), "High|Open|Ana|https://dash.test/c|1.2.3.4|3");
     }
 }

@@ -503,6 +503,12 @@ pub(crate) mod tests {
         Some((pair, pem))
     }
 
+    pub(crate) fn test_service_account_key() -> String {
+        let pem = made_key().map(|(_, pem)| pem).unwrap_or_default();
+        json!({ "client_email": "reader@acme.iam.gserviceaccount.com", "private_key": pem })
+            .to_string()
+    }
+
     #[test]
     fn an_assertion_is_signed_by_the_key_and_names_who_it_acts_as() -> Result<(), String> {
         let (pair, pem) = made_key().ok_or("no RSA key could be made for the test")?;

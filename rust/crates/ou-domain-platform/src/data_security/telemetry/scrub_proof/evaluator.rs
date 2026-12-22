@@ -171,17 +171,60 @@ pub(super) struct LoadedProofRows {
     pub(super) finding_records_read: u64,
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct ProofRowLoadRequest<'a> {
+    pub(super) clickhouse: &'a ClickHouseClient,
+    pub(super) project_id: Uuid,
+    pub(super) plan: &'a OccurrencePlan,
+    pub(super) owner_id: &'a str,
+    pub(super) finding: &'a ScrubProofFinding<'a>,
+    pub(super) caps: TelemetrySampleCaps,
+    pub(super) now: DateTime<Utc>,
+}
+
+pub(super) struct ScrubRowContext<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) owner_id: &'a str,
+    pub(super) source: TelemetrySampleSource,
+    pub(super) signal: ScrubRuleSignal,
+    pub(super) compiled: &'a CompiledScrubRule,
+    pub(super) place_key: Option<&'a str>,
+    pub(super) encryption_secret: &'a str,
+}
+
+pub(super) struct PlaceCountRequest<'a> {
+    pub(super) clickhouse: &'a ClickHouseClient,
+    pub(super) project_id: Uuid,
+    pub(super) finding: &'a ScrubProofFinding<'a>,
+    pub(super) setup: &'a ScanSetup,
+    pub(super) plan: &'a OccurrencePlan,
+    pub(super) owner_id: &'a str,
+    pub(super) now: DateTime<Utc>,
+}
+
+pub(super) struct ScrubProofRequest<'a> {
+    pub(super) clickhouse: &'a ClickHouseClient,
+    pub(super) project_id: Uuid,
+    pub(super) rule: &'a ScrubProofRule<'a>,
+    pub(super) finding: &'a ScrubProofFinding<'a>,
+    pub(super) setup: &'a ScanSetup,
+    pub(super) owner_id: Option<&'a str>,
+    pub(super) encryption_secret: &'a str,
+    pub(super) now: DateTime<Utc>,
+}
+
 pub(super) async fn load_proof_rows(
-    clickhouse: &ClickHouseClient,
+    req: &ProofRowLoadRequest<'_>,
     cache: &mut ProofRowCache,
-    project_id: Uuid,
-    plan: &OccurrencePlan,
-    owner_id: &str,
-    finding: &ScrubProofFinding<'_>,
-    caps: TelemetrySampleCaps,
-    now: DateTime<Utc>,
 ) -> Option<LoadedProofRows> {
+    let ProofRowLoadRequest {
+        clickhouse,
+        project_id,
+        plan,
+        owner_id,
+        finding,
+        caps,
+        now,
+    } = *req;
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
     let mut finding_records_read = 0u64;
@@ -478,17 +521,19 @@ pub(super) fn pairs_to_json(map: &BTreeMap<String, String>) -> Value {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn scrub_row_for_proof(
-    project_id: &str,
-    owner_id: &str,
-    source: TelemetrySampleSource,
-    signal: ScrubRuleSignal,
-    compiled: &CompiledScrubRule,
-    place_key: Option<&str>,
+    ctx: &ScrubRowContext<'_>,
     row: &Map<String, Value>,
-    encryption_secret: &str,
 ) -> Map<String, Value> {
+    let ScrubRowContext {
+        project_id,
+        owner_id,
+        source,
+        signal,
+        compiled,
+        place_key,
+        encryption_secret,
+    } = *ctx;
     let mut out = row.clone();
     let pairs_key = if source == TelemetrySampleSource::RumSessions {
         "readTags"
@@ -770,23 +815,25 @@ pub(super) fn is_judged(model: Option<&ModelRereads>, value: Option<&str>) -> bo
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn count_at_place<F>(
-    clickhouse: &ClickHouseClient,
+    req: &PlaceCountRequest<'_>,
     cache: &mut ProofRowCache,
-    project_id: Uuid,
-    finding: &ScrubProofFinding<'_>,
-    setup: &ScanSetup,
-    plan: &OccurrencePlan,
-    owner_id: &str,
     mut proof: StoredScrubRuleProof,
-    now: DateTime<Utc>,
     mut shared_model: Option<&mut Option<ModelRereads>>,
     scrub_row: F,
 ) -> ScrubProofOutcome
 where
     F: Fn(&Map<String, Value>) -> Map<String, Value>,
 {
+    let PlaceCountRequest {
+        clickhouse,
+        project_id,
+        finding,
+        setup,
+        plan,
+        owner_id,
+        now,
+    } = *req;
     let mut owned_model = match shared_model.as_deref_mut() {
         Some(slot) => slot.take(),
         None => server_model_rereads_for_setup(finding.is_found_by_model, setup).await,
@@ -801,7 +848,16 @@ where
 
     let caps = TelemetrySampleCaps::for_source(plan.source, None);
     let Some(loaded) = load_proof_rows(
-        clickhouse, cache, project_id, plan, owner_id, finding, caps, now,
+        &ProofRowLoadRequest {
+            clickhouse,
+            project_id,
+            plan,
+            owner_id,
+            finding,
+            caps,
+            now,
+        },
+        cache,
     )
     .await
     else {
@@ -942,8 +998,29 @@ pub async fn prove_scrub_rule(
     now: DateTime<Utc>,
 ) -> ScrubProofOutcome {
     prove_scrub_rule_with_model(
-        clickhouse,
+        &ScrubProofRequest {
+            clickhouse,
+            project_id,
+            rule,
+            finding,
+            setup,
+            owner_id,
+            encryption_secret,
+            now,
+        },
         cache,
+        None,
+    )
+    .await
+}
+
+pub(super) async fn prove_scrub_rule_with_model(
+    req: &ScrubProofRequest<'_>,
+    cache: &mut ProofRowCache,
+    shared_model: Option<&mut Option<ModelRereads>>,
+) -> ScrubProofOutcome {
+    let ScrubProofRequest {
+        clickhouse,
         project_id,
         rule,
         finding,
@@ -951,24 +1028,7 @@ pub async fn prove_scrub_rule(
         owner_id,
         encryption_secret,
         now,
-        None,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn prove_scrub_rule_with_model(
-    clickhouse: &ClickHouseClient,
-    cache: &mut ProofRowCache,
-    project_id: Uuid,
-    rule: &ScrubProofRule<'_>,
-    finding: &ScrubProofFinding<'_>,
-    setup: &ScanSetup,
-    owner_id: Option<&str>,
-    encryption_secret: &str,
-    now: DateTime<Utc>,
-    shared_model: Option<&mut Option<ModelRereads>>,
-) -> ScrubProofOutcome {
+    } = *req;
     let keys_value = Value::Array(
         rule.attribute_keys
             .iter()
@@ -1009,29 +1069,30 @@ pub(super) async fn prove_scrub_rule_with_model(
         .and_then(|t| t.key.as_deref());
     let project_str = project_id.to_string();
 
+    let scrub_ctx = ScrubRowContext {
+        project_id: &project_str,
+        owner_id: effective_owner,
+        source: plan.source,
+        signal: rule.signal,
+        compiled: &compiled,
+        place_key,
+        encryption_secret,
+    };
+
     count_at_place(
-        clickhouse,
-        cache,
-        project_id,
-        finding,
-        setup,
-        &plan,
-        effective_owner,
-        proof,
-        now,
-        shared_model,
-        |row| {
-            scrub_row_for_proof(
-                &project_str,
-                effective_owner,
-                plan.source,
-                rule.signal,
-                &compiled,
-                place_key,
-                row,
-                encryption_secret,
-            )
+        &PlaceCountRequest {
+            clickhouse,
+            project_id,
+            finding,
+            setup,
+            plan: &plan,
+            owner_id: effective_owner,
+            now,
         },
+        cache,
+        proof,
+        shared_model,
+        |row| scrub_row_for_proof(&scrub_ctx, row),
     )
     .await
 }

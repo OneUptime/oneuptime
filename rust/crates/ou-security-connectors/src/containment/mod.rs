@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// OData string literal: single quotes doubled (`odataQuotedValue`).
-pub(crate) fn odata_quoted_value(value: &str) -> String {
+pub fn odata_quoted_value(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 

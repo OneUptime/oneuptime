@@ -181,7 +181,6 @@ pub async fn undo_containment_target(
 /// # Errors
 ///
 /// Returns the Data Security response refusal or cloud API error text.
-#[allow(clippy::too_many_arguments)]
 pub async fn run_data_store_response(
     pool: &PgPool,
     service: &PgService,

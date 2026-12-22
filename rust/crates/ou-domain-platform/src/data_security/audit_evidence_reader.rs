@@ -233,7 +233,6 @@ fn iso(at: DateTime<Utc>) -> String {
 }
 
 /// `buildRequirementEvidence`: one requirement's evidence, pure.
-#[allow(clippy::too_many_arguments)]
 pub fn build_requirement_evidence(
     requirement: &ScoredRequirement,
     checks: &[&'static DataSecurityCheck],

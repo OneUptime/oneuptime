@@ -737,5 +737,32 @@ mod tests {
             get_case_data_store_keys(&entities),
             vec!["s3://customer-pii", "rds://prod-db"]
         );
+
+        let many: Vec<SecurityEntity> = (0..12)
+            .map(|i| SecurityEntity {
+                entity_type: ENTITY_DATA_STORE.to_string(),
+                value: format!("data-store:s3://b-{i}"),
+            })
+            .collect();
+        assert_eq!(
+            get_case_data_store_keys(&many).len(),
+            MAX_NOTIFIED_DATA_STORES
+        );
+
+        assert_eq!(
+            effective_store_sensitivity(None, Some("Confidential")),
+            "Confidential"
+        );
+        assert_eq!(effective_store_sensitivity(None, None), "Public");
+
+        let empty_resp = BotPostResponse::default();
+        assert!(not_posted(&empty_resp, "alerts", "Slack")
+            .is_some_and(|s| s.contains("not connected to Slack")));
+        let mut not_sent = BotPostResponse::default();
+        not_sent.not_sent_reason = Some("workspace disabled".to_string());
+        assert_eq!(
+            not_posted(&not_sent, "alerts", "Slack").as_deref(),
+            Some("workspace disabled")
+        );
     }
 }

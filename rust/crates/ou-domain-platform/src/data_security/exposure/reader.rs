@@ -478,7 +478,6 @@ pub struct ReadExposure {
 
 /// `readView`: everything plain code assesses an exposure from, read as OneUptime - the caller's
 /// reads of the case and the store passed already ([`read_scope`]) - and worked out.
-#[allow(clippy::too_many_arguments)]
 pub async fn read_view(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,

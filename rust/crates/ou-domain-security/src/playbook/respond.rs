@@ -740,7 +740,7 @@ impl StepContext<'_> {
                 %error,
                 "RunbookStarter: runbook execution could not be queued; failing it."
             );
-            let _ = sqlx::query(
+            if let Err(rollback_error) = sqlx::query(
                 r#"UPDATE "RunbookExecution"
                    SET "status" = 'Failed', "completedAt" = NOW(), "failureReason" = $2,
                        "updatedAt" = NOW()
@@ -749,7 +749,15 @@ impl StepContext<'_> {
             .bind(execution_id)
             .bind(RUNBOOK_RUN_NOT_QUEUED_REASON)
             .execute(&self.deps.pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    %runbook_id,
+                    %execution_id,
+                    error = %rollback_error,
+                    "RunbookStarter: could not mark unqueued RunbookExecution as Failed"
+                );
+            }
             return Ok(Outcome::failed(describe_runbook_refusal(
                 RunbookStartRefusal::NotQueued,
                 &runbook_name,
@@ -1538,5 +1546,111 @@ mod tests {
         assert!(note.as_str().contains("kept past its retention"));
         assert!(note.as_str().contains("**Exceptions** (1 exception)"));
         assert!(note.as_str().contains("SqlError: syntax error"));
+    }
+
+    #[test]
+    fn respond_helpers_cover_refusals_labels_cut_encoding_and_unpinned_replays() {
+        for refusal in [
+            RunbookStartRefusal::NotFound,
+            RunbookStartRefusal::TurnedOff,
+            RunbookStartRefusal::NoSteps,
+            RunbookStartRefusal::ProductSwitchedOff,
+            RunbookStartRefusal::NotQueued,
+        ] {
+            assert!(!describe_runbook_refusal(refusal, "Contain Host").is_empty());
+        }
+        assert!(build_runbook_step_executions(None).is_empty());
+        assert!(build_runbook_step_executions(Some(&json!("not-array"))).is_empty());
+        assert!(build_runbook_step_executions(Some(&json!([123]))).is_empty());
+
+        assert_eq!(cut("a\0b\0c", 10), "abc");
+        assert_eq!(cut("abcdefghij", 5), "abcd…");
+        assert_eq!(plural(1, "trace", "traces"), "1 trace");
+        assert_eq!(plural(2, "trace", "traces"), "2 traces");
+
+        let req_no_msg = RequestEvidence {
+            trace_id: "0123456789abcdef012345".to_string(),
+            span_id: String::new(),
+            session_id: String::new(),
+            exception_fingerprint: String::new(),
+            request_outcome: String::new(),
+            message: String::new(),
+            last_seen: None,
+        };
+        assert_eq!(request_label(&req_no_msg), "Trace 0123456789abcdef");
+        assert_eq!(exception_label("TypeError", ""), "TypeError");
+        assert_eq!(exception_label("", "boom\nline2"), "boom");
+        assert_eq!(exception_label("", ""), "Exception");
+        assert_eq!(percent_encode_segment("a b/c~"), "a%20b%2Fc~");
+
+        let dashboard = DashboardUrl::new(true, "app.test");
+        let unpinned_note = build_evidence_note_markdown(
+            &dashboard,
+            Uuid::nil(),
+            "SEC-10",
+            &[req_no_msg],
+            &[EvidenceReplay {
+                session_id: "sess-1".to_string(),
+                rum_application_id: Uuid::nil(),
+                is_pinned: false,
+            }],
+            &[],
+        );
+        assert!(unpinned_note.as_str().contains("sess-1"));
+        assert!(!unpinned_note.as_str().contains("kept past its retention"));
+    }
+
+    #[tokio::test]
+    async fn find_exceptions_by_fingerprints_resolves_merged_survivors(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'ExcProj', $2, NOW(), NOW())"#,
+        )
+        .bind(project)
+        .bind(format!("exc-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+        let svc_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'ExcSvc', $3, NOW(), NOW())"#,
+        )
+        .bind(svc_id)
+        .bind(project)
+        .bind(format!("svc-{}", svc_id.simple()))
+        .execute(&pool)
+        .await?;
+        let survivor = Uuid::new_v4();
+        let merged = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "fingerprint", "exceptionType", "message", "createdAt", "updatedAt")
+               VALUES ($1, 1, $3, $4, 'fp-surv', 'SqlError', 'syntax error', NOW(), NOW()),
+                      ($2, 1, $3, $4, 'fp-merged', 'SqlError', 'dup error', NOW(), NOW())"#,
+        )
+        .bind(survivor)
+        .bind(merged)
+        .bind(project)
+        .bind(svc_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"UPDATE "TelemetryException" SET "mergedIntoTelemetryExceptionId" = $1 WHERE "_id" = $2"#,
+        )
+        .bind(survivor)
+        .bind(merged)
+        .execute(&pool)
+        .await?;
+
+        let rows = find_exceptions_by_fingerprints(&pool, project, &["fp-merged".to_string()])
+            .await
+            .map_err(std::io::Error::other)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, survivor);
+        Ok(())
     }
 }

@@ -4,6 +4,7 @@
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
@@ -20,6 +21,9 @@ use ou_domain_platform::security_data_hooks::security_block_rules::{
     Action as BlockAction, BlockDuration,
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_domain_platform::security_playbook_one_step::{
+    OneStepBlockRunRequest, OneStepBlockRunStarter,
+};
 use ou_domain_platform::security_protected_entities::ProtectedEntityRule;
 use ou_domain_platform::security_signals::entities::{
     SecurityEntity, ENTITY_DATA_STORE, ENTITY_HOST, ENTITY_IP_ADDRESS, ENTITY_USER,
@@ -34,7 +38,7 @@ use ou_domain_security::playbook::automate::{ca_certificate_refusal, certificate
 use ou_domain_security::playbook::data_store_response::{
     get_case_data_store_keys, response_action_of,
 };
-use ou_domain_security::playbook::engine::Run;
+use ou_domain_security::playbook::engine::{execute_run, move_run, Run};
 use ou_domain_security::playbook::investigate::{formatted_date, ocsf_severity_name};
 use ou_domain_security::playbook::lines::{
     ai_step, ai_step_failed, approval_requested, one_step, one_step_failed, playbook_cancelled,
@@ -50,7 +54,13 @@ use ou_domain_security::playbook::respond::{
     describe_runbook_refusal, distinct_values, get_evidence_window, EvidenceException,
     EvidenceReplay, RequestEvidence, RunbookStartRefusal,
 };
-use ou_domain_security::playbook::result::{StepStatus, Target, TargetReason, TargetState};
+use ou_domain_security::playbook::result::{
+    RunStatus, StepStatus, Target, TargetReason, TargetState,
+};
+use ou_domain_security::playbook::run_hooks::{
+    start_ai_step_run, start_one_step_run, AiStepRunRequest, EngineOneStepRunStarter,
+    OneStepRunRequest, SecurityPlaybookRunHooks,
+};
 use ou_domain_security::playbook::step::{parse_steps, Step};
 use ou_domain_security::playbook::targets::describe_target;
 use ou_jobs::PgJobQueue;
@@ -1361,5 +1371,1331 @@ async fn live_pg_playbook_step_edges_status_notify_data_store_respond_automate_a
         .contains("Security event storage is not reachable")));
 
     assert!(find_table("SecurityBlock").is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_pg_engine_run_hooks_escalate_containment_and_block_edges() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "securityCaseNumberPrefix", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'EngineEdges', $2, 'SEC-', NOW(), NOW())"#,
+    )
+    .bind(project)
+    .bind(format!("eng-edges-{}", project.simple()))
+    .execute(&pool)
+    .await?;
+
+    let new_status = Uuid::new_v4();
+    let high_priority = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCaseStatus" ("_id", "version", "projectId", "name", "slug", "color", "isNewStatus", "isClosedStatus", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'New', 'new', '#3b82f6', TRUE, FALSE, 1, NOW(), NOW())"#,
+    )
+    .bind(new_status)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "color", "isHighPriority", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'High', 'high', '#ef4444', TRUE, 1, NOW(), NOW())"#,
+    )
+    .bind(high_priority)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'SecOps', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(team_id)
+    .bind(project)
+    .bind(format!("team-{}", team_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "isEmailVerified", "timezone", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'Alice Sec', 'alice@eng.test', $2, TRUE, 'UTC', NOW(), NOW(), 1)"#,
+    )
+    .bind(user_id)
+    .bind(format!("u-{}", user_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "projectId", "teamId", "permission", "isBlockPermission", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, 'ProjectOwner', FALSE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+
+    let case_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCase" ("_id", "version", "projectId", "caseNumber", "caseNumberWithPrefix", "title", "source",
+               "securityCaseStatusId", "securityCasePriorityId", "entities", "detectionCount", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 1, 'SEC-1', 'Engine Edge Case', 'DetectionRule', $3, $4, $5, 1, NOW(), NOW())"#,
+    )
+    .bind(case_id)
+    .bind(project)
+    .bind(new_status)
+    .bind(high_priority)
+    .bind(json!([
+        { "type": "IpAddress", "value": "198.51.100.77" },
+        { "type": "User", "value": "bob@evil.test" }
+    ]))
+    .execute(&pool)
+    .await?;
+
+    let mut hooks = PgHookRegistry::new();
+    ou_domain_incidents::hooks::register_model_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::new(false).with_postgres(pool.clone()),
+    )?;
+    register_model_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(Some(pool.clone()), None),
+    )?;
+    let messaging: Arc<dyn WorkspaceMessaging> = Arc::new(NoopMessaging);
+    ou_domain_security::register_model_hooks(&mut hooks, Some(pool.clone()), messaging.clone())?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "eng-edge-secret".to_owned(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&service),
+        Arc::new(LocalCacheBackend::new(1_000)),
+    )
+    .with_env(EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", "eng-edge-secret"),
+        ("DASHBOARD_URL", "https://dash.test"),
+    ]))
+    .with_workspace_messaging(messaging.clone());
+
+    let run_table = find_table("SecurityPlaybookRun").ok_or("SecurityPlaybookRun table")?;
+    let root = InteractionProps::root();
+    let _no_pool_hooks = SecurityPlaybookRunHooks::new(None, messaging);
+
+    // 1. run_hooks validation branches: missing playbook/case, unknown playbook, 0-step playbook, unknown case
+    assert!(service
+        .create(
+            run_table,
+            serde_json::Map::from_iter([("projectId".to_string(), json!(project))]),
+            &root,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+
+    let empty_pb = Uuid::new_v4();
+    let stop_pb = Uuid::new_v4();
+    let fail_cont_pb = Uuid::new_v4();
+    let hold_pb = Uuid::new_v4();
+    let policy_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Sec OnCall', 'sec-oncall', NOW(), NOW())"#,
+    )
+    .bind(policy_id)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    for (pb_id, name, steps) in [
+        (empty_pb, "Empty PB", json!([])),
+        (
+            stop_pb,
+            "Stop PB",
+            json!([
+                { "id": "s1", "action": "Add Case Note", "config": { "note": "step 1" } },
+                { "id": "s2", "action": "Stop Run", "config": { "reason": "Contained early" } },
+                { "id": "s3", "action": "Add Case Note", "config": { "note": "never runs" } }
+            ]),
+        ),
+        (
+            fail_cont_pb,
+            "Continue & Fail PB",
+            json!([
+                { "id": "s1", "action": "Set Case Priority", "config": { "priorityId": Uuid::new_v4() }, "continueOnFailure": true },
+                { "id": "s2", "action": "Add Case Note", "config": { "note": "ran after fail" }, "runIf": { "match": "All", "rules": [{ "stepId": "s1", "outcome": "Succeeded" }] } },
+                { "id": "s3", "action": "Set Case Priority", "config": { "priorityId": Uuid::new_v4() }, "continueOnFailure": false }
+            ]),
+        ),
+        (
+            hold_pb,
+            "Hold PB",
+            json!([
+                { "id": "s1", "action": "Page On-Call", "config": { "onCallPolicyId": policy_id } }
+            ]),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityPlaybook" ("_id", "version", "projectId", "name", "steps", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+        )
+        .bind(pb_id)
+        .bind(project)
+        .bind(name)
+        .bind(steps)
+        .execute(&pool)
+        .await?;
+    }
+
+    assert!(service
+        .create(
+            run_table,
+            serde_json::Map::from_iter([
+                ("projectId".to_string(), json!(project)),
+                ("securityCaseId".to_string(), json!(case_id)),
+                ("securityPlaybookId".to_string(), json!(Uuid::new_v4())),
+            ]),
+            &root,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+    assert!(service
+        .create(
+            run_table,
+            serde_json::Map::from_iter([
+                ("projectId".to_string(), json!(project)),
+                ("securityCaseId".to_string(), json!(case_id)),
+                ("securityPlaybookId".to_string(), json!(empty_pb)),
+            ]),
+            &root,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+    assert!(service
+        .create(
+            run_table,
+            serde_json::Map::from_iter([
+                ("projectId".to_string(), json!(project)),
+                ("securityCaseId".to_string(), json!(Uuid::new_v4())),
+                ("securityPlaybookId".to_string(), json!(stop_pb)),
+            ]),
+            &root,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+
+    // 2. Stop step run + duplicate refusal + cancel refusal on finished run
+    let user_props =
+        props_of_person_in_project(&pool, &user_id.to_string(), &project.to_string()).await?;
+    let created_stop = service
+        .create(
+            run_table,
+            serde_json::Map::from_iter([
+                ("projectId".to_string(), json!(project)),
+                ("securityCaseId".to_string(), json!(case_id)),
+                ("securityPlaybookId".to_string(), json!(stop_pb)),
+            ]),
+            &user_props,
+            Vec::new(),
+        )
+        .await?;
+    let stop_run_id = Uuid::parse_str(
+        created_stop
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("stop run id")?,
+    )?;
+    // Duplicate active run of same playbook refused
+    assert!(service
+        .create(
+            run_table,
+            serde_json::Map::from_iter([
+                ("projectId".to_string(), json!(project)),
+                ("securityCaseId".to_string(), json!(case_id)),
+                ("securityPlaybookId".to_string(), json!(stop_pb)),
+            ]),
+            &user_props,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+    // Non-cancel status update by user refused
+    assert!(service
+        .update_one_by_id(
+            run_table,
+            stop_run_id,
+            serde_json::Map::from_iter([("status".to_string(), json!("Succeeded"))]),
+            None,
+            &user_props,
+        )
+        .await
+        .is_err());
+
+    execute_run(&deps, stop_run_id).await?;
+    // Calling execute_run again on non-queued run is a no-op
+    execute_run(&deps, stop_run_id).await?;
+    let stop_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#)
+            .bind(stop_run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stop_status, RunStatus::Succeeded.as_str());
+    // Cancelling already-finished run is refused
+    assert!(service
+        .update_one_by_id(
+            run_table,
+            stop_run_id,
+            serde_json::Map::from_iter([("status".to_string(), json!("Cancelled"))]),
+            None,
+            &user_props,
+        )
+        .await
+        .is_err());
+
+    // 3. Continue-on-failure + condition-skip + terminal failure run
+    let created_fc = service
+        .create(
+            run_table,
+            serde_json::Map::from_iter([
+                ("projectId".to_string(), json!(project)),
+                ("securityCaseId".to_string(), json!(case_id)),
+                ("securityPlaybookId".to_string(), json!(fail_cont_pb)),
+            ]),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let fc_run_id = Uuid::parse_str(
+        created_fc
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("fc run id")?,
+    )?;
+    execute_run(&deps, fc_run_id).await?;
+    let fc_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#)
+            .bind(fc_run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(fc_status, RunStatus::Failed.as_str());
+
+    // 4. User cancels a Queued run -> stamps completedAt and records feed item
+    let created_cancel = service
+        .create(
+            run_table,
+            serde_json::Map::from_iter([
+                ("projectId".to_string(), json!(project)),
+                ("securityCaseId".to_string(), json!(case_id)),
+                ("securityPlaybookId".to_string(), json!(stop_pb)),
+            ]),
+            &user_props,
+            Vec::new(),
+        )
+        .await?;
+    let cancel_run_id = Uuid::parse_str(
+        created_cancel
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("cancel run id")?,
+    )?;
+    service
+        .update_one_by_id(
+            run_table,
+            cancel_run_id,
+            serde_json::Map::from_iter([("status".to_string(), json!("Cancelled"))]),
+            None,
+            &user_props,
+        )
+        .await?;
+    let cancelled_at: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "completedAt" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#)
+            .bind(cancel_run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(cancelled_at.is_some());
+
+    // 5. One-step starter + AI step starter error & duplicate paths
+    let starter = EngineOneStepRunStarter::new(Arc::clone(&service));
+    assert!(start_one_step_run(
+        &service,
+        &OneStepRunRequest {
+            project_id: project,
+            security_case_id: case_id,
+            user_id: Some(user_id),
+            automatic_response_policy_id: None,
+            policy_name: None,
+            step: json!({ "id": "s1", "action": "Add Case Note", "config": { "note": "x" } }),
+            targets: vec![],
+        },
+    )
+    .await
+    .is_err());
+    assert!(start_one_step_run(
+        &service,
+        &OneStepRunRequest {
+            project_id: project,
+            security_case_id: case_id,
+            user_id: None,
+            automatic_response_policy_id: None,
+            policy_name: None,
+            step: json!({ "id": "s1", "action": "Block Address", "config": { "action": "Block" } }),
+            targets: vec![json!({ "entityType": "IpAddress", "value": "198.51.100.77", "reason": "GroupedOn", "state": "Proposed" })],
+        },
+    )
+    .await
+    .is_err());
+    let one_step_id = starter
+        .start(OneStepBlockRunRequest {
+            project_id: project,
+            security_case_id: case_id,
+            user_id,
+            step: json!({ "id": "s1", "action": "Block Address", "requireApproval": false, "config": { "blockAction": "Block" } }),
+            targets: vec![json!({
+                "type": ENTITY_IP_ADDRESS,
+                "value": "198.51.100.77",
+                "reason": TargetReason::GroupedOn.as_str(),
+                "state": TargetState::Proposed.as_str()
+            })],
+        })
+        .await?;
+    assert_ne!(one_step_id, Uuid::nil());
+    // Executing the one-step block run fails (no destinations) and covers one_step_failed!
+    execute_run(&deps, one_step_id).await?;
+
+    assert!(start_ai_step_run(
+        &service,
+        &AiStepRunRequest {
+            project_id: project,
+            security_case_id: case_id,
+            step: json!({ "id": "s1", "action": "Stop Run", "config": {} }),
+            targets: None,
+        },
+    )
+    .await
+    .is_err());
+    let ai_fail_run = start_ai_step_run(
+        &service,
+        &AiStepRunRequest {
+            project_id: project,
+            security_case_id: case_id,
+            step: json!({ "id": "s1", "action": "Set Case Priority", "config": { "priorityId": Uuid::new_v4() } }),
+            targets: None,
+        },
+    )
+    .await?;
+    let ai_fail_id = Uuid::parse_str(
+        ai_fail_run
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("ai fail id")?,
+    )?;
+    execute_run(&deps, ai_fail_id).await?;
+
+    // 6. AI Hold: Waiting -> Holding (waits), TakenByPerson (skipped), Resolved (skipped), and PageOnCall without AlertSeverity (fails)
+    sqlx::query(r#"UPDATE "SecurityCase" SET "aiHoldOutcome" = 'Holding' WHERE "_id" = $1"#)
+        .bind(case_id)
+        .execute(&pool)
+        .await?;
+    let hold_run = service
+        .create(
+            run_table,
+            serde_json::Map::from_iter([
+                ("projectId".to_string(), json!(project)),
+                ("securityCaseId".to_string(), json!(case_id)),
+                ("securityPlaybookId".to_string(), json!(hold_pb)),
+                ("trigger".to_string(), json!("Case Opened")),
+            ]),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let hold_run_id = Uuid::parse_str(
+        hold_run
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("hold run id")?,
+    )?;
+    execute_run(&deps, hold_run_id).await?;
+    let hold_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#)
+            .bind(hold_run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(hold_status, RunStatus::WaitingForOneUptimeAi.as_str());
+
+    // Now end hold as TakenByPerson and re-queue -> PageOnCall is skipped with TakenByPerson wording!
+    sqlx::query(
+        r#"UPDATE "SecurityCase" SET "aiHoldOutcome" = 'TakenByPerson', "aiHoldEndedAt" = NOW() + INTERVAL '5 minutes' WHERE "_id" = $1"#,
+    )
+    .bind(case_id)
+    .execute(&pool)
+    .await?;
+    assert!(
+        move_run(
+            &pool,
+            hold_run_id,
+            RunStatus::WaitingForOneUptimeAi,
+            RunStatus::Queued,
+        )
+        .await?
+    );
+    execute_run(&deps, hold_run_id).await?;
+    let after_taken: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#)
+            .bind(hold_run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(after_taken, RunStatus::Succeeded.as_str());
+
+    // Repeat with Resolved hold outcome
+    sqlx::query(
+        r#"UPDATE "SecurityCase" SET "aiHoldOutcome" = 'Resolved', "aiHoldEndedAt" = NOW() + INTERVAL '5 minutes' WHERE "_id" = $1"#,
+    )
+    .bind(case_id)
+    .execute(&pool)
+    .await?;
+    let hold_run2 = service
+        .create(
+            run_table,
+            serde_json::Map::from_iter([
+                ("projectId".to_string(), json!(project)),
+                ("securityCaseId".to_string(), json!(case_id)),
+                ("securityPlaybookId".to_string(), json!(hold_pb)),
+                ("trigger".to_string(), json!("Case Opened")),
+            ]),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let hold_run2_id = Uuid::parse_str(
+        hold_run2
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("hold run 2 id")?,
+    )?;
+    execute_run(&deps, hold_run2_id).await?;
+
+    // 7. Escalate edges: missing policy, no AlertSeverity, missing incident on case, missing IncidentSeverity, already declared, AI declare
+    let case_row = ou_domain_security::playbook::actions::read_case(&deps, project, case_id)
+        .await?
+        .ok_or("case missing")?;
+    let ai_run = Run {
+        id: Uuid::new_v4(),
+        project_id: project,
+        case_id,
+        playbook_name: "AI Run".to_string(),
+        trigger: "OneUptime AI".to_string(),
+        triggered_by_user_id: None,
+        automatic_response_policy_id: None,
+        is_one_step: true,
+    };
+
+    // Missing policy -> fail
+    let s_missing_pol = step(
+        PlaybookAction::PageOnCall,
+        json!({ "onCallPolicyId": Uuid::new_v4() }),
+    )?;
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_missing_pol, &case_row))
+            .await
+            .status,
+        StepStatus::Failed
+    );
+    // Valid policy but NO AlertSeverity -> fail
+    let s_no_alert_sev = step(
+        PlaybookAction::PageOnCall,
+        json!({ "onCallPolicyId": policy_id }),
+    )?;
+    let no_sev_out = execute(&ctx_for(&deps, &ai_run, &s_no_alert_sev, &case_row)).await;
+    assert_eq!(no_sev_out.status, StepStatus::Failed);
+    assert!(no_sev_out
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("no alert severities")));
+
+    // Case points to deleted/non-existent incident -> fail
+    let mut case_missing_inc = case_row.clone();
+    case_missing_inc.incident_id = Some(Uuid::new_v4());
+    let miss_inc_out = execute(&ctx_for(&deps, &ai_run, &s_no_alert_sev, &case_missing_inc)).await;
+    assert_eq!(miss_inc_out.status, StepStatus::Failed);
+    assert!(miss_inc_out
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("No incident has the ID")));
+
+    // DeclareIncident already declared -> skipped
+    let s_decl_missing_sev = step(
+        PlaybookAction::DeclareIncident,
+        json!({ "incidentSeverityId": Uuid::new_v4() }),
+    )?;
+    assert_eq!(
+        execute(&ctx_for(
+            &deps,
+            &ai_run,
+            &s_decl_missing_sev,
+            &case_missing_inc
+        ))
+        .await
+        .status,
+        StepStatus::Skipped
+    );
+    // DeclareIncident missing severity -> failed
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_decl_missing_sev, &case_row))
+            .await
+            .status,
+        StepStatus::Failed
+    );
+
+    // 8. Containment invalid connectionId + address_blocks lift_one covering CIDR refusal + lift empty skipped
+    let mut s_bad_conn = step(
+        PlaybookAction::SuspendOktaUser,
+        json!({ "connectionId": Uuid::new_v4() }),
+    )?;
+    s_bad_conn
+        .config
+        .insert("connectionId".to_string(), json!("not-a-uuid"));
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_bad_conn, &case_row))
+            .await
+            .status,
+        StepStatus::Failed
+    );
+    let empty_lift = lift_addresses(&deps, project, vec![], None).await;
+    assert_eq!(empty_lift.status, StepStatus::Skipped);
+
+    // Insert active CIDR block 198.51.100.0/24 and verify lift_one refuses single IP covered by range
+    let block_table = find_table("SecurityBlock").ok_or("SecurityBlock table")?;
+    service
+        .create(
+            block_table,
+            serde_json::Map::from_iter([
+                ("projectId".to_string(), json!(project)),
+                ("value".to_string(), json!("198.51.100.0/24")),
+                ("action".to_string(), json!("Block")),
+                ("reach".to_string(), json!("Edge")),
+                ("source".to_string(), json!("Manual")),
+            ]),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let covered = lift_one_address(&deps, project, "198.51.100.77", &root, Some("FP"), None).await;
+    assert_eq!(covered.state, TargetState::Failed);
+    assert!(covered
+        .detail
+        .contains("blocked by the range 198.51.100.0/24"));
+
+    let not_blocked = lift_one_address(&deps, project, "203.0.113.55", &root, None, None).await;
+    assert_eq!(not_blocked.state, TargetState::AlreadyDone);
+    let invalid_ip = lift_one_address(&deps, project, "not-an-ip", &root, None, None).await;
+    assert_eq!(invalid_ip.state, TargetState::NotFound);
+
+    // 8b. AssignCase (user+team), AddCaseLabels (real label), AddCaseTasks (real assignee),
+    //     CheckThreatIntel/LookUpEntityActivity (empty entities & missing CH),
+    //     SendWebhook (loopback HTTP 200 & HTTP 400 logged to WebhookLog),
+    //     RunWorkflow (missing & non-JSON 500 & unreachable secret redaction),
+    //     NotifyDataStoreOwners (no stores & multiple unowned stores),
+    //     BlockAddress protected IP & LiftAddressBlock via AI execute,
+    //     PostToMicrosoftTeams failure,
+    //     RunRunbook with Runbooks product switched off.
+    let label_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Triage', 'triage', '#3b82f6', NOW(), NOW())"#,
+    )
+    .bind(label_id)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let s_assign = step(
+        PlaybookAction::AssignCase,
+        json!({ "userId": user_id, "teamId": team_id }),
+    )?;
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_assign, &case_row))
+            .await
+            .status,
+        StepStatus::Succeeded
+    );
+    let s_lbl = step(
+        PlaybookAction::AddCaseLabels,
+        json!({ "labelIds": [label_id] }),
+    )?;
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_lbl, &case_row))
+            .await
+            .status,
+        StepStatus::Succeeded
+    );
+    let s_tsk = step(
+        PlaybookAction::AddCaseTasks,
+        json!({ "tasks": ["Verify host"], "assigneeUserId": user_id }),
+    )?;
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_tsk, &case_row))
+            .await
+            .status,
+        StepStatus::Succeeded
+    );
+
+    let mut empty_case = case_row.clone();
+    empty_case.entities.clear();
+    let s_ti = step(PlaybookAction::CheckThreatIntel, json!({}))?;
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_ti, &empty_case))
+            .await
+            .status,
+        StepStatus::Skipped
+    );
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_ti, &case_row))
+            .await
+            .status,
+        StepStatus::Failed
+    );
+    let s_act = step(PlaybookAction::LookUpEntityActivity, json!({ "hours": 24 }))?;
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_act, &empty_case))
+            .await
+            .status,
+        StepStatus::Skipped
+    );
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_act, &case_row))
+            .await
+            .status,
+        StepStatus::Failed
+    );
+
+    let s_teams = step(
+        PlaybookAction::PostToMicrosoftTeams,
+        json!({ "channelName": "sec-ops", "microsoftTeamsTeamId": "team-1", "message": "Hello {{case.number}}" }),
+    )?;
+    let teams_out = execute(&ctx_for(&deps, &ai_run, &s_teams, &case_row)).await;
+    assert_eq!(teams_out.status, StepStatus::Failed);
+
+    // NotifyDataStoreOwners: empty case -> skipped; two unowned stores -> skipped with plural wording
+    let s_ds_own = step(PlaybookAction::NotifyDataStoreOwners, json!({}))?;
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_ds_own, &empty_case))
+            .await
+            .status,
+        StepStatus::Skipped
+    );
+    for (idx, key) in [(1, "s3://unowned-1"), (2, "s3://unowned-2")] {
+        sqlx::query(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, 'AwsS3Bucket', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(format!("Bucket {idx}"))
+        .bind(key)
+        .execute(&pool)
+        .await?;
+    }
+    let mut ds_case = case_row.clone();
+    ds_case.entities = vec![
+        SecurityEntity {
+            entity_type: ENTITY_DATA_STORE.to_string(),
+            value: "data-store:s3://unowned-1".to_string(),
+        },
+        SecurityEntity {
+            entity_type: ENTITY_DATA_STORE.to_string(),
+            value: "data-store:s3://unowned-2".to_string(),
+        },
+    ];
+    let ds_own_out = execute(&ctx_for(&deps, &ai_run, &s_ds_own, &ds_case)).await;
+    assert_eq!(ds_own_out.status, StepStatus::Skipped);
+    assert!(ds_own_out
+        .summary
+        .as_str()
+        .contains("none of the 2 data stores"));
+    // Single unowned store exercises singular wording in notify_data_store_owners
+    let mut one_ds_case = ds_case.clone();
+    one_ds_case.entities.truncate(1);
+    let one_ds_out = execute(&ctx_for(&deps, &ai_run, &s_ds_own, &one_ds_case)).await;
+    assert_eq!(one_ds_out.status, StepStatus::Skipped);
+    assert!(one_ds_out
+        .summary
+        .as_str()
+        .contains("the data store the case is about has none"));
+
+    // start_ai_step_run missing case + concurrent different-action and duplicate-target AI runs
+    assert!(start_ai_step_run(
+        &service,
+        &AiStepRunRequest {
+            project_id: project,
+            security_case_id: Uuid::new_v4(),
+            step: json!({ "id": "s1", "action": "Set Case Priority", "config": { "priorityId": high_priority } }),
+            targets: None,
+        },
+    )
+    .await
+    .is_err());
+    let _ai_block_1 = start_ai_step_run(
+        &service,
+        &AiStepRunRequest {
+            project_id: project,
+            security_case_id: case_id,
+            step: json!({ "id": "s1", "action": "Block Address", "config": { "blockAction": "Block" } }),
+            targets: Some(vec![json!({
+                "type": ENTITY_IP_ADDRESS,
+                "value": "203.0.113.10",
+                "reason": TargetReason::GroupedOn.as_str(),
+                "state": TargetState::Proposed.as_str()
+            })]),
+        },
+    )
+    .await?;
+    // Different action on same case succeeds even while another AI run is queued
+    let _ai_prio_other = start_ai_step_run(
+        &service,
+        &AiStepRunRequest {
+            project_id: project,
+            security_case_id: case_id,
+            step: json!({ "id": "s1", "action": "Set Case Priority", "config": { "priorityId": high_priority } }),
+            targets: None,
+        },
+    )
+    .await?;
+    // Same action + same target is refused
+    assert!(start_ai_step_run(
+        &service,
+        &AiStepRunRequest {
+            project_id: project,
+            security_case_id: case_id,
+            step: json!({ "id": "s1", "action": "Block Address", "config": { "blockAction": "Block" } }),
+            targets: Some(vec![json!({
+                "type": ENTITY_IP_ADDRESS,
+                "value": "203.0.113.10",
+                "reason": TargetReason::GroupedOn.as_str(),
+                "state": TargetState::Proposed.as_str()
+            })]),
+        },
+    )
+    .await
+    .is_err());
+
+    // SendWebhook to local loopback mock (HTTP 400 + HTTP 200)
+    let wh_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let wh_port = wh_listener.local_addr()?.port();
+    let wh_server = tokio::spawn(async move {
+        for (status, body) in [("400 Bad Request", "bad input"), ("200 OK", "accepted")] {
+            if let Ok((mut stream, _)) = wh_listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+    let mut deps_wh = deps.clone();
+    deps_wh.env = Arc::new(EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", "eng-edge-secret"),
+        ("DASHBOARD_URL", "https://dash.test"),
+        ("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true"),
+        ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
+        ("DISABLE_RUNBOOKS", "true"),
+    ]));
+    let s_wh = step(
+        PlaybookAction::SendWebhook,
+        json!({ "url": format!("http://127.0.0.1:{wh_port}/hook") }),
+    )?;
+    let wh_400 = execute(&ctx_for(&deps_wh, &ai_run, &s_wh, &case_row)).await;
+    assert_eq!(wh_400.status, StepStatus::Failed);
+    let wh_200 = execute(&ctx_for(&deps_wh, &ai_run, &s_wh, &case_row)).await;
+    assert_eq!(wh_200.status, StepStatus::Succeeded);
+    let _ = wh_server.await;
+
+    // RunWorkflow missing workflow -> failed
+    let s_wf_miss = step(
+        PlaybookAction::RunWorkflow,
+        json!({ "workflowId": Uuid::new_v4() }),
+    )?;
+    assert_eq!(
+        execute(&ctx_for(&deps_wh, &ai_run, &s_wf_miss, &case_row))
+            .await
+            .status,
+        StepStatus::Failed
+    );
+
+    // Protected IP + LiftAddressBlock through execute (AI lift reason)
+    sqlx::query(
+        r#"INSERT INTO "SecurityProtectedEntity" ("_id", "version", "projectId", "entityType", "value", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'IP Address', '203.0.113.99', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let prot_out = block_addresses(
+        &deps,
+        BlockStepRequest {
+            project_id: project,
+            run_id: ai_run.id,
+            security_case_id: case_id,
+            reason: Some("Test protect"),
+            config: BlockAddressConfig {
+                block_action: BlockAction::Block,
+                duration: BlockDuration::OneHour,
+            },
+            targets: vec![Target {
+                entity_type: ENTITY_IP_ADDRESS.to_string(),
+                value: "203.0.113.99".to_string(),
+                reason: TargetReason::GroupedOn,
+                state: TargetState::Proposed,
+                detail: None,
+                protected_by: None,
+                undone_by_user_id: None,
+                undone_at: None,
+                unvouched_proxy: None,
+            }],
+            person_id: None,
+            automatic_response: None,
+            source: None,
+            ssrf_policy: None,
+            transport: None,
+        },
+    )
+    .await;
+    assert_eq!(prot_out.status, StepStatus::Failed);
+
+    let s_lift = step(PlaybookAction::LiftAddressBlock, json!({}))?;
+    let mut lift_ctx = ctx_for(&deps, &ai_run, &s_lift, &case_row);
+    let lift_targets = vec![Target {
+        entity_type: ENTITY_IP_ADDRESS.to_string(),
+        value: "203.0.113.55".to_string(),
+        reason: TargetReason::GroupedOn,
+        state: TargetState::Proposed,
+        detail: None,
+        protected_by: None,
+        undone_by_user_id: None,
+        undone_at: None,
+        unvouched_proxy: None,
+    }];
+    lift_ctx.targets = Some(&lift_targets);
+    let lift_out = execute(&lift_ctx).await;
+    assert_eq!(lift_out.status, StepStatus::Succeeded);
+
+    // 9. Deleted case causes execute_run to fail cleanly via CASE_GONE error recovery path
+    let gone_run = service
+        .create(
+            run_table,
+            serde_json::Map::from_iter([
+                ("projectId".to_string(), json!(project)),
+                ("securityCaseId".to_string(), json!(case_id)),
+                ("securityPlaybookId".to_string(), json!(stop_pb)),
+            ]),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let gone_run_id = Uuid::parse_str(
+        gone_run
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("gone run id")?,
+    )?;
+    sqlx::query(r#"UPDATE "SecurityCase" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+        .bind(case_id)
+        .execute(&pool)
+        .await?;
+    execute_run(&deps, gone_run_id).await?;
+    let gone_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#)
+            .bind(gone_run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(gone_status, RunStatus::Failed.as_str());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_pg_respond_automate_escalate_and_block_deep_edges() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    // Intentionally DO NOT call PgJobQueue::ensure_schema() yet so enqueue_runbook_execution_job
+    // fails and exercises RunbookStarter's rollback-to-Failed + NotQueued refusal path!
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "securityCaseNumberPrefix", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'DeepEdges', $2, 'SEC-', NOW(), NOW())"#,
+    )
+    .bind(project)
+    .bind(format!("deep-edges-{}", project.simple()))
+    .execute(&pool)
+    .await?;
+
+    let new_status = Uuid::new_v4();
+    let closed_status = Uuid::new_v4();
+    let high_priority = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCaseStatus" ("_id", "version", "projectId", "name", "slug", "color", "isNewStatus", "isClosedStatus", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $3, 'New', 'new', '#3b82f6', TRUE, FALSE, 1, NOW(), NOW()),
+                  ($2, 1, $3, 'Closed', 'closed', '#10b981', FALSE, TRUE, 2, NOW(), NOW())"#,
+    )
+    .bind(new_status)
+    .bind(closed_status)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "color", "isHighPriority", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'High', 'high', '#ef4444', TRUE, 1, NOW(), NOW())"#,
+    )
+    .bind(high_priority)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'SEV-1', 'sev-1', '#ef4444', 1, NOW(), NOW())"#,
+    )
+    .bind(inc_sev)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "isCreatedState", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Investigating', 'investigating', '#ef4444', TRUE, 1, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "isEmailVerified", "timezone", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'Dee Sec', 'dee@deep.test', $2, TRUE, 'UTC', NOW(), NOW(), 1)"#,
+    )
+    .bind(user_id)
+    .bind(format!("u-{}", user_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let case_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCase" ("_id", "version", "projectId", "caseNumber", "caseNumberWithPrefix", "title", "source",
+               "securityCaseStatusId", "securityCasePriorityId", "assignedToUserId", "mitreTactics", "mitreTechniques", "entities", "detectionCount", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 1, 'SEC-1', 'Deep Case', 'DetectionRule', $3, $4, $5, $6, $7, $8, 1, NOW(), NOW())"#,
+    )
+    .bind(case_id)
+    .bind(project)
+    .bind(new_status)
+    .bind(high_priority)
+    .bind(user_id)
+    .bind(json!(["Initial Access"]))
+    .bind(json!(["T1190"]))
+    .bind(json!([{ "type": "IP Address", "value": "198.51.100.88" }]))
+    .execute(&pool)
+    .await?;
+
+    let mut hooks = PgHookRegistry::new();
+    ou_domain_incidents::hooks::register_model_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::new(false).with_postgres(pool.clone()),
+    )?;
+    register_model_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(Some(pool.clone()), None),
+    )?;
+    let messaging: Arc<dyn WorkspaceMessaging> = Arc::new(NoopMessaging);
+    ou_domain_security::register_model_hooks(&mut hooks, Some(pool.clone()), messaging.clone())?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "deep-secret".to_owned(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&service),
+        Arc::new(LocalCacheBackend::new(1_000)),
+    )
+    .with_env(EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", "deep-secret"),
+        ("DASHBOARD_URL", "https://dash.test"),
+        ("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true"),
+        ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
+    ]))
+    .with_workspace_messaging(messaging);
+
+    let _exec_policy = ou_domain_security::executors::SecurityResponseExecutor::new(deps.clone())
+        .with_ssrf_policy(ou_http_kit::ssrf::SsrfPolicy::default());
+
+    let case_row = ou_domain_security::playbook::actions::read_case(&deps, project, case_id)
+        .await?
+        .ok_or("deep case missing")?;
+    let ai_run = Run {
+        id: Uuid::new_v4(),
+        project_id: project,
+        case_id,
+        playbook_name: "AI Deep".to_string(),
+        trigger: "OneUptime AI".to_string(),
+        triggered_by_user_id: None,
+        automatic_response_policy_id: None,
+        is_one_step: true,
+    };
+
+    // 1. RunRunbook with Runbooks product switched off -> ProductSwitchedOff refusal
+    let rb_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "steps", "isEnabled", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, '', $3, $4, TRUE, NOW(), NOW())"#,
+    )
+    .bind(rb_id)
+    .bind(project)
+    .bind(format!("rb-{}", rb_id.simple()))
+    .bind(json!([{ "id": "s1", "order": 1, "type": "Manual", "title": "Check" }]))
+    .execute(&pool)
+    .await?;
+    let mut deps_off = deps.clone();
+    deps_off.env = Arc::new(EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", "deep-secret"),
+        ("SERVER_PRODUCTS", "security-events"),
+    ]));
+    let s_rb = step(PlaybookAction::RunRunbook, json!({ "runbookId": rb_id }))?;
+    let rb_off = execute(&ctx_for(&deps_off, &ai_run, &s_rb, &case_row)).await;
+    assert_eq!(rb_off.status, StepStatus::Failed);
+    assert!(rb_off
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("switched off")));
+
+    // 2. RunRunbook when job queue table does not exist -> rolls back RunbookExecution to Failed + NotQueued!
+    let rb_nq = execute(&ctx_for(&deps, &ai_run, &s_rb, &case_row)).await;
+    assert_eq!(rb_nq.status, StepStatus::Failed);
+    let rb_exec_status: String = sqlx::query_scalar(
+        r#"SELECT "status" FROM "RunbookExecution" WHERE "runbookId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(rb_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(rb_exec_status, "Failed");
+
+    // Now ensure PgJobQueue schema for subsequent steps
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    // 3. PostStatusPageAnnouncement with empty statusPageIds -> Failed
+    let mut s_sp_empty = step(
+        PlaybookAction::PostStatusPageAnnouncement,
+        json!({ "statusPageIds": [Uuid::new_v4()], "announcementTitle": "T", "announcementDescription": "D" }),
+    )?;
+    s_sp_empty
+        .config
+        .insert("statusPageIds".to_string(), json!([]));
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_sp_empty, &case_row))
+            .await
+            .status,
+        StepStatus::Failed
+    );
+
+    // 4. SendWebhook invalid caCertificate + HTTP 500 (retryable)
+    let mut s_wh_bad_ca = step(
+        PlaybookAction::SendWebhook,
+        json!({ "url": "https://127.0.0.1:1/hook" }),
+    )?;
+    s_wh_bad_ca
+        .config
+        .insert("caCertificate".to_string(), json!("not-a-cert"));
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_wh_bad_ca, &case_row))
+            .await
+            .status,
+        StepStatus::Failed
+    );
+
+    // 5. RunWorkflow: plain-text HTTP 500 + connection refused with secret redaction
+    let wf_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "isEnabled", "triggerId", "webhookSecretKey", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Deep WF', 'deep-wf', TRUE, 'webhook', 'super-secret-wf-key', NOW(), NOW())"#,
+    )
+    .bind(wf_id)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let wf_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let wf_port = wf_listener.local_addr()?.port();
+    let wf_server = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = wf_listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let body = "plain failure";
+            let resp = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+    let mut deps_wf = deps.clone();
+    deps_wf.env = Arc::new(EnvSource::from_pairs([
+        ("SERVER_APP_HOSTNAME", "127.0.0.1"),
+        ("APP_PORT", &wf_port.to_string()),
+    ]));
+    let s_wf = step(PlaybookAction::RunWorkflow, json!({ "workflowId": wf_id }))?;
+    let wf_500 = execute(&ctx_for(&deps_wf, &ai_run, &s_wf, &case_row)).await;
+    assert_eq!(wf_500.status, StepStatus::Failed);
+    assert!(wf_500
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("answered 500")));
+    let _ = wf_server.await;
+    // Now server is closed -> connection refused redacts secret key!
+    let wf_refused = execute(&ctx_for(&deps_wf, &ai_run, &s_wf, &case_row)).await;
+    assert_eq!(wf_refused.status, StepStatus::Failed);
+    assert!(!wf_refused
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("super-secret-wf-key"));
+
+    // 6. AI DeclareIncident succeeds (by **OneUptime AI**), and second call with stale case_row (incident_id = None) skips!
+    let s_decl = step(
+        PlaybookAction::DeclareIncident,
+        json!({ "incidentSeverityId": inc_sev }),
+    )?;
+    let decl_ok = execute(&ctx_for(&deps, &ai_run, &s_decl, &case_row)).await;
+    assert_eq!(decl_ok.status, StepStatus::Succeeded);
+    let decl_dup = execute(&ctx_for(&deps, &ai_run, &s_decl, &case_row)).await;
+    assert_eq!(decl_dup.status, StepStatus::Skipped);
+
+    // 7. SetCaseStatus with explicit verdict, AddCaseTasks with invalid UUID assignee, AI run succeeding via execute_run
+    let s_close_v = step(
+        PlaybookAction::SetCaseStatus,
+        json!({ "statusId": closed_status, "verdict": "Malicious" }),
+    )?;
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_close_v, &case_row))
+            .await
+            .status,
+        StepStatus::Succeeded
+    );
+    let mut s_bad_assignee = step(
+        PlaybookAction::AddCaseTasks,
+        json!({ "tasks": ["Check alert"] }),
+    )?;
+    s_bad_assignee
+        .config
+        .insert("assigneeUserId".to_string(), json!("not-a-uuid"));
+    assert_eq!(
+        execute(&ctx_for(&deps, &ai_run, &s_bad_assignee, &case_row))
+            .await
+            .status,
+        StepStatus::Succeeded
+    );
+
+    let ai_ok = start_ai_step_run(
+        &service,
+        &AiStepRunRequest {
+            project_id: project,
+            security_case_id: case_id,
+            step: json!({ "id": "s1", "action": "Set Case Status", "config": { "statusId": new_status } }),
+            targets: None,
+        },
+    )
+    .await?;
+    let ai_ok_id = Uuid::parse_str(
+        ai_ok
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("ai ok id")?,
+    )?;
+    execute_run(&deps, ai_ok_id).await?;
+
+    // 8. block_addresses with empty targets (skipped) and ASN indicator (find_indicator_protection)
+    let empty_block = block_addresses(
+        &deps,
+        BlockStepRequest {
+            project_id: project,
+            run_id: ai_run.id,
+            security_case_id: case_id,
+            reason: None,
+            config: BlockAddressConfig {
+                block_action: BlockAction::Block,
+                duration: BlockDuration::OneHour,
+            },
+            targets: vec![],
+            person_id: None,
+            automatic_response: None,
+            source: None,
+            ssrf_policy: None,
+            transport: None,
+        },
+    )
+    .await;
+    assert_eq!(empty_block.status, StepStatus::Skipped);
+
+    let asn_block = block_addresses(
+        &deps,
+        BlockStepRequest {
+            project_id: project,
+            run_id: ai_run.id,
+            security_case_id: case_id,
+            reason: Some("Bad ASN"),
+            config: BlockAddressConfig {
+                block_action: BlockAction::Block,
+                duration: BlockDuration::OneHour,
+            },
+            targets: vec![Target {
+                entity_type: ENTITY_IP_ADDRESS.to_string(),
+                value: "AS64512".to_string(),
+                reason: TargetReason::GroupedOn,
+                state: TargetState::Proposed,
+                detail: None,
+                protected_by: None,
+                undone_by_user_id: None,
+                undone_at: None,
+                unvouched_proxy: None,
+            }],
+            person_id: None,
+            automatic_response: None,
+            source: None,
+            ssrf_policy: None,
+            transport: None,
+        },
+    )
+    .await;
+    assert_eq!(asn_block.status, StepStatus::Failed);
+
     Ok(())
 }

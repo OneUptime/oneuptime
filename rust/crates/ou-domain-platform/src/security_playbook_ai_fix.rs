@@ -468,7 +468,7 @@ async fn fix_grouped_case_issues(
         .await
         {
             Ok(run_id) => {
-                let _ = sqlx::query(
+                if let Err(error) = sqlx::query(
                     r#"UPDATE "DataSecurityIssueGroup" SET "codeTaskId" = $1, "updatedAt" = NOW()
                        WHERE "_id" = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
                 )
@@ -476,8 +476,17 @@ async fn fix_grouped_case_issues(
                 .bind(group_id)
                 .bind(ctx.project_id)
                 .execute(ctx.pool)
-                .await;
-                let _ = sqlx::query(
+                .await
+                {
+                    tracing::warn!(
+                        %run_id,
+                        %group_id,
+                        project_id = %ctx.project_id,
+                        %error,
+                        "SecurityPlaybookAiFix: could not link codeTaskId on DataSecurityIssueGroup"
+                    );
+                }
+                if let Err(error) = sqlx::query(
                     r#"UPDATE "DataSecurityIssue" SET "codeFixTaskId" = $1, "updatedAt" = NOW()
                        WHERE "projectId" = $2 AND "_id" = ANY($3) AND "deletedAt" IS NULL"#,
                 )
@@ -485,7 +494,16 @@ async fn fix_grouped_case_issues(
                 .bind(ctx.project_id)
                 .bind(&issue_ids)
                 .execute(ctx.pool)
-                .await;
+                .await
+                {
+                    tracing::warn!(
+                        %run_id,
+                        %group_id,
+                        project_id = %ctx.project_id,
+                        %error,
+                        "SecurityPlaybookAiFix: could not link codeFixTaskId on group DataSecurityIssues"
+                    );
+                }
                 out.started.push(FeedMarkdown::template(
                     &[
                         "one pull request that fixes the cause once, in the code that declares it: ",
@@ -634,7 +652,7 @@ async fn fix_standalone_telemetry_issue(
     .await
     {
         Ok(run_id) => {
-            let _ = sqlx::query(
+            if let Err(error) = sqlx::query(
                 r#"UPDATE "DataSecurityIssue" SET "codeFixTaskId" = $1, "updatedAt" = NOW()
                    WHERE "_id" = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
             )
@@ -642,7 +660,16 @@ async fn fix_standalone_telemetry_issue(
             .bind(issue.id)
             .bind(ctx.project_id)
             .execute(ctx.pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    %run_id,
+                    issue_id = %issue.id,
+                    project_id = %ctx.project_id,
+                    %error,
+                    "SecurityPlaybookAiFix: could not link codeFixTaskId on DataSecurityIssue"
+                );
+            }
             out.started.push(FeedMarkdown::template(
                 &[
                     "one pull request that stops ",
@@ -755,7 +782,7 @@ async fn fix_standalone_store_issue(
     .await
     {
         Ok(run_id) => {
-            let _ = sqlx::query(
+            if let Err(error) = sqlx::query(
                 r#"UPDATE "DataSecurityIssue" SET "codeFixTaskId" = $1, "updatedAt" = NOW()
                    WHERE "_id" = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
             )
@@ -763,7 +790,16 @@ async fn fix_standalone_store_issue(
             .bind(issue.id)
             .bind(ctx.project_id)
             .execute(ctx.pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    %run_id,
+                    issue_id = %issue.id,
+                    project_id = %ctx.project_id,
+                    %error,
+                    "SecurityPlaybookAiFix: could not link codeFixTaskId on DataSecurityIssue"
+                );
+            }
             out.started.push(FeedMarkdown::template(
                 &["one pull request that fixes ", ", in the ", " code in ", ""],
                 &[

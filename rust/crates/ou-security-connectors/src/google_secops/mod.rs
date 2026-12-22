@@ -608,3 +608,104 @@ async fn available(
     };
     (made.with_details(counts.clone()), Some(counts))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::google::tests::test_service_account_key;
+    use crate::testing::{answer, FakeApi};
+    use ou_security::log_parsers::json;
+
+    #[test]
+    fn secops_helpers_validate_settings_format_counts_and_samples() {
+        let mut config = serde_json::Map::new();
+        let mut secrets = serde_json::Map::new();
+        assert!(validate_instance_settings(&config, &secrets).is_err());
+
+        config.insert("region".to_owned(), json!("us"));
+        config.insert(
+            "instanceResourceName".to_owned(),
+            json!("projects/p1/locations/us/instances/11111111-2222-3333-4444-555555555555"),
+        );
+        secrets.insert(
+            "serviceAccountJson".to_owned(),
+            json!(test_service_account_key()),
+        );
+        assert!(validate_instance_settings(&config, &secrets).is_ok());
+
+        assert_eq!(count_json(42.0), json!(42));
+        assert_eq!(count_json(1.5), json!(1.5));
+
+        let non_alert = json::parse(
+            r#"{
+                "id": "de_1",
+                "type": "RULE_DETECTION",
+                "createdTime": "2026-01-01T00:00:00Z",
+                "detectionTime": "2026-01-01T00:00:00Z",
+                "detection": [{ "ruleName": "My Rule", "alertState": "NOT_ALERTING" }]
+            }"#,
+        );
+        if let Some(JsValue::Object(rec)) = non_alert {
+            let ev = normalizer::normalize(&rec);
+            let s = sample_of(&rec, &ev);
+            assert_eq!(s.is_alert, Some(false));
+            assert!(test_sample_of(&rec).is_some());
+        }
+        assert!(test_sample_of(&JsObject::new()).is_none());
+    }
+
+    #[tokio::test]
+    async fn secops_alerts_and_availability_checks_cover_incomplete_empty_and_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let api = FakeApi::new(|req, _| {
+            if req.url.contains("oauth2.googleapis.com/token") {
+                return Ok(answer(
+                    200,
+                    &json!({ "access_token": "tok", "expires_in": 3600 }),
+                ));
+            }
+            if req.url.contains("legacy:legacyFetchAlertsView") {
+                return Ok(answer(
+                    200,
+                    &json!([{ "baselineAlertsCount": 0, "complete": false }]),
+                ));
+            }
+            if req.url.contains("Detections") {
+                return Ok(answer(
+                    400,
+                    &json!({ "error": { "message": "bad search" } }),
+                ));
+            }
+            Ok(answer(200, &json!({})))
+        });
+        let mut config = serde_json::Map::new();
+        config.insert("region".to_owned(), json!("us"));
+        config.insert(
+            "instanceResourceName".to_owned(),
+            json!("projects/p1/locations/us/instances/11111111-2222-3333-4444-555555555555"),
+        );
+        let mut secrets = serde_json::Map::new();
+        secrets.insert(
+            "serviceAccountJson".to_owned(),
+            json!(test_service_account_key()),
+        );
+        let settings = Settings::read(&ConnectorSettings {
+            provider: Provider::GoogleSecOps,
+            config,
+            secrets,
+            alerting_only: true,
+            blocking: None,
+        })?;
+        let transport: Arc<dyn ConnectorTransport> = api;
+        let client = settings.client(&transport, StdDuration::from_secs(5))?;
+        let now = Utc::now();
+
+        let (check_incomplete, _) = alerts_check(&client, now, true).await;
+        assert_eq!(check_incomplete.status, CheckStatus::Warn);
+
+        let (avail_err, counts_none) = available(&client, now, true).await;
+        assert_eq!(avail_err.status, CheckStatus::Warn);
+        assert!(counts_none.is_none());
+        Ok(())
+    }
+}

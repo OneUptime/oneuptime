@@ -396,3 +396,120 @@ fn summarize(action: ResponseAction, outcomes: &[StoreOutcome]) -> Outcome {
         ..Outcome::succeeded(summary).about(EVENT_RESPONSE_ACTION)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_store_response_helpers_and_summarize_cover_all_states() {
+        assert_eq!(
+            response_action_of(PlaybookAction::BlockDataStorePublicAccess),
+            Some(ResponseAction::BlockPublicAccess)
+        );
+        assert_eq!(
+            response_action_of(PlaybookAction::RevokeDataStoreSharing),
+            Some(ResponseAction::RevokeSharing)
+        );
+        assert_eq!(response_action_of(PlaybookAction::AddCaseNote), None);
+
+        assert!(is_data_store_value("data-store:s3://bucket-a"));
+        assert!(!is_data_store_value("data-store:"));
+        assert_eq!(data_store_key_of("DATA-STORE:bucket-a"), "bucket-a");
+        assert_eq!(data_store_key_of("plain-key"), "plain-key");
+
+        let entities: Vec<SecurityEntity> = (0..12)
+            .map(|i| SecurityEntity {
+                entity_type: ENTITY_DATA_STORE.to_string(),
+                value: format!("data-store:bucket-{i}"),
+            })
+            .collect();
+        let keys = get_case_data_store_keys(&entities);
+        assert_eq!(keys.len(), MAX_DATA_STORES);
+
+        let named = StoreRow {
+            id: Uuid::nil(),
+            name: "Analytics Bucket".to_string(),
+            store_key: "s3://analytics".to_string(),
+            kind: "AwsS3Bucket".to_string(),
+            is_public_by_design: false,
+        };
+        assert_eq!(named.label(), "Analytics Bucket");
+        let keyed = StoreRow {
+            name: String::new(),
+            ..named.clone()
+        };
+        assert_eq!(keyed.label(), "s3://analytics");
+        let id_only = StoreRow {
+            name: String::new(),
+            store_key: String::new(),
+            ..named
+        };
+        assert_eq!(id_only.label(), Uuid::nil().to_string());
+
+        let all_public = summarize(
+            ResponseAction::BlockPublicAccess,
+            &[StoreOutcome {
+                label: "public-assets".to_string(),
+                state: StoreOutcomeState::PublicByDesign,
+                summary: String::new(),
+            }],
+        );
+        assert_eq!(all_public.status, StepStatus::Skipped);
+        assert!(all_public
+            .details
+            .as_ref()
+            .is_some_and(|d| d.as_str().contains("public by design")));
+
+        let mixed = summarize(
+            ResponseAction::BlockPublicAccess,
+            &[
+                StoreOutcome {
+                    label: "b1".to_string(),
+                    state: StoreOutcomeState::Changed,
+                    summary: "blocked".to_string(),
+                },
+                StoreOutcome {
+                    label: "b2".to_string(),
+                    state: StoreOutcomeState::Unchanged,
+                    summary: "already private".to_string(),
+                },
+                StoreOutcome {
+                    label: "b3".to_string(),
+                    state: StoreOutcomeState::Failed,
+                    summary: "access denied".to_string(),
+                },
+            ],
+        );
+        assert_eq!(mixed.status, StepStatus::Failed);
+        assert!(mixed.summary.as_str().contains("1 could not be changed"));
+        assert!(mixed
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("b3: access denied")));
+
+        let all_failed = summarize(
+            ResponseAction::RevokeSharing,
+            &[StoreOutcome {
+                label: "db-1".to_string(),
+                state: StoreOutcomeState::Failed,
+                summary: "boom".to_string(),
+            }],
+        );
+        assert_eq!(all_failed.status, StepStatus::Failed);
+        assert!(all_failed
+            .summary
+            .as_str()
+            .contains("no data store of the case could be changed"));
+
+        let ok = summarize(
+            ResponseAction::RevokeSharing,
+            &[StoreOutcome {
+                label: "db-1".to_string(),
+                state: StoreOutcomeState::Changed,
+                summary: "revoked".to_string(),
+            }],
+        );
+        assert_eq!(ok.status, StepStatus::Succeeded);
+    }
+}

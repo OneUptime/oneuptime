@@ -527,18 +527,18 @@ async fn add_events(
         .user_id
         .as_deref()
         .and_then(|id| Uuid::parse_str(id).ok());
-    persist_events(
+    persist_events(&PersistEventsRequest {
         pool,
-        &service,
+        service: &service,
         project,
         case_id,
-        &events,
-        &read,
-        &kept_copies,
-        hunt.as_ref(),
-        detection.as_ref(),
+        events: &events,
+        read: &read,
+        kept_copies: &kept_copies,
+        hunt: hunt.as_ref(),
+        detection: detection.as_ref(),
         user_id,
-    )
+    })
     .await
 }
 
@@ -573,35 +573,48 @@ pub async fn add_events_as_root(
     let read = read_events(clickhouse, &project_str, &capped, &services)
         .await
         .map_err(|error| error.to_string())?;
-    persist_events(
+    persist_events(&PersistEventsRequest {
         pool,
         service,
-        project_id,
+        project: project_id,
         case_id,
-        &capped,
-        &read,
-        &HashMap::new(),
-        None,
-        None,
-        None,
-    )
+        events: &capped,
+        read: &read,
+        kept_copies: &HashMap::new(),
+        hunt: None,
+        detection: None,
+        user_id: None,
+    })
     .await
     .map_err(|error| error.to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn persist_events(
-    pool: &sqlx::PgPool,
-    service: &PgService,
+struct PersistEventsRequest<'a> {
+    pool: &'a sqlx::PgPool,
+    service: &'a PgService,
     project: Uuid,
     case_id: Uuid,
-    events: &[EventReference],
-    read: &HashMap<String, Map<String, Value>>,
-    kept_copies: &HashMap<String, Map<String, Value>>,
-    hunt: Option<&NamedBy>,
-    detection: Option<&NamedBy>,
+    events: &'a [EventReference],
+    read: &'a HashMap<String, Map<String, Value>>,
+    kept_copies: &'a HashMap<String, Map<String, Value>>,
+    hunt: Option<&'a NamedBy>,
+    detection: Option<&'a NamedBy>,
     user_id: Option<Uuid>,
-) -> Result<AddResult, PlatformError> {
+}
+
+async fn persist_events(req: &PersistEventsRequest<'_>) -> Result<AddResult, PlatformError> {
+    let PersistEventsRequest {
+        pool,
+        service,
+        project,
+        case_id,
+        events,
+        read,
+        kept_copies,
+        hunt,
+        detection,
+        user_id,
+    } = *req;
     let project_id = project.to_string();
     let wanted: Vec<String> = events
         .iter()

@@ -801,5 +801,6 @@ mod tests {
         );
         assert_eq!(task_lines(Some(&json!(["a", 1, " b "]))), ["a", "b"]);
         assert!(task_lines(None).is_empty());
+        assert!(not_taken_message(PlaybookAction::StopRun).contains("Stop the run"));
     }
 }

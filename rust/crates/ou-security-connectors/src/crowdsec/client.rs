@@ -601,6 +601,8 @@ fn objects(value: Option<&JsValue>) -> Vec<&JsObject> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{answer, FakeApi};
+    use serde_json::json;
 
     #[test]
     fn what_is_left_of_a_decision_is_read_as_go_writes_it() {
@@ -617,5 +619,88 @@ mod tests {
         ] {
             assert_eq!(seconds_left(text), seconds, "{text}");
         }
+        assert_eq!(parse_go_duration_ms("1.5s"), Some(1500.0));
+        assert!(crowdsec_user_agent().starts_with("OneUptime/"));
+        assert!(is_gone_decision_message("decision doesn't exist"));
+        assert!(is_gone_decision_message("Not Found"));
+        assert!(!is_gone_decision_message("permission denied"));
+
+        for (said, cert) in [
+            ("doesn't match expected ou", true),
+            ("attempted to auth with tls cert", true),
+            ("machine_id in body is required", true),
+            ("revoked", true),
+            ("unknown", true),
+            ("not validated", false),
+            ("not found", false),
+            ("configured to use", false),
+            ("unknown", false),
+        ] {
+            assert!(!sign_in_hint(said, cert).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn lapi_client_covers_decisions_delete_and_error_branches() {
+        let api = FakeApi::new(|req, _| {
+            if req.url.ends_with("/v1/watchers/login") {
+                return Ok(answer(200, &json!({ "token": "hdr.e30.sig" })));
+            }
+            if req.url.contains("/v1/alerts?") && req.url.contains("scenario=oneuptime") {
+                return Ok(answer(200, &json!({ "not": "a list" })));
+            }
+            if req.url.contains("/v1/alerts?") && req.url.contains("range=") {
+                return Ok(answer(
+                    200,
+                    &json!([{
+                        "id": 10,
+                        "decisions": [
+                            { "id": 1, "scope": "Range", "value": "203.0.113.0/24", "type": "ban", "origin": "cscli", "scenario": "crowdsecurity/http-probing", "duration": "1h" },
+                            { "id": 2, "scope": "Range", "value": "203.0.113.0/24", "type": "ban", "origin": "crowdsec", "scenario": "crowdsecurity/http-probing", "duration": "-5s" },
+                            { "id": 3, "scope": "Range", "value": "not-an-ip", "type": "ban", "origin": "cscli", "scenario": "crowdsecurity/http-probing", "duration": "1h" },
+                            { "id": 4, "scope": "Range", "value": "203.0.113.0/24", "type": "ban", "origin": "oneuptime", "scenario": "oneuptime/blocklist", "duration": "1h" }
+                        ]
+                    }]),
+                ));
+            }
+            if req.url.ends_with("/v1/decisions/404") {
+                return Ok(answer(404, &json!({ "message": "decision not found" })));
+            }
+            if req.url.ends_with("/v1/decisions/500") {
+                return Ok(answer(500, &json!({ "message": "internal error" })));
+            }
+            if req.url.ends_with("/v1/decisions/42") {
+                return Ok(answer(200, &json!({ "nbDeleted": "1" })));
+            }
+            Ok(answer(500, &json!({ "message": "unexpected" })))
+        });
+
+        let client = LapiClient::new(
+            Lapi {
+                url: "https://lapi.local:8080".to_owned(),
+                machine_id: "m1".to_owned(),
+                password: "pw".to_owned(),
+                certificates: Certificates::default(),
+            },
+            api,
+        );
+        assert!(format!("{client:?}").contains("LapiClient"));
+        assert!(client.count_own_decisions().await.is_err());
+        assert!(client
+            .find_decisions_on(CrowdSecScope::Ip, "not-an-ip")
+            .await
+            .is_err());
+        let found = client
+            .find_decisions_on(CrowdSecScope::Range, "203.0.113.0/24")
+            .await
+            .ok()
+            .unwrap_or_default();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "1");
+
+        assert!(client.delete_decision("not-digits").await.is_err());
+        assert!(client.delete_decision("42").await.is_ok());
+        assert!(client.delete_decision("404").await.is_ok());
+        assert!(client.delete_decision("500").await.is_err());
     }
 }

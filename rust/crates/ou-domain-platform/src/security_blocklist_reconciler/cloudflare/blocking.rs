@@ -7,6 +7,10 @@ use crate::security_blocklist_reconciler::types::{
 };
 use crate::security_data_hooks::security_block_rules::{read_asn, Action};
 use chrono::{DateTime, Utc};
+use ou_security_connectors::cloudflare::blocking::{
+    choose_blocking_mechanisms, AccessRulesReason as ConnectorAccessRulesReason, AddressAction,
+    BlockingMechanism, ZoneRoom,
+};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use uuid::Uuid;
@@ -61,87 +65,75 @@ pub(super) fn rule_state(
     CloudflareRuleState::Enforcing
 }
 
+fn to_address_action(action: Action) -> AddressAction {
+    match action {
+        Action::Challenge => AddressAction::Challenge,
+        Action::Block | Action::BlockAndQuarantine => AddressAction::Block,
+    }
+}
+
 pub(super) fn choose_mechanisms(
     reading: &AccountReading,
     previous: Option<&BlockingStatus>,
     account_id: &str,
 ) -> HashMap<String, MechanismChoice> {
-    let list_limit = reading.plan.lists_limit();
-    let mut lists_left =
-        list_limit.saturating_sub(reading.customer_list_count + reading.lists.len());
-    let mut rules_left: HashMap<String, usize> = reading
+    let one_uptime_lists: Vec<AddressAction> = ADDRESS_ACTIONS
+        .iter()
+        .copied()
+        .filter(|a| reading.lists.contains_key(a.as_str()))
+        .map(to_address_action)
+        .collect();
+    let zone_rooms: Vec<ZoneRoom> = reading
         .zones
         .iter()
-        .map(|z| {
-            let used = z.ruleset.as_ref().map_or(0, |r| r.rules.len());
-            (
-                z.zone.id.clone(),
-                z.plan.custom_rules_per_zone().saturating_sub(used),
-            )
+        .map(|z| ZoneRoom {
+            id: z.zone.id.clone(),
+            name: z.zone.name.clone(),
+            plan: z.plan.to_connector_plan(),
+            rule_count: z.ruleset.as_ref().map_or(0, |r| r.rules.len()),
+            one_uptime_rules: ADDRESS_ACTIONS
+                .iter()
+                .copied()
+                .filter(|a| z.oneuptime_rules.contains_key(a.as_str()))
+                .map(to_address_action)
+                .collect(),
         })
         .collect();
 
-    let mut choices: HashMap<String, MechanismChoice> = HashMap::new();
-    for action in ADDRESS_ACTIONS {
-        let act_key = action.as_str().to_string();
-        let has_list = reading.lists.contains_key(&act_key);
-        if !has_list && lists_left == 0 {
-            choices.insert(
-                act_key,
+    let chosen = choose_blocking_mechanisms(
+        reading.plan.to_connector_plan(),
+        reading.customer_list_count,
+        &one_uptime_lists,
+        &zone_rooms,
+    );
+
+    let mut choices: HashMap<String, MechanismChoice> = ADDRESS_ACTIONS
+        .iter()
+        .copied()
+        .filter_map(|action| {
+            let pick = chosen.get(&to_address_action(action))?;
+            let reason = pick.reason.map(|r| match r {
+                ConnectorAccessRulesReason::NoListLeft => AccessRulesReason::NoListLeft,
+                ConnectorAccessRulesReason::NoRuleLeft => AccessRulesReason::NoRuleLeft,
+            });
+            Some((
+                action.as_str().to_string(),
                 MechanismChoice {
-                    mechanism: CloudflareMechanism::AccessRules,
-                    reason: Some(AccessRulesReason::NoListLeft),
-                    plan: Some(reading.plan),
-                    lists: Some(list_limit),
-                    zone_name: None,
-                    rules_used: None,
-                    rules_limit: None,
+                    mechanism: match pick.mechanism {
+                        BlockingMechanism::List => CloudflareMechanism::List,
+                        BlockingMechanism::AccessRules => CloudflareMechanism::AccessRules,
+                    },
+                    reason,
+                    plan: matches!(reason, Some(AccessRulesReason::NoListLeft))
+                        .then_some(reading.plan),
+                    lists: pick.lists,
+                    zone_name: pick.zone_name.clone(),
+                    rules_used: pick.rules_used,
+                    rules_limit: pick.rules_limit,
                 },
-            );
-            continue;
-        }
-        let full_zone = reading.zones.iter().find(|z| {
-            !z.oneuptime_rules.contains_key(&act_key)
-                && rules_left.get(&z.zone.id).copied().unwrap_or(0) == 0
-        });
-        if let Some(fz) = full_zone {
-            choices.insert(
-                act_key,
-                MechanismChoice {
-                    mechanism: CloudflareMechanism::AccessRules,
-                    reason: Some(AccessRulesReason::NoRuleLeft),
-                    plan: None,
-                    lists: None,
-                    zone_name: Some(fz.zone.name.clone()),
-                    rules_used: Some(fz.ruleset.as_ref().map_or(0, |r| r.rules.len())),
-                    rules_limit: Some(fz.plan.custom_rules_per_zone()),
-                },
-            );
-            continue;
-        }
-        if !has_list {
-            lists_left = lists_left.saturating_sub(1);
-        }
-        for z in &reading.zones {
-            if !z.oneuptime_rules.contains_key(&act_key) {
-                if let Some(rem) = rules_left.get_mut(&z.zone.id) {
-                    *rem = rem.saturating_sub(1);
-                }
-            }
-        }
-        choices.insert(
-            act_key,
-            MechanismChoice {
-                mechanism: CloudflareMechanism::List,
-                reason: None,
-                plan: None,
-                lists: None,
-                zone_name: None,
-                rules_used: None,
-                rules_limit: None,
-            },
-        );
-    }
+            ))
+        })
+        .collect();
 
     if let Some(prev) = previous.filter(|p| p.account_id == account_id) {
         for action in ADDRESS_ACTIONS {

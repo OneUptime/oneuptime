@@ -573,6 +573,143 @@ fn parse_ch_timestamp(raw: &str) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
+struct DetectionRuleSummary {
+    enabled_rules: usize,
+    recommended_rules: usize,
+    recommended_rules_on: usize,
+    recommended_rules_not_added: Vec<String>,
+    rules_added_by_one_uptime: Vec<SecurityRuleAddedByOneUptime>,
+}
+
+fn collect_address_scrub_rules(
+    logs_source_enabled: bool,
+    traces_source_enabled: bool,
+    log_scrub_rules: &[PgRow],
+    trace_scrub_rules: &[PgRow],
+) -> Vec<SecurityAddressScrubRule> {
+    let mut address_scrub_rules = Vec::new();
+    for (signal_name, signal_enum, is_read, rules) in [
+        ("log", RuleSignal::Log, logs_source_enabled, log_scrub_rules),
+        (
+            "trace",
+            RuleSignal::Trace,
+            traces_source_enabled,
+            trace_scrub_rules,
+        ),
+    ] {
+        if !is_read {
+            continue;
+        }
+        if let Some(rule) = rules.iter().find(|r| hides_addresses(signal_enum, r)) {
+            address_scrub_rules.push(SecurityAddressScrubRule {
+                signal: signal_name.to_string(),
+                rule_id: id_of(rule, "_id").unwrap_or_default(),
+                rule_name: text_of(rule, "name").unwrap_or_default().to_string(),
+                scrub_action: text_of(rule, "scrubAction").unwrap_or_default().to_string(),
+            });
+        }
+    }
+    address_scrub_rules
+}
+
+async fn collect_refused_telemetry(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    project_id: Uuid,
+    logs_source_enabled: bool,
+    log_source: Option<&PgRow>,
+    traces_source: Option<&PgRow>,
+    now: DateTime<Utc>,
+) -> Vec<RefusedTelemetry> {
+    let mut refused_sources: Vec<RefusedTelemetrySource<'_>> = Vec::new();
+    if logs_source_enabled {
+        let last_scan = log_source
+            .and_then(|row| row.get("lastScanResult"))
+            .and_then(Value::as_object);
+        refused_sources.push(RefusedTelemetrySource {
+            signal: "Logs",
+            last_scan_result: last_scan,
+        });
+    }
+    if let Some(traces) = traces_source {
+        let last_scan = traces.get("lastScanResult").and_then(Value::as_object);
+        refused_sources.push(RefusedTelemetrySource {
+            signal: "Traces",
+            last_scan_result: last_scan,
+        });
+    }
+    if refused_sources.is_empty() {
+        return Vec::new();
+    }
+    let valkey = state.workspace_cache.as_valkey();
+    let live = read_live_refused_telemetry(pool, valkey, project_id, &refused_sources, now).await;
+    let between = get_refused_telemetry_between(
+        &live,
+        now - Duration::days(SETUP_REFUSED_TELEMETRY_IN_DAYS),
+        now,
+        now,
+    );
+    sort_refused_telemetry_for_reading(&between)
+}
+
+fn summarize_detection_rules(
+    rules_read: Option<Vec<PgRow>>,
+    now: DateTime<Utc>,
+) -> DetectionRuleSummary {
+    let parsed_rules: Option<Vec<ProjectDetectionRuleState>> = rules_read.map(|rows| {
+        rows.iter()
+            .map(|row| ProjectDetectionRuleState {
+                id: id_of(row, "_id").unwrap_or_default(),
+                name: text_of(row, "name").unwrap_or_default().to_string(),
+                sigma_rule_yaml: text_of(row, "sigmaRuleYaml")
+                    .unwrap_or_default()
+                    .to_string(),
+                is_enabled: row.get("isEnabled").and_then(Value::as_bool) == Some(true),
+                added_by_oneuptime_at: row.get("addedByOneUptimeAt").and_then(date_of),
+            })
+            .collect()
+    });
+
+    let recommended = recommended_library_rules();
+    let empty_rules: Vec<ProjectDetectionRuleState> = Vec::new();
+    let rules_slice = parsed_rules.as_deref().unwrap_or(&empty_rules);
+
+    let recommended_rules_on = recommended
+        .iter()
+        .filter(|entry| {
+            rules_slice.iter().any(|rule| {
+                rule.is_enabled
+                    && is_rule_from_library_entry(
+                        Some(&rule.name),
+                        Some(&rule.sigma_rule_yaml),
+                        entry,
+                    )
+            })
+        })
+        .count();
+
+    let enabled_rules = rules_slice.iter().filter(|rule| rule.is_enabled).count();
+    let recommended_rules_not_added = match &parsed_rules {
+        Some(rules) => get_recommended_rules_not_added(rules)
+            .into_iter()
+            .map(|entry| entry.id.clone())
+            .collect(),
+        None => Vec::new(),
+    };
+    let rules_added_by_one_uptime = match &parsed_rules {
+        Some(rules) => get_rules_added_by_oneuptime(rules, now),
+        None => Vec::new(),
+    };
+
+    DetectionRuleSummary {
+        enabled_rules,
+        recommended_rules: recommended.len(),
+        recommended_rules_on,
+        recommended_rules_not_added,
+        rules_added_by_one_uptime,
+    }
+}
+
 async fn handle_setup_status(
     state: &PlatformDomainState,
     headers: &RequestHeaders,
@@ -745,111 +882,23 @@ async fn handle_setup_status(
         .and_then(Value::as_bool)
         == Some(true);
 
-    let mut address_scrub_rules = Vec::new();
-    for (signal_name, signal_enum, is_read, rules) in [
-        (
-            "log",
-            RuleSignal::Log,
-            logs_source_enabled,
-            &log_scrub_rules,
-        ),
-        (
-            "trace",
-            RuleSignal::Trace,
-            traces_source.is_some(),
-            &trace_scrub_rules,
-        ),
-    ] {
-        if !is_read {
-            continue;
-        }
-        if let Some(rule) = rules.iter().find(|r| hides_addresses(signal_enum, r)) {
-            address_scrub_rules.push(SecurityAddressScrubRule {
-                signal: signal_name.to_string(),
-                rule_id: id_of(rule, "_id").unwrap_or_default(),
-                rule_name: text_of(rule, "name").unwrap_or_default().to_string(),
-                scrub_action: text_of(rule, "scrubAction").unwrap_or_default().to_string(),
-            });
-        }
-    }
-
-    let mut refused_sources: Vec<RefusedTelemetrySource<'_>> = Vec::new();
-    if logs_source_enabled {
-        let last_scan = log_source
-            .as_ref()
-            .and_then(|row| row.get("lastScanResult"))
-            .and_then(Value::as_object);
-        refused_sources.push(RefusedTelemetrySource {
-            signal: "Logs",
-            last_scan_result: last_scan,
-        });
-    }
-    if let Some(traces) = &traces_source {
-        let last_scan = traces.get("lastScanResult").and_then(Value::as_object);
-        refused_sources.push(RefusedTelemetrySource {
-            signal: "Traces",
-            last_scan_result: last_scan,
-        });
-    }
-    let refused_telemetry = if refused_sources.is_empty() {
-        Vec::new()
-    } else {
-        let valkey = state.workspace_cache.as_valkey();
-        let live =
-            read_live_refused_telemetry(pool, valkey, project_id, &refused_sources, now).await;
-        let between = get_refused_telemetry_between(
-            &live,
-            now - Duration::days(SETUP_REFUSED_TELEMETRY_IN_DAYS),
-            now,
-            now,
-        );
-        sort_refused_telemetry_for_reading(&between)
-    };
-
-    let parsed_rules: Option<Vec<ProjectDetectionRuleState>> = rules_read.map(|rows| {
-        rows.iter()
-            .map(|row| ProjectDetectionRuleState {
-                id: id_of(row, "_id").unwrap_or_default(),
-                name: text_of(row, "name").unwrap_or_default().to_string(),
-                sigma_rule_yaml: text_of(row, "sigmaRuleYaml")
-                    .unwrap_or_default()
-                    .to_string(),
-                is_enabled: row.get("isEnabled").and_then(Value::as_bool) == Some(true),
-                added_by_oneuptime_at: row.get("addedByOneUptimeAt").and_then(date_of),
-            })
-            .collect()
-    });
-
-    let recommended = recommended_library_rules();
-    let empty_rules: Vec<ProjectDetectionRuleState> = Vec::new();
-    let rules_slice = parsed_rules.as_deref().unwrap_or(&empty_rules);
-
-    let recommended_rules_on = recommended
-        .iter()
-        .filter(|entry| {
-            rules_slice.iter().any(|rule| {
-                rule.is_enabled
-                    && is_rule_from_library_entry(
-                        Some(&rule.name),
-                        Some(&rule.sigma_rule_yaml),
-                        entry,
-                    )
-            })
-        })
-        .count();
-
-    let enabled_rules = rules_slice.iter().filter(|rule| rule.is_enabled).count();
-    let recommended_rules_not_added = match &parsed_rules {
-        Some(rules) => get_recommended_rules_not_added(rules)
-            .into_iter()
-            .map(|entry| entry.id.clone())
-            .collect(),
-        None => Vec::new(),
-    };
-    let rules_added_by_one_uptime = match &parsed_rules {
-        Some(rules) => get_rules_added_by_oneuptime(rules, now),
-        None => Vec::new(),
-    };
+    let address_scrub_rules = collect_address_scrub_rules(
+        logs_source_enabled,
+        traces_source.is_some(),
+        &log_scrub_rules,
+        &trace_scrub_rules,
+    );
+    let refused_telemetry = collect_refused_telemetry(
+        state,
+        pool,
+        project_id,
+        logs_source_enabled,
+        log_source.as_ref(),
+        traces_source.as_ref(),
+        now,
+    )
+    .await;
+    let rules = summarize_detection_rules(rules_read, now);
 
     Ok(SecuritySetupStatus {
         connections,
@@ -857,11 +906,11 @@ async fn handle_setup_status(
         telemetry_sources_enabled,
         events_last24_hours,
         last_event_at,
-        enabled_rules,
-        recommended_rules: recommended.len(),
-        recommended_rules_on,
-        recommended_rules_not_added,
-        rules_added_by_one_uptime,
+        enabled_rules: rules.enabled_rules,
+        recommended_rules: rules.recommended_rules,
+        recommended_rules_on: rules.recommended_rules_on,
+        recommended_rules_not_added: rules.recommended_rules_not_added,
+        rules_added_by_one_uptime: rules.rules_added_by_one_uptime,
         threat_intel_feeds,
         open_cases,
         enabled_playbooks,

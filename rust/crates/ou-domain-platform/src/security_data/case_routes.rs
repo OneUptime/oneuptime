@@ -656,14 +656,16 @@ pub(super) async fn security_case_ai_response_start(
 
         let env = ou_config::EnvSource::from_process_env().unwrap_or_default();
         return match crate::security_case_ai_response::start_for_person(
-            pool,
-            &service,
-            &env,
-            state.project_llm.as_deref(),
-            project_uuid,
-            case_uuid,
-            "OneUptime AI",
-            Utc::now(),
+            &crate::security_case_ai_response::StartLookRequest {
+                pool,
+                service: &service,
+                env: &env,
+                project_llm: state.project_llm.as_deref(),
+                project_id: project_uuid,
+                case_id: case_uuid,
+                ai_name: "OneUptime AI",
+                now: Utc::now(),
+            },
         )
         .await
         {
@@ -900,34 +902,25 @@ async fn security_case_ai_response_decide(
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok());
         let now = Utc::now();
+        let decision = crate::security_case_ai_response::AiActionDecision {
+            pool,
+            service: &service,
+            project_id: project_uuid,
+            case_id: case_uuid,
+            action: &action,
+            decided_by_user_id: decided_by,
+            ai_name: "OneUptime AI",
+            now,
+        };
         if is_approve {
             let props = headers.props()?;
-            crate::security_case_ai_response::approve_action(
-                pool,
-                &service,
-                project_uuid,
-                case_uuid,
-                &action,
-                props,
-                decided_by,
-                "OneUptime AI",
-                now,
-            )
-            .await
-            .map_err(map_ai_action_error)?;
+            crate::security_case_ai_response::approve_action(&decision, props)
+                .await
+                .map_err(map_ai_action_error)?;
         } else {
-            crate::security_case_ai_response::decline_action(
-                pool,
-                &service,
-                project_uuid,
-                case_uuid,
-                &action,
-                decided_by,
-                "OneUptime AI",
-                now,
-            )
-            .await
-            .map_err(map_ai_action_error)?;
+            crate::security_case_ai_response::decline_action(&decision)
+                .await
+                .map_err(map_ai_action_error)?;
         }
         return Ok(Json(json!({})));
     }

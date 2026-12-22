@@ -638,6 +638,26 @@ struct CaseUpdateCarry {
     actor_user_id: Option<String>,
 }
 
+struct CaseChangeContext<'a> {
+    service: &'a PgService,
+    row: &'a PgRow,
+    project_id: &'a str,
+    case_id: &'a str,
+    carry: &'a CaseUpdateCarry,
+    playbook_name: Option<&'a str>,
+    by_oneuptime_ai: bool,
+    by_step_checks: bool,
+}
+
+struct AssigneeChangeInput<'a> {
+    old_user_id: Option<&'a str>,
+    old_team_id: Option<&'a str>,
+    old_acked_at: Option<DateTime<Utc>>,
+    user_changed: bool,
+    team_changed: bool,
+    actor_str: Option<&'a str>,
+}
+
 /// Model hooks for `SecurityCase` (`SecurityCaseService.ts`).
 #[derive(Debug, Clone)]
 pub struct SecurityCaseHooks {
@@ -733,22 +753,24 @@ impl SecurityCaseHooks {
         values_by_project.get(project_id)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn record_status_change(
         &self,
-        service: &PgService,
-        row: &PgRow,
-        project_id: &str,
-        case_id: &str,
-        carry: &CaseUpdateCarry,
+        ctx: &CaseChangeContext<'_>,
         new_status_str: &str,
         values: Option<&CaseValues>,
         stamps: &mut CaseStamps,
-        playbook_name: Option<&str>,
-        by_oneuptime_ai: bool,
-        by_step_checks: bool,
         current_now: DateTime<Utc>,
     ) {
+        let CaseChangeContext {
+            service,
+            row,
+            project_id,
+            case_id,
+            carry,
+            playbook_name,
+            by_oneuptime_ai,
+            by_step_checks,
+        } = *ctx;
         let ai_name = by_oneuptime_ai.then_some("OneUptime AI");
         let actor_str = carry.actor_user_id.as_deref().filter(|s| !s.is_empty());
         let actor_uuid = parse_uuid(actor_str);
@@ -871,23 +893,29 @@ impl SecurityCaseHooks {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn record_assignee_change(
         &self,
-        service: &PgService,
-        project_id: &str,
-        case_id: &str,
-        carry: &CaseUpdateCarry,
-        old_user_id: Option<&str>,
-        old_team_id: Option<&str>,
-        old_acked_at: Option<DateTime<Utc>>,
-        user_changed: bool,
-        team_changed: bool,
-        playbook_name: Option<&str>,
-        actor_str: Option<&str>,
+        ctx: &CaseChangeContext<'_>,
+        change: &AssigneeChangeInput<'_>,
         stamps: &mut CaseStamps,
         current_now: DateTime<Utc>,
     ) {
+        let CaseChangeContext {
+            service,
+            project_id,
+            case_id,
+            carry,
+            playbook_name,
+            ..
+        } = *ctx;
+        let AssigneeChangeInput {
+            old_user_id,
+            old_team_id,
+            old_acked_at,
+            user_changed,
+            team_changed,
+            actor_str,
+        } = *change;
         let effective_user = if user_changed {
             carry.new_assignee_id.clone().flatten()
         } else {
@@ -946,19 +974,21 @@ impl SecurityCaseHooks {
 
     /// Records one updated case's stamps, target updates, timeline lines, notices, source alert
     /// closing, and AI-hold reaction (`SecurityCaseService.recordChanges`).
-    #[allow(clippy::too_many_arguments)]
     async fn record_case_changes(
         &self,
-        service: &PgService,
-        row: &PgRow,
-        project_id: &str,
-        case_id: &str,
-        carry: &CaseUpdateCarry,
-        playbook_name: Option<&str>,
-        by_oneuptime_ai: bool,
-        by_step_checks: bool,
+        ctx: &CaseChangeContext<'_>,
         values_by_project: &mut HashMap<String, CaseValues>,
     ) {
+        let CaseChangeContext {
+            service,
+            row,
+            project_id,
+            case_id,
+            carry,
+            playbook_name,
+            by_oneuptime_ai,
+            by_step_checks,
+        } = *ctx;
         let current_now = now();
         let ai_name = by_oneuptime_ai.then_some("OneUptime AI");
         let actor_str = carry.actor_user_id.as_deref().filter(|s| !s.is_empty());
@@ -987,17 +1017,10 @@ impl SecurityCaseHooks {
         if status_changed_now {
             if let Some(new_status_str) = carry.new_status_id.as_deref() {
                 self.record_status_change(
-                    service,
-                    row,
-                    project_id,
-                    case_id,
-                    carry,
+                    ctx,
                     new_status_str,
                     values.as_ref(),
                     &mut stamps,
-                    playbook_name,
-                    by_oneuptime_ai,
-                    by_step_checks,
                     current_now,
                 )
                 .await;
@@ -1064,17 +1087,15 @@ impl SecurityCaseHooks {
 
         if user_changed || team_changed {
             self.record_assignee_change(
-                service,
-                project_id,
-                case_id,
-                carry,
-                old_user_id.as_deref(),
-                old_team_id.as_deref(),
-                old_acked_at,
-                user_changed,
-                team_changed,
-                playbook_name,
-                actor_str,
+                ctx,
+                &AssigneeChangeInput {
+                    old_user_id: old_user_id.as_deref(),
+                    old_team_id: old_team_id.as_deref(),
+                    old_acked_at,
+                    user_changed,
+                    team_changed,
+                    actor_str,
+                },
                 &mut stamps,
                 current_now,
             )
@@ -1641,14 +1662,16 @@ impl ModelHooks for SecurityCaseHooks {
                 continue;
             };
             self.record_case_changes(
-                ctx.service,
-                row,
-                &project_id,
-                &case_id,
-                &carry,
-                playbook_name.as_deref(),
-                by_oneuptime_ai,
-                by_step_checks,
+                &CaseChangeContext {
+                    service: ctx.service,
+                    row,
+                    project_id: &project_id,
+                    case_id: &case_id,
+                    carry: &carry,
+                    playbook_name: playbook_name.as_deref(),
+                    by_oneuptime_ai,
+                    by_step_checks,
+                },
                 &mut values_by_project,
             )
             .await;

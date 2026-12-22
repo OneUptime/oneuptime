@@ -17,6 +17,7 @@
 pub mod connections;
 pub mod match_rules;
 pub mod records;
+mod records_logs;
 pub mod resource_security;
 pub mod routes;
 pub mod telemetry;

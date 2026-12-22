@@ -108,16 +108,18 @@ pub async fn reconcile_project(
         let dest_confirmed_at = dest_confirmations.get(destination.key()).copied();
 
         let outcome = reconcile_destination(
-            deps,
-            project_id,
-            destination.as_ref(),
-            &dest_blocks,
-            &ended,
-            &dest_rows,
-            dest_confirmed_at,
-            now,
-            held_back.as_ref(),
-            only_due,
+            &DestinationReconcileInput {
+                deps,
+                project_id,
+                destination: destination.as_ref(),
+                blocks: &dest_blocks,
+                ended: &ended,
+                rows: &dest_rows,
+                destination_confirmed_at: dest_confirmed_at,
+                now,
+                held_back: held_back.as_ref(),
+                only_due,
+            },
             &mut result,
         )
         .await?;
@@ -173,20 +175,66 @@ pub async fn reconcile_project(
     Ok(result)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct DestinationReconcileInput<'a> {
+    pub(super) deps: &'a ReconcileDeps,
+    pub(super) project_id: Uuid,
+    pub(super) destination: &'a dyn DestinationAdapter,
+    pub(super) blocks: &'a [BlockRecord],
+    pub(super) ended: &'a [BlockRecord],
+    pub(super) rows: &'a [EnforcementRow],
+    pub(super) destination_confirmed_at: Option<DateTime<Utc>>,
+    pub(super) now: DateTime<Utc>,
+    pub(super) held_back: Option<&'a HashMap<Uuid, HeldBackReason>>,
+    pub(super) only_due: bool,
+}
+
+pub(super) struct DestinationContext<'a> {
+    pub(super) deps: &'a ReconcileDeps,
+    pub(super) project_id: Uuid,
+    pub(super) destination: &'a dyn DestinationAdapter,
+    pub(super) blocks: &'a [BlockRecord],
+    pub(super) ended: &'a [BlockRecord],
+    pub(super) rows_by_block: &'a HashMap<Uuid, EnforcementRow>,
+    pub(super) now: DateTime<Utc>,
+    pub(super) held_back: Option<&'a HashMap<Uuid, HeldBackReason>>,
+}
+
+pub(super) struct PassRecord<'a> {
+    pub(super) plan: &'a DestinationPlan,
+    pub(super) capacity: &'a DestinationCapacity,
+    pub(super) confirmed: Option<&'a [HeldItem]>,
+    pub(super) read_back_error: Option<&'a str>,
+    pub(super) read_back_reason: Option<&'a SecurityBlockReason>,
+    pub(super) applied: &'a [WriteResult],
+    pub(super) removed: &'a [WriteResult],
+    pub(super) ends_moved: &'a [WriteResult],
+}
+
+struct PassLookups<'a> {
+    full_reason: String,
+    active_keys: HashSet<String>,
+    confirmed_by_key: HashMap<String, &'a HeldItem>,
+    applied_by_key: HashMap<String, &'a WriteResult>,
+    removed_by_key: HashMap<String, &'a WriteResult>,
+    ends_moved_by_key: HashMap<String, &'a WriteResult>,
+}
+
 pub(super) async fn reconcile_destination(
-    deps: &ReconcileDeps,
-    project_id: Uuid,
-    destination: &dyn DestinationAdapter,
-    blocks: &[BlockRecord],
-    ended: &[BlockRecord],
-    rows: &[EnforcementRow],
-    destination_confirmed_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-    held_back: Option<&HashMap<Uuid, HeldBackReason>>,
-    only_due: bool,
+    input: &DestinationReconcileInput<'_>,
     pass_result: &mut PassResult,
 ) -> Result<DestinationOutcome, String> {
+    let DestinationReconcileInput {
+        deps,
+        project_id,
+        destination,
+        blocks,
+        ended,
+        rows,
+        destination_confirmed_at,
+        now,
+        held_back,
+        only_due,
+    } = *input;
     let mut rows_by_block: HashMap<Uuid, EnforcementRow> = HashMap::new();
     for row in rows {
         rows_by_block.insert(row.security_block_id, row.clone());
@@ -201,16 +249,18 @@ pub(super) async fn reconcile_destination(
         .cloned()
         .collect();
 
-    if !is_destination_due(
+    let ctx = DestinationContext {
+        deps,
+        project_id,
         destination,
         blocks,
-        &ended_with_rows,
-        &rows_by_block,
-        destination_confirmed_at,
+        ended: &ended_with_rows,
+        rows_by_block: &rows_by_block,
         now,
         held_back,
-        only_due,
-    ) {
+    };
+
+    if !is_destination_due(&ctx, destination_confirmed_at, only_due) {
         return Ok(DestinationOutcome::Skipped);
     }
 
@@ -244,18 +294,7 @@ pub(super) async fn reconcile_destination(
         }
     }
 
-    let outcome = reconcile_locked(
-        deps,
-        project_id,
-        destination,
-        blocks,
-        &ended_with_rows,
-        &rows_by_block,
-        now,
-        held_back,
-        pass_result,
-    )
-    .await;
+    let outcome = reconcile_locked(&ctx, pass_result).await;
 
     if let Some(cache) = deps.lock_cache.as_deref() {
         if let Err(err) = cache.delete_if_value(&lock_full_key, &lock_token).await {
@@ -270,17 +309,20 @@ pub(super) async fn reconcile_destination(
     outcome
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn is_destination_due(
-    destination: &dyn DestinationAdapter,
-    blocks: &[BlockRecord],
-    ended: &[BlockRecord],
-    rows_by_block: &HashMap<Uuid, EnforcementRow>,
+    ctx: &DestinationContext<'_>,
     destination_confirmed_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-    held_back: Option<&HashMap<Uuid, HeldBackReason>>,
     only_due: bool,
 ) -> bool {
+    let DestinationContext {
+        destination,
+        blocks,
+        ended,
+        rows_by_block,
+        now,
+        held_back,
+        ..
+    } = *ctx;
     if destination.has_work_of_its_own(now) {
         return true;
     }
@@ -362,18 +404,18 @@ pub(super) fn is_row_due(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn reconcile_locked(
-    deps: &ReconcileDeps,
-    project_id: Uuid,
-    destination: &dyn DestinationAdapter,
-    blocks: &[BlockRecord],
-    ended: &[BlockRecord],
-    rows_by_block: &HashMap<Uuid, EnforcementRow>,
-    now: DateTime<Utc>,
-    held_back: Option<&HashMap<Uuid, HeldBackReason>>,
+    ctx: &DestinationContext<'_>,
     pass_result: &mut PassResult,
 ) -> Result<DestinationOutcome, String> {
+    let DestinationContext {
+        destination,
+        blocks,
+        rows_by_block,
+        now,
+        held_back,
+        ..
+    } = *ctx;
     if let Err(err) = destination.prepare().await {
         let msg = format!(
             "{} is not ready to hold blocks: {}",
@@ -385,19 +427,7 @@ pub(super) async fn reconcile_locked(
             destination.name(),
             err.reason,
         );
-        record_destination_failure(
-            deps,
-            project_id,
-            destination,
-            blocks,
-            ended,
-            rows_by_block,
-            now,
-            &msg,
-            reason.as_ref(),
-            pass_result,
-        )
-        .await?;
+        record_destination_failure(ctx, &msg, reason.as_ref(), pass_result).await?;
         return Ok(DestinationOutcome::Failed);
     }
 
@@ -416,19 +446,7 @@ pub(super) async fn reconcile_locked(
                 destination.name(),
                 err.reason,
             );
-            record_destination_failure(
-                deps,
-                project_id,
-                destination,
-                blocks,
-                ended,
-                rows_by_block,
-                now,
-                &msg,
-                reason.as_ref(),
-                pass_result,
-            )
-            .await?;
+            record_destination_failure(ctx, &msg, reason.as_ref(), pass_result).await?;
             return Ok(DestinationOutcome::Failed);
         }
     };
@@ -474,19 +492,7 @@ pub(super) async fn reconcile_locked(
             destination.name(),
             err.reason,
         );
-        record_destination_failure(
-            deps,
-            project_id,
-            destination,
-            blocks,
-            ended,
-            rows_by_block,
-            now,
-            &msg,
-            reason.as_ref(),
-            pass_result,
-        )
-        .await?;
+        record_destination_failure(ctx, &msg, reason.as_ref(), pass_result).await?;
         return Ok(DestinationOutcome::Failed);
     }
 
@@ -513,21 +519,17 @@ pub(super) async fn reconcile_locked(
         };
 
     record_pass(
-        deps,
-        project_id,
-        destination,
-        blocks,
-        ended,
-        rows_by_block,
-        now,
-        &plan,
-        &capacity,
-        confirmed.as_deref(),
-        read_back_error.as_deref(),
-        read_back_reason.as_ref(),
-        &applied,
-        &removed,
-        &ends_moved,
+        ctx,
+        &PassRecord {
+            plan: &plan,
+            capacity: &capacity,
+            confirmed: confirmed.as_deref(),
+            read_back_error: read_back_error.as_deref(),
+            read_back_reason: read_back_reason.as_ref(),
+            applied: &applied,
+            removed: &removed,
+            ends_moved: &ends_moved,
+        },
         pass_result,
     )
     .await?;
@@ -535,23 +537,25 @@ pub(super) async fn reconcile_locked(
     Ok(DestinationOutcome::Done)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compute_active_block_target(
-    destination: &dyn DestinationAdapter,
+    ctx: &DestinationContext<'_>,
+    pass: &PassRecord<'_>,
+    lookups: &PassLookups<'_>,
     block: &BlockRecord,
     key: &str,
     row: Option<&EnforcementRow>,
-    now: DateTime<Utc>,
-    plan: &DestinationPlan,
-    capacity: &DestinationCapacity,
-    full_reason: &str,
-    confirmed: Option<&[HeldItem]>,
-    confirmed_by_key: &HashMap<String, &HeldItem>,
-    applied_by_key: &HashMap<String, &WriteResult>,
-    ends_moved_by_key: &HashMap<String, &WriteResult>,
-    read_back_error: Option<&str>,
-    read_back_reason: Option<&SecurityBlockReason>,
 ) -> RowTarget {
+    let destination = ctx.destination;
+    let now = ctx.now;
+    let plan = pass.plan;
+    let capacity = pass.capacity;
+    let confirmed = pass.confirmed;
+    let read_back_error = pass.read_back_error;
+    let read_back_reason = pass.read_back_reason;
+    let full_reason = lookups.full_reason.as_str();
+    let confirmed_by_key = &lookups.confirmed_by_key;
+    let applied_by_key = &lookups.applied_by_key;
+    let ends_moved_by_key = &lookups.ends_moved_by_key;
     if let Some(hb) = plan.held_back.get(&block.id) {
         RowTarget {
             state: enforcement_state::FAILED,
@@ -698,20 +702,22 @@ fn compute_active_block_target(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compute_ended_block_target(
-    destination: &dyn DestinationAdapter,
+    ctx: &DestinationContext<'_>,
+    pass: &PassRecord<'_>,
+    lookups: &PassLookups<'_>,
     key: &str,
     row: &EnforcementRow,
-    now: DateTime<Utc>,
-    active_keys: &HashSet<String>,
-    confirmed: Option<&[HeldItem]>,
-    confirmed_by_key: &HashMap<String, &HeldItem>,
-    removed_by_key: &HashMap<String, &WriteResult>,
-    read_back_error: Option<&str>,
-    read_back_reason: Option<&SecurityBlockReason>,
     pass_result: &mut PassResult,
 ) -> RowTarget {
+    let destination = ctx.destination;
+    let now = ctx.now;
+    let active_keys = &lookups.active_keys;
+    let confirmed = pass.confirmed;
+    let confirmed_by_key = &lookups.confirmed_by_key;
+    let removed_by_key = &lookups.removed_by_key;
+    let read_back_error = pass.read_back_error;
+    let read_back_reason = pass.read_back_reason;
     if active_keys.contains(key) || (confirmed.is_some() && !confirmed_by_key.contains_key(key)) {
         pass_result.removed += 1;
         return RowTarget {
@@ -764,25 +770,29 @@ fn compute_ended_block_target(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn record_pass(
-    deps: &ReconcileDeps,
-    project_id: Uuid,
-    destination: &dyn DestinationAdapter,
-    blocks: &[BlockRecord],
-    ended: &[BlockRecord],
-    rows_by_block: &HashMap<Uuid, EnforcementRow>,
-    now: DateTime<Utc>,
-    plan: &DestinationPlan,
-    capacity: &DestinationCapacity,
-    confirmed: Option<&[HeldItem]>,
-    read_back_error: Option<&str>,
-    read_back_reason: Option<&SecurityBlockReason>,
-    applied: &[WriteResult],
-    removed: &[WriteResult],
-    ends_moved: &[WriteResult],
+    ctx: &DestinationContext<'_>,
+    pass: &PassRecord<'_>,
     pass_result: &mut PassResult,
 ) -> Result<(), String> {
+    let DestinationContext {
+        deps,
+        project_id,
+        destination,
+        blocks,
+        ended,
+        rows_by_block,
+        ..
+    } = *ctx;
+    let PassRecord {
+        plan,
+        capacity,
+        confirmed,
+        applied,
+        removed,
+        ends_moved,
+        ..
+    } = *pass;
     let can_challenge = destination.can_challenge();
     let block_key = |block: &BlockRecord| -> String {
         let act = action_at(
@@ -793,37 +803,37 @@ pub(super) async fn record_pass(
         held_item_key(&block.value, act.as_str())
     };
 
-    let confirmed_by_key: HashMap<String, &HeldItem> = confirmed
-        .unwrap_or(&[])
-        .iter()
-        .map(|item| (held_item_key(&item.value, &item.action), item))
-        .collect();
-    let applied_by_key: HashMap<String, &WriteResult> = applied
-        .iter()
-        .map(|r| (held_item_key(&r.value, &r.action), r))
-        .collect();
-    let removed_by_key: HashMap<String, &WriteResult> = removed
-        .iter()
-        .map(|r| (held_item_key(&r.value, &r.action), r))
-        .collect();
-    let ends_moved_by_key: HashMap<String, &WriteResult> = ends_moved
-        .iter()
-        .map(|r| (held_item_key(&r.value, &r.action), r))
-        .collect();
-
-    let full_reason = capacity.full_reason.clone().unwrap_or_else(|| {
-        format!(
-            "{} is full ({})",
-            destination.name(),
-            capacity.limit.unwrap_or(0)
-        )
-    });
-
-    let active_keys: HashSet<String> = blocks
-        .iter()
-        .filter(|b| !plan.held_back.contains_key(&b.id))
-        .map(&block_key)
-        .collect();
+    let lookups = PassLookups {
+        full_reason: capacity.full_reason.clone().unwrap_or_else(|| {
+            format!(
+                "{} is full ({})",
+                destination.name(),
+                capacity.limit.unwrap_or(0)
+            )
+        }),
+        active_keys: blocks
+            .iter()
+            .filter(|b| !plan.held_back.contains_key(&b.id))
+            .map(&block_key)
+            .collect(),
+        confirmed_by_key: confirmed
+            .unwrap_or(&[])
+            .iter()
+            .map(|item| (held_item_key(&item.value, &item.action), item))
+            .collect(),
+        applied_by_key: applied
+            .iter()
+            .map(|r| (held_item_key(&r.value, &r.action), r))
+            .collect(),
+        removed_by_key: removed
+            .iter()
+            .map(|r| (held_item_key(&r.value, &r.action), r))
+            .collect(),
+        ends_moved_by_key: ends_moved
+            .iter()
+            .map(|r| (held_item_key(&r.value, &r.action), r))
+            .collect(),
+    };
 
     let mut confirmations_by_time: HashMap<i64, Vec<Uuid>> = HashMap::new();
     let mut confirmed_ids: Vec<Uuid> = Vec::new();
@@ -836,22 +846,7 @@ pub(super) async fn record_pass(
         let key = block_key(block);
         let row = rows_by_block.get(&block.id);
 
-        let target = compute_active_block_target(
-            destination,
-            block,
-            &key,
-            row,
-            now,
-            plan,
-            capacity,
-            &full_reason,
-            confirmed,
-            &confirmed_by_key,
-            &applied_by_key,
-            &ends_moved_by_key,
-            read_back_error,
-            read_back_reason,
-        );
+        let target = compute_active_block_target(ctx, pass, &lookups, block, &key, row);
 
         match target.state {
             enforcement_state::APPLIED => pass_result.applied += 1,
@@ -860,17 +855,7 @@ pub(super) async fn record_pass(
             _ => {}
         }
 
-        let row_id = write_row(
-            deps,
-            project_id,
-            destination,
-            block,
-            row,
-            &target,
-            now,
-            Some(&mut confirmations_by_time),
-        )
-        .await?;
+        let row_id = write_row(ctx, block, row, &target, Some(&mut confirmations_by_time)).await?;
 
         if let (Some(rid), Some(conf_at)) = (row_id, target.last_confirmed_at) {
             if target.state == enforcement_state::APPLIED {
@@ -887,28 +872,13 @@ pub(super) async fn record_pass(
             continue;
         };
         let key = block_key(block);
-        let target = compute_ended_block_target(
-            destination,
-            &key,
-            row,
-            now,
-            &active_keys,
-            confirmed,
-            &confirmed_by_key,
-            &removed_by_key,
-            read_back_error,
-            read_back_reason,
-            pass_result,
-        );
+        let target = compute_ended_block_target(ctx, pass, &lookups, &key, row, pass_result);
 
         let _ = write_row(
-            deps,
-            project_id,
-            destination,
+            ctx,
             block,
             Some(row),
             &target,
-            now,
             Some(&mut confirmations_by_time),
         )
         .await?;
@@ -937,19 +907,19 @@ pub(super) async fn record_pass(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn record_destination_failure(
-    deps: &ReconcileDeps,
-    project_id: Uuid,
-    destination: &dyn DestinationAdapter,
-    blocks: &[BlockRecord],
-    ended: &[BlockRecord],
-    rows_by_block: &HashMap<Uuid, EnforcementRow>,
-    now: DateTime<Utc>,
+    ctx: &DestinationContext<'_>,
     error: &str,
     error_reason: Option<&SecurityBlockReason>,
     pass_result: &mut PassResult,
 ) -> Result<(), String> {
+    let DestinationContext {
+        blocks,
+        ended,
+        rows_by_block,
+        now,
+        ..
+    } = *ctx;
     tracing::warn!("SecurityBlocklistReconciler: {error}");
 
     for (is_ended, block) in blocks
@@ -983,17 +953,7 @@ pub(super) async fn record_destination_failure(
             failed_attempts: attempts,
             retry_at: Some(now + ChronoDuration::milliseconds(retry_delay_ms(attempts))),
         };
-        let _ = write_row(
-            deps,
-            project_id,
-            destination,
-            block,
-            row,
-            &target,
-            now,
-            None,
-        )
-        .await?;
+        let _ = write_row(ctx, block, row, &target, None).await?;
     }
     Ok(())
 }
@@ -1048,17 +1008,20 @@ pub(super) async fn settle_gone_destinations(
     Ok(removed_count)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn write_row(
-    deps: &ReconcileDeps,
-    project_id: Uuid,
-    destination: &dyn DestinationAdapter,
+    ctx: &DestinationContext<'_>,
     block: &BlockRecord,
     row: Option<&EnforcementRow>,
     target: &RowTarget,
-    now: DateTime<Utc>,
     confirmations: Option<&mut HashMap<i64, Vec<Uuid>>>,
 ) -> Result<Option<Uuid>, String> {
+    let DestinationContext {
+        deps,
+        project_id,
+        destination,
+        now,
+        ..
+    } = *ctx;
     let trimmed_error: Option<String> = target
         .error
         .as_deref()

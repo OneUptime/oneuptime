@@ -322,3 +322,145 @@ impl CloudflareClient {
         Ok(total.round() as u64)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, FakeApi};
+    use crate::transport::HttpBody;
+    use chrono::Utc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn cloudflare_analytics_handles_refused_splits_omitted_zones_and_event_errors() {
+        let z1 = "11111111111111111111111111111111";
+        let z2 = "22222222222222222222222222222222";
+        let z3 = "33333333333333333333333333333333";
+
+        let api = FakeApi::new(move |req, _| {
+            let text = match &req.body {
+                Some(HttpBody::Text(t)) => t.as_str(),
+                _ => "",
+            };
+            if text.contains("OneUptimeFirewallEventSettings") {
+                if text.contains("fail-hard") {
+                    return Ok(answer(500, &json!({ "errors": [{ "message": "boom" }] })));
+                }
+                if text.contains(z1) && text.contains(z2) && text.contains(z3) {
+                    return Ok(answer(
+                        200,
+                        &json!({ "errors": [{ "message": "access denied" }] }),
+                    ));
+                }
+                if text.contains(z2) {
+                    return Ok(answer(
+                        200,
+                        &json!({ "errors": [{ "message": format!("not authorized for {z2}") }] }),
+                    ));
+                }
+                if text.contains(z3) {
+                    return Ok(answer(
+                        200,
+                        &json!({ "data": { "viewer": { "zones": [] } } }),
+                    ));
+                }
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "data": {
+                            "viewer": {
+                                "zones": [{
+                                    "zoneTag": z1,
+                                    "settings": { "firewallEventsAdaptive": { "enabled": true, "maxDuration": 3600, "maxNumberOfFields": 20, "maxPageSize": 100 } }
+                                }]
+                            }
+                        }
+                    }),
+                ));
+            }
+            if text.contains("OneUptimeFirewallEvents") {
+                if text.contains(z2) {
+                    return Ok(answer(
+                        200,
+                        &json!({ "data": { "viewer": { "zones": [] } } }),
+                    ));
+                }
+                if text.contains(z3) {
+                    return Ok(answer(
+                        200,
+                        &json!({ "data": { "viewer": { "zones": [{ "zoneTag": z3 }] } } }),
+                    ));
+                }
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "data": {
+                            "viewer": {
+                                "zones": [{ "zoneTag": z1, "firewallEventsAdaptive": [{ "rayName": "r1" }] }]
+                            }
+                        }
+                    }),
+                ));
+            }
+            Ok(answer(
+                200,
+                &json!({
+                    "data": {
+                        "viewer": {
+                            "zones": [{ "firewallEventsAdaptiveGroups": [{ "count": 4 }, { "count": -1 }] }]
+                        }
+                    }
+                }),
+            ))
+        });
+
+        let client = CloudflareClient::new("tok".to_owned(), api, Duration::from_secs(5));
+        assert!(client.allowed(&["fail-hard".to_owned()]).await.is_err());
+
+        let reading = client
+            .allowed(&[z1.to_owned(), z2.to_owned(), z3.to_owned()])
+            .await;
+        assert!(reading.is_ok_and(|r| {
+            r.allowed.len() == 1
+                && r.allowed[0].0 == z1
+                && r.refused.contains(&z2.to_owned())
+                && r.refused.contains(&z3.to_owned())
+        }));
+
+        let now = Utc::now();
+        let window = FetchWindow {
+            start: now - chrono::Duration::minutes(5),
+            end: now,
+        };
+        let after = EventKey {
+            datetime: "2026-01-01T00:00:00Z".to_owned(),
+            ray: "r0".to_owned(),
+            match_index: 1.0,
+        };
+        assert_eq!(
+            client
+                .events(z1, window, "rayName", 10, Some(&after))
+                .await
+                .ok()
+                .map(|rows| rows.len()),
+            Some(1)
+        );
+        assert_eq!(
+            client
+                .events(z2, window, "rayName", 10, None)
+                .await
+                .err()
+                .map(|f| f.kind),
+            Some(FailureKind::MissingPermission)
+        );
+        assert_eq!(
+            client
+                .events(z3, window, "rayName", 10, None)
+                .await
+                .err()
+                .map(|f| f.kind),
+            Some(FailureKind::Other)
+        );
+        assert_eq!(client.count(&[z1.to_owned()], window).await.ok(), Some(4));
+    }
+}

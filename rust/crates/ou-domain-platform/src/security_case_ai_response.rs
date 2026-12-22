@@ -250,6 +250,95 @@ fn hand_off_hold_outcome(reason: &str) -> AiHoldOutcome {
     }
 }
 
+/// Parameters for handing a security case back to people (`hand_to_people`).
+pub struct HandOffRequest<'a> {
+    /// PostgreSQL connection pool.
+    pub pool: &'a PgPool,
+    /// PostgreSQL service for feeds and notifications.
+    pub service: &'a PgService,
+    /// Owning project UUID.
+    pub project_id: Uuid,
+    /// Target security case UUID.
+    pub case_id: Uuid,
+    /// Hand-off reason stored in `aiHandOffReason`.
+    pub reason: &'a str,
+    /// Acting user UUID, when a person initiated the hand-off.
+    pub by_user_id: Option<Uuid>,
+    /// Display name of the AI responder.
+    pub ai_name: &'a str,
+    /// Current wall-clock timestamp.
+    pub now: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for HandOffRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandOffRequest")
+            .field("project_id", &self.project_id)
+            .field("case_id", &self.case_id)
+            .field("reason", &self.reason)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Parameters for starting a `SecurityCaseResponse` look (`start_for_person`, `start_look`).
+pub struct StartLookRequest<'a> {
+    /// PostgreSQL connection pool.
+    pub pool: &'a PgPool,
+    /// PostgreSQL service for product/setting/feed queries.
+    pub service: &'a PgService,
+    /// Environment source for product toggles.
+    pub env: &'a EnvSource,
+    /// Optional project LLM cost-gate client.
+    pub project_llm: Option<&'a dyn ProjectLlm>,
+    /// Owning project UUID.
+    pub project_id: Uuid,
+    /// Target security case UUID.
+    pub case_id: Uuid,
+    /// Display name of the AI responder.
+    pub ai_name: &'a str,
+    /// Current wall-clock timestamp.
+    pub now: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for StartLookRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartLookRequest")
+            .field("project_id", &self.project_id)
+            .field("case_id", &self.case_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Parameters for approving or declining a waiting AI action (`approve_action`, `decline_action`).
+pub struct AiActionDecision<'a> {
+    /// PostgreSQL connection pool.
+    pub pool: &'a PgPool,
+    /// PostgreSQL service for feeds and RBAC-scoped creates.
+    pub service: &'a PgService,
+    /// Owning project UUID.
+    pub project_id: Uuid,
+    /// Target security case UUID.
+    pub case_id: Uuid,
+    /// Waiting `SecurityCaseAiAction` row.
+    pub action: &'a AskedAiAction,
+    /// Acting user UUID.
+    pub decided_by_user_id: Option<Uuid>,
+    /// Display name of the AI responder.
+    pub ai_name: &'a str,
+    /// Current wall-clock timestamp.
+    pub now: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for AiActionDecision<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiActionDecision")
+            .field("project_id", &self.project_id)
+            .field("case_id", &self.case_id)
+            .field("action_id", &self.action.id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Hands a security case from OneUptime AI back to people atomically (`SecurityCaseHandOff.handToPeople`):
 /// - CAS `aiResponseState -> 'HandedToPeople'`, `aiHandOffReason = reason`, `aiNextLookAt = NULL`
 /// - Records `SecurityCaseAiAction` (`kind = 'HandToPeople'`, `status = 'Done'`, `reason = 'HandedOff'`)
@@ -258,21 +347,8 @@ fn hand_off_hold_outcome(reason: &str) -> AiHoldOutcome {
 /// - Queues `AiHandedOff` notification unless a hold just ended or `reason` is in `HAND_OFFS_TOLD_NOBODY`.
 ///
 /// Returns `true` when the case transitioned to `HandedToPeople`.
-#[allow(clippy::too_many_arguments)]
-pub async fn hand_to_people(
-    pool: &PgPool,
-    service: &PgService,
-    project_id: Uuid,
-    case_id: Uuid,
-    reason: &str,
-    by_user_id: Option<Uuid>,
-    ai_name: &str,
-    now: DateTime<Utc>,
-) -> Result<bool, String> {
-    hand_to_people_inner(
-        pool, service, project_id, case_id, reason, by_user_id, ai_name, now, false,
-    )
-    .await
+pub async fn hand_to_people(req: &HandOffRequest<'_>) -> Result<bool, String> {
+    hand_to_people_inner(req, false).await
 }
 
 /// Takes a case over from OneUptime AI on behalf of a person (`SecurityCaseResponseDecisions.takeOver`).
@@ -288,31 +364,35 @@ pub async fn take_over_case(
     now: DateTime<Utc>,
 ) -> Result<bool, String> {
     hand_to_people_inner(
-        pool,
-        service,
-        project_id,
-        case_id,
-        "TakenOver",
-        by_user_id,
-        ai_name,
-        now,
+        &HandOffRequest {
+            pool,
+            service,
+            project_id,
+            case_id,
+            reason: "TakenOver",
+            by_user_id,
+            ai_name,
+            now,
+        },
         true,
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn hand_to_people_inner(
-    pool: &PgPool,
-    service: &PgService,
-    project_id: Uuid,
-    case_id: Uuid,
-    reason: &str,
-    by_user_id: Option<Uuid>,
-    ai_name: &str,
-    now: DateTime<Utc>,
+    req: &HandOffRequest<'_>,
     require_active_ai: bool,
 ) -> Result<bool, String> {
+    let HandOffRequest {
+        pool,
+        service,
+        project_id,
+        case_id,
+        reason,
+        by_user_id,
+        ai_name,
+        now,
+    } = *req;
     let sql = if require_active_ai {
         r#"UPDATE "SecurityCase"
            SET "aiResponseState" = 'HandedToPeople',
@@ -618,36 +698,22 @@ pub async fn get_case_not_started_reason(
 
 /// Starts OneUptime AI response for a person pressing Respond with AI
 /// (`SecurityCaseResponse.startForPerson`).
-#[allow(clippy::too_many_arguments)]
-pub async fn start_for_person(
-    pool: &PgPool,
-    service: &PgService,
-    env: &EnvSource,
-    project_llm: Option<&dyn ProjectLlm>,
-    project_id: Uuid,
-    case_id: Uuid,
-    ai_name: &str,
-    now: DateTime<Utc>,
-) -> ResponseStartResult {
-    if let Some(code) = get_not_started_reason(pool, service, env, project_llm, project_id).await {
-        return ResponseStartResult::NotStarted { code };
-    }
-    if let Some(code) = get_case_not_started_reason(pool, project_id, case_id).await {
-        return ResponseStartResult::NotStarted { code };
-    }
-    match start_look(
-        pool,
-        service,
-        env,
-        project_llm,
-        project_id,
-        case_id,
-        true,
-        ai_name,
-        now,
+pub async fn start_for_person(req: &StartLookRequest<'_>) -> ResponseStartResult {
+    if let Some(code) = get_not_started_reason(
+        req.pool,
+        req.service,
+        req.env,
+        req.project_llm,
+        req.project_id,
     )
     .await
     {
+        return ResponseStartResult::NotStarted { code };
+    }
+    if let Some(code) = get_case_not_started_reason(req.pool, req.project_id, req.case_id).await {
+        return ResponseStartResult::NotStarted { code };
+    }
+    match start_look(req, true).await {
         Ok(Some(run_id)) => ResponseStartResult::Started { run_id },
         Ok(None) => ResponseStartResult::NotStarted {
             code: ResponseNotStartedCode::NotEnqueued,
@@ -659,20 +725,31 @@ pub async fn start_for_person(
 /// Queues one `SecurityCaseResponse` look at `case_id` under a PostgreSQL transaction advisory lock
 /// (`SecurityCaseResponse.startLook`). Returns `Ok(Some(run_id))` when queued, `Ok(None)` when
 /// skipped because a run is already active or Security Events is off, or `Err(code)` on gate refusal.
-#[allow(clippy::too_many_arguments)]
 pub async fn start_look(
-    pool: &PgPool,
-    service: &PgService,
-    env: &EnvSource,
-    project_llm: Option<&dyn ProjectLlm>,
-    project_id: Uuid,
-    case_id: Uuid,
+    req: &StartLookRequest<'_>,
     is_first_look: bool,
-    ai_name: &str,
-    now: DateTime<Utc>,
 ) -> Result<Option<Uuid>, ResponseNotStartedCode> {
+    let StartLookRequest {
+        pool,
+        service,
+        env,
+        project_llm,
+        project_id,
+        case_id,
+        ai_name,
+        now,
+    } = *req;
     if is_security_events_off(service, env).await {
-        let _ = stop_case_for_product_off(pool, service, project_id, case_id, ai_name, now).await;
+        if let Err(error) =
+            stop_case_for_product_off(pool, service, project_id, case_id, ai_name, now).await
+        {
+            tracing::warn!(
+                %project_id,
+                %case_id,
+                %error,
+                "SecurityCaseResponse: could not stop AI response for disabled SecurityEvents product"
+            );
+        }
         return Ok(None);
     }
 
@@ -682,17 +759,26 @@ pub async fn start_look(
             let is_budget_or_limit =
                 skip.code == "daily_budget_exhausted" || skip.code == "project_daily_limit_reached";
             if is_budget_or_limit {
-                let _ = hand_to_people(
+                if let Err(error) = hand_to_people(&HandOffRequest {
                     pool,
                     service,
                     project_id,
                     case_id,
-                    "OutOfCredits",
-                    None,
+                    reason: "OutOfCredits",
+                    by_user_id: None,
                     ai_name,
                     now,
-                )
-                .await;
+                })
+                .await
+                {
+                    tracing::warn!(
+                        %project_id,
+                        %case_id,
+                        skip_code = %skip.code,
+                        %error,
+                        "SecurityCaseResponse: could not hand off case after AI budget/limit skip"
+                    );
+                }
             }
             return Err(if skip.code == "project_daily_limit_reached" {
                 ResponseNotStartedCode::ProjectDailyLimitReached
@@ -791,7 +877,7 @@ pub async fn start_look(
             error = %error,
             "SecurityCaseResponse: could not enqueue AIInvestigation worker job"
         );
-        let _ = sqlx::query(
+        if let Err(rollback_error) = sqlx::query(
             r#"UPDATE "AIRun"
                SET "status" = 'Failed', "errorMessage" = $2, "updatedAt" = NOW(), "version" = "version" + 1
                WHERE "_id" = $1 AND "status" = 'Queued'"#,
@@ -799,7 +885,16 @@ pub async fn start_look(
         .bind(run_id)
         .bind(format!("Failed to queue security case response run: {error}"))
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::error!(
+                %run_id,
+                %project_id,
+                %case_id,
+                error = %rollback_error,
+                "SecurityCaseResponse: could not mark unqueued AIRun as Failed"
+            );
+        }
         return Err(ResponseNotStartedCode::NotEnqueued);
     }
 
@@ -863,16 +958,16 @@ async fn stop_case_for_product_off(
         return Ok(finished.rows_affected() > 0);
     }
 
-    hand_to_people(
+    hand_to_people(&HandOffRequest {
         pool,
         service,
         project_id,
         case_id,
-        "ProductOff",
-        None,
+        reason: "ProductOff",
+        by_user_id: None,
         ai_name,
         now,
-    )
+    })
     .await
 }
 
@@ -1006,15 +1101,17 @@ pub async fn start_due_looks(
         }
 
         match start_look(
-            pool,
-            service,
-            env,
-            project_llm,
-            project_id,
-            case_id,
+            &StartLookRequest {
+                pool,
+                service,
+                env,
+                project_llm,
+                project_id,
+                case_id,
+                ai_name,
+                now,
+            },
             false,
-            ai_name,
-            now,
         )
         .await
         {
@@ -1143,31 +1240,22 @@ fn step_title_from_evidence(evidence: Option<&Value>, step_key: &str) -> String 
 
 /// Approves a waiting AI action (`TakeCase`, `MarkStepDone`, or `OfferRuleException`),
 /// matching `SecurityCaseResponseDecisions.approve`.
-#[allow(clippy::too_many_arguments)]
 pub async fn approve_action(
-    pool: &PgPool,
-    service: &PgService,
-    project_id: Uuid,
-    case_id: Uuid,
-    action: &AskedAiAction,
+    decision: &AiActionDecision<'_>,
     caller_props: &InteractionProps,
-    decided_by_user_id: Option<Uuid>,
-    ai_name: &str,
-    now: DateTime<Utc>,
 ) -> Result<(), AiActionError> {
+    let AiActionDecision {
+        pool,
+        service,
+        project_id,
+        case_id,
+        action,
+        decided_by_user_id,
+        ai_name,
+        now,
+    } = *decision;
     if action.kind == "OfferRuleException" {
-        return accept_rule_exception(
-            pool,
-            service,
-            project_id,
-            case_id,
-            action,
-            caller_props,
-            decided_by_user_id,
-            ai_name,
-            now,
-        )
-        .await;
+        return accept_rule_exception(decision, caller_props).await;
     }
 
     if action.kind != "TakeCase" && action.kind != "MarkStepDone" {
@@ -1251,18 +1339,20 @@ pub async fn approve_action(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn accept_rule_exception(
-    pool: &PgPool,
-    service: &PgService,
-    project_id: Uuid,
-    case_id: Uuid,
-    action: &AskedAiAction,
+    decision: &AiActionDecision<'_>,
     caller_props: &InteractionProps,
-    decided_by_user_id: Option<Uuid>,
-    ai_name: &str,
-    now: DateTime<Utc>,
 ) -> Result<(), AiActionError> {
+    let AiActionDecision {
+        pool,
+        service,
+        project_id,
+        case_id,
+        action,
+        decided_by_user_id,
+        ai_name,
+        now,
+    } = *decision;
     let entity = action
         .evidence
         .as_ref()
@@ -1342,14 +1432,23 @@ async fn accept_rule_exception(
         .await
     {
         // Not created: restore the offer to `Asked` so the person can try again or fix permissions.
-        let _ = sqlx::query(
+        if let Err(rollback_error) = sqlx::query(
             r#"UPDATE "SecurityCaseAiAction"
                SET "status" = 'Asked', "updatedAt" = NOW(), "version" = "version" + 1
                WHERE "_id" = $1 AND "status" = 'Doing'"#,
         )
         .bind(action.id)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::error!(
+                action_id = %action.id,
+                %project_id,
+                %case_id,
+                error = %rollback_error,
+                "SecurityCaseAiAction: could not restore offer status from Doing back to Asked"
+            );
+        }
         return Err(match err {
             DbError::NotAuthorized(msg) => AiActionError::NotAuthorized(msg),
             DbError::BadData(msg) => AiActionError::BadData(msg),
@@ -1478,17 +1577,17 @@ async fn tick_response_step(
 /// - For `OfferRuleException`: returns immediately
 /// - Otherwise writes `AiResponse` feed line `"🤖 A person turned down what {aiName} asked."`
 ///   and calls `nudge_ai_look_now`.
-#[allow(clippy::too_many_arguments)]
-pub async fn decline_action(
-    pool: &PgPool,
-    service: &PgService,
-    project_id: Uuid,
-    case_id: Uuid,
-    action: &AskedAiAction,
-    decided_by_user_id: Option<Uuid>,
-    ai_name: &str,
-    now: DateTime<Utc>,
-) -> Result<(), AiActionError> {
+pub async fn decline_action(decision: &AiActionDecision<'_>) -> Result<(), AiActionError> {
+    let AiActionDecision {
+        pool,
+        service,
+        project_id,
+        case_id,
+        action,
+        decided_by_user_id,
+        ai_name,
+        now,
+    } = *decision;
     let updated = sqlx::query(
         r#"UPDATE "SecurityCaseAiAction"
            SET "status" = 'Declined',

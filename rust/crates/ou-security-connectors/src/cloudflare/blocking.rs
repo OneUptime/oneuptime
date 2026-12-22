@@ -11,6 +11,10 @@
 //! - `is_blocking_ready`: true when checks ran and every check passed, allowing an advisory check
 //!   (`blocking-asn-access-rules`) to warn.
 
+pub use super::client::{
+    is_busy_error_message, is_limit_message as is_limit_error_message, API as CLOUDFLARE_API_BASE,
+    CUSTOM_RULES_PHASE,
+};
 use super::client::{
     CloudflareClient, CloudflareList, CloudflareRule, CloudflareRuleset, FailureKind, WriteAccess,
     WriteProbe, Zone,
@@ -20,13 +24,18 @@ use ou_security::log_parsers::js::js_trim;
 use std::collections::HashMap;
 use std::time::Instant;
 
-const MAX_ZONE_PAGES: u64 = 4;
+/// Maximum pages of zones listed for one Cloudflare account.
+pub const MAX_ZONE_PAGES: u64 = 4;
 
-const LIST_EDIT_PERMISSION: &str = "Account > Account Filter Lists > Edit";
-const WAF_EDIT_PERMISSION: &str = "Zone > Zone WAF > Edit";
-const ACCESS_RULES_EDIT_PERMISSION: &str = "Account > Account Firewall Access Rules > Edit";
+/// Token permission label required to edit Cloudflare account IP lists.
+pub const LIST_EDIT_PERMISSION: &str = "Account > Account Filter Lists > Edit";
+/// Token permission label required to edit Cloudflare zone custom rules.
+pub const WAF_EDIT_PERMISSION: &str = "Zone > Zone WAF > Edit";
+/// Token permission label required to edit Cloudflare account IP Access Rules.
+pub const ACCESS_RULES_EDIT_PERMISSION: &str = "Account > Account Firewall Access Rules > Edit";
 
-const LIST_DESCRIPTION_START: &str = "Managed by OneUptime project ";
+/// Prefix placed at the start of every OneUptime-managed Cloudflare list description.
+pub const LIST_DESCRIPTION_START: &str = "Managed by OneUptime project ";
 
 /// Advisory check key: Campaigns' Challenge This Network uses IP Access Rules even when blocks and
 /// challenges use IP lists (`CLOUDFLARE_BLOCKING_ASN_CHECK_KEY`).
@@ -98,6 +107,14 @@ impl CloudflarePlan {
             Self::Free => 1,
             Self::Pro | Self::Business => 10,
             Self::Enterprise => 1000,
+        }
+    }
+
+    /// Maximum items allowed across custom IP lists on this Cloudflare plan.
+    pub const fn list_items_limit(self) -> usize {
+        match self {
+            Self::Free | Self::Pro | Self::Business => 10_000,
+            Self::Enterprise => 500_000,
         }
     }
 
@@ -190,11 +207,16 @@ pub fn read_list_project_id(description: &str) -> Option<String> {
     let text = js_trim(description);
     let rest = text.strip_prefix(LIST_DESCRIPTION_START)?;
     let id = js_trim(rest.split(':').next().unwrap_or("")).to_lowercase();
-    let is_uuid_shape = id.len() == 36
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-');
-    is_uuid_shape.then_some(id)
+    let bytes = id.as_bytes();
+    let is_uuid = bytes.len() == 36
+        && bytes.iter().enumerate().all(|(idx, &b)| {
+            if matches!(idx, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        });
+    is_uuid.then_some(id)
 }
 
 /// Whether blocking may be turned on (`isCloudflareBlockingReady`): at least one check ran, every

@@ -167,17 +167,31 @@ fn check_set_verb(
     None
 }
 
-#[allow(clippy::too_many_arguments)]
-fn evaluate_delete_verb(
-    ctx: &EvalCtx<'_>,
-    parsed: &ParsedArgs,
-    targets: &NamedKinds,
-    kind_list: &str,
-    written_kind_list: &str,
+struct WriteEvalInput<'a> {
+    ctx: &'a EvalCtx<'a>,
+    parsed: &'a ParsedArgs,
+    verb: &'a str,
+    subcommand: &'a str,
+    targets: &'a NamedKinds,
+    kind_list: &'a str,
+    written_kind_list: &'a str,
     has_all: bool,
     has_selector: bool,
     has_force: bool,
-) -> KubectlPolicyResult {
+}
+
+fn evaluate_delete_verb(input: &WriteEvalInput<'_>) -> KubectlPolicyResult {
+    let WriteEvalInput {
+        ctx,
+        parsed,
+        targets,
+        kind_list,
+        written_kind_list,
+        has_all,
+        has_selector,
+        has_force,
+        ..
+    } = *input;
     if has_all {
         return ctx.deny("kubectl delete --all is not allowed".to_string(), "delete");
     }
@@ -226,19 +240,19 @@ fn evaluate_delete_verb(
     ctx.allowed(KubectlCommandTier::RiskyWrite, reason, &verb_label)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn evaluate_write_verb(
-    ctx: &EvalCtx<'_>,
-    parsed: &ParsedArgs,
-    verb: &str,
-    subcommand: &str,
-    targets: &NamedKinds,
-    kind_list: &str,
-    written_kind_list: &str,
-    has_all: bool,
-    has_selector: bool,
-    has_force: bool,
-) -> Option<KubectlPolicyResult> {
+fn evaluate_write_verb(input: &WriteEvalInput<'_>) -> Option<KubectlPolicyResult> {
+    let WriteEvalInput {
+        ctx,
+        parsed,
+        verb,
+        subcommand,
+        targets,
+        kind_list,
+        written_kind_list,
+        has_all,
+        has_selector,
+        ..
+    } = *input;
     if verb == "rollout" {
         let rollout_verb = format!("rollout {subcommand}");
         if !matches!(subcommand, "restart" | "undo" | "pause" | "resume") {
@@ -275,16 +289,7 @@ fn evaluate_write_verb(
     }
 
     if verb == "delete" {
-        return Some(evaluate_delete_verb(
-            ctx,
-            parsed,
-            targets,
-            kind_list,
-            written_kind_list,
-            has_all,
-            has_selector,
-            has_force,
-        ));
+        return Some(evaluate_delete_verb(input));
     }
 
     if verb == "scale" {
@@ -387,6 +392,140 @@ fn evaluate_write_verb(
         ));
     }
 
+    None
+}
+
+fn check_read_only_verbs(
+    ctx: &EvalCtx<'_>,
+    verb: &str,
+    subcommand: &str,
+) -> Option<KubectlPolicyResult> {
+    if READ_VERBS.contains(&verb) {
+        return Some(ctx.allowed(
+            KubectlCommandTier::Read,
+            format!("kubectl {verb} only reads the cluster"),
+            verb,
+        ));
+    }
+    if verb == "cluster-info" {
+        if subcommand == "dump" {
+            return Some(ctx.deny(
+                "kubectl cluster-info dump exports the whole cluster; inspect specific resources instead".to_string(),
+                "cluster-info dump",
+            ));
+        }
+        return Some(ctx.allowed(
+            KubectlCommandTier::Read,
+            "kubectl cluster-info only reads the cluster".to_string(),
+            verb,
+        ));
+    }
+    if verb == "auth" {
+        if matches!(subcommand, "can-i" | "whoami") {
+            return Some(ctx.allowed(
+                KubectlCommandTier::Read,
+                format!("kubectl auth {subcommand} only reads the cluster"),
+                &format!("auth {subcommand}"),
+            ));
+        }
+        let shown = if subcommand.is_empty() {
+            "(missing subcommand)"
+        } else {
+            subcommand
+        };
+        return Some(ctx.deny(
+            format!("kubectl auth {shown} is not allowed"),
+            &format!("auth {subcommand}"),
+        ));
+    }
+    if verb == "rollout" && matches!(subcommand, "status" | "history") {
+        return Some(ctx.allowed(
+            KubectlCommandTier::Read,
+            format!("kubectl rollout {subcommand} only reads the cluster"),
+            &format!("rollout {subcommand}"),
+        ));
+    }
+    None
+}
+
+fn check_restricted_write_targets(
+    ctx: &EvalCtx<'_>,
+    parsed: &ParsedArgs,
+    verb: &str,
+    targets: &NamedKinds,
+    has_all: bool,
+    has_selector: bool,
+) -> Option<KubectlPolicyResult> {
+    let cluster_role_aggregation_key = (verb == "label" && targets.has("clusterrole"))
+        .then(|| {
+            label_keys(verb, &parsed.positionals)
+                .into_iter()
+                .find(|key| is_rbac_aggregation_key(key))
+        })
+        .flatten();
+
+    if OBJECT_VERBS.contains(&verb) {
+        for kind in &targets.kinds {
+            if RESOURCE_CATEGORIES.contains(&kind.as_str()) {
+                return Some(ctx.deny(
+                    format!("kubectl {verb} on the resource category \"{kind}\" is never allowed for OneUptime AI: kubectl expands a category into every kind in it (api-extensions alone covers CRDs, APIServices and admission webhooks), so name the kind instead"),
+                    &format!("{verb} {kind}"),
+                ));
+            }
+            // A delete of these is judged below, by NEVER_DELETE_KINDS.
+            if verb == "delete" {
+                continue;
+            }
+            if RBAC_KINDS.contains(&kind.as_str()) {
+                if let Some(key) = &cluster_role_aggregation_key {
+                    return Some(ctx.deny(
+                        format!("kubectl {verb} of {key} on a ClusterRole is never allowed for OneUptime AI: it merges the role's rules into admin/edit/view and so grants them to everyone bound to those, a privilege grant, not a fix"),
+                        &format!("{verb} clusterrole"),
+                    ));
+                }
+                return Some(ctx.deny(
+                    format!("kubectl {verb} on {kind} objects is never allowed for OneUptime AI: roles and role bindings decide who may do what in the cluster, and changing them is a privilege grant, not a fix (a human makes RBAC changes)"),
+                    &format!("{verb} {kind}"),
+                ));
+            }
+            if ADMISSION_AND_API_EXTENSION_KINDS.contains(&kind.as_str()) {
+                return Some(ctx.deny(
+                    format!("kubectl {verb} on {kind} objects is never allowed for OneUptime AI: admission webhooks and policies, APIServices and CRDs decide what the API server admits and serves for the whole cluster, and changing one can switch a cluster control off as surely as deleting it (a human makes that change)"),
+                    &format!("{verb} {kind}"),
+                ));
+            }
+        }
+    }
+
+    if matches!(verb, "label" | "annotate") && targets.has("namespace") {
+        if let Some(key) = label_keys(verb, &parsed.positionals)
+            .into_iter()
+            .find(|key| is_pod_security_key(key))
+        {
+            return Some(ctx.deny(
+                format!("kubectl {verb} of {key} on a namespace is never allowed for OneUptime AI: pod-security.kubernetes.io keys are Pod Security Admission's controls, which decide whether privileged pods may run there"),
+                &format!("{verb} namespace"),
+            ));
+        }
+    }
+
+    if verb != "delete"
+        && targets
+            .raw_kinds
+            .iter()
+            .any(|raw| builtin_kind(raw) == Some("namespace"))
+        && (has_selector || has_all || targets.named_count == 0)
+    {
+        let how = if has_selector || has_all {
+            "by a selector or --all"
+        } else {
+            "without naming any"
+        };
+        return Some(ctx.deny(
+            format!("kubectl {verb} of Namespace objects {how} is never allowed for OneUptime AI: it can change kube-system's Namespace object (or another protected one) without naming it, so name each Namespace object (namespace/NAME)"),
+            &format!("{verb} namespace"),
+        ));
+    }
     None
 }
 
@@ -533,47 +672,8 @@ pub fn evaluate_args(args: &[String]) -> KubectlPolicyResult {
         }
     }
 
-    if READ_VERBS.contains(&verb) {
-        return ctx.allowed(
-            KubectlCommandTier::Read,
-            format!("kubectl {verb} only reads the cluster"),
-            verb,
-        );
-    }
-    if verb == "cluster-info" {
-        if subcommand == "dump" {
-            return ctx.deny("kubectl cluster-info dump exports the whole cluster; inspect specific resources instead".to_string(), "cluster-info dump");
-        }
-        return ctx.allowed(
-            KubectlCommandTier::Read,
-            "kubectl cluster-info only reads the cluster".to_string(),
-            verb,
-        );
-    }
-    if verb == "auth" {
-        if matches!(subcommand, "can-i" | "whoami") {
-            return ctx.allowed(
-                KubectlCommandTier::Read,
-                format!("kubectl auth {subcommand} only reads the cluster"),
-                &format!("auth {subcommand}"),
-            );
-        }
-        let shown = if subcommand.is_empty() {
-            "(missing subcommand)"
-        } else {
-            subcommand
-        };
-        return ctx.deny(
-            format!("kubectl auth {shown} is not allowed"),
-            &format!("auth {subcommand}"),
-        );
-    }
-    if verb == "rollout" && matches!(subcommand, "status" | "history") {
-        return ctx.allowed(
-            KubectlCommandTier::Read,
-            format!("kubectl rollout {subcommand} only reads the cluster"),
-            &format!("rollout {subcommand}"),
-        );
+    if let Some(res) = check_read_only_verbs(&ctx, verb, subcommand) {
+        return res;
     }
 
     // --overrides replaces the object kubectl generates with whatever its
@@ -598,71 +698,25 @@ pub fn evaluate_args(args: &[String]) -> KubectlPolicyResult {
         );
     }
 
-    let cluster_role_aggregation_key = (verb == "label" && targets.has("clusterrole"))
-        .then(|| {
-            label_keys(verb, &parsed.positionals)
-                .into_iter()
-                .find(|key| is_rbac_aggregation_key(key))
-        })
-        .flatten();
-
-    if OBJECT_VERBS.contains(&verb) {
-        for kind in &targets.kinds {
-            if RESOURCE_CATEGORIES.contains(&kind.as_str()) {
-                return ctx.deny(format!("kubectl {verb} on the resource category \"{kind}\" is never allowed for OneUptime AI: kubectl expands a category into every kind in it (api-extensions alone covers CRDs, APIServices and admission webhooks), so name the kind instead"), &format!("{verb} {kind}"));
-            }
-            // A delete of these is judged below, by NEVER_DELETE_KINDS.
-            if verb == "delete" {
-                continue;
-            }
-            if RBAC_KINDS.contains(&kind.as_str()) {
-                if let Some(key) = &cluster_role_aggregation_key {
-                    return ctx.deny(format!("kubectl {verb} of {key} on a ClusterRole is never allowed for OneUptime AI: it merges the role's rules into admin/edit/view and so grants them to everyone bound to those, a privilege grant, not a fix"), &format!("{verb} clusterrole"));
-                }
-                return ctx.deny(format!("kubectl {verb} on {kind} objects is never allowed for OneUptime AI: roles and role bindings decide who may do what in the cluster, and changing them is a privilege grant, not a fix (a human makes RBAC changes)"), &format!("{verb} {kind}"));
-            }
-            if ADMISSION_AND_API_EXTENSION_KINDS.contains(&kind.as_str()) {
-                return ctx.deny(format!("kubectl {verb} on {kind} objects is never allowed for OneUptime AI: admission webhooks and policies, APIServices and CRDs decide what the API server admits and serves for the whole cluster, and changing one can switch a cluster control off as surely as deleting it (a human makes that change)"), &format!("{verb} {kind}"));
-            }
-        }
-    }
-
-    if matches!(verb, "label" | "annotate") && targets.has("namespace") {
-        if let Some(key) = label_keys(verb, &parsed.positionals)
-            .into_iter()
-            .find(|key| is_pod_security_key(key))
-        {
-            return ctx.deny(format!("kubectl {verb} of {key} on a namespace is never allowed for OneUptime AI: pod-security.kubernetes.io keys are Pod Security Admission's controls, which decide whether privileged pods may run there"), &format!("{verb} namespace"));
-        }
-    }
-
-    if verb != "delete"
-        && targets
-            .raw_kinds
-            .iter()
-            .any(|raw| builtin_kind(raw) == Some("namespace"))
-        && (has_selector || has_all || targets.named_count == 0)
+    if let Some(res) =
+        check_restricted_write_targets(&ctx, &parsed, verb, &targets, has_all, has_selector)
     {
-        let how = if has_selector || has_all {
-            "by a selector or --all"
-        } else {
-            "without naming any"
-        };
-        return ctx.deny(format!("kubectl {verb} of Namespace objects {how} is never allowed for OneUptime AI: it can change kube-system's Namespace object (or another protected one) without naming it, so name each Namespace object (namespace/NAME)"), &format!("{verb} namespace"));
+        return res;
     }
 
-    if let Some(res) = evaluate_write_verb(
-        &ctx,
-        &parsed,
+    let write_input = WriteEvalInput {
+        ctx: &ctx,
+        parsed: &parsed,
         verb,
         subcommand,
-        &targets,
-        &kind_list,
-        &written_kind_list,
+        targets: &targets,
+        kind_list: &kind_list,
+        written_kind_list: &written_kind_list,
         has_all,
         has_selector,
         has_force,
-    ) {
+    };
+    if let Some(res) = evaluate_write_verb(&write_input) {
         return res;
     }
 

@@ -26,14 +26,16 @@ use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
-const API: &str = "https://api.cloudflare.com/client/v4";
+/// Cloudflare v4 REST API base URL.
+pub const API: &str = "https://api.cloudflare.com/client/v4";
 const TOKEN_STEP: &str = "Cloudflare API token check";
 const ZONES_STEP: &str = "Cloudflare zones request";
 pub(super) const ANALYTICS_STEP: &str = "Cloudflare GraphQL Analytics request";
 const LISTS_STEP: &str = "Cloudflare lists request";
 const RULES_STEP: &str = "Cloudflare custom rules request";
 const ACCESS_RULES_STEP: &str = "Cloudflare IP Access Rules request";
-pub(super) const CUSTOM_RULES_PHASE: &str = "http_request_firewall_custom";
+/// Cloudflare ruleset phase for zone custom firewall rules.
+pub const CUSTOM_RULES_PHASE: &str = "http_request_firewall_custom";
 
 const ZONES_PER_PAGE: &str = "50";
 /// What the GraphQL API asks to wait when its budget is spent.
@@ -273,20 +275,24 @@ fn is_unknown_token(message: &str) -> bool {
     message.eq_ignore_ascii_case("unauthorized") || says(message, &["authentication"])
 }
 
+/// Whether a Cloudflare error message indicates a concurrent pending bulk/list operation.
+pub fn is_busy_error_message(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    (lower.contains("pending") || lower.contains("outstanding") || lower.contains("in progress"))
+        && (lower.contains("operation") || lower.contains("bulk"))
+}
+
 fn is_busy_answer(response: &HttpResponse) -> bool {
     if !matches!(response.status, 400 | 409) {
         return false;
     }
-    errors_of(response).iter().any(|(message, _)| {
-        let lower = message.to_lowercase();
-        (lower.contains("pending")
-            || lower.contains("outstanding")
-            || lower.contains("in progress"))
-            && (lower.contains("operation") || lower.contains("bulk"))
-    })
+    errors_of(response)
+        .iter()
+        .any(|(message, _)| is_busy_error_message(message))
 }
 
-fn is_limit_message(message: &str) -> bool {
+/// Whether a Cloudflare error message indicates a plan/account quota limit (not a rate limit).
+pub fn is_limit_message(message: &str) -> bool {
     let lower = message.to_lowercase();
     !lower.contains("rate limit")
         && (lower.contains("exceed")
@@ -796,5 +802,167 @@ impl CloudflareClient {
             }
             Err(failure) => Err(failure),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, timed_out, FakeApi};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn body_contains(req: &HttpRequest, needle: &str) -> bool {
+        match &req.body {
+            Some(crate::transport::HttpBody::Text(text)) => text.contains(needle),
+            Some(crate::transport::HttpBody::Form(fields)) => fields
+                .iter()
+                .any(|(k, v)| k.contains(needle) || v.contains(needle)),
+            None => false,
+        }
+    }
+
+    #[tokio::test]
+    async fn cloudflare_client_covers_graphql_errors_invalid_token_and_probes() {
+        let api = FakeApi::new(|req, _| {
+            if req.url.contains("/user/tokens/verify") {
+                return Ok(answer(
+                    401,
+                    &json!({ "success": false, "errors": [{ "code": 6003, "message": "Invalid token" }] }),
+                ));
+            }
+            if req.url.contains("/accounts/acct-1/tokens/verify") {
+                return Ok(answer(
+                    200,
+                    &json!({ "success": true, "result": { "status": "active", "expires_on": "2027-01-01T00:00:00Z" } }),
+                ));
+            }
+            if req.url.contains("/graphql") {
+                if body_contains(req, "rate_limit") {
+                    return Ok(answer(
+                        200,
+                        &json!({ "errors": [{ "message": "rate limiter budget depleted" }] }),
+                    ));
+                }
+                if body_contains(req, "refused_zone") {
+                    return Ok(answer(
+                        200,
+                        &json!({
+                            "errors": [{
+                                "message": "not authorized for zone aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                            }]
+                        }),
+                    ));
+                }
+                if body_contains(req, "unauth") {
+                    return Ok(answer(
+                        200,
+                        &json!({ "errors": [{ "message": "unauthorized" }] }),
+                    ));
+                }
+                if body_contains(req, "bad_body") {
+                    return Ok(HttpResponse::new(
+                        200,
+                        "not-json".to_owned(),
+                        BTreeMap::new(),
+                    ));
+                }
+                return Ok(answer(
+                    200,
+                    &json!({ "data": { "viewer": { "zones": [] } } }),
+                ));
+            }
+            if req.url.contains("/rules/lists") && req.method == Method::POST {
+                return Ok(answer(
+                    400,
+                    &json!({ "success": false, "errors": [{ "code": 10001, "message": "bad name" }] }),
+                ));
+            }
+            if req.url.contains("/rulesets/phases/") {
+                return Ok(answer(404, &json!({ "success": false, "errors": [] })));
+            }
+            if req.url.contains("/rulesets/rs-1/rules") {
+                return Ok(answer(
+                    401,
+                    &json!({ "success": false, "errors": [{ "code": 10000, "message": "Authentication error" }] }),
+                ));
+            }
+            if req.url.contains("/access_rules/rules") {
+                return Ok(answer(
+                    403,
+                    &json!({ "success": false, "errors": [{ "code": 9109, "message": "maximum number of rules exceeded" }] }),
+                ));
+            }
+            if req.url.contains("/zones?") {
+                return Err(timed_out());
+            }
+            Ok(answer(
+                409,
+                &json!({ "success": false, "errors": [{ "message": "pending bulk operation in progress" }] }),
+            ))
+        });
+
+        let client = CloudflareClient::new("secret-tok".to_owned(), api, Duration::from_secs(5));
+        assert!(format!("{client:?}").contains("CloudflareClient"));
+
+        let verified = client.verify_token("acct-1").await;
+        assert!(verified.is_ok_and(|t| t.owner == "account" && t.status == "active"));
+
+        let rl = client.zones_of("query rate_limit", &json!({})).await.err();
+        assert_eq!(rl.as_ref().map(|f| f.kind), Some(FailureKind::RateLimited));
+        assert_eq!(rl.and_then(|f| f.wait), Some(GRAPHQL_BUDGET_WAIT));
+
+        let rz = client
+            .zones_of("query refused_zone", &json!({}))
+            .await
+            .err();
+        assert_eq!(
+            rz.as_ref().map(|f| f.kind),
+            Some(FailureKind::MissingPermission)
+        );
+        assert_eq!(
+            rz.map(|f| f.refused_zones),
+            Some(vec!["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()])
+        );
+
+        let ua = client.zones_of("query unauth", &json!({})).await.err();
+        assert_eq!(ua.map(|f| f.kind), Some(FailureKind::InvalidToken));
+
+        let bad = client.zones_of("query bad_body", &json!({})).await.err();
+        assert_eq!(bad.map(|f| f.kind), Some(FailureKind::Other));
+
+        assert_eq!(
+            client.get_custom_rules_entrypoint("z1").await.ok(),
+            Some(None)
+        );
+        assert_eq!(
+            client
+                .probe_write_access(WriteProbe::Lists { account_id: "a1" })
+                .await
+                .ok(),
+            Some(WriteAccess::Granted)
+        );
+        assert_eq!(
+            client
+                .probe_write_access(WriteProbe::Rules {
+                    zone_id: "z1",
+                    ruleset_id: Some("rs-1"),
+                })
+                .await
+                .ok(),
+            Some(WriteAccess::Missing)
+        );
+        assert_eq!(
+            client
+                .probe_write_access(WriteProbe::AccessRules { account_id: "a1" })
+                .await
+                .ok(),
+            Some(WriteAccess::Granted)
+        );
+        assert_eq!(
+            client.zones("a1", 1).await.err().map(|f| f.kind),
+            Some(FailureKind::Unreachable)
+        );
+        assert!(client.request_count() > 0);
     }
 }

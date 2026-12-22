@@ -7,8 +7,8 @@
 //! - `POST {base}/devices/entities/devices-actions/v2?action_name=lift_containment`
 
 use crate::crowdstrike_falcon::CLOUDS;
-use crate::response_http::{failure, send, REQUEST_TIMEOUT};
-use crate::transport::{ConnectorTransport, HttpRequest, HttpResponse};
+use crate::response_http::{failure, request_oauth_token, send_bearer_json};
+use crate::transport::{ConnectorTransport, HttpResponse};
 use crate::ConnectorError;
 use http::Method;
 use parking_lot::Mutex;
@@ -103,32 +103,19 @@ impl CrowdStrikeResponseClient {
         if let Some(token) = self.access_token.lock().clone() {
             return Ok(token);
         }
-        let step = "CrowdStrike Falcon token request";
-        let req = HttpRequest::new(
-            Method::POST,
-            format!("{}/oauth2/token", self.base_url),
-            REQUEST_TIMEOUT,
-        )
-        .header("Accept", "application/json")
-        .form(&[
-            ("client_id", self.client_id.as_str()),
-            ("client_secret", self.client_secret.as_str()),
-        ]);
         let secrets = self.secrets();
         let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-        let resp = send(self.transport.as_ref(), req, step, &secret_refs).await?;
-        if !resp.is_success() {
-            return Err(failure(step, &resp, &secret_refs, None));
-        }
-        let token = serde_json::from_str::<Value>(&resp.body_text)
-            .ok()
-            .and_then(|v| {
-                v.get("access_token")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| ConnectorError::new(format!("{step} returned no access_token.")))?;
+        let token = request_oauth_token(
+            self.transport.as_ref(),
+            format!("{}/oauth2/token", self.base_url),
+            &[
+                ("client_id", self.client_id.as_str()),
+                ("client_secret", self.client_secret.as_str()),
+            ],
+            "CrowdStrike Falcon token request",
+            &secret_refs,
+        )
+        .await?;
         *self.access_token.lock() = Some(token.clone());
         Ok(token)
     }
@@ -141,15 +128,18 @@ impl CrowdStrikeResponseClient {
         body: Option<String>,
     ) -> Result<HttpResponse, ConnectorError> {
         let token = self.get_access_token().await?;
-        let mut req = HttpRequest::new(method, url, REQUEST_TIMEOUT)
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Accept", "application/json");
-        if let Some(payload) = body {
-            req = req.json(payload);
-        }
         let secrets = self.secrets();
         let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-        send(self.transport.as_ref(), req, step, &secret_refs).await
+        send_bearer_json(
+            self.transport.as_ref(),
+            step,
+            method,
+            url,
+            &token,
+            body,
+            &secret_refs,
+        )
+        .await
     }
 
     /// Looks up up to 10 Falcon device IDs matching `hostname`.
@@ -285,5 +275,94 @@ impl CrowdStrikeResponseClient {
             return Err(failure(step, &resp, &secret_refs, hint));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, FakeApi};
+
+    #[tokio::test]
+    async fn crowdstrike_response_client_handles_errors_empty_ids_and_bad_cloud() {
+        assert_eq!(
+            falcon_console_url("us-1"),
+            Some("https://falcon.crowdstrike.com")
+        );
+        assert_eq!(
+            falcon_console_url("us-2"),
+            Some("https://falcon.us-2.crowdstrike.com")
+        );
+        assert_eq!(
+            falcon_console_url("eu-1"),
+            Some("https://falcon.eu-1.crowdstrike.com")
+        );
+        assert_eq!(
+            falcon_console_url("us-gov-1"),
+            Some("https://falcon.laggar.gcw.crowdstrike.com")
+        );
+        assert_eq!(falcon_console_url("unknown"), None);
+
+        let api = FakeApi::new(|req, _| {
+            if req.url.ends_with("/oauth2/token") {
+                return Ok(answer(200, &json!({ "access_token": "cs-tok" })));
+            }
+            if req.url.contains("/devices/queries/devices/v1") {
+                return Ok(answer(403, &json!({ "errors": [{ "message": "denied" }] })));
+            }
+            if req.url.contains("/devices/entities/devices/v2") {
+                if req.url.contains("ids=bad") {
+                    return Ok(answer(
+                        403,
+                        &json!({ "errors": [{ "message": "no read" }] }),
+                    ));
+                }
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "resources": [
+                            "not-an-object",
+                            { "device_id": "", "status": "normal" },
+                            { "device_id": "dev-1", "status": "CONTAINED" }
+                        ]
+                    }),
+                ));
+            }
+            Ok(answer(
+                403,
+                &json!({ "errors": [{ "message": "no write" }] }),
+            ))
+        });
+
+        assert!(
+            CrowdStrikeResponseClient::new("mars", "id".into(), "sec".into(), api.clone()).is_err()
+        );
+
+        let client = CrowdStrikeResponseClient::new("us-1", "id".into(), "sec".into(), api).ok();
+        assert!(client.is_some());
+        if let Some(client) = client {
+            assert!(format!("{client:?}").contains("CrowdStrikeResponseClient"));
+            assert!(client.find_device_ids("web-1").await.is_err());
+            assert_eq!(
+                client.get_containment_statuses(&[]).await.ok(),
+                Some(Vec::new())
+            );
+            assert!(client
+                .get_containment_statuses(&["bad".to_owned()])
+                .await
+                .is_err());
+            let statuses = client
+                .get_containment_statuses(&["dev-1".to_owned()])
+                .await
+                .ok()
+                .unwrap_or_default();
+            assert_eq!(statuses.len(), 1);
+            assert_eq!(statuses[0].status, "contained");
+            assert!(client.contain_devices(&["dev-1".to_owned()]).await.is_err());
+            assert!(client
+                .lift_containment(&["dev-1".to_owned()])
+                .await
+                .is_err());
+        }
     }
 }

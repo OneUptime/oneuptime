@@ -335,3 +335,107 @@ impl SplunkClient {
 fn whole_seconds_up(at: DateTime<Utc>) -> i64 {
     at.timestamp() + i64::from(at.timestamp_subsec_nanos() > 0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, FakeApi};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn form_contains(req: &HttpRequest, needle: &str) -> bool {
+        match &req.body {
+            Some(crate::transport::HttpBody::Form(fields)) => {
+                fields.iter().any(|(_, v)| v.contains(needle))
+            }
+            Some(crate::transport::HttpBody::Text(text)) => text.contains(needle),
+            None => false,
+        }
+    }
+
+    #[tokio::test]
+    async fn splunk_client_covers_errors_non_json_preview_and_rejected_lines() {
+        let api = FakeApi::new(|req, _| {
+            if req.url.contains("/authentication/current-context") {
+                if req
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.contains("Basic"))
+                {
+                    return Ok(HttpResponse::new(
+                        200,
+                        "<html>login</html>".to_owned(),
+                        BTreeMap::new(),
+                    ));
+                }
+                return Ok(answer(200, &json!({ "entry": [] })));
+            }
+            if req.url.contains("/search/v2/jobs/export") {
+                return Ok(answer(404, &json!({})));
+            }
+            if req.url.contains("/search/jobs/export") {
+                if form_contains(req, "bad_ndjson") {
+                    return Ok(HttpResponse::new(
+                        200,
+                        "not-json".to_owned(),
+                        BTreeMap::new(),
+                    ));
+                }
+                if form_contains(req, "reject_200") {
+                    return Ok(HttpResponse::new(
+                        200,
+                        r#"{"messages":[{"type":"FATAL","text":"bad SPL"}]}"#.to_owned(),
+                        BTreeMap::new(),
+                    ));
+                }
+                return Ok(HttpResponse::new(
+                    200,
+                    "42\n{\"preview\":true,\"result\":{\"count\":\"9\"}}\n{\"result\":{\"count\":\"not-num\"}}\n"
+                        .to_owned(),
+                    BTreeMap::new(),
+                ));
+            }
+            Ok(answer(500, &json!({ "messages": [{ "text": "err" }] })))
+        });
+
+        let basic_client = SplunkClient::new(
+            "https://splunk.example.com:8089".to_owned(),
+            Credentials::User {
+                name: "admin".to_owned(),
+                password: "secret".to_owned(),
+            },
+            "bad_ndjson".to_owned(),
+            api.clone(),
+            Duration::from_secs(5),
+        );
+        assert!(format!("{basic_client:?}").contains("SplunkClient"));
+        assert!(basic_client.context().await.is_err());
+
+        let now = Utc::now();
+        let window = FetchWindow {
+            start: now - chrono::Duration::minutes(5),
+            end: now,
+        };
+        assert!(basic_client.export(window, 10, true).await.is_err());
+        assert!(basic_client.is_old());
+
+        let rej_client = SplunkClient::new(
+            "https://splunk.example.com:8089".to_owned(),
+            Credentials::Token("tok".to_owned()),
+            "reject_200".to_owned(),
+            api.clone(),
+            Duration::from_secs(5),
+        );
+        assert!(rej_client.context().await.is_err());
+        assert!(rej_client.export(window, 10, false).await.is_err());
+
+        let bad_count = SplunkClient::new(
+            "https://splunk.example.com:8089".to_owned(),
+            Credentials::Token("tok".to_owned()),
+            "index=notable".to_owned(),
+            api,
+            Duration::from_secs(5),
+        );
+        assert!(bad_count.count(window).await.is_err());
+    }
+}

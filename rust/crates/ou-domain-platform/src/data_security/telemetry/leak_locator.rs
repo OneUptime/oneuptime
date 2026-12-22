@@ -365,7 +365,6 @@ async fn find_records(
 }
 
 /// Locates where one telemetry finding is written in code (`TelemetryLeakLocator.locateFinding`).
-#[allow(clippy::too_many_arguments)]
 pub async fn locate_finding<F>(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
@@ -496,7 +495,6 @@ where
 }
 
 /// Locates every finding in `findings`, one by one, in order (`TelemetryLeakLocator.locate`).
-#[allow(clippy::too_many_arguments)]
 pub async fn locate_findings<F>(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,

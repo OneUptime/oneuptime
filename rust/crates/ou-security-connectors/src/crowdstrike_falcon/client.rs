@@ -333,3 +333,101 @@ pub(super) fn retry_after_seconds(response: &HttpResponse, now: DateTime<Utc>) -
     let at = value_as_number(Some(&header)).filter(|at| *at > 0.0)?;
     Some((at - now.timestamp_millis() as f64 / 1000.0).max(1.0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, timed_out, with_header, FakeApi};
+    use std::collections::BTreeMap;
+
+    fn form_contains(req: &HttpRequest, needle: &str) -> bool {
+        match &req.body {
+            Some(crate::transport::HttpBody::Form(fields)) => {
+                fields.iter().any(|(_, v)| v.contains(needle))
+            }
+            Some(crate::transport::HttpBody::Text(text)) => text.contains(needle),
+            None => false,
+        }
+    }
+
+    #[tokio::test]
+    async fn falcon_client_covers_errors_non_json_bad_shapes_and_retry_after() {
+        let api = FakeApi::new(|req, _| {
+            if req.url.ends_with("/oauth2/token") {
+                if form_contains(req, "bad-secret") {
+                    return Ok(answer(401, &json!({ "errors": [{ "message": "denied" }] })));
+                }
+                if form_contains(req, "empty-tok") {
+                    return Ok(answer(200, &json!({ "access_token": "" })));
+                }
+                return Ok(answer(
+                    201,
+                    &json!({ "access_token": "tok-1", "expires_in": 1800 }),
+                ));
+            }
+            if req.url.contains("filter=nonjson") {
+                return Ok(HttpResponse::new(
+                    200,
+                    "not-json".to_owned(),
+                    BTreeMap::new(),
+                ));
+            }
+            if req.url.contains("filter=badshape") {
+                return Ok(answer(200, &json!({ "resources": "oops" })));
+            }
+            if req.url.contains("filter=nullres") {
+                return Ok(answer(200, &json!({ "resources": null })));
+            }
+            if req.url.contains("filter=timeout") {
+                return Err(timed_out());
+            }
+            Ok(answer(
+                403,
+                &json!({ "errors": [{ "message": "forbidden" }] }),
+            ))
+        });
+
+        let bad = FalconClient::new(
+            "api.crowdstrike.com",
+            "id".into(),
+            "bad-secret".into(),
+            api.clone(),
+            Duration::from_secs(5),
+        );
+        assert!(format!("{bad:?}").contains("FalconClient"));
+        assert!(bad.alert_ids("x", 1, 0).await.is_err());
+
+        let empty = FalconClient::new(
+            "api.crowdstrike.com",
+            "id".into(),
+            "empty-tok".into(),
+            api.clone(),
+            Duration::from_secs(5),
+        );
+        assert!(empty.alert_ids("x", 1, 0).await.is_err());
+
+        let ok = FalconClient::new(
+            "api.crowdstrike.com",
+            "id".into(),
+            "good-secret".into(),
+            api,
+            Duration::from_secs(5),
+        );
+        assert_eq!(ok.host(), "api.crowdstrike.com");
+        assert!(ok.alert_ids("nonjson", 1, 0).await.is_err());
+        assert!(ok.alert_ids("badshape", 1, 0).await.is_err());
+        let null_page = ok.alert_ids("nullres", 1, 0).await;
+        assert!(null_page.is_ok_and(|p| p.ids.is_empty() && p.total.is_none()));
+        assert!(ok.alert_ids("timeout", 1, 0).await.is_err());
+        assert!(ok.alerts(&["a1".into()]).await.is_err());
+        assert!(ok.request_count() > 0);
+
+        let now = Utc::now();
+        let resp = with_header(
+            HttpResponse::new(429, String::new(), BTreeMap::new()),
+            "x-ratelimit-retryafter",
+            &(now.timestamp() + 30).to_string(),
+        );
+        assert!(retry_after_seconds(&resp, now).is_some_and(|s| s >= 1.0));
+    }
+}

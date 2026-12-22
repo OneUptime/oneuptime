@@ -56,22 +56,37 @@ impl std::fmt::Debug for CloudflareDestination {
     }
 }
 
+pub(super) struct CloudflareDestinationSpec<'a> {
+    pub(super) pool: PgPool,
+    pub(super) project_id: Uuid,
+    pub(super) connection_id: Uuid,
+    pub(super) name: String,
+    pub(super) settings: BlockingSettings,
+    pub(super) status: Option<BlockingStatus>,
+    pub(super) failed_at: Option<String>,
+    pub(super) config: &'a Value,
+    pub(super) secrets: &'a Value,
+    pub(super) transport: Arc<dyn ConnectorTransport>,
+    pub(super) now: DateTime<Utc>,
+    pub(super) fast_polling: bool,
+}
+
 impl CloudflareDestination {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn build(
-        pool: PgPool,
-        project_id: Uuid,
-        connection_id: Uuid,
-        name: String,
-        settings: BlockingSettings,
-        status: Option<BlockingStatus>,
-        failed_at: Option<String>,
-        config: &Value,
-        secrets: &Value,
-        transport: Arc<dyn ConnectorTransport>,
-        now: DateTime<Utc>,
-        fast_polling: bool,
-    ) -> Self {
+    pub(super) fn build(spec: CloudflareDestinationSpec<'_>) -> Self {
+        let CloudflareDestinationSpec {
+            pool,
+            project_id,
+            connection_id,
+            name,
+            settings,
+            status,
+            failed_at,
+            config,
+            secrets,
+            transport,
+            now,
+            fast_polling,
+        } = spec;
         let written = serde_json::to_string(&status).unwrap_or_else(|_| "null".to_string());
         let read_str = |obj: &Value, key: &str| {
             obj.get(key)
@@ -504,7 +519,6 @@ pub(super) async fn write_blocking_status(
 }
 
 /// Lists all Cloudflare connections with `blockingSettings.isEnabled == true` for `project_id`.
-#[allow(clippy::too_many_arguments)]
 pub async fn find_cloudflare_destinations(
     pool: &PgPool,
     project_id: Uuid,
@@ -571,18 +585,20 @@ pub async fn find_cloudflare_destinations(
             )
         };
         out.push(Box::new(CloudflareDestination::build(
-            pool.clone(),
-            project_id,
-            conn_id,
-            display,
-            settings,
-            status,
-            failed_at,
-            &config,
-            &secrets,
-            Arc::clone(transport),
-            now,
-            fast_polling,
+            CloudflareDestinationSpec {
+                pool: pool.clone(),
+                project_id,
+                connection_id: conn_id,
+                name: display,
+                settings,
+                status,
+                failed_at,
+                config: &config,
+                secrets: &secrets,
+                transport: Arc::clone(transport),
+                now,
+                fast_polling,
+            },
         )));
     }
     Ok(out)
@@ -728,20 +744,20 @@ pub async fn settle_cloudflare(
             encryption_secret,
             previous_encryption_secret,
         );
-        let dest = CloudflareDestination::build(
-            pool.clone(),
+        let dest = CloudflareDestination::build(CloudflareDestinationSpec {
+            pool: pool.clone(),
             project_id,
-            conn_id,
-            "Cloudflare".to_string(),
-            settings.clone(),
-            status.clone(),
-            read_failure_at(status_val.as_ref()),
-            &config,
-            &secrets,
-            Arc::clone(transport),
+            connection_id: conn_id,
+            name: "Cloudflare".to_string(),
+            settings: settings.clone(),
+            status: status.clone(),
+            failed_at: read_failure_at(status_val.as_ref()),
+            config: &config,
+            secrets: &secrets,
+            transport: Arc::clone(transport),
             now,
             fast_polling,
-        );
+        });
 
         let full_key = blocklist_mutex_key(dest.lock_key());
         let token = Uuid::new_v4().to_string();

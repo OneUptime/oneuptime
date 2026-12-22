@@ -60,3 +60,87 @@ pub(super) fn microsoft_365_remediation(error: Option<&ConnectorError>, cloud: C
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::microsoft_entra_id::client::CLOUDS;
+
+    #[test]
+    fn entra_and_m365_remediations_cover_every_status_and_code_branch() {
+        let cloud = CLOUDS[0];
+        let premium =
+            ConnectorError::new("b2c").with_code("Authentication_RequestFromUnsupportedUserRole");
+        let _ = graph_remediation(&premium, GraphLog::RiskDetections, cloud);
+        let _ = graph_remediation(&premium, GraphLog::SignIns, cloud);
+
+        assert!(graph_remediation(
+            &ConnectorError::new("denied").with_status(403),
+            GraphLog::RiskDetections,
+            cloud
+        )
+        .contains("IdentityRiskEvent.Read.All"));
+        assert!(graph_remediation(
+            &ConnectorError::new("denied").with_status(403),
+            GraphLog::DirectoryAudits,
+            cloud
+        )
+        .contains("AuditLog.Read.All"));
+        assert!(graph_remediation(
+            &ConnectorError::new("denied").with_status(403),
+            GraphLog::SignIns,
+            cloud
+        )
+        .contains("Directory.Read.All"));
+        assert!(graph_remediation(
+            &ConnectorError::new("bad").with_status(400),
+            GraphLog::BackgroundSignIns,
+            cloud
+        )
+        .contains("beta sign-in"));
+        assert!(graph_remediation(
+            &ConnectorError::new("unauth").with_status(401),
+            GraphLog::SignIns,
+            cloud
+        )
+        .contains("refused the token"));
+        assert!(graph_remediation(
+            &ConnectorError::new("slow").with_status(429),
+            GraphLog::SignIns,
+            cloud
+        )
+        .contains("throttling"));
+        assert!(graph_remediation(
+            &ConnectorError::new("oops").with_status(503),
+            GraphLog::SignIns,
+            cloud
+        )
+        .contains("failed on its side"));
+        assert!(
+            graph_remediation(&ConnectorError::new("net"), GraphLog::SignIns, cloud)
+                .contains("graph.microsoft.com")
+        );
+
+        assert!(microsoft_365_remediation(
+            Some(&ConnectorError::new("unknown").with_code("AF20010")),
+            cloud
+        )
+        .contains("does not know this tenant"));
+        assert!(microsoft_365_remediation(
+            Some(&ConnectorError::new("denied").with_status(403)),
+            cloud
+        )
+        .contains("ActivityFeed.Read"));
+        assert!(microsoft_365_remediation(
+            Some(&ConnectorError::new("slow").with_code("AF429")),
+            cloud
+        )
+        .contains("throttling"));
+        assert!(microsoft_365_remediation(
+            Some(&ConnectorError::new("err").with_status(502)),
+            cloud
+        )
+        .contains("failed on its side"));
+        assert!(microsoft_365_remediation(None, cloud).contains("manage.office.com"));
+    }
+}
