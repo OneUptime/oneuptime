@@ -20,7 +20,7 @@
 //!   decryption with `smsPhoneNumbers` & `secondaryPhoneNumbers` fallback), `record_on_call.rs`
 //!   (`WaitForAi` `aiHoldOutcome = 'Holding'` + policy start failure telemetry), and
 //!   `call_transcripts/{fetch,removal}.rs` (`not_supported` Teams/SlackHuddle/Custom + transcript
-//!   removal with `WorkspaceNotificationLog` + `PgTranscriptProvider` network/DNS errors).
+//!   removal with `WorkspaceNotificationLog`).
 //! - Test 4 (`wave14_domain_jobs_rule_run_owner_reminders_monitor_pause_and_page_again_pg`):
 //!   `domain_jobs.rs` (every job with real due candidates + `RejectWriteHook`), `rule_run.rs`
 //!   (`run_pass` failure counting), `owner_reminders.rs` (raced CAS retry via `MutateReminderHook`
@@ -31,8 +31,6 @@
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use axum::routing::get;
-use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_base_api::{
     AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
@@ -63,7 +61,6 @@ use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_ai::CallSummaryV1;
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
-use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
 use ou_domain_incidents::monitor_pause::release_monitors_on_incident_resolve;
 use ou_domain_incidents::owner_reminders::send_unresolved_reminders;
 use ou_domain_incidents::paging_feed::effects::PagingFeed;
@@ -90,10 +87,9 @@ use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_incidents::rule_run::{run_pass, RuleAction, RuleRunPass};
 use ou_domain_incidents::rules::{ReminderRecordKind, RuleRecordKind};
 use ou_domain_incidents::state::{
-    CallSummaryStatus, IncidentVideoCallRecord, IncidentsDomainState, IncidentsSharedParts,
-    IncidentsStore, ManualClock, NotificationDispatcher, OnCallStore,
-    RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
-    TranscriptProvider,
+    IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock,
+    NotificationDispatcher, OnCallStore, RecordingNotificationDispatcher, ReferenceAiDraftProvider,
+    ReferenceTranscriptProvider,
 };
 use ou_domain_incidents::testing::ProjectMembers;
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
@@ -101,7 +97,6 @@ use ou_domain_incidents::who_is_told::owners::OwnersReached;
 use ou_domain_incidents::who_is_told::plans::label_plan;
 use ou_domain_incidents::who_is_told::record_rules::{InheritSource, RecordRule};
 use ou_domain_incidents::who_is_told::resources::labels_of;
-use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
@@ -123,7 +118,6 @@ use sqlx::PgPool;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpListener;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -1563,7 +1557,7 @@ async fn wave14_custom_channel_actions_who_is_told_and_incidents_api_pg() -> Tes
 // ============================================================================
 // Test 3: user_on_call_pending (TakesOver + PagingFeed + optOut + fallback-disabled),
 //         live_notifications (GlobalConfig Twilio), record_on_call (WaitForAi + failure),
-//         call_transcripts (not_supported + removal + PgTranscriptProvider errors)
+//         call_transcripts (not_supported + removal)
 // ============================================================================
 #[tokio::test]
 async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on_call_pg(
@@ -1858,7 +1852,7 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
     .await?;
     assert!(!started_ai.execution_log_ids.is_empty());
 
-    // 3. call_transcripts/fetch.rs:68-78 (`not_supported` Teams/SlackHuddle/Custom) + removal.rs:414-424 + live_transcripts.rs:742-756!
+    // 3. call_transcripts/fetch.rs:68-78 (`not_supported` Teams/SlackHuddle/Custom) + removal.rs:414-424!
     let transcripts = CallTranscripts::new(
         pool.clone(),
         Arc::clone(&svc),
@@ -1914,17 +1908,6 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
     let _ = transcripts
         .remove_by_person(call_rm, Some(&s.user1.to_string()))
         .await;
-
-    // live_transcripts.rs:742-756 (`resolve_url_ips` via PgTranscriptProvider)
-    let prov = PgTranscriptProvider::new(pool.clone(), SECRET.to_string(), None);
-    if let Some(call_rec) = PgIncidentsStore::new(pool.clone())
-        .get_video_call(&call_rm.to_string())
-        .await?
-    {
-        let _ = prov
-            .fetch_from_provider(&s.project_id.to_string(), &call_rec)
-            .await;
-    }
 
     Ok(())
 }
@@ -3399,7 +3382,7 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
 // ============================================================================
 // Wave 16B: PG exception triggers for lifecycle hooks, record cancel, ai_holds,
 // severity_rule_backfill, schedule_handoff, execute_pending, owner_reminders,
-// and live_transcripts localhost DNS resolution
+// and remaining policy_runs / record_on_call edges
 // ============================================================================
 
 #[tokio::test]
@@ -4028,77 +4011,6 @@ async fn wave16_pg_triggers_lifecycle_ai_holds_backfill_handoff_reminders_and_tr
     sqlx::query(r#"DROP TRIGGER IF EXISTS trg_w16_fail_rem_deliv ON "OwnerNotificationDelivery""#)
         .execute(&pool)
         .await?;
-
-    // 7. live_transcripts.rs: localhost domain DNS lookup (L748-756) + PinnedDnsResolver (L199-205)!
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-    let app = Router::new().route(
-        "/meetings/{meeting_id}/recordings",
-        get(|| async { (StatusCode::UNAUTHORIZED, "denied") }),
-    );
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let conn_id = Uuid::new_v4();
-    let enc_secrets = ou_crypto::encrypt(
-        &json!({ "accessToken": "tok-local", "refreshToken": "ref-local" }).to_string(),
-        SECRET,
-    );
-    sqlx::query(
-        r#"INSERT INTO "VideoCallConnection" ("_id", "version", "projectId", "name", "provider", "authMethod", "config", "secrets", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'W16 Zoom', 'Zoom', 'OAuth', '{}'::jsonb, $3, 'System', NOW(), NOW())"#,
-    )
-    .bind(conn_id)
-    .bind(s.project_id)
-    .bind(&enc_secrets)
-    .execute(&pool)
-    .await?;
-    let call_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "IncidentVideoCall" ("_id", "version", "projectId", "incidentId", "provider", "title", "joinUrl", "externalMeetingId", "videoCallConnectionId", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, 'Zoom', 'Localhost Call', 'https://zoom.us/j/123', 'local-123', $4, 'System', NOW(), NOW())"#,
-    )
-    .bind(call_id)
-    .bind(s.project_id)
-    .bind(inc_ep)
-    .bind(conn_id)
-    .execute(&pool)
-    .await?;
-    let localhost_ssrf = SsrfPolicy {
-        allow_private_networks: true,
-        allowlist: vec![AllowlistEntry::ExactHost("localhost".to_string())],
-        ..SsrfPolicy::default()
-    };
-    let pg_tr = PgTranscriptProvider::new(pool.clone(), SECRET, None)
-        .with_zoom_base_url(format!("http://localhost:{port}"))
-        .with_ssrf_policy(localhost_ssrf);
-    let tr_res = pg_tr
-        .fetch_from_provider(
-            &s.project_id.to_string(),
-            &IncidentVideoCallRecord {
-                id: call_id.to_string(),
-                project_id: s.project_id.to_string(),
-                incident_id: inc_ep.to_string(),
-                provider: "Zoom".to_string(),
-                title: "Localhost Call".to_string(),
-                transcript: None,
-                transcript_source: None,
-                call_summary_status: CallSummaryStatus::NotStarted,
-                call_summary: None,
-                call_summary_text: None,
-                suggested_root_cause: None,
-                root_cause_suggestion_status: None,
-                root_cause_suggestion_reviewed_at: None,
-                root_cause_suggestion_reviewed_by_user_id: None,
-                posted_channel_names: Vec::new(),
-                undeletable_channel_names: Vec::new(),
-            },
-        )
-        .await?;
-    assert!(matches!(
-        tr_res,
-        ou_domain_incidents::state::ProviderTranscriptResult::Unavailable { .. }
-    ));
 
     Ok(())
 }

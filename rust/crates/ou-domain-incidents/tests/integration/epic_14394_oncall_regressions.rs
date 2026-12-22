@@ -1332,18 +1332,29 @@ async fn issue_14417_roster_snapshot_and_save_layers_reconciles_time_logs() -> T
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{saved}");
+    let refreshed = h
+        .state
+        .oncall_store
+        .get_schedule(SCHED_1)
+        .await?
+        .ok_or("schedule missing after save-layers")?;
+    assert_eq!(
+        refreshed.current_user_id_on_roster.as_deref(),
+        Some(BOB_ID),
+        "save-layers must refresh currentUserIdOnRoster to the new active responder"
+    );
+    assert!(
+        refreshed.shift_config_version >= 1,
+        "save-layers must bump shiftConfigVersion"
+    );
+    // Without ScheduleChangeTeller (production always wires it for policy-scoped time logs),
+    // save-layers must NOT blindly close unrelated project-wide time logs (#16454).
     let time_logs = h.state.oncall_store.list_time_logs(PROJ_A).await?;
     assert!(
         time_logs
             .iter()
-            .any(|l| l.user_id == ALICE_ID && l.ends_at == Some(t0())),
-        "outgoing responder's open time log must be closed on handoff"
-    );
-    assert!(
-        time_logs
-            .iter()
-            .any(|l| l.user_id == BOB_ID && l.starts_at == t0() && l.ends_at.is_none()),
-        "incoming responder's new open time log must be created on handoff"
+            .any(|l| l.user_id == ALICE_ID && l.ends_at.is_none()),
+        "unscoped fallback must not close unrelated project-wide time logs"
     );
     Ok(())
 }

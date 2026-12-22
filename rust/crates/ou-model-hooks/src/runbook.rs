@@ -34,6 +34,7 @@ use ou_db_pg::{
     CreateBy, DatabaseRequestType, DbError, HookContext, InteractionProps, ModelHooks, OnCreate,
     OnUpdate, PgRow, UpdateBy,
 };
+use ou_http_kit::tls::is_certificate_pem;
 use ou_tz::Tz;
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -700,6 +701,129 @@ fn get_step_secret_field_refusal(steps: &Value) -> Option<String> {
     None
 }
 
+const HTTP_STEP_CA_CERTIFICATE_MAX_LENGTH: usize = 64 * 1024;
+const PEM_CERT_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+const PEM_CERT_END: &str = "-----END CERTIFICATE-----";
+
+fn contains_pem_private_key_header(text: &str) -> bool {
+    let mut cursor = text;
+    while let Some(pos) = cursor.find("-----BEGIN ") {
+        let rest = &cursor[pos + "-----BEGIN ".len()..];
+        if let Some(end) = rest.find("PRIVATE KEY-----") {
+            let label = &rest[..end];
+            if label
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ')
+            {
+                return true;
+            }
+        }
+        cursor = rest;
+    }
+    false
+}
+
+fn contains_variable_reference(text: &str) -> bool {
+    let mut cursor = text;
+    while let Some(start) = cursor.find("{{") {
+        let rest = &cursor[start + 2..];
+        let Some(end) = rest.find("}}") else {
+            break;
+        };
+        let candidate = &cursor[start..start + 2 + end + 2];
+        if is_single_variable_reference(candidate) {
+            return true;
+        }
+        cursor = &rest[end + 2..];
+    }
+    false
+}
+
+fn extract_pem_certificate_blocks(text: &str) -> Vec<&str> {
+    let mut blocks = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(PEM_CERT_BEGIN) {
+        let after_start = &rest[start..];
+        let Some(end_rel) = after_start.find(PEM_CERT_END) else {
+            break;
+        };
+        let end = end_rel + PEM_CERT_END.len();
+        blocks.push(&after_start[..end]);
+        rest = &after_start[end..];
+    }
+    blocks
+}
+
+/// Refuses HTTP request steps whose certificate settings cannot be saved safely (Node's
+/// `getHttpStepCertificateSaveRefusal`, `HttpStepCaCertificate.ts`): always rejects private
+/// keys in `caCertificate`, rejects non-boolean `allowSelfSignedCertificates`, and rejects
+/// invalid/oversized/mixed-variable `caCertificate` values while certificate verification is on.
+fn get_http_step_certificate_save_refusal(steps: &Value) -> Option<String> {
+    let items = steps.as_array()?;
+    for step in items {
+        let Some(obj) = step.as_object() else {
+            continue;
+        };
+        if obj.get("type").and_then(Value::as_str) != Some("HttpRequest") {
+            continue;
+        }
+        let Some(config) = obj.get("config").and_then(Value::as_object) else {
+            continue;
+        };
+        let allow_self_signed = config.get("allowSelfSignedCertificates");
+        if let Some(val) = allow_self_signed.filter(|v| !v.is_null()) {
+            if !val.is_boolean() {
+                return Some(format!(
+                    "The step {} sets allowSelfSignedCertificates to something other than true or false. Set it to true to skip the server's certificate checks, or to false to keep them.",
+                    step_display_name(obj)
+                ));
+            }
+        }
+        let skips_checks = allow_self_signed == Some(&Value::Bool(true));
+        let Some(ca_val) = config.get("caCertificate").filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let Some(ca_text) = ca_val.as_str() else {
+            return Some(format!(
+                "The step {} has a caCertificate that is not text. Set it to the CA's certificate in PEM, or leave it out.",
+                step_display_name(obj)
+            ));
+        };
+        if js::trim(ca_text).is_empty() || is_single_variable_reference(ca_text) {
+            continue;
+        }
+        if contains_pem_private_key_header(ca_text) {
+            return Some(format!(
+                "The step {} has a private key in its CA certificate, where everyone who may read this runbook could read it. Paste only the certificate, and keep the key on the server.",
+                step_display_name(obj)
+            ));
+        }
+        if skips_checks {
+            continue;
+        }
+        if ca_text.encode_utf16().count() > HTTP_STEP_CA_CERTIFICATE_MAX_LENGTH {
+            return Some(format!(
+                "The step {} has a CA certificate longer than 64 KB. Paste only the certificate of the CA that signed the server's certificate.",
+                step_display_name(obj)
+            ));
+        }
+        if contains_variable_reference(ca_text) {
+            return Some(format!(
+                "The step {} has a CA certificate that names a runbook variable beside other text. Write only the variable that holds the certificate, such as {{{{global.variables.INTERNAL_CA}}}}, or paste only the certificate.",
+                step_display_name(obj)
+            ));
+        }
+        let blocks = extract_pem_certificate_blocks(ca_text);
+        if blocks.is_empty() || !blocks.iter().all(|b| is_certificate_pem(b)) {
+            return Some(format!(
+                "The step {} has a CA certificate that is not a certificate in PEM. Paste the CA's certificate, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----.",
+                step_display_name(obj)
+            ));
+        }
+    }
+    None
+}
+
 fn get_step_credential_id(step: &Map<String, Value>) -> Option<String> {
     let step_type = step.get("type").and_then(Value::as_str)?;
     if !matches!(step_type, "SSH" | "Kubernetes") {
@@ -908,6 +1032,9 @@ impl ModelHooks for RunbookHooks {
             if let Some(refusal) = get_step_secret_field_refusal(steps) {
                 return Err(DbError::BadData(refusal));
             }
+            if let Some(refusal) = get_http_step_certificate_save_refusal(steps) {
+                return Err(DbError::BadData(refusal));
+            }
             if let Some(refusal) = get_removed_credential_refusal(steps, &[]) {
                 return Err(DbError::BadData(refusal));
             }
@@ -956,6 +1083,9 @@ impl ModelHooks for RunbookHooks {
         }
         if let Some(steps) = update_by.data.get("steps").cloned() {
             if let Some(refusal) = get_step_secret_field_refusal(&steps) {
+                return Err(DbError::BadData(refusal));
+            }
+            if let Some(refusal) = get_http_step_certificate_save_refusal(&steps) {
                 return Err(DbError::BadData(refusal));
             }
             if !get_step_credential_ids(&steps).is_empty() {
@@ -1290,5 +1420,79 @@ mod tests {
         assert_eq!(get_step_credential_ids(&dup_creds).len(), 1);
         let held = [HashSet::from([id1.to_ascii_lowercase()])];
         assert_eq!(get_removed_credential_refusal(&dup_creds, &held), None);
+    }
+
+    #[test]
+    fn http_step_certificate_save_validation_matches_node() {
+        // Private keys are ALWAYS rejected, even when allowSelfSignedCertificates is true.
+        let with_private_key = json!([{
+            "type": "HttpRequest",
+            "title": "Internal API",
+            "config": {
+                "allowSelfSignedCertificates": true,
+                "caCertificate": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----"
+            }
+        }]);
+        assert!(get_http_step_certificate_save_refusal(&with_private_key)
+            .as_deref()
+            .is_some_and(|m| m.contains("private key")));
+
+        // Non-boolean allowSelfSignedCertificates is rejected.
+        let string_bool = json!([{
+            "type": "HttpRequest",
+            "title": "Bad bool",
+            "config": { "allowSelfSignedCertificates": "true" }
+        }]);
+        assert!(get_http_step_certificate_save_refusal(&string_bool)
+            .as_deref()
+            .is_some_and(|m| m.contains("allowSelfSignedCertificates")));
+
+        // Single runbook variable reference is allowed.
+        let var_ref = json!([{
+            "type": "HttpRequest",
+            "title": "Var CA",
+            "config": { "caCertificate": "{{global.variables.INTERNAL_CA}}" }
+        }]);
+        assert_eq!(get_http_step_certificate_save_refusal(&var_ref), None);
+
+        // Variable mixed with other text is rejected when checks are on.
+        let mixed = json!([{
+            "type": "HttpRequest",
+            "title": "Mixed CA",
+            "config": { "caCertificate": "prefix {{global.variables.INTERNAL_CA}}" }
+        }]);
+        assert!(get_http_step_certificate_save_refusal(&mixed)
+            .as_deref()
+            .is_some_and(|m| m.contains("beside other text")));
+
+        // Invalid PEM text is rejected when checks are on, ignored when allowSelfSignedCertificates is true.
+        let bad_pem = json!([{
+            "type": "HttpRequest",
+            "title": "Bad PEM",
+            "config": { "caCertificate": "not a cert" }
+        }]);
+        assert!(get_http_step_certificate_save_refusal(&bad_pem)
+            .as_deref()
+            .is_some_and(|m| m.contains("not a certificate in PEM")));
+
+        let bad_pem_skipped = json!([{
+            "type": "HttpRequest",
+            "title": "Skipped PEM",
+            "config": { "allowSelfSignedCertificates": true, "caCertificate": "not a cert" }
+        }]);
+        assert_eq!(
+            get_http_step_certificate_save_refusal(&bad_pem_skipped),
+            None
+        );
+
+        // Non-string caCertificate is rejected.
+        let non_text = json!([{
+            "type": "HttpRequest",
+            "title": "Number CA",
+            "config": { "caCertificate": 123 }
+        }]);
+        assert!(get_http_step_certificate_save_refusal(&non_text)
+            .as_deref()
+            .is_some_and(|m| m.contains("not text")));
     }
 }

@@ -14,9 +14,7 @@ use ou_db_pg::{
 use ou_domain_incidents::grouping::{
     EpisodeGroupingKey, GroupableRecord, GroupingOutcome, GroupingRule, FITTED_KEY_PREFIX,
 };
-use ou_domain_incidents::postmortem::{
-    create_state_change_feed_items, POSTMORTEM_EDIT_LOG_FOLD_EDITS,
-};
+use ou_domain_incidents::postmortem::create_state_change_feed_items;
 use ou_domain_incidents::sla::{
     IncidentSlaEngine, IncidentSlaRecord, IncidentSlaRuleRecord, IncidentSlaStatus,
 };
@@ -27,7 +25,7 @@ use ou_domain_incidents::state::{
     PostmortemActionItemRecord, PrivacyScope, ProjectRecord, PublicNoteApprovalPolicy,
     PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
     PublicNoteApprovalStepRecord, StateDefinition, StateTimelineRecordKind, StatusPageSummary,
-    WhoWasToldEntry, WriteSource,
+    WhoWasToldEntry,
 };
 use ou_domain_incidents::state_timeline::{
     can_access_related_record, NumberPrefixUtil, StateMoveState, StateMoveUtil,
@@ -923,44 +921,6 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             ..AiActivityLogEntry::default()
         })
         .await?;
-
-    // Postmortem CRDT open -> apply edits -> compact at threshold -> write-back -> close session (single feed!).
-    let opened = state
-        .postmortem_engine
-        .open_document(INC_1)
-        .await?
-        .ok_or("opened")?;
-    assert_eq!(opened.markdown, "# Initial");
-    let mut saw_fold_due = false;
-    for i in 0..POSTMORTEM_EDIT_LOG_FOLD_EDITS {
-        let kept = state
-            .postmortem_engine
-            .apply_edit(
-                INC_1,
-                format!("upd-{i}").into_bytes(),
-                Some(format!("# Settled Postmortem v{i}")),
-                Some(USER_OWNER.to_string()),
-                Vec::new(),
-            )
-            .await?;
-        assert!(kept.is_changed);
-        if kept.is_fold_due {
-            saw_fold_due = true;
-        }
-    }
-    assert!(saw_fold_due);
-    let folded = state.postmortem_engine.compact(INC_1).await?;
-    assert_eq!(folded, POSTMORTEM_EDIT_LOG_FOLD_EDITS);
-
-    let wb = state.postmortem_engine.write_back(INC_1).await?;
-    assert!(wb.is_note_written);
-    assert_eq!(wb.write_source, WriteSource::PostmortemEditor);
-    let closed = state
-        .postmortem_engine
-        .close_editing_session(INC_1, true)
-        .await?
-        .ok_or("closed")?;
-    assert!(closed.feed_emitted);
 
     // Batched feed items helper.
     create_state_change_feed_items(

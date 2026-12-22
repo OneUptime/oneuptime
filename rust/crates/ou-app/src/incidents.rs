@@ -10,7 +10,7 @@
 //!   SSRF-guarded holiday calendar feeds,
 //! - [`LiveAiDraftProvider`] on `ou_ai::AiService` + PostgreSQL (the "Generate with AI"
 //!   postmortems and notes of incidents, episodes, alerts and scheduled maintenance),
-//! - [`PgTranscriptProvider`] on `"IncidentVideoCall"` + `"VideoCallConnection"`,
+//! - `CallTranscripts` on `"IncidentVideoCall"` + `"VideoCallConnection"`,
 //! - [`ServerProducts`] enforcing Admin Dashboard > Settings > Products switches,
 //! - the datastores' shared cache (Valkey in HA mode) for the calendar feeds'
 //!   cached bodies, the setup reminders' claims and the Twilio callbacks'
@@ -45,9 +45,9 @@ use ou_domain_incidents::policy_runs::undelivered_level::UndeliveredLevels;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
     DomainError, IncidentsDomainState, IncidentsSharedParts, NotificationDispatcher, OnCallStore,
-    OnCallTestPageEventsObserver, SystemClock,
+    OnCallTestPageEventsObserver, ReferenceTranscriptProvider, SystemClock,
 };
-use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
+use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_mcp::{AiOutcomeRecordsAsk, AiOutcomesReadError, McpAiOutcomes};
 use ou_model_hooks::DashboardUrl;
@@ -212,11 +212,8 @@ pub fn router(
         LiveAiDraftProvider::from_ai_service(ai_service, pool.clone())
             .with_encryption_secret(secret.clone()),
     );
-    let transcripts = Arc::new(PgTranscriptProvider::new(
-        pool.clone(),
-        secret.clone(),
-        previous.clone(),
-    ));
+    // Superseded immediately below by `state.set_call_transcripts(transcripts_of_calls)`.
+    let transcripts = Arc::new(ReferenceTranscriptProvider::default());
     let state = IncidentsDomainState::new(
         auth,
         Arc::new(PgIncidentsStore::new(pool)),

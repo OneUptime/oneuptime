@@ -20,6 +20,7 @@ use axum::{
 };
 use chrono::Utc;
 use flate2::read::MultiGzDecoder;
+use ou_base_api::router::route_error_answer;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{DbError, InteractionProps, UserType};
@@ -613,12 +614,30 @@ pub(super) async fn check_may_advance(
     }
 }
 
+/// Refuses operator Runbook routes with HTTP 403 (`ProductSwitchedOffException`) while
+/// `ProductKey::Runbooks` is switched off on the server
+/// (`ServerProductRoutes.refuseWhileOff(ProductKey.Runbooks)`).
+pub(super) async fn refuse_while_runbooks_off(state: &RunbookServerState) -> Result<(), Response> {
+    let Some(products) = state.server_products() else {
+        return Ok(());
+    };
+    if let Err(err) = products.assert_product_is_on(ProductKey::Runbooks).await {
+        let wire = route_error_answer(&err, None);
+        let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::FORBIDDEN);
+        return Err((status, Json(Value::Object(wire.body))).into_response());
+    }
+    Ok(())
+}
+
 pub(super) async fn handle_operator_run_runbook(
     State(state): State<Arc<RunbookServerState>>,
     Path(runbook_id_str): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(refusal) = refuse_while_runbooks_off(&state).await {
+        return refusal;
+    }
     let principal = match resolve_operator_principal(&state, &headers).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -826,6 +845,9 @@ pub(super) async fn handle_manual_step_action(
     note: Option<String>,
     action: ManualStepAction,
 ) -> Response {
+    if let Err(refusal) = refuse_while_runbooks_off(&state).await {
+        return refusal;
+    }
     let principal = match resolve_operator_principal(&state, &headers).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -881,6 +903,9 @@ pub(super) async fn handle_cancel_execution(
     Path(execution_id_str): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    if let Err(refusal) = refuse_while_runbooks_off(&state).await {
+        return refusal;
+    }
     let principal = match resolve_operator_principal(&state, &headers).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -1137,6 +1162,7 @@ pub(super) async fn authorize_webhook_key_route(
     headers: &HeaderMap,
     runbook_id_str: &str,
 ) -> Result<(OperatorPrincipal, crate::engine::Runbook), Response> {
+    refuse_while_runbooks_off(state).await?;
     let principal = resolve_operator_principal(state, headers).await?;
     let loaded = match Uuid::parse_str(runbook_id_str).ok() {
         Some(id) => state

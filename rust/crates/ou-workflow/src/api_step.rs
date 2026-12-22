@@ -12,9 +12,6 @@
 //!
 //! Not as Node, for want of what Node uses:
 //!
-//! - The certificate settings (`allow-self-signed-certificates`,
-//!   `ca-certificate`) are not read: a server's certificate is checked as
-//!   every request's is.
 //! - Text arguments are read as JSON; Node also reads JSON5, and says what
 //!   is wrong with text that is neither in JSON5's words.
 //! - URLs are read by the WHATWG parser alone. Node also hands them to
@@ -43,9 +40,11 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, is_private_hostname, send_pinned_request, AddressTier,
-    BoundedResponse, HttpClientError, RetryConfig, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
+    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, BoundedResponse,
+    CertificateCheck, HttpClientError, PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions,
+    WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 use serde_json::{json, Map, Value};
 use url::{form_urlencoded, Host, Url};
@@ -64,6 +63,10 @@ const DEFAULT_USER_AGENT: &str = "axios/1.20.0";
 
 const ID_PLACEHOLDER: &str = "{id}";
 const MAX_ID_LENGTH: usize = 200;
+
+const ALLOW_SELF_SIGNED_CERTIFICATES_ARG: &str = "allow-self-signed-certificates";
+const CA_CERTIFICATE_ARG: &str = "ca-certificate";
+const CA_CERTIFICATE_MAX_UTF16_LEN: usize = 64 * 1024;
 
 const MAX_RETRY_COUNT: f64 = 5.0;
 const DEFAULT_RETRY_DELAY_MS: u64 = 1_000;
@@ -188,6 +191,10 @@ struct ApiRequest {
     /// The headers and body as sent, or why they cannot be. Node finds that
     /// out as it sends, so it is the request that fails, not the step.
     message: Result<(HeaderMap, Option<Bytes>), String>,
+    /// Whether `allow-self-signed-certificates` is strictly `true`.
+    allow_self_signed_certificates: bool,
+    /// Validated custom CA PEM bundle (`ca-certificate`), unused when self-signed is enabled.
+    ca_certificate: Option<String>,
 }
 
 impl fmt::Debug for ApiRequest {
@@ -208,12 +215,55 @@ impl fmt::Debug for ApiRequest {
             .field("url_query", &self.url.query().map(|_| "[REDACTED]"))
             .field("addresses", &self.addresses)
             .field("message", &safe_message)
+            .field(
+                "allow_self_signed_certificates",
+                &self.allow_self_signed_certificates,
+            )
+            .field("has_ca_certificate", &self.ca_certificate.is_some())
             .finish()
     }
 }
 
+/// Validates a PEM CA certificate bundle matching Node's `getCaCertificatePemProblem`:
+/// refuses private keys, texts > 64 KiB (UTF-16), and missing or unparsable certificate blocks.
+fn ca_certificate_pem_refusal(pem: &str) -> Option<&'static str> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let holds_private_key = pem.match_indices("-----BEGIN ").any(|(at, begin)| {
+        let rest = &pem[at + begin.len()..];
+        rest.find("-----").is_some_and(|end| {
+            let name = &rest[..end];
+            name.ends_with("PRIVATE KEY")
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b' ')
+        })
+    });
+    if holds_private_key {
+        return Some("This step's CA certificate holds a private key, so the request was not sent. Under the step's More fields, paste only the certificate, and keep the key on the server.");
+    }
+    if pem.encode_utf16().count() > CA_CERTIFICATE_MAX_UTF16_LEN {
+        return Some("This step's CA certificate is longer than 64 KB, so the request was not sent. Under the step's More fields, paste only the certificate of the CA that signed the server's certificate.");
+    }
+    let mut blocks = Vec::new();
+    let mut rest = pem;
+    while let Some(start) = rest.find(BEGIN) {
+        let from = &rest[start..];
+        let Some(end) = from[BEGIN.len()..].find(END) else {
+            break;
+        };
+        let length = BEGIN.len() + end + END.len();
+        blocks.push(&from[..length]);
+        rest = &from[length..];
+    }
+    if blocks.is_empty() || !blocks.iter().all(|block| is_certificate_pem(block)) {
+        return Some("This step's CA certificate is not a certificate in PEM, so the request was not sent. Under the step's More fields, paste the CA's certificate, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----.");
+    }
+    None
+}
+
 /// `sanitizeArgs`, in its order: the body and headers read, the URL found,
-/// checked and resolved. What it refuses fails the workflow.
+/// checked and resolved, and TLS certificate arguments validated. What it refuses fails the workflow.
 async fn prepare(
     method: Method,
     by_id: bool,
@@ -237,6 +287,23 @@ async fn prepare(
     ctx.ssrf_policy
         .validate_url_and_ips(url.as_str(), &addresses)
         .map_err(|err| err.to_string())?;
+    // Strictly boolean `true` enables self-signed bypass (`getHttpStepCertificateSettings`).
+    let allow_self_signed_certificates =
+        args.get(ALLOW_SELF_SIGNED_CERTIFICATES_ARG) == Some(&Value::Bool(true));
+    let ca_certificate = if allow_self_signed_certificates {
+        None
+    } else {
+        args.get(CA_CERTIFICATE_ARG)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(ref pem) = ca_certificate {
+        if let Some(refusal) = ca_certificate_pem_refusal(pem) {
+            return Err(refusal.to_string());
+        }
+    }
     let body = body.filter(js::is_truthy);
     let message = build_message(&url, body.as_ref(), &headers);
     Ok(ApiRequest {
@@ -244,6 +311,8 @@ async fn prepare(
         url,
         addresses,
         message,
+        allow_self_signed_certificates,
+        ca_certificate,
     })
 }
 
@@ -771,17 +840,27 @@ async fn send_once(
         request_timeout: Duration::from_millis(remaining_ms.max(1)),
         max_response_bytes: API_COMPONENT_MAX_RESPONSE_BYTES,
     };
-    send_pinned_request(
-        ctx.ssrf_policy,
-        &config,
-        request.method.clone(),
-        request.url.as_str(),
-        request.addresses.clone(),
+    let mut tls_options = TlsOptions::default();
+    let certificate_check = if request.allow_self_signed_certificates {
+        CertificateCheck::Skipped
+    } else {
+        if let Some(ca) = &request.ca_certificate {
+            tls_options.ca_pems = Some(vec![ca.clone()]);
+        }
+        CertificateCheck::Required
+    };
+    PinnedRequest {
+        method: request.method.clone(),
+        url: request.url.as_str(),
+        resolved_ips: request.addresses.clone(),
         headers,
         body,
-    )
+        certificate_check,
+        tls_options,
+    }
+    .send(ctx.ssrf_policy, &config)
     .await
-    .map_err(describe_failure)
+    .map_err(|err| describe_failure(HttpClientError::from(err)))
 }
 
 fn describe_failure(error: HttpClientError) -> String {
@@ -985,11 +1064,15 @@ mod tests {
     use http::{StatusCode, Uri};
     use ou_http_kit::AllowlistEntry;
     use parking_lot::Mutex;
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
+    use rustls::pki_types::PrivateKeyDer;
     use std::collections::BTreeMap;
     use std::future::IntoFuture;
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2085,6 +2168,167 @@ mod tests {
     fn an_ipv6_literal_is_its_own_address() -> TestResult {
         let url = check_url("http://[::1]:8080/x")?;
         assert_eq!(url.host(), Some(Host::Ipv6(Ipv6Addr::LOCALHOST)));
+        Ok(())
+    }
+
+    fn ca_cert_params(name: &str) -> Result<CertificateParams, rcgen::Error> {
+        let mut params = CertificateParams::new(Vec::<String>::new())?;
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        Ok(params)
+    }
+
+    async fn serve_https_with_private_ca(
+    ) -> Result<(String, String, String), Box<dyn std::error::Error>> {
+        let root_key = KeyPair::generate()?;
+        let root_ca = CertifiedIssuer::self_signed(ca_cert_params("Test Private CA")?, root_key)?;
+        let other_ca =
+            CertifiedIssuer::self_signed(ca_cert_params("Unrelated CA")?, KeyPair::generate()?)?;
+
+        let leaf_key = KeyPair::generate()?;
+        let leaf_cert =
+            CertificateParams::new(vec![TEST_HOST.to_string()])?.signed_by(&leaf_key, &root_ca)?;
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf_cert.der().clone()],
+                PrivateKeyDer::try_from(leaf_key.serialize_der())?,
+            )?;
+        let acceptor = TlsAcceptor::from(Arc::new(tls_config));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls_stream) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let mut buf = [0u8; 4096];
+                    let _ = tls_stream.read(&mut buf).await;
+                    let body = r#"{"tls":"ok"}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = tls_stream.write_all(response.as_bytes()).await;
+                    let _ = tls_stream.shutdown().await;
+                });
+            }
+        });
+
+        Ok((
+            format!("https://{TEST_HOST}:{port}/tls-check"),
+            root_ca.pem(),
+            other_ca.pem(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn api_step_honors_ca_certificate_and_allow_self_signed_certificates() -> TestResult {
+        let (url, ca_pem, other_ca_pem) = serve_https_with_private_ca().await?;
+
+        // 1. Default TLS check rejects a private-CA certificate.
+        let mut harness = StepHarness::new();
+        let (port, values) = seen(run(&mut harness, "api-get", json!({ "url": url })).await?);
+        assert_eq!(port, "error");
+        let err = values["error"].as_str().unwrap_or_default();
+        assert!(err.starts_with("HTTP request failed:"), "{err}");
+
+        // 2. Supplying the server's custom CA PEM succeeds.
+        let mut harness = StepHarness::new();
+        let (port, values) = seen(
+            run(
+                &mut harness,
+                "api-get",
+                json!({ "url": url, "ca-certificate": ca_pem }),
+            )
+            .await?,
+        );
+        assert_eq!(port, "success", "{values}");
+        assert_eq!(values["response-status"], json!(200));
+        assert_eq!(values["response-body"], json!({ "tls": "ok" }));
+
+        // 3. Supplying an unrelated CA PEM fails TLS verification.
+        let mut harness = StepHarness::new();
+        let (port, _) = seen(
+            run(
+                &mut harness,
+                "api-post",
+                json!({ "url": url, "ca-certificate": other_ca_pem, "request-body": { "k": 1 } }),
+            )
+            .await?,
+        );
+        assert_eq!(port, "error");
+
+        // 4. Strict boolean `allow-self-signed-certificates: true` bypasses verification.
+        let mut harness = StepHarness::new();
+        let (port, values) = seen(
+            run(
+                &mut harness,
+                "api-get",
+                json!({ "url": url, "allow-self-signed-certificates": true }),
+            )
+            .await?,
+        );
+        assert_eq!(port, "success", "{values}");
+        assert_eq!(values["response-status"], json!(200));
+        assert_eq!(values["response-body"], json!({ "tls": "ok" }));
+
+        // 5. Non-boolean string `"true"` does NOT disable certificate verification.
+        let mut harness = StepHarness::new();
+        let (port, _) = seen(
+            run(
+                &mut harness,
+                "api-get",
+                json!({ "url": url, "allow-self-signed-certificates": "true" }),
+            )
+            .await?,
+        );
+        assert_eq!(port, "error");
+
+        // 6. Private keys, malformed PEM, and oversized CA certificates are refused with BadData
+        // before sending (matching Node's `API/Utils.ts` `options.onError(new BadDataException(...))`).
+        let key_pem = KeyPair::generate()?.serialize_pem();
+        let oversized = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----",
+            "A".repeat(CA_CERTIFICATE_MAX_UTF16_LEN + 10)
+        );
+        for (bad_ca, needle) in [
+            (key_pem, "private key"),
+            ("not a pem certificate".to_string(), "pem"),
+            (oversized, "longer than 64 kb"),
+        ] {
+            let mut harness = StepHarness::new();
+            let outcome = run(
+                &mut harness,
+                "api-get",
+                json!({ "url": url, "ca-certificate": bad_ca, "retry-count": 2, "retry-delay-ms": 1 }),
+            )
+            .await;
+            let Err(WorkflowError::BadData(err)) = outcome else {
+                return Err(
+                    format!("expected BadData refusal for '{needle}', got {outcome:?}").into(),
+                );
+            };
+            assert!(
+                err.to_ascii_lowercase().contains(needle),
+                "expected '{needle}' in '{err}'"
+            );
+            assert!(
+                !harness.logs.iter().any(|l| l.contains("Retrying")),
+                "invalid CA should refuse without retrying: {:?}",
+                harness.logs
+            );
+        }
+
         Ok(())
     }
 }

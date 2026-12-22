@@ -1,5 +1,10 @@
 //! Member and cluster-key workflow API routes (OAuth refresh, update, manual run, run-step, samples, records, schema).
 
+use ou_schema_ir::{
+    effective_pg_column_create_permissions, effective_pg_column_read_permissions,
+    effective_pg_column_update_permissions, PgRelationDescriptor,
+};
+
 use super::*;
 
 // ============================================================================
@@ -756,19 +761,64 @@ pub(super) fn has_workflow_trigger(table: &PgTableDescriptor, event: &str) -> bo
     }
 }
 
+const SYSTEM_COLUMN_IDS: [&str; 17] = [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByUserId",
+    "createdByUser",
+    "archivedAt",
+    "archivedByUserId",
+    "archivedByUser",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUserId",
+    "lastModifiedByUser",
+];
+
+const RECORD_ACTOR_COLUMNS: [&str; 7] = [
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUserId",
+    "lastModifiedByUser",
+];
+
+const DISPLAY_COLUMN_IDS: [&str; 4] = ["name", "title", "subject", "email"];
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ModelSchemaColumnDto {
     id: &'static str,
-    sql_type: &'static str,
-    column_type: Option<&'static str>,
+    title: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'static str>,
+    #[serde(rename = "type")]
+    column_type: &'static str,
+    is_relation: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    related_table_name: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    related_columns: Option<Vec<ModelSchemaColumnDto>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relation_id_column: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linked_table_name: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linked_title: Option<&'static str>,
     required: bool,
-    nullable: bool,
+    has_default: bool,
     is_tenant_column: bool,
     is_system_column: bool,
     can_create: bool,
     can_update: bool,
-    can_read: bool,
 }
 
 pub(super) async fn handle_model_schema(
@@ -780,13 +830,14 @@ pub(super) async fn handle_model_schema(
     answer(model_schema(&state, &table_name, raw_query.as_deref(), &headers).await)
 }
 
-/// `ModelSchemaAPI.getModelSchema`, behind getUserMiddleware only: no member is needed,
+/// `ModelSchemaAPI.getModelSchema`, behind `getUserMiddleware` only: no member is needed,
 /// but a token that is no session's is refused.
 ///
-/// Not ported: Node's column descriptors (`describeColumns`) - titles, descriptions,
-/// relations and their columns, linked records, defaults and examples, sorted by title -
-/// which ou-schema-ir does not hold. These are the columns as ou-schema-ir describes them,
-/// chosen by Node's access rule.
+/// Matches Node's `describeColumns` (`packages/App/FeatureSet/Workflow/API/ModelSchema.ts`):
+/// emits `type` (`TableColumnType` string), `title`, `description`, `required`, `hasDefault`,
+/// `isTenantColumn`, `isSystemColumn`, `canCreate`, `canUpdate`, relation descriptors
+/// (`isRelation`, `relatedTableName`, `relatedColumns`, `relationIdColumn`), and linked-record
+/// picker hints (`linkedTableName`, `linkedTitle`), sorted by `title`.
 pub(super) async fn model_schema(
     state: &WorkflowState,
     table_name: &str,
@@ -805,26 +856,7 @@ pub(super) async fn model_schema(
     } else {
         "read"
     };
-    let columns: Vec<ModelSchemaColumnDto> = table
-        .columns()
-        .iter()
-        .filter(|column| has_column_access(column, access))
-        .map(|c| ModelSchemaColumnDto {
-            id: c.name,
-            sql_type: c.sql_type,
-            column_type: c.column_type,
-            required: c.required,
-            nullable: c.nullable,
-            is_tenant_column: table.tenant_column == Some(c.name),
-            is_system_column: matches!(
-                c.name,
-                "_id" | "createdAt" | "updatedAt" | "deletedAt" | "version" | "createdByUserId"
-            ) || c.computed,
-            can_create: !c.create_permissions().is_empty(),
-            can_update: !c.update_permissions().is_empty(),
-            can_read: !c.read_permissions().is_empty(),
-        })
-        .collect();
+    let columns = describe_schema_columns(table, true, access);
 
     Ok((
         StatusCode::OK,
@@ -837,12 +869,244 @@ pub(super) async fn model_schema(
         .into_response())
 }
 
-/// `hasAccess`: write is a create or update permission; read is a read permission held by
-/// someone other than the current user alone.
-pub(super) fn has_column_access(column: &PgColumnDescriptor, access: &str) -> bool {
+fn has_read_perms(read: &[&str]) -> bool {
+    !read.is_empty() && !read.iter().all(|reader| *reader == "CurrentUser")
+}
+
+fn has_access_perms(read: &[&str], create: &[&str], update: &[&str], access: &str) -> bool {
     if access == "write" {
-        return !column.create_permissions().is_empty() || !column.update_permissions().is_empty();
+        return !create.is_empty() || !update.is_empty();
     }
-    let readers = column.read_permissions();
-    !readers.is_empty() && !readers.iter().all(|reader| *reader == "CurrentUser")
+    has_read_perms(read)
+}
+
+/// Effective `(read, create, update)` permission lists for a scalar column, mirroring
+/// Node's `DatabaseBaseModel.getColumnAccessControlForAllColumns`.
+fn effective_scalar_acls(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+) -> (
+    Vec<&'static str>,
+    &'static [&'static str],
+    &'static [&'static str],
+) {
+    if column.name == "_id" {
+        return (
+            table.read_permissions().to_vec(),
+            table.create_permissions(),
+            table.update_permissions(),
+        );
+    }
+    if matches!(column.name, "createdAt" | "deletedAt" | "updatedAt") {
+        let read: Vec<&'static str> = table
+            .read_permissions()
+            .iter()
+            .map(|&perm| {
+                if perm == "UnAuthorizedSsoUser" {
+                    "ProjectApiKey"
+                } else {
+                    perm
+                }
+            })
+            .collect();
+        return (read, table.create_permissions(), table.update_permissions());
+    }
+    if RECORD_ACTOR_COLUMNS.contains(&column.name) {
+        return (record_actor_read_permissions(table), &[], &[]);
+    }
+    (
+        effective_pg_column_read_permissions(table, column).to_vec(),
+        effective_pg_column_create_permissions(table, column),
+        effective_pg_column_update_permissions(table, column),
+    )
+}
+
+fn record_actor_read_permissions(table: &PgTableDescriptor) -> Vec<&'static str> {
+    let source = table
+        .find_column("createdByUserId")
+        .and_then(PgColumnDescriptor::declared_read_permissions)
+        .unwrap_or_else(|| table.read_permissions());
+    source
+        .iter()
+        .copied()
+        .filter(|&perm| perm != "Public")
+        .collect()
+}
+
+fn effective_relation_acls(
+    table: &PgTableDescriptor,
+    relation: &PgRelationDescriptor,
+) -> (
+    Vec<&'static str>,
+    &'static [&'static str],
+    &'static [&'static str],
+) {
+    if relation.property_name == "lastModifiedByUser" {
+        return (record_actor_read_permissions(table), &[], &[]);
+    }
+    (
+        relation.read_permissions().to_vec(),
+        relation.create_permissions(),
+        relation.update_permissions(),
+    )
+}
+
+fn is_linkable_model(table: &PgTableDescriptor) -> bool {
+    if table.table_name == "User" {
+        return true;
+    }
+    let has_tenant = table
+        .tenant_column
+        .is_some_and(|tenant| !tenant.is_empty() && tenant != "_id");
+    let has_display_column = DISPLAY_COLUMN_IDS
+        .iter()
+        .any(|id| table.find_column(id).is_some());
+    has_tenant
+        && table.crud_api_path.is_some()
+        && !table.read_permissions().is_empty()
+        && has_display_column
+}
+
+fn linked_record_for_scalar(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    column_type: &str,
+    is_tenant_column: bool,
+) -> (Option<&'static str>, Option<&'static str>) {
+    if is_tenant_column || column_type != "Object ID" {
+        return (None, None);
+    }
+    if column.name == "_id" {
+        return if is_linkable_model(table) {
+            (Some(table.table_name), None)
+        } else {
+            (None, None)
+        };
+    }
+    for relation in table.relations() {
+        if relation.relation_type != "many-to-one" {
+            continue;
+        }
+        let fk_col = relation
+            .many_to_one_relation_column
+            .or(relation.join_column);
+        if fk_col != Some(column.name) {
+            continue;
+        }
+        if let Some(target) = find_pg_table(relation.target_table) {
+            if is_linkable_model(target) {
+                return (Some(target.table_name), relation.title);
+            }
+        }
+        return (None, None);
+    }
+    (None, None)
+}
+
+fn describe_schema_columns(
+    table: &PgTableDescriptor,
+    include_relations: bool,
+    access: &str,
+) -> Vec<ModelSchemaColumnDto> {
+    let mut descriptors = Vec::new();
+
+    for column in table.columns() {
+        let Some(title) = column.title.filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        let (read, create, update) = effective_scalar_acls(table, column);
+        if !has_access_perms(&read, create, update, access) {
+            continue;
+        }
+        let column_type = column.column_type.unwrap_or(column.sql_type);
+        let is_tenant_column = table.tenant_column == Some(column.name);
+        let is_system_column = SYSTEM_COLUMN_IDS.contains(&column.name) || column.computed;
+        let has_default = column.default_on_create || column.default_value.is_some();
+        let (linked_table_name, linked_title) = if include_relations {
+            linked_record_for_scalar(table, column, column_type, is_tenant_column)
+        } else {
+            (None, None)
+        };
+
+        descriptors.push(ModelSchemaColumnDto {
+            id: column.name,
+            title,
+            description: column.description.filter(|d| !d.trim().is_empty()),
+            column_type,
+            is_relation: false,
+            related_table_name: None,
+            related_columns: None,
+            relation_id_column: None,
+            linked_table_name,
+            linked_title,
+            required: column.required,
+            has_default,
+            is_tenant_column,
+            is_system_column,
+            can_create: !create.is_empty(),
+            can_update: !update.is_empty(),
+        });
+    }
+
+    if include_relations {
+        for relation in table.relations() {
+            let Some(title) = relation.title.filter(|t| !t.trim().is_empty()) else {
+                continue;
+            };
+            let (read, create, update) = effective_relation_acls(table, relation);
+            if !has_access_perms(&read, create, update, access) {
+                continue;
+            }
+            let Some(related_table) = find_pg_table(relation.target_table) else {
+                continue;
+            };
+            let related_columns = describe_schema_columns(related_table, false, "read");
+            if related_columns.is_empty() {
+                continue;
+            }
+            let is_many = relation.relation_type == "many-to-many";
+            let fk_col = relation
+                .many_to_one_relation_column
+                .or(relation.join_column);
+            let relation_id_column = (!is_many)
+                .then_some(fk_col)
+                .flatten()
+                .filter(|col| table.find_column(col).is_some());
+            let is_tenant_column = table.tenant_column.is_some() && fk_col == table.tenant_column;
+            let (linked_table_name, linked_title) =
+                if !is_tenant_column && is_many && is_linkable_model(related_table) {
+                    (Some(related_table.table_name), Some(title))
+                } else {
+                    (None, None)
+                };
+
+            descriptors.push(ModelSchemaColumnDto {
+                id: relation.property_name,
+                title,
+                description: relation.description.filter(|d| !d.trim().is_empty()),
+                column_type: if is_many { "Entity Array" } else { "Entity" },
+                is_relation: true,
+                related_table_name: Some(related_table.table_name),
+                related_columns: Some(related_columns),
+                relation_id_column,
+                linked_table_name,
+                linked_title,
+                required: relation.required,
+                has_default: false,
+                is_tenant_column,
+                is_system_column: SYSTEM_COLUMN_IDS.contains(&relation.property_name),
+                can_create: !create.is_empty(),
+                can_update: !update.is_empty(),
+            });
+        }
+    }
+
+    descriptors.sort_by(|a, b| {
+        a.title
+            .to_ascii_lowercase()
+            .cmp(&b.title.to_ascii_lowercase())
+            .then_with(|| a.title.cmp(b.title))
+            .then_with(|| a.id.cmp(b.id))
+    });
+    descriptors
 }

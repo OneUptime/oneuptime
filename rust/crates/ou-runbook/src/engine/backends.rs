@@ -128,6 +128,22 @@ pub struct AiStepExecutionContext<'a> {
     pub previous_steps: &'a [RunbookStepExecutionState],
 }
 
+/// Execution context passed to [`WorkerStepExecutor::execute_http_step_with_context`] so
+/// worker-side HTTP request steps resolve `{{global.variables.*}}` and `{{local.variables.*}}`
+/// with server access (`RunbookVariableAccess::Server`) and redact resolved secrets from
+/// recorded responses and error messages.
+#[derive(Debug, Clone)]
+pub struct HttpStepExecutionContext {
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Runbook ID (for `{{local.variables.*}}`).
+    pub runbook_id: Uuid,
+    /// Loaded runbook variable records for this project/runbook.
+    pub variable_records: Vec<RunbookVariableRecord>,
+    /// Error encountered while loading runbook variables from storage, if any.
+    pub variable_load_error: Option<String>,
+}
+
 /// Worker-side executor for `HttpRequest` and `AI` runbook steps.
 ///
 /// Each returns what Node's step executors return (`StepRunResult`): whether
@@ -135,8 +151,16 @@ pub struct AiStepExecutionContext<'a> {
 /// step keeps the response it got as its output.
 #[async_trait]
 pub trait WorkerStepExecutor: Send + Sync + std::fmt::Debug {
-    /// Executes an SSRF-guarded HTTP request step.
+    /// Executes an SSRF-guarded HTTP request step without runbook execution context.
     async fn execute_http_step(&self, step: &RunbookStep) -> RunnerJobResult;
+    /// Executes an SSRF-guarded HTTP request step with full runbook variable context (`#16421`).
+    async fn execute_http_step_with_context(
+        &self,
+        _ctx: &HttpStepExecutionContext,
+        step: &RunbookStep,
+    ) -> RunnerJobResult {
+        self.execute_http_step(step).await
+    }
     /// Executes an agentic AI step without extra execution context.
     async fn execute_ai_step(
         &self,
@@ -298,14 +322,57 @@ impl DefaultWorkerStepExecutor {
         }
     }
 
-    /// Node's `runHttpStep`: the request the step describes, sent once with
-    /// redirects refused, and what came back. `Err` is a step that failed
-    /// before any answer: a target the guard refused, or no answer at all.
-    async fn send_http_step(&self, step: &RunbookStep) -> Result<RunnerJobResult, String> {
+    /// Node's `runHttpStep`: resolves runbook variables with server access, checks
+    /// certificate settings, sends the request once with redirects refused and SSRF pinning,
+    /// and redacts resolved secrets from recorded responses and errors before truncation.
+    async fn send_http_step(
+        &self,
+        step: &RunbookStep,
+        ctx: Option<&HttpStepExecutionContext>,
+    ) -> Result<RunnerJobResult, String> {
+        let references = get_http_step_variable_references(&step.payload);
+        let (payload, secret_values) = if references.is_empty() {
+            (step.payload.clone(), Vec::new())
+        } else {
+            let Some(ctx) = ctx else {
+                return Err(HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE.to_string());
+            };
+            if ctx.variable_load_error.is_some() {
+                return Err(HTTP_STEP_VARIABLES_UNREAD_MESSAGE.to_string());
+            }
+            let resolution = resolve_runbook_variables(
+                ctx.project_id,
+                Some(ctx.runbook_id),
+                &references,
+                RunbookVariableAccess::Server,
+                &ctx.variable_records,
+            );
+            if !resolution.problems.is_empty() {
+                return Err(describe_runbook_variable_problems(&resolution.problems));
+            }
+            let filled = fill_http_step_payload(&step.payload, |reference| {
+                resolution
+                    .variables
+                    .get(&reference.key())
+                    .map(|resolved| resolved.value.as_str())
+            });
+            (filled, resolution.secret_values)
+        };
+        let redact = |text: &str| redact_http_step_secrets(text, &secret_values);
+
+        // Validate certificate settings (after variable substitution for caCertificate)
+        // before parsing or contacting any remote host.
+        let cert_settings = get_http_step_certificate_settings(&payload);
+        let ca_variable = get_http_step_ca_certificate_variable(&step.payload);
+        if let Some(refusal) =
+            get_http_step_ca_certificate_run_refusal(&cert_settings, ca_variable.as_ref())
+        {
+            return Err(redact(&refusal));
+        }
+
         // The target as Node's EgressGuard.assertUrlAllowed reads it, in its
         // words for the label "Runbook HTTP step".
-        let url_str = step
-            .payload
+        let url_str = payload
             .get("url")
             .and_then(Value::as_str)
             .unwrap_or_default();
@@ -313,22 +380,24 @@ impl DefaultWorkerStepExecutor {
             return Err("Runbook HTTP step URL is required.".to_string());
         }
         let parsed = url::Url::parse(url_str)
-            .map_err(|_| format!("Invalid runbook http step URL: {url_str}"))?;
+            .map_err(|_| redact(&format!("Invalid runbook http step URL: {url_str}")))?;
         if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(format!(
+            return Err(redact(&format!(
                 "Runbook HTTP step URL must use http or https (got {}).",
                 parsed.scheme()
-            ));
+            )));
         }
         // The method as axios sends it: upper-cased, GET when unset.
-        let method_str = step
-            .payload
+        let method_str = payload
             .get("method")
             .and_then(Value::as_str)
             .unwrap_or("GET")
             .to_uppercase();
-        let method = Method::from_bytes(method_str.as_bytes())
-            .map_err(|_| format!("Method must be a valid HTTP token [\"{method_str}\"]"))?;
+        let method = Method::from_bytes(method_str.as_bytes()).map_err(|_| {
+            redact(&format!(
+                "Method must be a valid HTTP token [\"{method_str}\"]"
+            ))
+        })?;
 
         let ips: Vec<IpAddr> = match (&self.fixed_ips, parsed.host()) {
             (Some(fixed), _) => fixed.clone(),
@@ -336,7 +405,7 @@ impl DefaultWorkerStepExecutor {
                 let port = parsed.port_or_known_default().unwrap_or(80);
                 tokio::net::lookup_host((domain, port))
                     .await
-                    .map_err(|err| self.unresolvable_host_message(domain, &err))?
+                    .map_err(|err| redact(&self.unresolvable_host_message(domain, &err)))?
                     .map(|sa| sa.ip())
                     .collect()
             }
@@ -350,8 +419,7 @@ impl DefaultWorkerStepExecutor {
         // (`payload.headers`) and Dashboard's JSON string (`config.headersJson`).
         // A name or value Node's http module will not send fails the step, in its words.
         let mut headers = HeaderMap::new();
-        let parsed_headers_json: Option<Map<String, Value>> = match step
-            .payload
+        let parsed_headers_json: Option<Map<String, Value>> = match payload
             .get("headersJson")
             .and_then(Value::as_str)
             .map(str::trim)
@@ -362,12 +430,11 @@ impl DefaultWorkerStepExecutor {
                 Ok(_) => {
                     return Err("Invalid headers JSON: headers must be a JSON object.".to_string());
                 }
-                Err(err) => return Err(format!("Invalid headers JSON: {err}")),
+                Err(err) => return Err(redact(&format!("Invalid headers JSON: {err}"))),
             },
             None => None,
         };
-        let step_headers = step
-            .payload
+        let step_headers = payload
             .get("headers")
             .and_then(Value::as_object)
             .or(parsed_headers_json.as_ref());
@@ -376,13 +443,17 @@ impl DefaultWorkerStepExecutor {
             if values.is_empty() {
                 continue;
             }
-            let header_name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| format!("Header name must be a valid HTTP token [\"{name}\"]"))?;
+            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+                redact(&format!(
+                    "Header name must be a valid HTTP token [\"{name}\"]"
+                ))
+            })?;
             // A later header of the same name replaces an earlier one.
             headers.remove(&header_name);
             for text in values {
-                let header_value = HeaderValue::from_str(&text)
-                    .map_err(|_| format!("Invalid character in header content [\"{name}\"]"))?;
+                let header_value = HeaderValue::from_str(&text).map_err(|_| {
+                    redact(&format!("Invalid character in header content [\"{name}\"]"))
+                })?;
                 headers.append(header_name.clone(), header_value);
             }
         }
@@ -391,7 +462,7 @@ impl DefaultWorkerStepExecutor {
         // array as application/json unless the step names a content type.
         // The text goes as written rather than re-serialized, so its key
         // order stays the author's.
-        let body = step.payload.get("body").and_then(Value::as_str);
+        let body = payload.get("body").and_then(Value::as_str);
         let is_json_payload = body
             .and_then(|text| serde_json::from_str::<Value>(text).ok())
             .is_some_and(|parsed| parsed.is_object() || parsed.is_array());
@@ -410,35 +481,50 @@ impl DefaultWorkerStepExecutor {
             ..RetryConfig::default()
         };
 
-        let resp = match send_pinned_request(
-            &self.ssrf_policy,
-            &retry,
+        let mut tls_options = TlsOptions::default();
+        let certificate_check = if cert_settings.skips_certificate_checks {
+            CertificateCheck::Skipped
+        } else {
+            if let Some(ca_pem) = cert_settings.ca_certificate {
+                tls_options.ca_pems = Some(vec![ca_pem]);
+            }
+            CertificateCheck::Required
+        };
+
+        let request = PinnedRequest {
             method,
-            url_str,
-            ips,
+            url: url_str,
+            resolved_ips: ips,
             headers,
             body,
-        )
-        .await
+            certificate_check,
+            tls_options,
+        };
+
+        let resp = match request
+            .send(&self.ssrf_policy, &retry)
+            .await
+            .map_err(HttpClientError::from)
         {
             Ok(resp) => resp,
             // ResponseTooLarge.getMessage(HTTP_STEP_MAX_RESPONSE_BYTES).
             Err(HttpClientError::ResponseTooLarge { .. }) => {
                 return Err("The answer was larger than 10\u{a0}MB, so it was not read.".to_string())
             }
-            // The client's own words, which are not axios's.
-            Err(err) => return Err(err.to_string()),
+            // The client's own words, redacted of any resolved runbook secrets.
+            Err(err) => return Err(redact(&err.to_string())),
         };
 
-        // The status line carries the status's standard reason phrase, where
-        // Node shows the one the server sent: the client keeps no other.
-        let output = truncate_step_output(&format!(
+        // Redact secrets BEFORE truncating so a secret straddling the 50 KB
+        // boundary cannot leak its prefix.
+        let raw_output = format!(
             "Status: {} {}\nHeaders: {}\nBody: {}",
             resp.status.as_u16(),
             resp.status.canonical_reason().unwrap_or_default(),
             describe_response_headers(&resp.headers),
             describe_response_body(&String::from_utf8_lossy(&resp.body)),
-        ));
+        );
+        let output = truncate_step_output(&redact(&raw_output));
         let status = resp.status.as_u16();
         Ok(RunnerJobResult {
             success: (200..400).contains(&status),
@@ -452,7 +538,17 @@ impl DefaultWorkerStepExecutor {
 #[async_trait]
 impl WorkerStepExecutor for DefaultWorkerStepExecutor {
     async fn execute_http_step(&self, step: &RunbookStep) -> RunnerJobResult {
-        self.send_http_step(step)
+        self.send_http_step(step, None)
+            .await
+            .unwrap_or_else(failed_step_result)
+    }
+
+    async fn execute_http_step_with_context(
+        &self,
+        ctx: &HttpStepExecutionContext,
+        step: &RunbookStep,
+    ) -> RunnerJobResult {
+        self.send_http_step(step, Some(ctx))
             .await
             .unwrap_or_else(failed_step_result)
     }
