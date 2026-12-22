@@ -348,6 +348,31 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
         )
         .await?;
 
+    let dev_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkDevice" (version, "projectId", name, slug, hostname, "transceiverSnapshot")
+           VALUES (1, $1, 'Core Switch', $2, 'core-sw.local', $3) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(format!("core-sw-{}", Uuid::new_v4().simple()))
+    .bind(json!([
+        {
+            "interfaceIndex": 1,
+            "interfaceName": "Eth1/1",
+            "isPresent": true,
+            "vendor": "FS",
+            "partNumber": "SFP-10GLR",
+            "health": "healthy",
+            "measurements": {
+                "rxPower": {
+                    "readings": [{ "value": -4.2 }],
+                    "thresholds": { "lowAlarm": -16.4, "highAlarm": 2.0 }
+                }
+            }
+        }
+    ]))
+    .fetch_one(&pool)
+    .await?;
+
     let server = ch_db.server();
     let reads: Arc<dyn ClickHouseQueryClient> = Arc::new(HttpClickHouseQueryClient::new(
         server.base_url.clone(),
@@ -391,7 +416,11 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
             "observations",
         ),
         ("query_containers", json!({}), "containers"),
-        ("query_network_transceivers", json!({}), "transceivers"),
+        (
+            "query_network_transceivers",
+            json!({ "networkDeviceId": dev_id.to_string() }),
+            "transceivers",
+        ),
         ("query_rum_web_vitals", json!({}), "webVitals"),
         ("get_profile_hotspots", json!({}), "profiles"),
         ("search_security_events", json!({}), "events"),
@@ -861,19 +890,60 @@ async fn rum_containers_and_transceivers_scope_group_and_enforce_viewer_rbac() -
     .execute(&pool)
     .await?;
 
-    // Seed two NetworkDevices (one Allowed, one Hidden)
+    // Seed two NetworkDevices (one Allowed, one Hidden) with PG transceiverSnapshot (#16582)
     let dev_a: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "NetworkDevice" (version, "projectId", name, slug, hostname) VALUES (1, $1, 'Switch A', $2, 'sw-a.local') RETURNING "_id""#,
+        r#"INSERT INTO "NetworkDevice" (version, "projectId", name, slug, hostname, "transceiverSnapshot")
+           VALUES (1, $1, 'Switch A', $2, 'sw-a.local', $3) RETURNING "_id""#,
     )
     .bind(project)
     .bind(format!("dev-a-{}", Uuid::new_v4().simple()))
+    .bind(json!([
+        {
+            "interfaceIndex": 1,
+            "interfaceName": "eth0",
+            "interfaceAlias": "Uplink-0",
+            "isPresent": true,
+            "vendor": "FS",
+            "partNumber": "SFP-0",
+            "health": "healthy",
+            "measurements": {
+                "rxPower": {
+                    "readings": [{ "value": -4.5 }],
+                    "thresholds": { "lowAlarm": -16.4, "highAlarm": 2.0 }
+                }
+            }
+        },
+        {
+            "interfaceIndex": 2,
+            "interfaceName": "eth1",
+            "isPresent": true,
+            "vendor": "FS",
+            "partNumber": "SFP-1",
+            "health": "alarm",
+            "measurements": {
+                "rxPower": {
+                    "readings": [{ "value": -19.5 }],
+                    "thresholds": { "lowAlarm": -16.4, "highAlarm": 2.0 }
+                }
+            }
+        }
+    ]))
     .fetch_one(&pool)
     .await?;
     let dev_b: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "NetworkDevice" (version, "projectId", name, slug, hostname) VALUES (1, $1, 'Switch B', $2, 'sw-b.local') RETURNING "_id""#,
+        r#"INSERT INTO "NetworkDevice" (version, "projectId", name, slug, hostname, "transceiverSnapshot")
+           VALUES (1, $1, 'Switch B', $2, 'sw-b.local', $3) RETURNING "_id""#,
     )
     .bind(project)
     .bind(format!("dev-b-{}", Uuid::new_v4().simple()))
+    .bind(json!([
+        {
+            "interfaceIndex": 9,
+            "interfaceName": "eth9",
+            "isPresent": true,
+            "health": "alarm"
+        }
+    ]))
     .fetch_one(&pool)
     .await?;
     sqlx::query(r#"INSERT INTO "NetworkDeviceLabel" ("networkDeviceId", "labelId") VALUES ($1, $2), ($3, $4)"#)
@@ -1087,7 +1157,7 @@ async fn rum_containers_and_transceivers_scope_group_and_enforce_viewer_rbac() -
         "hidden host_b container must not leak: {containers_omitted}"
     );
 
-    // 3. Transceivers (#16407): networkDeviceId scoping, interfaceName filter, per-interface grouping, viewer RBAC.
+    // 3. Transceivers (#16582): PG NetworkDevice.transceiverSnapshot, interfaceName/problemsOnly, viewer RBAC.
     let transceivers = answer(
         &project_tools,
         project,
@@ -1096,18 +1166,19 @@ async fn rum_containers_and_transceivers_scope_group_and_enforce_viewer_rbac() -
     )
     .await?;
     assert_eq!(transceivers["count"], json!(1), "{transceivers}");
-    assert_eq!(
-        transceivers["transceivers"][0]["interfaceName"],
-        json!("eth0")
-    );
-    assert_eq!(
-        transceivers["transceivers"][0]["transceiverName"],
-        json!("SFP-0")
-    );
-    assert_eq!(
-        transceivers["transceivers"][0]["networkDeviceId"],
-        json!(dev_a.to_string())
-    );
+    assert_eq!(transceivers["transceivers"][0]["port"], json!("eth0"));
+    assert_eq!(transceivers["transceivers"][0]["optic"], json!("FS SFP-0"));
+    assert_eq!(transceivers["networkDeviceId"], json!(dev_a.to_string()));
+
+    let problems_only = answer(
+        &project_tools,
+        project,
+        "query_network_transceivers",
+        json!({ "networkDeviceId": dev_a.to_string(), "problemsOnly": true }),
+    )
+    .await?;
+    assert_eq!(problems_only["count"], json!(1), "{problems_only}");
+    assert_eq!(problems_only["transceivers"][0]["port"], json!("eth1"));
 
     let dev_denied = viewer_tools
         .execute_observability_tool(
@@ -1123,24 +1194,16 @@ async fn rum_containers_and_transceivers_scope_group_and_enforce_viewer_rbac() -
         dev_denied.is_err(),
         "hidden NetworkDevice must be denied: {dev_denied:?}"
     );
-    let transceivers_omitted = answer(
-        &viewer_tools,
-        project,
-        "query_network_transceivers",
-        json!({}),
-    )
-    .await?;
-    let visible_ifaces: Vec<&str> = transceivers_omitted["transceivers"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|r| r["interfaceName"].as_str())
-                .collect()
-        })
-        .unwrap_or_default();
+    let missing_id = viewer_tools
+        .execute_observability_tool(
+            &project.to_string(),
+            "query_network_transceivers",
+            &json!({}).as_object().cloned().unwrap_or_default(),
+        )
+        .await;
     assert!(
-        !visible_ifaces.contains(&"eth9"),
-        "hidden dev_b transceiver must not leak: {transceivers_omitted}"
+        missing_id.is_err(),
+        "missing networkDeviceId must fail cleanly: {missing_id:?}"
     );
 
     Ok(())

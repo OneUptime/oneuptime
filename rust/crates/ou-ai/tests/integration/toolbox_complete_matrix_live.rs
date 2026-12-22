@@ -1116,7 +1116,6 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         ("get_trace", json!({ "traceId": "abc" })),
         ("query_rum_web_vitals", json!({})),
         ("query_containers", json!({})),
-        ("query_network_transceivers", json!({})),
         (
             "query_feature_flag_impact",
             json!({ "flagKey": "checkout" }),
@@ -1807,10 +1806,6 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         ),
         ("query_rum_web_vitals", json!({ "timeRangeMinutes": 60 })),
         ("query_containers", json!({ "timeRangeMinutes": 60 })),
-        (
-            "query_network_transceivers",
-            json!({ "timeRangeMinutes": 60 }),
-        ),
         ("query_feature_flag_impact", json!({ "flagKey": "new-ui" })),
         ("get_profile_hotspots", json!({ "timeRangeMinutes": 60 })),
         ("compare_profiles", json!({ "windowMinutes": 30 })),

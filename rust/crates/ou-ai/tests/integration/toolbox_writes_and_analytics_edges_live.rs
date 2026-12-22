@@ -2200,7 +2200,7 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
     );
     assert!(run_tool(&exec, "query_containers", json!({})).await.success);
     assert!(
-        run_tool(&exec, "query_network_transceivers", json!({}))
+        !run_tool(&exec, "query_network_transceivers", json!({}))
             .await
             .success
     );

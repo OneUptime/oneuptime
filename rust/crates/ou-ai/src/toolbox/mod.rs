@@ -15,6 +15,7 @@ mod metadata;
 mod pg_tools;
 mod pg_viewer_reads;
 mod rollback_and_code_writes;
+mod transceivers;
 
 pub use backends::*;
 pub use data_security_writes::{

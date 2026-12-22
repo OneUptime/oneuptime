@@ -675,7 +675,7 @@ impl PgClickHouseToolExecutor {
             "query_resource_telemetry" => self.tool_ch_resource_telemetry(args).await,
             "query_rum_web_vitals" => self.tool_ch_rum_web_vitals(args).await,
             "query_containers" => self.tool_ch_containers(args).await,
-            "query_network_transceivers" => self.tool_ch_network_transceivers(args).await,
+            "query_network_transceivers" => self.tool_query_network_transceivers(args).await,
             "query_feature_flag_impact" => self.tool_ch_feature_flag_impact(args).await,
             "get_profile_hotspots" | "compare_profiles" | "get_profile_function" => {
                 self.tool_ch_profiles(tool_name, args).await

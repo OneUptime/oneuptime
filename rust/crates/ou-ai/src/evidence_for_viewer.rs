@@ -299,10 +299,10 @@ static HOLDINGS: &[Holding] = &[
         ],
         &["MetricItemV3"],
     ),
-    telemetry(
+    rows_of(
         &["query_network_transceivers"],
         &[Reads::Table("NetworkDevice")],
-        &["MetricItemV3"],
+        &[],
     ),
     rows_of(
         &["query_cloud_resource"],

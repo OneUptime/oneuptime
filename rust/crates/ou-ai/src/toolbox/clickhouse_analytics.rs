@@ -315,13 +315,108 @@ impl PgClickHouseToolExecutor {
             conds.push(pt_cond);
         }
         let query = ChSelectQuery::new(
-            "stacktrace, any(frameTypes) AS frameTypes, sum(value) AS sampleValue",
+            "stacktrace, stacktraceHash, any(frameTypes) AS frameTypes, sum(value) AS sampleValue",
             "ProfileSampleItemV3",
             conds,
-            "GROUP BY stacktrace ORDER BY sampleValue DESC LIMIT 2000",
+            "GROUP BY stacktrace, stacktraceHash ORDER BY sampleValue DESC LIMIT 2000",
         )
         .with_scope_table("ProfileItemV3");
-        self.run_ch_select(&query).await
+        let mut rows = self.run_ch_select(&query).await?;
+        self.hydrate_frameless_profile_rows(&mut rows).await;
+        Ok(rows)
+    }
+
+    /// Hydrates frameless `ProfileSampleItemV3` rows (`stacktrace = []` with non-empty
+    /// `stacktraceHash`) from `ProfileStackV1` (`#16583`, matching `ProfileAggregationService`
+    /// and `ou-analytics-api/src/pprof.rs`).
+    async fn hydrate_frameless_profile_rows(&self, rows: &mut [Value]) {
+        const MAX_STACKS_PER_LOOKUP: usize = 500;
+        let Some(ch) = &self.clickhouse else {
+            return;
+        };
+
+        let mut frameless: Vec<(usize, String)> = Vec::new();
+        let mut unique_hashes: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for (idx, row) in rows.iter().enumerate() {
+            let Some(obj) = row.as_object() else {
+                continue;
+            };
+            let has_frames = obj
+                .get("stacktrace")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty());
+            if has_frames {
+                continue;
+            }
+            let Some(hash) = obj
+                .get("stacktraceHash")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let hash_owned = hash.to_string();
+            if seen.insert(hash_owned.clone()) {
+                unique_hashes.push(hash_owned.clone());
+            }
+            frameless.push((idx, hash_owned));
+        }
+
+        if frameless.is_empty() {
+            return;
+        }
+
+        let project_escaped = ch_escape(&self.caller.project_id.to_string());
+        let mut resolved: HashMap<String, Vec<Value>> = HashMap::new();
+        for chunk in unique_hashes.chunks(MAX_STACKS_PER_LOOKUP) {
+            let in_list = chunk
+                .iter()
+                .map(|h| format!("'{}'", ch_escape(h)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT stacktraceHash, any(stacktrace) AS stacktrace \
+                 FROM ProfileStackV1 \
+                 WHERE projectId = '{project_escaped}' \
+                   AND stacktraceHash IN ({in_list}) \
+                 GROUP BY stacktraceHash"
+            );
+            match ch.query_json_rows(&sql).await {
+                Ok(stack_rows) => {
+                    for srow in stack_rows {
+                        let Some(sobj) = srow.as_object() else {
+                            continue;
+                        };
+                        let Some(hash) = sobj.get("stacktraceHash").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        if let Some(frames) = sobj.get("stacktrace").and_then(Value::as_array) {
+                            if !frames.is_empty() {
+                                resolved.insert(hash.to_string(), frames.clone());
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        project_id = %self.caller.project_id,
+                        "ProfileStackV1 hydration lookup failed; leaving frameless samples empty"
+                    );
+                }
+            }
+        }
+
+        for (idx, hash) in frameless {
+            if let Some(frames) = resolved.get(&hash) {
+                if let Some(obj) = rows[idx].as_object_mut() {
+                    obj.insert("stacktrace".to_string(), Value::Array(frames.clone()));
+                }
+            }
+        }
     }
 
     /// Real ClickHouse handlers for `get_profile_hotspots`, `compare_profiles`, and

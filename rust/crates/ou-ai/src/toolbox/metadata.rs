@@ -99,7 +99,7 @@ fn observability_and_ops_read_tools() -> Vec<AiToolMetadata> {
             "networkDeviceId": {"type": "string"},
             "interfaceName": {"type": "string"},
             "problemsOnly": {"type": "boolean"}
-        }), &[]),
+        }), &["networkDeviceId"]),
         read_tool("query_cloud_resource", "Inspect cloud provider metadata, tags, status, and relationships for one CloudResource.", json!({
             "cloudResourceId": {"type": "string"}
         }), &["cloudResourceId"]),

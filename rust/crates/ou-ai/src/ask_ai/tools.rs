@@ -185,7 +185,7 @@ pub const ASK_AI_TOOLS: [AskAiTool; 48] = [
         &["DockerHost", "PodmanHost", "MetricItemV3"],
         AskAiGate::Containers,
     ),
-    ch("query_network_transceivers", &["NetworkDevice"]),
+    pg("query_network_transceivers", &["NetworkDevice"]),
     pg("query_cloud_resource", &["CloudResource"]),
     pg("query_cloud_accounts", &["CloudAccount"]),
     pg("query_scheduled_maintenance", &["ScheduledMaintenance"]),

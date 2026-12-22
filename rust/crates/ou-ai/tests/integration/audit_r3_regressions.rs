@@ -14,6 +14,7 @@ use ou_ai::ask_ai::CHAT_TITLE_FEATURE;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::investigation_engine::INVESTIGATION_PERSONA;
 use ou_ai::llm::{
     build_llm_ssrf_policy_for_deployment, DnsLookup, LLMClient, LLMCompletionRequest,
     LLMCompletionResponse, LLMMessage, LLMProviderConfig, LLMToolCall, LlmError, LlmType,
@@ -25,10 +26,11 @@ use ou_ai::setup_actions::{execute as execute_setup_action, SetupActionContext};
 use ou_ai::store::memory::{InMemoryAiStore, InMemoryProject};
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus, LlmProviderRecord, PgAiPipelinesStore};
+use ou_ai::toolbox::{HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext};
 use ou_ai::usage::AiUsage;
 use ou_ai::{
     AIBillingService, AlwaysSucceedCharger, ClickHouseQueryClient, InMemoryAiPipelinesStore,
-    LlmCompletionBackend, ProjectBillingState,
+    LlmCompletionBackend, ObservabilityToolExecutor, ProjectBillingState,
 };
 use ou_base_api::auth::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::LocalCacheBackend;
@@ -1496,6 +1498,422 @@ async fn r3_t5_04_fix_data_security_issue_with_ai_runs_code_task_gate_and_enqueu
     .await?;
     assert_eq!(triggered_issue_2, Some(issue_2_id));
     assert_eq!(task_type_2.as_deref(), Some("CodeRequest"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_t5_06_query_network_transceivers_reads_pg_snapshot_and_enforces_rbac() -> TestResult {
+    let (_db_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let db = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let allowed_label = Uuid::new_v4();
+    let hidden_label = Uuid::new_v4();
+    let dev_allowed = Uuid::new_v4();
+    let dev_hidden = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'R3T506', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("r3t506-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $3, 'Allowed', $4, '#00ff00'),
+                  ($2, 1, $3, 'Hidden', $5, '#ff0000')"#,
+    )
+    .bind(allowed_label)
+    .bind(hidden_label)
+    .bind(project_id)
+    .bind(format!("al-{}", allowed_label.simple()))
+    .bind(format!("hd-{}", hidden_label.simple()))
+    .execute(&pool)
+    .await?;
+
+    let snapshot = json!([
+        {
+            "interfaceIndex": 1,
+            "interfaceName": "Te1/1/1",
+            "interfaceAlias": "Healthy-Link",
+            "isPresent": true,
+            "vendor": "FS",
+            "partNumber": "SFP-10GLR-31",
+            "serialNumber": "SN001",
+            "health": "healthy",
+            "measurements": {
+                "rxPower": {
+                    "readings": [{ "value": -4.2 }],
+                    "thresholds": { "lowAlarm": -16.4, "lowWarning": -14.0, "highWarning": 0.5, "highAlarm": 2.0 }
+                }
+            },
+            "rxPowerHistory": {
+                "firstDay": "2026-04-01",
+                "dailyAverageDbm": [-3.0, -4.2],
+                "lastDaySamples": 5
+            }
+        },
+        {
+            "interfaceIndex": 2,
+            "interfaceName": "Te1/1/2",
+            "interfaceAlias": "Core-Uplink",
+            "isPresent": true,
+            "vendor": "Cisco",
+            "partNumber": "SFP-10G-LR",
+            "serialNumber": "SN002",
+            "health": "alarm",
+            "faults": ["rxLossOfSignal"],
+            "measurements": {
+                "rxPower": {
+                    "readings": [{ "value": -19.8 }],
+                    "thresholds": { "lowAlarm": -16.4, "lowWarning": -14.0 }
+                }
+            },
+            "rxPowerHistory": {
+                "firstDay": "2026-04-01",
+                "dailyAverageDbm": [-3.5, -19.8],
+                "lastDaySamples": 2
+            }
+        }
+    ]);
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname", "transceiverSnapshot")
+           VALUES ($1, 1, $3, 'Core Switch 1', $4, 'core1.local', $6),
+                  ($2, 1, $3, 'Secret Switch 2', $5, 'secret2.local', $6)"#,
+    )
+    .bind(dev_allowed)
+    .bind(dev_hidden)
+    .bind(project_id)
+    .bind(format!("sw1-{}", dev_allowed.simple()))
+    .bind(format!("sw2-{}", dev_hidden.simple()))
+    .bind(&snapshot)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceLabel" ("networkDeviceId", "labelId")
+           VALUES ($1, $2), ($3, $4)"#,
+    )
+    .bind(dev_allowed)
+    .bind(allowed_label)
+    .bind(dev_hidden)
+    .bind(hidden_label)
+    .execute(&pool)
+    .await?;
+
+    // 1. Offered even when reads_clickhouse = false (transceiverSnapshot lives in PG!)
+    let mut viewer_props = InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        user_type: UserType::User,
+        ..InteractionProps::default()
+    };
+    viewer_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission {
+                permission: "ReadNetworkDevice".to_string(),
+                label_ids: vec![allowed_label.to_string()],
+                is_block_permission: false,
+                scope: None,
+                team_id: None,
+                team_name: None,
+            }],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let offered_pg_only = offered_tool_names(&viewer_props, false);
+    assert!(
+        offered_pg_only.contains(&"query_network_transceivers".to_string()),
+        "query_network_transceivers must be offered without ClickHouse"
+    );
+
+    // 2. Runs cleanly with clickhouse = None, sorts problems first, formats DOM + rxPower trend!
+    let exec = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: Some(user_id),
+            ai_run_id: None,
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    )
+    .with_viewer_resource_access(Arc::clone(&db), viewer_props);
+
+    let all_out = exec
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "query_network_transceivers",
+            json!({ "networkDeviceId": dev_allowed.to_string() })
+                .as_object()
+                .ok_or("args")?,
+        )
+        .await?;
+    let all_json: Value = serde_json::from_str(&all_out.text)?;
+    assert_eq!(all_json["count"], json!(2));
+    assert_eq!(all_json["deviceName"], json!("Core Switch 1"));
+    // Alarm optic sorted BEFORE healthy optic!
+    assert_eq!(all_json["transceivers"][0]["port"], json!("Te1/1/2"));
+    assert_eq!(all_json["transceivers"][0]["health"], json!("alarm"));
+    assert_eq!(
+        all_json["transceivers"][0]["rxPowerDropFromBestDayDb"],
+        json!(16.3)
+    );
+    assert_eq!(all_json["transceivers"][1]["port"], json!("Te1/1/1"));
+    assert_eq!(all_json["transceivers"][1]["health"], json!("healthy"));
+
+    // 3. interfaceName matches interfaceAlias case-insensitively, and problemsOnly excludes healthy
+    let alias_out = exec
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "query_network_transceivers",
+            json!({
+                "networkDeviceId": dev_allowed.to_string(),
+                "interfaceName": "core-uplink",
+                "problemsOnly": true
+            })
+            .as_object()
+            .ok_or("args")?,
+        )
+        .await?;
+    let alias_json: Value = serde_json::from_str(&alias_out.text)?;
+    assert_eq!(alias_json["count"], json!(1));
+    assert_eq!(alias_json["transceivers"][0]["port"], json!("Te1/1/2"));
+
+    // 4. Label-scoped viewer CANNOT read out-of-scope NetworkDevice!
+    let denied = exec
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "query_network_transceivers",
+            json!({ "networkDeviceId": dev_hidden.to_string() })
+                .as_object()
+                .ok_or("args")?,
+        )
+        .await;
+    assert!(denied.is_err(), "out-of-scope NetworkDevice must be denied");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_t5_07_profile_tools_hydrate_frameless_samples_from_profile_stack_v1() -> TestResult {
+    // 1. INVESTIGATION_PERSONA instructs the autonomous SRE to use all three profiling tools!
+    assert!(INVESTIGATION_PERSONA.contains("get_profile_hotspots"));
+    assert!(INVESTIGATION_PERSONA.contains("compare_profiles"));
+    assert!(INVESTIGATION_PERSONA.contains("get_profile_function"));
+
+    // 2. Live ClickHouse test with frameless ProfileSampleItemV3 rows + ProfileStackV1 lookup!
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, clickhouse) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&[
+            "ProfileItemV3",
+            "ProfileSampleItemV3",
+            "ProfileStackV1"
+        ])
+        .await?
+    );
+    let project_id = Uuid::new_v4();
+    let service_id = Uuid::new_v4();
+    let now = Utc::now();
+    let retention = (now + chrono::Duration::days(7))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let before_ts = now - chrono::Duration::minutes(90);
+    let change_ts = now - chrono::Duration::minutes(60);
+    let after_ts = now - chrono::Duration::minutes(15);
+
+    let fmt_ts = |dt: chrono::DateTime<Utc>| dt.format("%Y-%m-%d %H:%M:%S.%f").to_string();
+    let to_ns = |dt: chrono::DateTime<Utc>| dt.timestamp_nanos_opt().unwrap_or(0);
+
+    // Seed ProfileStackV1 with two deduplicated stack hashes (leaf -> caller)
+    let stacks_ndjson = [
+        json!({
+            "projectId": project_id.to_string(),
+            "stacktraceHash": "hash-fast-v1",
+            "stacktrace": [
+                "parse_headers@src/http/parser.rs:42",
+                "handle_request@src/http/server.rs:108"
+            ],
+            "retentionDate": retention,
+        }),
+        json!({
+            "projectId": project_id.to_string(),
+            "stacktraceHash": "hash-slow-v2",
+            "stacktrace": [
+                "regex_scan_payload@src/checkout/validator.rs:88",
+                "checkout_handler@src/checkout/handler.rs:210"
+            ],
+            "retentionDate": retention,
+        }),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    clickhouse
+        .insert_json_each_row_bytes("ProfileStackV1", stacks_ndjson.as_bytes())
+        .await?;
+
+    // Seed FRAMELESS ProfileSampleItemV3 rows (`stacktrace: []`, `stacktraceHash: ...`)
+    let samples_ndjson = [
+        // Before window: 80% parse_headers, 20% regex_scan_payload
+        json!({
+            "projectId": project_id.to_string(),
+            "primaryEntityId": service_id.to_string(),
+            "profileId": Uuid::new_v4().to_string(),
+            "time": fmt_ts(before_ts),
+            "timeUnixNano": to_ns(before_ts),
+            "profileType": "cpu",
+            "stacktrace": [],
+            "stacktraceHash": "hash-fast-v1",
+            "frameTypes": ["rust", "rust"],
+            "value": 800,
+            "retentionDate": retention,
+        }),
+        json!({
+            "projectId": project_id.to_string(),
+            "primaryEntityId": service_id.to_string(),
+            "profileId": Uuid::new_v4().to_string(),
+            "time": fmt_ts(before_ts),
+            "timeUnixNano": to_ns(before_ts),
+            "profileType": "cpu",
+            "stacktrace": [],
+            "stacktraceHash": "hash-slow-v2",
+            "frameTypes": ["rust", "rust"],
+            "value": 200,
+            "retentionDate": retention,
+        }),
+        // After window: 10% parse_headers, 90% regex_scan_payload (regression!)
+        json!({
+            "projectId": project_id.to_string(),
+            "primaryEntityId": service_id.to_string(),
+            "profileId": Uuid::new_v4().to_string(),
+            "time": fmt_ts(after_ts),
+            "timeUnixNano": to_ns(after_ts),
+            "profileType": "cpu",
+            "stacktrace": [],
+            "stacktraceHash": "hash-fast-v1",
+            "frameTypes": ["rust", "rust"],
+            "value": 100,
+            "retentionDate": retention,
+        }),
+        json!({
+            "projectId": project_id.to_string(),
+            "primaryEntityId": service_id.to_string(),
+            "profileId": Uuid::new_v4().to_string(),
+            "time": fmt_ts(after_ts),
+            "timeUnixNano": to_ns(after_ts),
+            "profileType": "cpu",
+            "stacktrace": [],
+            "stacktraceHash": "hash-slow-v2",
+            "frameTypes": ["rust", "rust"],
+            "value": 900,
+            "retentionDate": retention,
+        }),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    clickhouse
+        .insert_json_each_row_bytes("ProfileSampleItemV3", samples_ndjson.as_bytes())
+        .await?;
+
+    let server = ch_db.server();
+    let reads: Arc<dyn ClickHouseQueryClient> = Arc::new(HttpClickHouseQueryClient::new(
+        server.base_url.clone(),
+        server.username.clone(),
+        server.password.clone(),
+        ch_db.database(),
+    )?);
+    let exec = PgClickHouseToolExecutor::new(
+        pool,
+        Some(reads),
+        ToolCallerContext {
+            project_id,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    );
+
+    // 1. get_profile_hotspots hydrates frameless rows -> regex_scan_payload is #1 at 90% self share!
+    let hs_out = exec
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "get_profile_hotspots",
+            json!({
+                "serviceId": service_id.to_string(),
+                "startTime": change_ts.to_rfc3339(),
+                "endTime": now.to_rfc3339()
+            })
+            .as_object()
+            .ok_or("args")?,
+        )
+        .await?;
+    let hs: Value = serde_json::from_str(&hs_out.text)?;
+    assert_eq!(hs["windowTotal"], json!(1000), "{hs}");
+    assert_eq!(
+        hs["hotspots"][0]["function"],
+        json!("regex_scan_payload"),
+        "{hs}"
+    );
+    assert_eq!(hs["hotspots"][0]["selfSharePct"], json!(90.0), "{hs}");
+
+    // 2. compare_profiles detects +70% growth in regex_scan_payload across changeTime!
+    let cmp_out = exec
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "compare_profiles",
+            json!({
+                "serviceId": service_id.to_string(),
+                "changeTime": change_ts.to_rfc3339(),
+                "windowMinutes": 60
+            })
+            .as_object()
+            .ok_or("args")?,
+        )
+        .await?;
+    let cmp: Value = serde_json::from_str(&cmp_out.text)?;
+    assert_eq!(cmp["beforeWindow"]["totalValue"], json!(1000), "{cmp}");
+    assert_eq!(cmp["afterWindow"]["totalValue"], json!(1000), "{cmp}");
+    assert_eq!(
+        cmp["slower"][0]["function"],
+        json!("regex_scan_payload"),
+        "{cmp}"
+    );
+
+    // 3. get_profile_function finds regex_scan_payload and its caller checkout_handler!
+    let fn_out = exec
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "get_profile_function",
+            json!({
+                "serviceId": service_id.to_string(),
+                "functionName": "regex_scan_payload",
+                "startTime": change_ts.to_rfc3339(),
+                "endTime": now.to_rfc3339()
+            })
+            .as_object()
+            .ok_or("args")?,
+        )
+        .await?;
+    let fn_json: Value = serde_json::from_str(&fn_out.text)?;
+    assert_eq!(fn_json["found"], json!(true), "{fn_json}");
+    assert!(
+        fn_json["callers"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|x| x["function"] == "checkout_handler")),
+        "expected caller checkout_handler in hydrated profile function: {fn_json}"
+    );
 
     Ok(())
 }
