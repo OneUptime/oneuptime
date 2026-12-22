@@ -38,6 +38,7 @@ use crate::rum::tombstone::{
 use crate::rum::user_keys::build_user_keys;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_blob::BlobStore;
 use ou_cache::ValkeyCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{
@@ -47,6 +48,7 @@ use ou_db_ch::{
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::executors::support::delete_session_replay_blobs;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -271,6 +273,7 @@ struct ErasureStore<'a> {
     pool: &'a PgPool,
     clickhouse: &'a ClickHouseClient,
     valkey: Option<&'a ValkeyCacheBackend>,
+    blob_store: Option<&'a BlobStore>,
     env: &'a EnvSource,
     cluster: &'a str,
 }
@@ -662,6 +665,19 @@ impl ErasureStore<'_> {
         // find a session through it.
         self.erase_session_rows("RumSessionChunkV1", project_id, session_ids)
             .await?;
+        // Delete any offloaded `session-replay/{projectId}/{sessionId}/...` blobs
+        // BEFORE deleting `RumSessionV1` headers so a transient object-store failure
+        // fails closed and retries the exact same session batch (#16364).
+        if let Some(blob_store) = self.blob_store {
+            let blobs_deleted =
+                delete_session_replay_blobs(blob_store, &project_id.to_string(), session_ids)
+                    .await?;
+            if blobs_deleted > 0 {
+                tracing::info!(
+                    "{PROCESS_SESSION_ERASURE_REQUESTS}: deleted {blobs_deleted} offloaded session replay blob(s) in project {project_id}"
+                );
+            }
+        }
         if !trace_ids.is_empty() {
             tracing::info!(
                 "{PROCESS_SESSION_ERASURE_REQUESTS}: erasing the logs, exceptions and spans of {} trace(s) that belong to erased sessions alone in project {project_id}",
@@ -1042,10 +1058,12 @@ pub async fn process_pending_erasure_requests(
             "CLICKHOUSE_CLUSTER_NAME must be letters, digits, '_', '-' and '.', not {cluster:?}"
         ));
     }
+    let blob_store = deps.effective_blob_store()?;
     let store = ErasureStore {
         pool: &deps.pool,
         clickhouse,
         valkey: deps.valkey.as_deref(),
+        blob_store: blob_store.as_ref(),
         env: &deps.env,
         cluster: &cluster,
     };

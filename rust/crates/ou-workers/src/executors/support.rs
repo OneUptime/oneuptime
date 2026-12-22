@@ -12,6 +12,7 @@ use crate::cron::HandlerError;
 use async_trait::async_trait;
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
 use ou_admin::health_history::HealthCheck;
+use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
 use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_crypto::read_stored_value;
@@ -187,6 +188,10 @@ pub struct ExecutorDeps {
     /// Where telemetry a job reads itself is ingested: the server's own metrics ingest, which
     /// the server sets. None where it set none: such a job reads nothing it cannot hand on.
     pub telemetry_importer: Option<Arc<dyn TelemetryImporter>>,
+    /// Optional explicit [`BlobStore`] (e.g. injected in tests or server bootstrap). When
+    /// `None`, [`Self::effective_blob_store`] resolves from `BLOB_STORE_BACKEND` /
+    /// `BLOB_STORE_LOCAL_DIR` in [`Self::env`] if explicitly configured.
+    pub blob_store: Option<BlobStore>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -219,6 +224,7 @@ impl fmt::Debug for ExecutorDeps {
             .field("enterprise_features", &self.enterprise_features)
             .field("has_claims", &self.claims.is_some())
             .field("telemetry_importer", &self.telemetry_importer)
+            .field("has_blob_store", &self.blob_store.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -249,7 +255,34 @@ impl ExecutorDeps {
             claims: None,
             trial_gate: Arc::new(NothingHeldBack),
             telemetry_importer: None,
+            blob_store: None,
         }
+    }
+
+    /// The same stores, using `blob_store` for object storage operations (such as
+    /// deleting offloaded session replay chunks on GDPR erasure or retention cleanup).
+    #[must_use]
+    pub fn with_blob_store(mut self, blob_store: BlobStore) -> Self {
+        self.blob_store = Some(blob_store);
+        self
+    }
+
+    /// Resolves the active [`BlobStore`]: uses [`Self::blob_store`] when wired
+    /// explicitly, else initializes one from `BLOB_STORE_BACKEND` / `BLOB_STORE_LOCAL_DIR`
+    /// in [`Self::env`] when explicitly configured. Returns `Ok(None)` when no blob
+    /// store is configured.
+    pub fn effective_blob_store(&self) -> Result<Option<BlobStore>, String> {
+        if let Some(ref store) = self.blob_store {
+            return Ok(Some(store.clone()));
+        }
+        let (config, is_explicit) = BlobBackendConfig::from_env_with_explicit(&self.env)
+            .map_err(|err| format!("BlobStore configuration error: {err}"))?;
+        if !is_explicit {
+            return Ok(None);
+        }
+        BlobStore::from_config(&config)
+            .map(Some)
+            .map_err(|err| format!("BlobStore initialization error: {err}"))
     }
 
     /// The same stores, handing telemetry the jobs read themselves to `importer`.
@@ -569,9 +602,114 @@ pub async fn bump_cache_generations(
     }
 }
 
+/// Encodes a single session-replay `ou-blob` key segment identically to
+/// `ou_ingest::session_replay::sanitize_session_replay_blob_segment`, keeping
+/// standard IDs verbatim while safely hex-encoding empty, `.`, `..`, `_enc_*`,
+/// `/`, `\`, or control-character segments.
+pub fn sanitize_session_replay_blob_segment(segment: &str) -> String {
+    let unsafe_segment = segment.is_empty()
+        || segment == "."
+        || segment == ".."
+        || segment.starts_with("_enc_")
+        || segment
+            .bytes()
+            .any(|b| matches!(b, b'/' | b'\\' | 0x00..=0x1f | 0x7f));
+    if !unsafe_segment {
+        return segment.to_string();
+    }
+    format!("_enc_{}", hex::encode(segment.as_bytes()))
+}
+
+/// Decodes a segment produced by [`sanitize_session_replay_blob_segment`] back
+/// to the original identifier (returning the raw segment if it was not encoded
+/// or cannot be decoded as UTF-8).
+pub fn decode_session_replay_blob_segment(segment: &str) -> String {
+    if let Some(hex_part) = segment.strip_prefix("_enc_") {
+        if let Ok(bytes) = hex::decode(hex_part) {
+            if let Ok(text) = String::from_utf8(bytes) {
+                return text;
+            }
+        }
+    }
+    segment.to_string()
+}
+
+/// Returns the canonical `ou-blob` key prefix (`session-replay/{project}/{session}`)
+/// under which a session's offloaded replay chunks are stored.
+pub fn session_replay_session_blob_prefix(project_id: &str, session_id: &str) -> String {
+    let project = sanitize_session_replay_blob_segment(project_id);
+    let session = sanitize_session_replay_blob_segment(session_id);
+    format!("session-replay/{project}/{session}")
+}
+
+/// Deletes every offloaded session replay chunk blob under
+/// `session-replay/{projectId}/{sessionId}/...` for all `session_ids`.
+///
+/// Matches strictly on the `{prefix}/` boundary so neighbor session IDs
+/// (e.g. `sess-1` vs `sess-10`) are never touched, ignores `BlobError::NotFound`
+/// so retries are idempotent, and propagates real storage I/O failures so GDPR
+/// erasure never reports `Completed` while PII blobs remain (#16364).
+pub async fn delete_session_replay_blobs(
+    blob_store: &BlobStore,
+    project_id: &str,
+    session_ids: &[String],
+) -> Result<u64, String> {
+    let mut deleted = 0_u64;
+    for session_id in session_ids {
+        if session_id.is_empty() {
+            continue;
+        }
+        let prefix = session_replay_session_blob_prefix(project_id, session_id);
+        deleted =
+            deleted.saturating_add(delete_blobs_strictly_under_prefix(blob_store, &prefix).await?);
+
+        // Also clean up any legacy pre-sanitization blobs when `session_id` needed
+        // encoding (e.g. contained `/`), ignoring `InvalidKey` for traversal inputs.
+        let legacy_prefix = format!("session-replay/{project_id}/{session_id}");
+        if legacy_prefix != prefix {
+            match delete_blobs_strictly_under_prefix(blob_store, &legacy_prefix).await {
+                Ok(n) => deleted = deleted.saturating_add(n),
+                Err(err) if err.contains("invalid blob key") => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    Ok(deleted)
+}
+
+async fn delete_blobs_strictly_under_prefix(
+    blob_store: &BlobStore,
+    prefix: &str,
+) -> Result<u64, String> {
+    let metas = match blob_store.list_prefix(prefix).await {
+        Ok(metas) => metas,
+        Err(BlobError::NotFound(_)) => return Ok(0),
+        Err(err) => return Err(format!("blob list failed for '{prefix}': {err}")),
+    };
+    let strict_prefix = format!("{prefix}/");
+    let mut deleted = 0_u64;
+    for meta in metas {
+        if !meta.key.starts_with(&strict_prefix) {
+            continue;
+        }
+        match blob_store.delete(&meta.key).await {
+            Ok(()) => deleted = deleted.saturating_add(1),
+            Err(BlobError::NotFound(_)) => {}
+            Err(err) => {
+                return Err(format!(
+                    "blob delete failed for session replay key '{}': {err}",
+                    meta.key
+                ));
+            }
+        }
+    }
+    Ok(deleted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Bytes;
 
     #[test]
     fn base36_is_javascripts() {
@@ -645,6 +783,71 @@ mod tests {
         .await;
         assert!(base.cache.get("ns-test-k1").await?.is_some());
         assert!(base.cache.get("ns-test-k2").await?.is_some());
+
+        // Blob store resolution & strict session-replay prefix deletion (#16364).
+        assert!(base.effective_blob_store()?.is_none());
+        let mem_blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+        let with_blob = base.clone().with_blob_store(mem_blob.clone());
+        assert!(with_blob.effective_blob_store()?.is_some());
+        let mut explicit_env = EnvSource::new();
+        explicit_env.set("BLOB_STORE_BACKEND", "memory");
+        assert!(base
+            .clone()
+            .with_env(explicit_env)
+            .effective_blob_store()?
+            .is_some());
+
+        // Segment encode/decode round-trip and injectivity.
+        assert_eq!(sanitize_session_replay_blob_segment("sess-1"), "sess-1");
+        let encoded_evil = sanitize_session_replay_blob_segment("../evil/sub");
+        assert!(encoded_evil.starts_with("_enc_"));
+        assert_eq!(
+            decode_session_replay_blob_segment(&encoded_evil),
+            "../evil/sub"
+        );
+        assert_eq!(decode_session_replay_blob_segment("plain"), "plain");
+
+        // Deleting `sess-1` and `../evil/sub` removes ONLY their blobs, leaving `sess-10` untouched.
+        mem_blob
+            .put("session-replay/p1/sess-1/tab-a/0", Bytes::from_static(b"a"))
+            .await?;
+        mem_blob
+            .put("session-replay/p1/sess-1/tab-b/1", Bytes::from_static(b"b"))
+            .await?;
+        mem_blob
+            .put(
+                "session-replay/p1/sess-10/tab-a/0",
+                Bytes::from_static(b"keep-neighbor"),
+            )
+            .await?;
+        let evil_key = format!(
+            "{}/tab-a/0",
+            session_replay_session_blob_prefix("p1", "../evil/sub")
+        );
+        mem_blob.put(&evil_key, Bytes::from_static(b"evil")).await?;
+        let deleted = delete_session_replay_blobs(
+            &mem_blob,
+            "p1",
+            &[
+                "sess-1".to_string(),
+                "../evil/sub".to_string(),
+                String::new(),
+            ],
+        )
+        .await?;
+        assert_eq!(deleted, 3);
+        assert!(mem_blob
+            .get("session-replay/p1/sess-1/tab-a/0")
+            .await
+            .is_err());
+        assert!(mem_blob.get(&evil_key).await.is_err());
+        assert_eq!(
+            mem_blob
+                .get("session-replay/p1/sess-10/tab-a/0")
+                .await?
+                .as_ref(),
+            b"keep-neighbor"
+        );
         Ok(())
     }
 }

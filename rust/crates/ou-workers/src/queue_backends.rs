@@ -7,7 +7,8 @@ use crate::queues::{QueueName, QueueRetention, MAX_JOBS_PER_BULK_ADD};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_jobs::{
-    retry_backoff_for_attempt, ClaimedJob, EnqueueJob, JobFailure, NackOutcome, PgJobQueue,
+    is_waiting_dedup_unique_violation, retry_backoff_for_attempt, ClaimedJob, EnqueueJob,
+    JobFailure, NackOutcome, PgJobQueue, JOBS_NOTIFY_CHANNEL,
 };
 use ou_runtime::app_metrics::worker::QueueSizes;
 use parking_lot::Mutex;
@@ -317,23 +318,84 @@ impl WorkerQueueBackend for PgQueueBackend {
         delay: Duration,
     ) -> Result<bool, WorkerError> {
         let delay_secs = delay.as_secs_f64().max(0.001);
-        let res = sqlx::query(
-            r#"UPDATE "ou_jobs"
-               SET "status" = 'queued',
+        let attempt = sqlx::query(
+            r#"WITH "target" AS (
+                   SELECT "id",
+                          ("waiting_dedup_key" IS NOT NULL AND EXISTS (
+                              SELECT 1 FROM "ou_jobs" w
+                              WHERE w."queue" = "ou_jobs"."queue"
+                                AND w."waiting_dedup_key" = "ou_jobs"."waiting_dedup_key"
+                                AND w."status" = 'queued'
+                          )) AS "superseded"
+                   FROM "ou_jobs"
+                   WHERE "id" = $1 AND "status" = 'running' AND "locked_by" = $2
+                   FOR UPDATE
+               )
+               UPDATE "ou_jobs" j
+               SET "status" = CASE WHEN t."superseded" THEN 'completed' ELSE 'queued' END,
                    "locked_by" = NULL,
                    "lease_expires_at" = NULL,
-                   "attempts" = GREATEST(0, "attempts" - 1),
-                   "available_at" = NOW() + make_interval(secs => $3),
+                   "attempts" = CASE WHEN t."superseded" THEN j."attempts" ELSE GREATEST(0, j."attempts" - 1) END,
+                   "available_at" = CASE WHEN t."superseded" THEN j."available_at" ELSE NOW() + make_interval(secs => $3) END,
                    "updated_at" = NOW()
-               WHERE "id" = $1 AND "status" = 'running' AND "locked_by" = $2"#,
+               FROM "target" t
+               WHERE j."id" = t."id"
+               RETURNING j."queue", j."status""#,
         )
         .bind(job_id)
         .bind(worker_id)
         .bind(delay_secs)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| WorkerError::Queue(e.to_string()))?;
-        Ok(res.rows_affected() == 1)
+        .fetch_optional(&self.pool)
+        .await;
+
+        let (moved, notify_queue): (bool, Option<String>) = match attempt {
+            Ok(Some(row)) => {
+                let status: String = row
+                    .try_get("status")
+                    .map_err(|e| WorkerError::Queue(e.to_string()))?;
+                let queue: String = row
+                    .try_get("queue")
+                    .map_err(|e| WorkerError::Queue(e.to_string()))?;
+                let notify = (status == "completed").then_some(queue);
+                (true, notify)
+            }
+            Ok(None) => (false, None),
+            Err(err) if is_waiting_dedup_unique_violation(&err) => {
+                let retired = sqlx::query(
+                    r#"UPDATE "ou_jobs"
+                       SET "status" = 'completed',
+                           "locked_by" = NULL,
+                           "lease_expires_at" = NULL,
+                           "updated_at" = NOW()
+                       WHERE "id" = $1 AND "status" = 'running' AND "locked_by" = $2
+                       RETURNING "queue""#,
+                )
+                .bind(job_id)
+                .bind(worker_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| WorkerError::Queue(e.to_string()))?;
+                match retired {
+                    Some(row) => {
+                        let queue: String = row
+                            .try_get("queue")
+                            .map_err(|e| WorkerError::Queue(e.to_string()))?;
+                        (true, Some(queue))
+                    }
+                    None => (false, None),
+                }
+            }
+            Err(err) => return Err(WorkerError::Queue(err.to_string())),
+        };
+
+        if let Some(queue) = notify_queue {
+            let _ = sqlx::query("SELECT pg_notify($1, $2)")
+                .bind(JOBS_NOTIFY_CHANNEL)
+                .bind(&queue)
+                .execute(&self.pool)
+                .await;
+        }
+        Ok(moved)
     }
 
     async fn backlog_size(&self, queue: QueueName) -> Result<u64, WorkerError> {

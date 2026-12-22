@@ -1,13 +1,17 @@
+use super::pinned_sessions::*;
 use super::product_analytics_and_rum::*;
 use super::recording_rules::*;
 use super::*;
 use crate::catalog::{find_job_spec, DomainJobExecutor};
 use crate::cron::WorkerJobContext;
 use crate::execution::JobDeadline;
+use crate::executors::support::session_replay_session_blob_prefix;
 use crate::queues::QueueName;
 use crate::test_helpers::{capture_mail_service, seed_row, test_deps, unreachable_ch_client};
+use axum::body::Bytes;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use fred::interfaces::KeysInterface;
+use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
 use ou_cache::ValkeyCacheBackend;
 use ou_config::EnvSource;
 use serde_json::{json, Map, Value};
@@ -906,7 +910,11 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
                 ),
             )
             .await?;
-        assert!(rec2.records_processed >= 2);
+        assert!(rec2.records_processed >= 1);
+        let _: i64 = vk
+            .client()
+            .del(reverted_pin_marker_key(&project_id.to_string(), ended_sid))
+            .await?;
     }
 
     // 7. Recording rules: all log aggregate types (Sum/Avg/Min/Max/P50/P75/P90/P95/P99/fallback) +
@@ -978,5 +986,478 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
             .await?;
     assert!(rolled_back.is_none());
 
+    Ok(())
+}
+
+/// Regression test for #16363 (`R2-T6-02`) and #16364 (`R2-T6-03` blob retention):
+/// proves against live Postgres, ClickHouse, Valkey, and `ou-blob` that:
+/// 1. `Rum:MaterializePinnedSessions` NEVER copies a GDPR-tombstoned session (and
+///    deletes its pin), prunes orphaned pins with missing headers or zero chunks,
+///    and fails closed with `CronRunReport::partial` when Valkey is unavailable.
+/// 2. `Rum:ReconcilePinnedCopies` NEVER resurrects a GDPR-tombstoned session whose
+///    Postgres pin was deleted while ClickHouse's async `ALTER DELETE` is pending,
+///    explicitly reverts lapsed pins whose pinned copy `retentionDate <= now()`,
+///    computes ordinary retention from remaining non-pinned chunks (`now() - 1 day`
+///    when none remain), sets `replay:pin:reverted:<p>:<s>` to skip redundant
+///    second-run reverts, and fails closed when Valkey is unavailable.
+/// 3. `Rum:EnforceProductAnalyticsRetention` deletes expired offloaded
+///    `session-replay/{project}/{session}/...` blobs while keeping blobs for live
+///    and actively pinned sessions.
+#[tokio::test]
+async fn pinned_sessions_never_resurrect_gdpr_erased_data_and_retention_cleans_blobs(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    let Some(vk_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let vk = Arc::new(ValkeyCacheBackend::connect(&vk_url).await?);
+
+    let project_id = Uuid::new_v4();
+    let app_id = Uuid::new_v4();
+    seed_row(
+        &pool,
+        &project_id.to_string(),
+        "Project",
+        json!({ "_id": project_id, "name": "GdprPinProj", "slug": format!("gdpr-pin-{project_id}") }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &project_id.to_string(),
+        "RumApplication",
+        json!({ "_id": app_id, "projectId": project_id, "name": "GdprApp", "slug": "gdpr-app", "appIdentifier": "gdpr-app" }),
+    )
+    .await?;
+
+    let now = Utc::now();
+    let start_ts = (now - ChronoDuration::hours(2))
+        .format("%Y-%m-%d %H:%M:%S%.3f")
+        .to_string();
+    let future_ret = (now + ChronoDuration::days(10))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let past_ret = (now - ChronoDuration::hours(2))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let created_ts = (now - ChronoDuration::hours(1))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+
+    // Seed finalized sessions & chunks:
+    // - `erased-mat`: tombstoned BEFORE materialization (must NOT be copied; pin removed)
+    // - `erased-rec`: has an existing `isPinnedCopy = true` row in CH, NO pin in PG (erasure
+    //   deleted pin while CH mutation is in flight), tombstoned in Valkey -> reconcile MUST
+    //   NOT insert any new RumSessionV1 header row!
+    // - `lapsed-past-ch`: lapsed pin whose CH pinned copy ALREADY has `retentionDate <= now()`
+    //   AND zero remaining non-pinned chunks -> reconcile MUST still revert it to past retention
+    //   and remove its pin & expired blobs!
+    // - `unpinned-keep-ord`: unpinned session with a live non-pinned chunk (`future_ret`) ->
+    //   reconcile MUST revert header using ordinary chunk retention, set Valkey marker, and
+    //   skip a second run!
+    // - `orphan-no-chunks`: finalized header, ZERO chunks -> materialize MUST prune pin!
+    // - `orphan-no-header`: NO header in CH -> materialize MUST prune pin!
+    for (sid, is_pinned_copy, ret_date, version, pii_label) in [
+        ("erased-mat", false, &future_ret, 1_u64, "alice@secret.test"),
+        ("erased-rec", true, &future_ret, 2_u64, "bob@secret.test"),
+        ("lapsed-past-ch", true, &past_ret, 2_u64, "lapsed@test"),
+        (
+            "unpinned-keep-ord",
+            true,
+            &future_ret,
+            2_u64,
+            "unpinned@test",
+        ),
+        ("orphan-no-chunks", false, &future_ret, 1_u64, "orphan@test"),
+        ("live-blob-sess", false, &future_ret, 1_u64, "live@test"),
+    ] {
+        ch.insert_json_each_row_bytes(
+            "RumSessionV1",
+            format!(
+                "{}\n",
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "projectId": project_id.to_string(),
+                    "rumApplicationId": app_id.to_string(),
+                    "primaryEntityId": app_id.to_string(),
+                    "primaryEntityType": "RumApplication",
+                    "sessionId": sid,
+                    "startTime": start_ts,
+                    "endTime": start_ts,
+                    "version": version,
+                    "isFinalized": true,
+                    "isPinnedCopy": is_pinned_copy,
+                    "identifiedUserLabel": pii_label,
+                    "retentionDate": ret_date,
+                })
+            )
+            .as_bytes(),
+        )
+        .await?;
+    }
+    for (sid, is_pinned_copy, ret_date) in [
+        ("erased-mat", false, &future_ret),
+        ("erased-rec", true, &future_ret),
+        ("lapsed-past-ch", true, &past_ret),
+        ("unpinned-keep-ord", false, &future_ret),
+        ("unpinned-keep-ord", true, &future_ret),
+    ] {
+        ch.insert_json_each_row_bytes(
+            "RumSessionChunkV1",
+            format!(
+                "{}\n",
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": created_ts,
+                    "projectId": project_id.to_string(),
+                    "rumApplicationId": app_id.to_string(),
+                    "primaryEntityId": app_id.to_string(),
+                    "primaryEntityType": "RumApplication",
+                    "sessionId": sid,
+                    "tabId": "tab-1",
+                    "chunkIndex": 0,
+                    "version": 1,
+                    "hasFullSnapshot": true,
+                    "isFinal": true,
+                    "isPinnedCopy": is_pinned_copy,
+                    "retentionDate": ret_date,
+                })
+            )
+            .as_bytes(),
+        )
+        .await?;
+    }
+
+    // Tombstone `erased-mat` and `erased-rec` in Valkey.
+    let erased_key = format!("replay:erased:{project_id}");
+    let _: i64 = fred::interfaces::ClientLike::custom(
+        vk.client(),
+        fred::types::CustomCommand::new_static("SADD", fred::types::ClusterHash::FirstKey, false),
+        vec![
+            erased_key.clone(),
+            "erased-mat".to_string(),
+            "erased-rec".to_string(),
+        ],
+    )
+    .await?;
+
+    // Seed pins in Postgres.
+    let pin_erased = Uuid::new_v4();
+    let pin_orphan_no_chunks = Uuid::new_v4();
+    let pin_orphan_no_header = Uuid::new_v4();
+    let pin_lapsed_past_ch = Uuid::new_v4();
+    let pin_active_blob = Uuid::new_v4();
+    for (pin_id, sid, expires_at, mat_at) in [
+        (
+            pin_erased,
+            "erased-mat",
+            Some(now + ChronoDuration::days(30)),
+            None,
+        ),
+        (
+            pin_orphan_no_chunks,
+            "orphan-no-chunks",
+            Some(now + ChronoDuration::days(30)),
+            None,
+        ),
+        (
+            pin_orphan_no_header,
+            "orphan-no-header",
+            Some(now + ChronoDuration::days(30)),
+            None,
+        ),
+        (
+            pin_lapsed_past_ch,
+            "lapsed-past-ch",
+            Some(now - ChronoDuration::minutes(30)),
+            Some(now - ChronoDuration::days(2)),
+        ),
+        (
+            pin_active_blob,
+            "pinned-blob-sess",
+            Some(now + ChronoDuration::days(30)),
+            Some(now - ChronoDuration::hours(1)),
+        ),
+    ] {
+        let mut row = json!({
+            "_id": pin_id,
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": sid,
+        });
+        if let Some(exp) = expires_at {
+            row["expiresAt"] = json!(exp.to_rfc3339());
+        }
+        if let Some(mat) = mat_at {
+            row["materializedAt"] = json!(mat.to_rfc3339());
+        }
+        seed_row(&pool, &project_id.to_string(), "RumSessionPin", row).await?;
+    }
+
+    // Seed blobs for retention cleanup verification (#16364):
+    // - `lapsed-past-ch` -> deleted when lapsed pin reverts with 0 ordinary chunks
+    // - `expired-blob-sess` -> no CH rows and no active pin -> deleted by retention job
+    // - `live-blob-sess` -> has live CH header -> preserved
+    // - `pinned-blob-sess` -> has active PG pin -> preserved
+    let blob_store = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let key_lapsed = format!(
+        "{}/tab-1/0",
+        session_replay_session_blob_prefix(&project_id.to_string(), "lapsed-past-ch")
+    );
+    let key_expired = format!(
+        "{}/tab-1/0",
+        session_replay_session_blob_prefix(&project_id.to_string(), "expired-blob-sess")
+    );
+    let key_live = format!(
+        "{}/tab-1/0",
+        session_replay_session_blob_prefix(&project_id.to_string(), "live-blob-sess")
+    );
+    let key_pinned = format!(
+        "{}/tab-1/0",
+        session_replay_session_blob_prefix(&project_id.to_string(), "pinned-blob-sess")
+    );
+    for (k, v) in [
+        (&key_lapsed, b"lapsed-blob".as_slice()),
+        (&key_expired, b"expired-blob".as_slice()),
+        (&key_live, b"live-blob".as_slice()),
+        (&key_pinned, b"pinned-blob".as_slice()),
+    ] {
+        blob_store.put(k, Bytes::copy_from_slice(v)).await?;
+    }
+
+    // A. Fail-closed check: WITHOUT Valkey, materialize & reconcile refuse to write
+    //    and mark `CronRunReport` partial failure!
+    let no_valkey_exec = TelemetryExecutor::new(
+        test_deps(pool.clone())
+            .with_clickhouse(ch.clone())
+            .with_blob_store(blob_store.clone()),
+    );
+    let mat_spec = find_job_spec("Rum:MaterializePinnedSessions", false).ok_or("mat spec")?;
+    let rec_spec = find_job_spec("Rum:ReconcilePinnedCopies", false).ok_or("rec spec")?;
+    let no_vk_mat_ctx = WorkerJobContext::new(
+        mat_spec.name,
+        QueueName::Worker,
+        json!({}),
+        JobDeadline::none(),
+    );
+    let no_vk_mat_res = no_valkey_exec.execute(mat_spec, &no_vk_mat_ctx).await?;
+    assert_eq!(no_vk_mat_res.records_processed, 0);
+    assert!(
+        no_vk_mat_ctx.report.has_failed(),
+        "materialize must fail closed when Valkey is disconnected"
+    );
+    let no_vk_rec_ctx = WorkerJobContext::new(
+        rec_spec.name,
+        QueueName::Worker,
+        json!({}),
+        JobDeadline::none(),
+    );
+    let no_vk_rec_res = no_valkey_exec.execute(rec_spec, &no_vk_rec_ctx).await?;
+    assert_eq!(no_vk_rec_res.records_processed, 0);
+    assert!(
+        no_vk_rec_ctx.report.has_failed(),
+        "reconcile must fail closed when Valkey is disconnected"
+    );
+
+    // B. Run MaterializePinnedSessions WITH Valkey:
+    //    - `erased-mat` is NEVER copied (0 `isPinnedCopy = true` rows) and its pin is deleted!
+    //    - `orphan-no-chunks` and `orphan-no-header` pins are pruned!
+    let live_exec = TelemetryExecutor::new(
+        test_deps(pool.clone())
+            .with_clickhouse(ch.clone())
+            .with_valkey(Arc::clone(&vk))
+            .with_blob_store(blob_store.clone()),
+    );
+    let mat_ctx = WorkerJobContext::new(
+        mat_spec.name,
+        QueueName::Worker,
+        json!({}),
+        JobDeadline::none(),
+    );
+    let mat_res = live_exec.execute(mat_spec, &mat_ctx).await?;
+    assert_eq!(mat_res.records_processed, 0);
+    assert!(!mat_ctx.report.has_failed());
+
+    let db_name = ch.database();
+    #[derive(Debug, Deserialize)]
+    struct CntRow {
+        cnt: u64,
+    }
+    let erased_mat_pinned_cnt = ch
+        .query_readonly_json_rows::<CntRow>(
+            &format!(
+                "SELECT count() AS cnt FROM {db_name}.RumSessionV1 \
+                 WHERE projectId = '{project_id}' AND sessionId = 'erased-mat' AND isPinnedCopy = true"
+            ),
+            15,
+        )
+        .await?
+        .first()
+        .map(|r| r.cnt)
+        .unwrap_or(99);
+    assert_eq!(
+        erased_mat_pinned_cnt, 0,
+        "GDPR-erased session must NEVER be materialized as pinned copy"
+    );
+
+    // All three unmaterialized pins (`erased-mat`, `orphan-no-chunks`, `orphan-no-header`) were deleted.
+    let remaining_unmat_pins: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RumSessionPin" WHERE "_id" = ANY($1)"#)
+            .bind(vec![pin_erased, pin_orphan_no_chunks, pin_orphan_no_header])
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(remaining_unmat_pins, 0);
+
+    // C. Run ReconcilePinnedCopies WITH Valkey:
+    //    - `erased-rec` has NO new `isPinnedCopy = false` resurrected header row!
+    //    - `lapsed-past-ch` IS reverted (receiving a non-pinned header row with past
+    //      retentionDate), its PG pin is removed, AND its expired blob is deleted!
+    //    - `unpinned-keep-ord` IS reverted (receiving a non-pinned header row matching its
+    //      ordinary chunk retentionDate), and its Valkey marker `replay:pin:reverted:...` is set!
+    let rec_ctx = WorkerJobContext::new(
+        rec_spec.name,
+        QueueName::Worker,
+        json!({}),
+        JobDeadline::none(),
+    );
+    let rec_res = live_exec.execute(rec_spec, &rec_ctx).await?;
+    assert_eq!(rec_res.records_processed, 2);
+    assert!(!rec_ctx.report.has_failed());
+
+    let resurrected_erased_cnt = ch
+        .query_readonly_json_rows::<CntRow>(
+            &format!(
+                "SELECT count() AS cnt FROM {db_name}.RumSessionV1 \
+                 WHERE projectId = '{project_id}' AND sessionId = 'erased-rec' AND isPinnedCopy = false"
+            ),
+            15,
+        )
+        .await?
+        .first()
+        .map(|r| r.cnt)
+        .unwrap_or(99);
+    assert_eq!(
+        resurrected_erased_cnt, 0,
+        "reconcile_pinned_copies MUST NOT resurrect GDPR-erased session into fresh RumSessionV1 part"
+    );
+
+    // Lapsed pin row removed from Postgres and its expired blob deleted!
+    let lapsed_pin_left: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RumSessionPin" WHERE "_id" = $1"#)
+            .bind(pin_lapsed_past_ch)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(lapsed_pin_left, 0);
+    assert!(matches!(
+        blob_store.get(&key_lapsed).await,
+        Err(BlobError::NotFound(_))
+    ));
+
+    // Lapsed session had 0 remaining non-pinned chunks, so `revert_pinned_session`
+    // wrote a past `retentionDate = now() - 1 day` (evicted by ClickHouse TTL) and
+    // submitted `ALTER DELETE` on `isPinnedCopy = true` -> zero live rows remain.
+    let lapsed_live_hdr_cnt = ch
+        .query_readonly_json_rows::<CntRow>(
+            &format!(
+                "SELECT count() AS cnt FROM {db_name}.RumSessionV1 \
+                 WHERE projectId = '{project_id}' AND sessionId = 'lapsed-past-ch' \
+                   AND retentionDate >= now()"
+            ),
+            15,
+        )
+        .await?
+        .first()
+        .map(|r| r.cnt)
+        .unwrap_or(99);
+    assert_eq!(lapsed_live_hdr_cnt, 0);
+    // Also verify `isPinnedCopy = true` rows are deleted by the mutation.
+    let mut lapsed_pinned_left = 1_u64;
+    for _ in 0..40 {
+        lapsed_pinned_left = ch
+            .query_readonly_json_rows::<CntRow>(
+                &format!(
+                    "SELECT count() AS cnt FROM {db_name}.RumSessionV1 \
+                     WHERE projectId = '{project_id}' AND sessionId = 'lapsed-past-ch' \
+                       AND isPinnedCopy = true"
+                ),
+                15,
+            )
+            .await?
+            .first()
+            .map(|r| r.cnt)
+            .unwrap_or(99);
+        if lapsed_pinned_left == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(lapsed_pinned_left, 0);
+
+    // Unpinned session with surviving non-pinned chunk received an ordinary future retentionDate,
+    // AND a second reconcile run skips it because `replay:pin:reverted:...` marker is set!
+    let unpinned_ord_hdr_cnt = ch
+        .query_readonly_json_rows::<CntRow>(
+            &format!(
+                "SELECT count() AS cnt FROM {db_name}.RumSessionV1 \
+                 WHERE projectId = '{project_id}' AND sessionId = 'unpinned-keep-ord' \
+                   AND isPinnedCopy = false AND retentionDate >= now()"
+            ),
+            15,
+        )
+        .await?
+        .first()
+        .map(|r| r.cnt)
+        .unwrap_or(0);
+    assert_eq!(unpinned_ord_hdr_cnt, 1);
+
+    let marker_unpinned = reverted_pin_marker_key(&project_id.to_string(), "unpinned-keep-ord");
+    let marker_lapsed = reverted_pin_marker_key(&project_id.to_string(), "lapsed-past-ch");
+    assert!(vk.client().exists::<i64, _>(&marker_unpinned).await? > 0);
+    assert!(vk.client().exists::<i64, _>(&marker_lapsed).await? > 0);
+
+    let rec_ctx_2 = WorkerJobContext::new(
+        rec_spec.name,
+        QueueName::Worker,
+        json!({}),
+        JobDeadline::none(),
+    );
+    let rec_res_2 = live_exec.execute(rec_spec, &rec_ctx_2).await?;
+    assert_eq!(
+        rec_res_2.records_processed, 0,
+        "second reconcile must skip recently reverted sessions via Valkey marker"
+    );
+
+    // D. Run EnforceProductAnalyticsRetention -> cleans up expired session replay blob
+    //    (`expired-blob-sess`) while preserving live (`live-blob-sess`) and pinned
+    //    (`pinned-blob-sess`) session blobs (#16364)!
+    let pa_spec = find_job_spec("Rum:EnforceProductAnalyticsRetention", false).ok_or("pa spec")?;
+    let pa_res = live_exec
+        .execute(
+            pa_spec,
+            &WorkerJobContext::new(
+                pa_spec.name,
+                QueueName::Worker,
+                json!({}),
+                JobDeadline::none(),
+            ),
+        )
+        .await?;
+    assert!(pa_res.records_processed >= 1);
+    assert!(matches!(
+        blob_store.get(&key_expired).await,
+        Err(BlobError::NotFound(_))
+    ));
+    assert_eq!(blob_store.get(&key_live).await?.as_ref(), b"live-blob");
+    assert_eq!(blob_store.get(&key_pinned).await?.as_ref(), b"pinned-blob");
+
+    // Clean up our unique Valkey keys.
+    let _: i64 = vk
+        .client()
+        .del(vec![erased_key, marker_unpinned, marker_lapsed])
+        .await?;
     Ok(())
 }

@@ -5007,10 +5007,12 @@ name = "ou-telemetry-jobs"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "chrono",
  "fred",
  "hex",
  "hmac 0.12.1",
+ "ou-blob",
  "ou-cache",
  "ou-config",
  "ou-crypto",
@@ -5027,6 +5029,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "tempfile",
  "tokio",
  "tracing",
  "uuid",
@@ -5080,6 +5083,7 @@ dependencies = [
  "http-body-util",
  "ou-admin",
  "ou-auth",
+ "ou-blob",
  "ou-cache",
  "ou-config",
  "ou-crypto",

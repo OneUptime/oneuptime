@@ -44,8 +44,10 @@ pub(super) use crate::pushed_alerts::{
 };
 pub(super) use crate::secondary_decoders::{
     build_kubernetes_cost_rows_and_metrics, cloudwatch_log_event_to_otlp,
-    decode_pyroscope_payload_to_otlp, kubernetes_cost_retention, mqtt_payload_to_otlp_metrics,
-    resolve_kubernetes_cluster_id, wrap_scope_logs,
+    decode_pyroscope_payload_to_otlp_bounded, decompress_pyroscope_if_needed,
+    kubernetes_cost_retention, mqtt_payload_to_otlp_metrics, resolve_kubernetes_cluster_id,
+    wrap_scope_logs, PyroscopeDecodeError, MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+    MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES, PYROSCOPE_TOO_LARGE_MESSAGE,
 };
 pub(super) use crate::secondary_stores::{
     DedupClaimOutcome, DedupNamespace, DATA_PIPELINE_METRICS,

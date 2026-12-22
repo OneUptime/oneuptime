@@ -58,6 +58,47 @@ pub(super) fn pyroscope_authorization_key(headers: &HeaderMap) -> Option<String>
     }
 }
 
+fn map_pyroscope_decode_error(err: PyroscopeDecodeError) -> Response {
+    match err {
+        PyroscopeDecodeError::TooLarge => {
+            json_refusal(StatusCode::PAYLOAD_TOO_LARGE, PYROSCOPE_TOO_LARGE_MESSAGE)
+        }
+        PyroscopeDecodeError::Invalid(msg) => json_refusal(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+/// Decodes the outer HTTP `Content-Encoding` for Pyroscope routes, enforcing
+/// `max_compressed_decoded` on compressed encodings and returning
+/// `(decoded_bytes, decompressed_bytes_spent)` so callers deduct HTTP-layer
+/// decompression from the per-request 64 MiB budget (`GHSA-cp58-wc9q-qv53`).
+fn decode_pyroscope_http_body(
+    headers: &HeaderMap,
+    raw: &[u8],
+    max_compressed_decoded: usize,
+) -> Result<(Vec<u8>, usize), Response> {
+    let encoding = header_str(headers, "content-encoding")
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let is_identity = encoding.is_empty() || encoding == "identity";
+    let decoded_limit = if is_identity {
+        LARGE_BODY_LIMIT
+    } else {
+        max_compressed_decoded
+    };
+    let decoded =
+        decode_http_body(headers, raw, LARGE_BODY_LIMIT, decoded_limit, false).map_err(|err| {
+            match err {
+                WireCodecError::TooLarge { .. } if !is_identity => {
+                    json_refusal(StatusCode::PAYLOAD_TOO_LARGE, PYROSCOPE_TOO_LARGE_MESSAGE)
+                }
+                other => map_wire_codec_error(other),
+            }
+        })?;
+    let spent = if is_identity { 0 } else { decoded.len() };
+    Ok((decoded, spent))
+}
+
 pub(super) async fn pyroscope_ingest(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
@@ -78,28 +119,6 @@ pub(super) async fn pyroscope_ingest(
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Profiles)?;
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-
-    let content_type = header_str(&headers, "content-type").unwrap_or("");
-    let raw_profile = if content_type
-        .to_ascii_lowercase()
-        .contains("multipart/form-data")
-    {
-        let mp = parse_multipart_form(content_type, &decoded, 4).map_err(map_wire_codec_error)?;
-        mp.files
-            .into_iter()
-            .next()
-            .map(|f| f.bytes)
-            .ok_or_else(|| {
-                json_refusal(
-                    StatusCode::BAD_REQUEST,
-                    "Multipart Pyroscope upload missing profile file.",
-                )
-            })?
-    } else {
-        decoded
-    };
-
     let app_name = query
         .name
         .as_deref()
@@ -109,26 +128,71 @@ pub(super) async fn pyroscope_ingest(
         .unwrap_or("unknown-service")
         .trim()
         .to_string();
-    let format = query.format.as_deref().unwrap_or("");
-    let spy = query.spy_name.as_deref().unwrap_or("pyroscope");
+    let format = query.format.as_deref().unwrap_or("").to_string();
+    let spy = query.spy_name.as_deref().unwrap_or("pyroscope").to_string();
+    let headers_for_decode = headers.clone();
+    let now = Utc::now();
 
-    let (otlp_profiles, sample_count) = decode_pyroscope_payload_to_otlp(
-        &app_name,
-        spy,
-        format,
-        &[],
-        &raw_profile,
-        LARGE_BODY_LIMIT,
-        Utc::now(),
-    )
-    .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
+    // Offload synchronous decompression + multipart/pprof/folded decoding off Tokio
+    // worker threads (matching Node's Pyroscope translation worker pool, #12286).
+    let (otlp_profiles, sample_count, raw_profile_len) = tokio::task::spawn_blocking(move || {
+        let (decoded, http_spent) = decode_pyroscope_http_body(
+            &headers_for_decode,
+            &body,
+            MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+        )?;
+        let mut budget_remaining =
+            MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES.saturating_sub(http_spent);
+
+        let content_type = header_str(&headers_for_decode, "content-type").unwrap_or("");
+        let raw_profile = if content_type
+            .to_ascii_lowercase()
+            .contains("multipart/form-data")
+        {
+            let mp =
+                parse_multipart_form(content_type, &decoded, 4).map_err(map_wire_codec_error)?;
+            mp.files
+                .into_iter()
+                .next()
+                .map(|f| f.bytes)
+                .ok_or_else(|| {
+                    json_refusal(
+                        StatusCode::BAD_REQUEST,
+                        "Multipart Pyroscope upload missing profile file.",
+                    )
+                })?
+        } else {
+            decoded
+        };
+
+        let raw_len = raw_profile.len() as u64;
+        let (otlp_profiles, sample_count) = decode_pyroscope_payload_to_otlp_bounded(
+            &app_name,
+            &spy,
+            &format,
+            &[],
+            &raw_profile,
+            MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+            &mut budget_remaining,
+            now,
+        )
+        .map_err(map_pyroscope_decode_error)?;
+        Ok::<_, Response>((otlp_profiles, sample_count, raw_len))
+    })
+    .await
+    .map_err(|_| {
+        json_refusal(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Pyroscope profile decode task failed.",
+        )
+    })??;
 
     ingest_otlp_profiles(
         &state,
         &policy,
         &headers,
         &otlp_profiles,
-        raw_profile.len() as u64,
+        raw_profile_len,
         OverBudget::Refused(TelemetryIngestSurface::Pyroscope),
     )
     .await?;
@@ -161,36 +225,85 @@ pub(super) async fn pyroscope_push_ingest(
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Profiles)?;
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-
-    let series_profiles = if is_json {
-        parse_pyroscope_push_json(&decoded)
-    } else {
-        parse_pyroscope_push_proto(&decoded)
-    }
-    .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
-
+    let headers_for_decode = headers.clone();
     let now = Utc::now();
-    for (svc_name, extra_labels, raw_profile) in series_profiles {
-        if let Ok((otlp_req, _)) = decode_pyroscope_payload_to_otlp(
-            &svc_name,
-            "pyroscope-push",
-            "",
-            &extra_labels,
-            &raw_profile,
-            LARGE_BODY_LIMIT,
-            now,
-        ) {
-            ingest_otlp_profiles(
-                &state,
-                &policy,
-                &headers,
-                &otlp_req,
-                raw_profile.len() as u64,
-                OverBudget::Refused(TelemetryIngestSurface::Pyroscope),
+
+    // Offload synchronous decompression + push envelope & per-sample pprof decoding
+    // off Tokio worker threads, enforcing BOTH the 32 MiB per-profile ceiling AND the
+    // 64 MiB aggregate per-request budget before ingesting any sample (GHSA-cp58-wc9q-qv53).
+    let decoded_profiles = tokio::task::spawn_blocking(move || {
+        let (mut decoded, http_spent) = decode_pyroscope_http_body(
+            &headers_for_decode,
+            &body,
+            MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
+        )?;
+        let mut budget_remaining =
+            MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES.saturating_sub(http_spent);
+
+        // Handle raw gzipped PushRequest envelopes sent without HTTP Content-Encoding
+        // (matching Node's `PyroscopeProfiles.translatePush`).
+        if !is_json && is_gzip_magic(&decoded) {
+            let (inflated, env_spent) = decompress_pyroscope_if_needed(
+                &decoded,
+                MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+                budget_remaining,
             )
-            .await?;
+            .map_err(map_pyroscope_decode_error)?;
+            budget_remaining = budget_remaining.saturating_sub(env_spent);
+            decoded = inflated;
         }
+
+        let series_profiles = if is_json {
+            parse_pyroscope_push_json(&decoded)
+        } else {
+            parse_pyroscope_push_proto(&decoded)
+        }
+        .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
+
+        let mut out = Vec::with_capacity(series_profiles.len());
+        for (svc_name, extra_labels, raw_profile) in series_profiles {
+            if raw_profile.is_empty() {
+                continue;
+            }
+            match decode_pyroscope_payload_to_otlp_bounded(
+                &svc_name,
+                "pyroscope-push",
+                "",
+                &extra_labels,
+                &raw_profile,
+                MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+                &mut budget_remaining,
+                now,
+            ) {
+                Ok((otlp_req, _)) => {
+                    out.push((otlp_req, raw_profile.len() as u64));
+                }
+                Err(PyroscopeDecodeError::TooLarge) => {
+                    return Err(map_pyroscope_decode_error(PyroscopeDecodeError::TooLarge));
+                }
+                Err(PyroscopeDecodeError::Invalid(_)) => {}
+            }
+        }
+        Ok::<_, Response>(out)
+    })
+    .await
+    .map_err(|_| {
+        json_refusal(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Pyroscope push decode task failed.",
+        )
+    })??;
+
+    for (otlp_req, raw_len) in decoded_profiles {
+        ingest_otlp_profiles(
+            &state,
+            &policy,
+            &headers,
+            &otlp_req,
+            raw_len,
+            OverBudget::Refused(TelemetryIngestSurface::Pyroscope),
+        )
+        .await?;
     }
 
     Ok(pyroscope_push_ok(is_json))

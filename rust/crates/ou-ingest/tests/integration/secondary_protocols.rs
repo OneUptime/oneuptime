@@ -18,6 +18,10 @@ use ou_ingest::secondary::{
     PUBSUB_MAX_WIRE_BYTES, PUBSUB_TOO_LARGE_MESSAGE, PUBSUB_WRONG_KEY_MESSAGE,
     WRONG_STREAM_KEY_MESSAGE,
 };
+use ou_ingest::secondary_decoders::{
+    MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
+    PYROSCOPE_TOO_LARGE_MESSAGE,
+};
 use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter, WireCodecError};
 use ou_network_events::syslog::message::parse_syslog_message;
 use ou_security::ClusterKeyAuthorization;
@@ -4452,5 +4456,217 @@ async fn mqtt_hardening_slowloris_timeout_over_limit_ws_malformed_and_unavailabl
             .any(|r| r["name"] == "iot_device_up" && r["value"] == 0.0),
         "Last Will must still publish after transient Unavailable refusal: {rows:?}"
     );
+    Ok(())
+}
+
+/// Regression test for #16365 (`R2-T6-04` / GHSA-cp58-wc9q-qv53): enforces BOTH
+/// the 32 MiB per-profile ceiling AND the 64 MiB aggregate per-request decompression
+/// budget on `/pyroscope/ingest` and `/pyroscope/push.v1.PusherService/Push`,
+/// propagating breaches as `413 Payload Too Large` without swallowing into `200 OK`
+/// or ingesting partial samples.
+#[tokio::test]
+async fn pyroscope_decompression_bombs_return_413_without_oom_or_partial_ingest() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "pyro-bomb",
+        "proj-pyro",
+        "pyro-bomb-key",
+    ));
+    let app = secondary::router(state);
+
+    let gzip_zeros = |len: usize| -> Result<Vec<u8>, std::io::Error> {
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        let chunk = [0_u8; 64 * 1024];
+        let mut remaining = len;
+        while remaining > 0 {
+            let take = remaining.min(chunk.len());
+            enc.write_all(&chunk[..take])?;
+            remaining -= take;
+        }
+        enc.finish()
+    };
+
+    let gzip_bytes = |data: &[u8]| -> Result<Vec<u8>, std::io::Error> {
+        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(data)?;
+        enc.finish()
+    };
+
+    let encode_push = |samples: &[Vec<u8>], pad_bytes: usize| -> Vec<u8> {
+        let mut ser = ProtoWriter::new();
+        let mut lbl = ProtoWriter::new();
+        lbl.write_string_field(1, "service_name");
+        lbl.write_string_field(2, "bomb-svc");
+        ser.write_bytes_field(1, &lbl.into_bytes());
+        if pad_bytes > 0 {
+            let mut pad = ProtoWriter::new();
+            pad.write_string_field(1, "pad");
+            pad.write_string_field(2, &"a".repeat(pad_bytes));
+            ser.write_bytes_field(1, &pad.into_bytes());
+        }
+        for sample_bytes in samples {
+            let mut rs = ProtoWriter::new();
+            rs.write_bytes_field(1, sample_bytes);
+            ser.write_bytes_field(2, &rs.into_bytes());
+        }
+        let mut pr = ProtoWriter::new();
+        pr.write_bytes_field(1, &ser.into_bytes());
+        pr.into_bytes()
+    };
+
+    // 1. Single >32 MiB bomb on /pyroscope/ingest -> 413 (and message does not leak byte counts).
+    let single_bomb = gzip_zeros(MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES + 1)?;
+    assert!(
+        single_bomb.len() < MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES / 500,
+        "fixture must have >=500x amplification"
+    );
+    let (status, _, body) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/ingest?name=myapp.cpu&format=folded")
+            .header("x-oneuptime-token", "pyro-bomb-key")
+            .body(Body::from(single_bomb.clone()))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let msg = String::from_utf8_lossy(&body);
+    assert!(msg.contains(PYROSCOPE_TOO_LARGE_MESSAGE), "{msg}");
+
+    // 2. >32 MiB bomb via multipart/form-data on /pyroscope/ingest -> 413.
+    let boundary = "----pyro-bomb-boundary";
+    let mut mp = Vec::new();
+    mp.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"profile\"; filename=\"profile.pprof\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    mp.extend_from_slice(&single_bomb);
+    mp.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/ingest?name=myapp.cpu")
+            .header("x-oneuptime-token", "pyro-bomb-key")
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(mp))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 3. >32 MiB bomb via Content-Encoding: gzip on /pyroscope/ingest -> 413.
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/ingest?name=myapp.cpu&format=folded")
+            .header("x-oneuptime-token", "pyro-bomb-key")
+            .header("content-encoding", "gzip")
+            .body(Body::from(single_bomb.clone()))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 4. Single >32 MiB embedded sample on /pyroscope/push.v1.PusherService/Push -> 413
+    //    (must NOT be swallowed into 200 OK!).
+    let push_single = encode_push(std::slice::from_ref(&single_bomb), 0);
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/push.v1.PusherService/Push")
+            .header("x-oneuptime-token", "pyro-bomb-key")
+            .header("content-type", "application/proto")
+            .body(Body::from(push_single))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 5. Multi-sample aggregate bomb: 1 valid folded sample followed by three 25 MiB
+    //    samples (each < 32 MiB per-profile cap, sum = 75 MiB > 64 MiB per-request cap!).
+    //    Must abort with 413 AND ingest ZERO profiles (even the first valid sample!).
+    let bomb_25m = gzip_zeros(25 * 1024 * 1024)?;
+    let valid_gz = gzip_bytes(b"main;work 12\n")?;
+    let push_multi = encode_push(
+        &[
+            valid_gz.clone(),
+            bomb_25m.clone(),
+            bomb_25m.clone(),
+            bomb_25m,
+        ],
+        0,
+    );
+    let (status, _, body) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/push.v1.PusherService/Push")
+            .header("x-oneuptime-token", "pyro-bomb-key")
+            .header("content-type", "application/proto")
+            .body(Body::from(push_multi))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(
+        String::from_utf8_lossy(&body).contains(PYROSCOPE_TOO_LARGE_MESSAGE),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        buffer.rows_for_table("ProfileItemV3").len(),
+        0,
+        "rejected bomb request must not ingest partial samples"
+    );
+
+    // 6. Raw gzipped PushRequest envelope > 32 MiB -> 413 before protobuf decode.
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/push.v1.PusherService/Push")
+            .header("x-oneuptime-token", "pyro-bomb-key")
+            .header("content-type", "application/proto")
+            .body(Body::from(single_bomb))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 7. Shared budget across outer Content-Encoding: gzip envelope (40 MiB) +
+    //    otherwise-legal 30 MiB sample -> 413 (70 MiB > 64 MiB), while the SAME
+    //    valid gzipped sample with an uncompressed envelope succeeds with 200 OK.
+    let bomb_30m = gzip_zeros(30 * 1024 * 1024)?;
+    let padded_env = encode_push(&[bomb_30m], 40 * 1024 * 1024);
+    let gz_padded_env = gzip_bytes(&padded_env)?;
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/push.v1.PusherService/Push")
+            .header("x-oneuptime-token", "pyro-bomb-key")
+            .header("content-type", "application/proto")
+            .header("content-encoding", "gzip")
+            .body(Body::from(gz_padded_env))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/push.v1.PusherService/Push")
+            .header("x-oneuptime-token", "pyro-bomb-key")
+            .header("content-type", "application/proto")
+            .body(Body::from(encode_push(&[valid_gz], 0)))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(buffer.rows_for_table("ProfileItemV3").len(), 1);
+    assert_eq!(MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES, 64 * 1024 * 1024);
     Ok(())
 }

@@ -23,6 +23,20 @@ use thiserror::Error;
 /// PostgreSQL NOTIFY channel used to wake idle queue workers immediately on enqueue.
 pub const JOBS_NOTIFY_CHANNEL: &str = "ou_jobs_available";
 
+/// Name of the partial unique index enforcing at most one `queued` row per
+/// `(queue, waiting_dedup_key)`.
+pub const WAITING_DEDUP_INDEX_NAME: &str = "idx_ou_jobs_waiting_dedup";
+
+/// Returns `true` when `err` is PostgreSQL unique-constraint violation `23505`
+/// on [`WAITING_DEDUP_INDEX_NAME`].
+pub fn is_waiting_dedup_unique_violation(err: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(db_err) = err else {
+        return false;
+    };
+    db_err.code().as_deref() == Some("23505")
+        && db_err.constraint() == Some(WAITING_DEDUP_INDEX_NAME)
+}
+
 /// Row prefix in `ou_cron_leases` for per-queue worker liveness heartbeats
 /// (`queue-worker:<queue>:<worker_id>`).
 pub const QUEUE_WORKER_HEARTBEAT_PREFIX: &str = "queue-worker:";
@@ -357,12 +371,18 @@ const RECLAIM_EXHAUSTED_SQL: &str = r#"WITH target AS (
        FROM target t
        WHERE j."id" = t."id"
        RETURNING j."id", j."queue", j."payload", j."attempts", j."last_error",
-                 j."created_at", j."processed_at", t."processed_by", j."stack_trace", j."logs"
+                 j."created_at", j."processed_at", t."processed_by", j."stack_trace", j."logs",
+                 j."waiting_dedup_key"
+   ),
+   recorded AS (
+       INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error",
+                                          "created_at", "processed_at", "processed_by", "stack_trace", "logs")
+       SELECT "id", "queue", "payload", "attempts", "last_error",
+              "created_at", "processed_at", "processed_by", "stack_trace", "logs"
+       FROM expired
    )
-   INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error",
-                                      "created_at", "processed_at", "processed_by", "stack_trace", "logs")
-   SELECT "id", "queue", "payload", "attempts", "last_error",
-          "created_at", "processed_at", "processed_by", "stack_trace", "logs"
+   SELECT COUNT(*) AS "dead",
+          COALESCE(BOOL_OR("waiting_dedup_key" IS NOT NULL), FALSE) AS "had_dedup"
    FROM expired"#;
 
 /// The columns a job keeps of its failed attempts, beside those
@@ -392,23 +412,34 @@ const LATEST_DEAD_LETTERS_SQL: &str = r#"SELECT "id", "original_job_id", "queue"
    LIMIT $2"#;
 
 /// Retires queue `$1`'s expired running `waiting_dedup_key` jobs when a newer
-/// waiting job with the same key is already queued (so re-queuing never collides
-/// with `idx_ou_jobs_waiting_dedup`).
-const RECLAIM_SUPERSEDED_DEDUP_SQL: &str = r#"UPDATE "ou_jobs" j
+/// waiting job with the same key is already queued or when multiple expired
+/// running rows share the same key (so re-queuing never collides with
+/// `idx_ou_jobs_waiting_dedup`).
+const RECLAIM_SUPERSEDED_DEDUP_SQL: &str = r#"WITH "lapsed" AS (
+       SELECT "id", "queue", "waiting_dedup_key",
+              ROW_NUMBER() OVER (PARTITION BY "waiting_dedup_key" ORDER BY "id" DESC) AS "rn"
+       FROM "ou_jobs"
+       WHERE "queue" = $1
+         AND "status" = 'running'
+         AND "lease_expires_at" < NOW()
+         AND "attempts" < "max_attempts"
+         AND "waiting_dedup_key" IS NOT NULL
+   )
+   UPDATE "ou_jobs" j
    SET "status" = 'completed',
        "locked_by" = NULL,
        "lease_expires_at" = NULL,
        "updated_at" = NOW()
-   WHERE j."queue" = $1
-     AND j."status" = 'running'
-     AND j."lease_expires_at" < NOW()
-     AND j."attempts" < j."max_attempts"
-     AND j."waiting_dedup_key" IS NOT NULL
-     AND EXISTS (
-         SELECT 1 FROM "ou_jobs" w
-         WHERE w."queue" = j."queue"
-           AND w."waiting_dedup_key" = j."waiting_dedup_key"
-           AND w."status" = 'queued'
+   FROM "lapsed" l
+   WHERE j."id" = l."id"
+     AND (
+         l."rn" > 1
+         OR EXISTS (
+             SELECT 1 FROM "ou_jobs" w
+             WHERE w."queue" = l."queue"
+               AND w."waiting_dedup_key" = l."waiting_dedup_key"
+               AND w."status" = 'queued'
+         )
      )"#;
 
 /// Queues again queue `$1`'s running jobs whose lease lapsed with attempts
@@ -925,7 +956,7 @@ impl PgJobQueue {
         }
 
         let retry_delay = retry_backoff_for_attempt(base_backoff, max_backoff, attempts);
-        let superseded = if let Some(ref wkey) = waiting_dedup_key {
+        let mut superseded = if let Some(ref wkey) = waiting_dedup_key {
             let exists: bool = sqlx::query_scalar(
                 r#"SELECT EXISTS(
                        SELECT 1 FROM "ou_jobs"
@@ -940,6 +971,69 @@ impl PgJobQueue {
         } else {
             false
         };
+        if !superseded {
+            if waiting_dedup_key.is_some() {
+                sqlx::query("SAVEPOINT ou_jobs_fail_requeue")
+                    .execute(&mut *tx)
+                    .await?;
+                let requeue = sqlx::query(
+                    r#"UPDATE "ou_jobs"
+                       SET "status" = 'queued',
+                           "locked_by" = NULL,
+                           "lease_expires_at" = NULL,
+                           "last_error" = $2,
+                           "stack_trace" = $4,
+                           "logs" = $5,
+                           "available_at" = NOW() + make_interval(secs => $3),
+                           "updated_at" = NOW()
+                       WHERE "id" = $1"#,
+                )
+                .bind(job_id)
+                .bind(&failure.reason)
+                .bind(retry_delay.as_secs_f64())
+                .bind(&stack_trace)
+                .bind(&logs)
+                .execute(&mut *tx)
+                .await;
+                match requeue {
+                    Ok(_) => {
+                        sqlx::query("RELEASE SAVEPOINT ou_jobs_fail_requeue")
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                    Err(err) if is_waiting_dedup_unique_violation(&err) => {
+                        sqlx::query("ROLLBACK TO SAVEPOINT ou_jobs_fail_requeue")
+                            .execute(&mut *tx)
+                            .await?;
+                        sqlx::query("RELEASE SAVEPOINT ou_jobs_fail_requeue")
+                            .execute(&mut *tx)
+                            .await?;
+                        superseded = true;
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            } else {
+                sqlx::query(
+                    r#"UPDATE "ou_jobs"
+                       SET "status" = 'queued',
+                           "locked_by" = NULL,
+                           "lease_expires_at" = NULL,
+                           "last_error" = $2,
+                           "stack_trace" = $4,
+                           "logs" = $5,
+                           "available_at" = NOW() + make_interval(secs => $3),
+                           "updated_at" = NOW()
+                       WHERE "id" = $1"#,
+                )
+                .bind(job_id)
+                .bind(&failure.reason)
+                .bind(retry_delay.as_secs_f64())
+                .bind(&stack_trace)
+                .bind(&logs)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
         if superseded {
             sqlx::query(
                 r#"UPDATE "ou_jobs"
@@ -954,26 +1048,6 @@ impl PgJobQueue {
             )
             .bind(job_id)
             .bind(&failure.reason)
-            .bind(&stack_trace)
-            .bind(&logs)
-            .execute(&mut *tx)
-            .await?;
-        } else {
-            sqlx::query(
-                r#"UPDATE "ou_jobs"
-                   SET "status" = 'queued',
-                       "locked_by" = NULL,
-                       "lease_expires_at" = NULL,
-                       "last_error" = $2,
-                       "stack_trace" = $4,
-                       "logs" = $5,
-                       "available_at" = NOW() + make_interval(secs => $3),
-                       "updated_at" = NOW()
-                   WHERE "id" = $1"#,
-            )
-            .bind(job_id)
-            .bind(&failure.reason)
-            .bind(retry_delay.as_secs_f64())
             .bind(&stack_trace)
             .bind(&logs)
             .execute(&mut *tx)
@@ -1027,26 +1101,55 @@ impl PgJobQueue {
     /// Reclaims jobs whose worker crashed and let `lease_expires_at` elapse:
     /// dead-letters exhausted ones (preserving `processed_by`), retires
     /// superseded `waiting_dedup_key` runs, re-queues jobs with remaining
-    /// attempts, and wakes idle workers via `NOTIFY ou_jobs_available` whenever
-    /// any job becomes claimable again.
+    /// attempts (closing the `READ COMMITTED` TOCTOU race against concurrent
+    /// `enqueue()` via savepoint per-row fallback), and wakes idle workers via
+    /// `NOTIFY ou_jobs_available` whenever any job becomes claimable again.
     pub async fn reclaim_expired_leases(&self, queue: &str) -> Result<u64, JobError> {
         let mut tx = self.pool.begin().await?;
-        let dead = sqlx::query(RECLAIM_EXHAUSTED_SQL)
+        let dead_row = sqlx::query(RECLAIM_EXHAUSTED_SQL)
+            .bind(queue)
+            .fetch_one(&mut *tx)
+            .await?;
+        let dead_i64: i64 = dead_row.try_get("dead")?;
+        let dead = u64::try_from(dead_i64.max(0)).unwrap_or(0);
+        let dead_had_dedup: bool = dead_row.try_get("had_dedup")?;
+
+        let mut superseded = sqlx::query(RECLAIM_SUPERSEDED_DEDUP_SQL)
             .bind(queue)
             .execute(&mut *tx)
             .await?
             .rows_affected();
-        let superseded = sqlx::query(RECLAIM_SUPERSEDED_DEDUP_SQL)
+
+        sqlx::query("SAVEPOINT ou_jobs_reclaim_requeue")
+            .execute(&mut *tx)
+            .await?;
+        let requeued = match sqlx::query(RECLAIM_REQUEUE_SQL)
             .bind(queue)
             .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        let requeued = sqlx::query(RECLAIM_REQUEUE_SQL)
-            .bind(queue)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        if requeued > 0 || superseded > 0 {
+            .await
+        {
+            Ok(res) => {
+                sqlx::query("RELEASE SAVEPOINT ou_jobs_reclaim_requeue")
+                    .execute(&mut *tx)
+                    .await?;
+                res.rows_affected()
+            }
+            Err(err) if is_waiting_dedup_unique_violation(&err) => {
+                sqlx::query("ROLLBACK TO SAVEPOINT ou_jobs_reclaim_requeue")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("RELEASE SAVEPOINT ou_jobs_reclaim_requeue")
+                    .execute(&mut *tx)
+                    .await?;
+                let (fallback_requeued, fallback_superseded) =
+                    reclaim_requeue_per_row(&mut tx, queue).await?;
+                superseded = superseded.saturating_add(fallback_superseded);
+                fallback_requeued
+            }
+            Err(err) => return Err(err.into()),
+        };
+
+        if requeued > 0 || superseded > 0 || dead_had_dedup {
             sqlx::query("SELECT pg_notify($1, $2)")
                 .bind(JOBS_NOTIFY_CHANNEL)
                 .bind(queue)
@@ -1371,6 +1474,96 @@ async fn insert_regular_batch(
     .bind(&cols.delays)
     .fetch_all(conn)
     .await
+}
+
+/// Per-row savepoint fallback used by [`PgJobQueue::reclaim_expired_leases`]
+/// when a concurrent `enqueue()` commits a newer `queued` sibling for the same
+/// `(queue, waiting_dedup_key)` between `RECLAIM_SUPERSEDED_DEDUP_SQL` and
+/// `RECLAIM_REQUEUE_SQL`. Ordering by `"id" DESC` ensures that if two expired
+/// running rows share a key, the newest is requeued and any older row retires.
+async fn reclaim_requeue_per_row(
+    conn: &mut PgConnection,
+    queue: &str,
+) -> Result<(u64, u64), sqlx::Error> {
+    let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
+        r#"SELECT "id", "waiting_dedup_key"
+           FROM "ou_jobs"
+           WHERE "queue" = $1
+             AND "status" = 'running'
+             AND "lease_expires_at" < NOW()
+             AND "attempts" < "max_attempts"
+           ORDER BY "id" DESC
+           FOR UPDATE SKIP LOCKED"#,
+    )
+    .bind(queue)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut requeued = 0_u64;
+    let mut superseded = 0_u64;
+    for (id, waiting_dedup_key) in rows {
+        if waiting_dedup_key.is_none() {
+            let res = sqlx::query(
+                r#"UPDATE "ou_jobs"
+                   SET "status" = 'queued',
+                       "locked_by" = NULL,
+                       "lease_expires_at" = NULL,
+                       "available_at" = NOW(),
+                       "updated_at" = NOW()
+                   WHERE "id" = $1"#,
+            )
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+            requeued = requeued.saturating_add(res.rows_affected());
+            continue;
+        }
+        sqlx::query("SAVEPOINT ou_jobs_reclaim_row")
+            .execute(&mut *conn)
+            .await?;
+        let attempt = sqlx::query(
+            r#"UPDATE "ou_jobs"
+               SET "status" = 'queued',
+                   "locked_by" = NULL,
+                   "lease_expires_at" = NULL,
+                   "available_at" = NOW(),
+                   "updated_at" = NOW()
+               WHERE "id" = $1"#,
+        )
+        .bind(id)
+        .execute(&mut *conn)
+        .await;
+        match attempt {
+            Ok(res) => {
+                sqlx::query("RELEASE SAVEPOINT ou_jobs_reclaim_row")
+                    .execute(&mut *conn)
+                    .await?;
+                requeued = requeued.saturating_add(res.rows_affected());
+            }
+            Err(err) if is_waiting_dedup_unique_violation(&err) => {
+                sqlx::query("ROLLBACK TO SAVEPOINT ou_jobs_reclaim_row")
+                    .execute(&mut *conn)
+                    .await?;
+                sqlx::query("RELEASE SAVEPOINT ou_jobs_reclaim_row")
+                    .execute(&mut *conn)
+                    .await?;
+                let retired = sqlx::query(
+                    r#"UPDATE "ou_jobs"
+                       SET "status" = 'completed',
+                           "locked_by" = NULL,
+                           "lease_expires_at" = NULL,
+                           "updated_at" = NOW()
+                       WHERE "id" = $1"#,
+                )
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+                superseded = superseded.saturating_add(retired.rows_affected());
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok((requeued, superseded))
 }
 
 /// The pool a listener takes its connection from: `pool`, or, where its
@@ -2468,6 +2661,212 @@ mod tests {
             .enqueue_many(&[EnqueueJob::new("ClosedPoolQ", json!({}))])
             .await;
         assert!(err.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn waiting_dedup_unique_violation_fallback_closes_toctou_and_duplicate_running_races(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+
+        // 1. Verify `is_waiting_dedup_unique_violation` matches a real 23505 on
+        //    `idx_ou_jobs_waiting_dedup` and ignores non-database / other errors.
+        assert!(!is_waiting_dedup_unique_violation(
+            &sqlx::Error::RowNotFound
+        ));
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "waiting_dedup_key")
+               VALUES ('DedupErrQ', '{}', 'queued', 'k-err')"#,
+        )
+        .execute(&pool)
+        .await?;
+        let dup_err = sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "waiting_dedup_key")
+               VALUES ('DedupErrQ', '{}', 'queued', 'k-err')"#,
+        )
+        .execute(&pool)
+        .await
+        .err()
+        .ok_or("expected unique violation on idx_ou_jobs_waiting_dedup")?;
+        assert!(
+            is_waiting_dedup_unique_violation(&dup_err),
+            "unexpected error: {dup_err}"
+        );
+
+        // 2. Duplicate expired running rows with the same `waiting_dedup_key` (no queued sibling):
+        //    `reclaim_expired_leases` retires the older one and requeues the newer one cleanly.
+        let older_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
+                                      "waiting_dedup_key", "locked_by", "lease_expires_at")
+               VALUES ('DupRunningQ', '{"seq":1}', 'running', 1, 3, 'k-dup', 'w1', NOW() - INTERVAL '5s')
+               RETURNING "id""#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        let newer_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
+                                      "waiting_dedup_key", "locked_by", "lease_expires_at")
+               VALUES ('DupRunningQ', '{"seq":2}', 'running', 1, 3, 'k-dup', 'w2', NOW() - INTERVAL '5s')
+               RETURNING "id""#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(queue.reclaim_expired_leases("DupRunningQ").await?, 2);
+        let older_status: String =
+            sqlx::query_scalar(r#"SELECT "status" FROM "ou_jobs" WHERE "id" = $1"#)
+                .bind(older_id)
+                .fetch_one(&pool)
+                .await?;
+        let newer_status: String =
+            sqlx::query_scalar(r#"SELECT "status" FROM "ou_jobs" WHERE "id" = $1"#)
+                .bind(newer_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(older_status, "completed");
+        assert_eq!(newer_status, "queued");
+
+        // 3. Direct test of `reclaim_requeue_per_row` fallback: handles plain jobs,
+        //    dedup jobs without a sibling (requeued), and dedup jobs with an existing
+        //    queued sibling (retired via SAVEPOINT 23505 recovery).
+        let plain_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
+                                      "locked_by", "lease_expires_at")
+               VALUES ('PerRowQ', '{"kind":"plain"}', 'running', 1, 3, 'w1', NOW() - INTERVAL '5s')
+               RETURNING "id""#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        let free_dedup_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
+                                      "waiting_dedup_key", "locked_by", "lease_expires_at")
+               VALUES ('PerRowQ', '{"kind":"free"}', 'running', 1, 3, 'k-free', 'w1', NOW() - INTERVAL '5s')
+               RETURNING "id""#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        let superseded_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
+                                      "waiting_dedup_key", "locked_by", "lease_expires_at")
+               VALUES ('PerRowQ', '{"kind":"old"}', 'running', 1, 3, 'k-busy', 'w1', NOW() - INTERVAL '5s')
+               RETURNING "id""#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        let _sibling_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
+                                      "waiting_dedup_key")
+               VALUES ('PerRowQ', '{"kind":"new"}', 'queued', 0, 3, 'k-busy')
+               RETURNING "id""#,
+        )
+        .fetch_one(&pool)
+        .await?;
+
+        let mut tx = pool.begin().await?;
+        let (requeued, superseded) = reclaim_requeue_per_row(&mut tx, "PerRowQ").await?;
+        tx.commit().await?;
+        assert_eq!(requeued, 2);
+        assert_eq!(superseded, 1);
+
+        let statuses: Vec<(i64, String)> = sqlx::query_as(
+            r#"SELECT "id", "status" FROM "ou_jobs" WHERE "id" = ANY($1) ORDER BY "id""#,
+        )
+        .bind(vec![plain_id, free_dedup_id, superseded_id])
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            statuses,
+            vec![
+                (plain_id, "queued".to_string()),
+                (free_dedup_id, "queued".to_string()),
+                (superseded_id, "completed".to_string()),
+            ]
+        );
+
+        // 4. Exhausted expired lease with `waiting_dedup_key` notifies waiting sibling.
+        let mut listener = queue.listen().await?;
+        let mut exhausted = EnqueueJob::new("ExhaustedDedupQ", json!({ "seq": 1 }));
+        exhausted.waiting_dedup_key = Some("k-exh".to_string());
+        exhausted.max_attempts = 1;
+        let exh_id = queue.enqueue(&exhausted).await?.ok_or("enqueue exh")?;
+        let _ = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
+        let _ = queue
+            .claim_next("ExhaustedDedupQ", "w-exh", Duration::from_secs(30))
+            .await?
+            .ok_or("claim exh")?;
+        let mut waiter = EnqueueJob::new("ExhaustedDedupQ", json!({ "seq": 2 }));
+        waiter.waiting_dedup_key = Some("k-exh".to_string());
+        let waiter_id = queue.enqueue(&waiter).await?.ok_or("enqueue waiter")?;
+        let _ = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
+        sqlx::query(
+            r#"UPDATE "ou_jobs" SET "lease_expires_at" = NOW() - INTERVAL '5s' WHERE "id" = $1"#,
+        )
+        .bind(exh_id)
+        .execute(&pool)
+        .await?;
+
+        assert_eq!(queue.reclaim_expired_leases("ExhaustedDedupQ").await?, 1);
+        let notice = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
+        assert_eq!(notice.payload(), "ExhaustedDedupQ");
+        let claimed_waiter = queue
+            .claim_next("ExhaustedDedupQ", "w-ok", Duration::from_secs(30))
+            .await?
+            .ok_or("waiter should be claimable immediately")?;
+        assert_eq!(claimed_waiter.id, waiter_id);
+
+        // 5. Concurrent `fail()` + `enqueue()` storm on the same `waiting_dedup_key`
+        //    never returns a 23505 error.
+        for iter in 0..10 {
+            let key = format!("race-fail-{iter}");
+            let mut first = EnqueueJob::new("RaceFailQ", json!({ "iter": iter, "v": 1 }));
+            first.waiting_dedup_key = Some(key.clone());
+            first.max_attempts = 3;
+            let _ = queue.enqueue(&first).await?;
+            let claimed = queue
+                .claim_next("RaceFailQ", "w-race", Duration::from_secs(30))
+                .await?
+                .ok_or("claim race")?;
+
+            let q_fail = queue.clone();
+            let q_enq = queue.clone();
+            let key_enq = key.clone();
+            let transient = JobFailure::reason("transient");
+            let (fail_res, enq_res) = tokio::join!(
+                q_fail.fail(
+                    claimed.id,
+                    "w-race",
+                    &transient,
+                    Duration::from_millis(10),
+                    Duration::from_secs(1),
+                ),
+                async move {
+                    let mut next = EnqueueJob::new("RaceFailQ", json!({ "iter": iter, "v": 2 }));
+                    next.waiting_dedup_key = Some(key_enq);
+                    q_enq.enqueue(&next).await
+                }
+            );
+            assert!(
+                matches!(fail_res, Ok(NackOutcome::ScheduledRetry { .. })),
+                "fail raced with enqueue and failed: {fail_res:?}"
+            );
+            assert!(enq_res.is_ok(), "enqueue failed: {enq_res:?}");
+
+            // Drain whatever queued row remains so the next iteration is clean.
+            sqlx::query(
+                r#"UPDATE "ou_jobs" SET "available_at" = NOW() - INTERVAL '1s'
+                   WHERE "queue" = 'RaceFailQ' AND "status" = 'queued'"#,
+            )
+            .execute(&pool)
+            .await?;
+            if let Some(leftover) = queue
+                .claim_next("RaceFailQ", "w-drain", Duration::from_secs(30))
+                .await?
+            {
+                queue.ack(leftover.id, "w-drain").await?;
+            }
+        }
         Ok(())
     }
 }
