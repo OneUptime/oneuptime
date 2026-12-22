@@ -1717,7 +1717,8 @@ mod alternative_providers_unit_tests {
         assert!(aws_err.to_string().contains("sig failed"));
 
         // Azure ACS HMAC bad URL and bad base64 key via AlternativeTelephonyDispatcher::azure_acs_request
-        let http_client = reqwest::Client::new();
+        let http_client =
+            ou_http_kit::trusting_process_roots(reqwest::Client::builder()).build()?;
         assert!(AlternativeTelephonyDispatcher::azure_acs_request(
             &http_client,
             "not-a-url",

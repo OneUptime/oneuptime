@@ -1,6 +1,8 @@
 //! Integration tests for `oneuptime-agent`.
 
-use std::io::{BufRead, BufReader, Lines, Write};
+#[cfg(target_os = "linux")]
+use std::io::Write;
+use std::io::{BufRead, BufReader, Lines};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
 

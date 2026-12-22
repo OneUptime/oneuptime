@@ -748,7 +748,10 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let slack = SlackUserGroups::new(Client::new(), base);
+        let slack = SlackUserGroups::new(
+            ou_http_kit::trusting_process_roots(Client::builder()).build()?,
+            base,
+        );
         let e1 = slack.call("tok", "err.with.code", &[]).await;
         assert_eq!(
             e1.as_ref().err().map(|e| e.problem),
@@ -819,7 +822,10 @@ mod tests {
         let gsrv = tokio::spawn(async move {
             let _ = axum::serve(gl, guest_app).await;
         });
-        let gslack = SlackUserGroups::new(Client::new(), gbase);
+        let gslack = SlackUserGroups::new(
+            ou_http_kit::trusting_process_roots(Client::builder()).build()?,
+            gbase,
+        );
         let target = Target {
             project_id: "p1".to_owned(),
             auth_token: "tok".to_owned(),

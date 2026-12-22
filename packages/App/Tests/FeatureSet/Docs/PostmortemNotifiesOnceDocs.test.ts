@@ -200,12 +200,22 @@ describe("the subscriber docs on the postmortem", () => {
       "is not written into a postmortem already switched on with **Publish on Status Page**",
     );
 
-    const pipelines: string = readRepoSource("rust/crates/ou-ai/src/pipelines");
+    const incidentsApi: string = readRepoSource(
+      "rust/crates/ou-domain-incidents/src/incidents_api",
+    );
+    const postmortemDrafts: string = readRepoSource(
+      "rust/crates/ou-domain-incidents/src/postmortem_drafts.rs",
+    );
 
-    expect(pipelines).toContain(
+    expect(incidentsApi).toContain(
       '"/incident/generate-postmortem-from-ai/{incidentId}"',
     );
-    expect(pipelines).toContain("async fn generate_incident_postmortem(");
+    expect(incidentsApi).toContain(
+      "async fn generate_incident_postmortem_from_ai(",
+    );
+    expect(postmortemDrafts).toContain(
+      'AND i."showPostmortemOnStatusPage" = FALSE',
+    );
   });
 
   test("name API columns that incident editors may write", () => {

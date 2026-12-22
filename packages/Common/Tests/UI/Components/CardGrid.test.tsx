@@ -317,7 +317,7 @@ describe("the class names the grid draws with", () => {
 
 describe("CardGrid", () => {
   const GOLDEN: string =
-    '<div data-testid="card-grid" data-columns="2" data-card-width="wide" class="mb-5 w-full min-w-0 [container-type:inline-size]"><div class="grid grid-cols-1 gap-5 [@container(min-width:51rem)]:grid-cols-6"><div data-testid="card-grid-cell" class="grid min-w-0 row-span-2 grid-cols-1 grid-rows-subgrid [&amp;>*]:row-span-2 [&amp;>*]:grid-rows-subgrid [@container(min-width:51rem)]:col-span-3"><p>one</p></div><div data-testid="card-grid-cell" class="grid min-w-0 row-span-2 grid-cols-1 grid-rows-subgrid [&amp;>*]:row-span-2 [&amp;>*]:grid-rows-subgrid [@container(min-width:51rem)]:col-span-3"><p>two</p></div></div></div>';
+    '<div data-testid="card-grid" data-columns="2" data-card-width="wide" class="mb-5 w-full min-w-0 [container-type:inline-size]"><div class="grid grid-cols-1 gap-5 [@container(min-width:51rem)]:grid-cols-6"><div data-testid="card-grid-cell" class="grid min-w-0 row-span-2 grid-cols-1 grid-rows-subgrid [&amp;&gt;*]:row-span-2 [&amp;&gt;*]:grid-rows-subgrid [@container(min-width:51rem)]:col-span-3"><p>one</p></div><div data-testid="card-grid-cell" class="grid min-w-0 row-span-2 grid-cols-1 grid-rows-subgrid [&amp;&gt;*]:row-span-2 [&amp;&gt;*]:grid-rows-subgrid [@container(min-width:51rem)]:col-span-3"><p>two</p></div></div></div>';
 
   test("renders this exact markup: a size container, its grid, a cell for each card", () => {
     const { container } = render(

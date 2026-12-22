@@ -189,13 +189,13 @@ const HELPERS: Array<{
   },
   // Docs server events recorded by the Rust docs host (ou-frontend-host).
   {
-    file: "rust/crates/ou-frontend-host/src/docs.rs",
-    entryPoints: ["DocsFeedbackAnswer"],
+    file: "rust/crates/ou-frontend-host/src/docs/handlers.rs",
+    entryPoints: ["DocsAnalyticsEvent::feedback_given("],
     events: [ProductEventName.DocsFeedbackGiven],
   },
   {
-    file: "rust/crates/ou-frontend-host/src/docs.rs",
-    entryPoints: ["DocsSearchFoundNothing"],
+    file: "rust/crates/ou-frontend-host/src/docs/handlers.rs",
+    entryPoints: ["DocsAnalyticsEvent::search_found_nothing("],
     events: [ProductEventName.DocsSearchFoundNothing],
   },
 ];
