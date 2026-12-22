@@ -88,7 +88,44 @@ fn without_round(name: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::cluster_in_round_name;
+    use super::super::resource_type::AiResourceType;
+    use super::{
+        cluster_in_round_name, cluster_round_name_snapshot, parse_round_number,
+        resource_round_name_snapshot,
+    };
+
+    #[test]
+    fn round_snapshots_and_parse_round_number_cover_all_cases() {
+        assert_eq!(
+            cluster_round_name_snapshot("prod", 1),
+            "AI remediation for cluster \"prod\""
+        );
+        assert_eq!(
+            cluster_round_name_snapshot("prod", 3),
+            "AI remediation for cluster \"prod\" (round 3)"
+        );
+        assert!(
+            resource_round_name_snapshot(AiResourceType::Host, "web-1", 2).contains("(round 2)")
+        );
+        assert_eq!(parse_round_number(None), 1);
+        assert_eq!(
+            parse_round_number(Some("AI remediation for cluster \"prod\"")),
+            1
+        );
+        assert_eq!(
+            parse_round_number(Some("AI remediation for cluster \"prod\" (round 4)")),
+            4
+        );
+        assert_eq!(
+            parse_round_number(Some("AI remediation for cluster \"prod\" (round 0)")),
+            1
+        );
+        assert_eq!(
+            parse_round_number(Some("AI remediation for cluster \"prod\" (round )")),
+            1
+        );
+        assert_eq!(parse_round_number(Some("unrelated (round 2)")), 1);
+    }
 
     #[test]
     fn a_cluster_round_is_read_by_its_name() {

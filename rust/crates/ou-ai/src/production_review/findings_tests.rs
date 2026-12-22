@@ -474,5 +474,105 @@ async fn reads_exceptions_source_maps_and_clickhouse_occurrence_counts_live() ->
     assert!(found[0].is_unhandled);
     assert!(found[0].is_new);
 
+    // Seed a second exception WITH firstSeenInRelease/lastSeenInRelease to exercise the
+    // source-map enrich_batch path in read_exceptions (L1281-1320).
+    let rel_exc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "primaryEntityId",
+               "exceptionType", "message", "stackTrace", "fingerprint", "occuranceCount",
+               "firstSeenAt", "lastSeenAt", "isResolved", "isArchived",
+               "firstSeenInRelease", "lastSeenInRelease"
+           ) VALUES (
+               $1, $4, $4, 1, $2, $3, 'ReferenceError', 'x is not defined',
+               'ReferenceError: x\n    at chargeCustomer (dist/charge.min.js:1:42)',
+               'fp-release-sourcemap', 3, $4, $4, FALSE, FALSE, '1.0.0', '1.0.1'
+           )"#,
+    )
+    .bind(rel_exc_id)
+    .bind(project_id)
+    .bind(svc_id)
+    .bind(now - Duration::hours(1))
+    .execute(&pool)
+    .await?;
+    let found2 = reads
+        .read_exceptions(project_id, &changed, &by_id, now)
+        .await
+        .ok_or("expected exceptions after release insert")?;
+    assert!(!found2.is_empty());
+
+    // Exercise attribute_suspect_commits with both an exception AND hot_functions (including empty path skipped).
+    let hot_funcs = vec![
+        ProductionReviewHotFunctionJson {
+            service_id: svc_id.to_string(),
+            service_name: "billing".to_string(),
+            function_name: "chargeCustomer".to_string(),
+            path: "services/billing/src/charge.ts".to_string(),
+            profile_kind: "CPU".to_string(),
+            total_percent: 42.0,
+            self_percent: 12.0,
+            is_changed_function: true,
+        },
+        ProductionReviewHotFunctionJson {
+            service_id: svc_id.to_string(),
+            service_name: "billing".to_string(),
+            function_name: String::new(),
+            path: String::new(),
+            profile_kind: "CPU".to_string(),
+            total_percent: 5.0,
+            self_percent: 5.0,
+            is_changed_function: false,
+        },
+    ];
+    struct EmptyCommitReader;
+    #[async_trait::async_trait]
+    impl crate::suspect_commits::CommitReader for EmptyCommitReader {
+        async fn compare(
+            &self,
+            _base: &str,
+            _head: &str,
+        ) -> Result<crate::suspect_commits::CommitRange, crate::suspect_commits::CommitReadError>
+        {
+            Ok(crate::suspect_commits::CommitRange {
+                commits: Vec::new(),
+                files: Vec::new(),
+            })
+        }
+        async fn commit(
+            &self,
+            _sha: &str,
+        ) -> Result<
+            (
+                crate::suspect_commits::CommitSummary,
+                Vec<crate::suspect_commits::CommitFile>,
+            ),
+            crate::suspect_commits::CommitReadError,
+        > {
+            Err(crate::suspect_commits::CommitReadError::Failed(
+                "not found".to_string(),
+            ))
+        }
+        async fn pull_requests_of_commit(
+            &self,
+            _sha: &str,
+        ) -> Result<
+            Vec<crate::suspect_commits::PullRequestSummary>,
+            crate::suspect_commits::CommitReadError,
+        > {
+            Ok(Vec::new())
+        }
+    }
+    let mut exc_list = found2;
+    let suspects = attribute_suspect_commits(
+        &EmptyCommitReader,
+        &mut exc_list,
+        &hot_funcs,
+        Some("1111111111111111111111111111111111111111"),
+        Some("main"),
+        now,
+    )
+    .await;
+    assert!(suspects.is_empty());
+
     Ok(())
 }

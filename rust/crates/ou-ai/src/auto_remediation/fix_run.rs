@@ -476,3 +476,7 @@ impl ActionGate for ChangesDecidedByTheToolkit {
         ActionVerdict::Run
     }
 }
+
+#[cfg(test)]
+#[path = "fix_run_tests.rs"]
+mod coverage_tests;

@@ -719,3 +719,7 @@ mod tests {
         assert!(md_fail.contains("timeout"));
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_rollback_tests.rs"]
+mod coverage_tests;

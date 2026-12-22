@@ -428,5 +428,16 @@ async fn validation_and_exec_covers_bash_kubectl_resource_refresh_revocation_and
         .persist_executed_plan_logged(PlanExecutionStatus::Running, "test_phase", true)
         .await;
 
+    // Drop AutoRemediationSuggestion to exercise persist_executed_plan_logged error + retry paths (L1075-1099).
+    sqlx::query(r#"DROP TABLE "AutoRemediationSuggestion" CASCADE"#)
+        .execute(&pool)
+        .await?;
+    toolkit
+        .persist_executed_plan_logged(PlanExecutionStatus::Running, "test_retry_fail", true)
+        .await;
+    toolkit
+        .persist_executed_plan_logged(PlanExecutionStatus::Failed, "test_noretry_fail", false)
+        .await;
+
     Ok(())
 }

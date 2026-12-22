@@ -312,5 +312,29 @@ async fn fix_pull_request_reads_covers_ci_red_regression_close_decline_merge_res
     .await?;
     assert_eq!(prod_check.as_deref(), Some("Exception"));
 
+    // 6. is_watched_here returns true for every locally implemented check
+    assert!(
+        reads
+            .is_watched_here(
+                &FixPullRequestRow {
+                    id: pr_reg,
+                    project_id,
+                    ai_run_id: Some(run_regtest),
+                    number: Some(10),
+                    ci_status: None,
+                },
+                FixProductionCheck::TelemetryLeak,
+            )
+            .await
+    );
+
+    // 7. apply_exception_feedback with missing run & non-FixException run (WriteRegressionTest)
+    reads
+        .apply_exception_feedback(Uuid::new_v4(), PullRequestState::Merged)
+        .await;
+    reads
+        .apply_exception_feedback(run_regtest, PullRequestState::Merged)
+        .await;
+
     Ok(())
 }

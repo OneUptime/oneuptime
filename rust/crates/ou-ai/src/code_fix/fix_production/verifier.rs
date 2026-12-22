@@ -1121,3 +1121,7 @@ fn compare_key(
 fn to_iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
+
+#[cfg(test)]
+#[path = "verifier_tests.rs"]
+mod coverage_tests;

@@ -789,3 +789,7 @@ mod tests {
         assert_eq!(long, format!("{}…", "a".repeat(1000)));
     }
 }
+
+#[cfg(test)]
+#[path = "cloud_dry_run_tests.rs"]
+mod coverage_tests;

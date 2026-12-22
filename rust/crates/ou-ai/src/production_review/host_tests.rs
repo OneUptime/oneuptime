@@ -8,7 +8,10 @@ use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpMethod, CodeHostHttpRequest, CodeHostHttpResponse,
     CodeHostTransport,
 };
-use ou_code_host::hosts::types::{CodeHostDiffRefs, CodeHostLineComment};
+use ou_code_host::hosts::types::{
+    CodeHostChangedFiles, CodeHostComment, CodeHostDiffRefs, CodeHostLineComment,
+    CodeHostPullRequestDetails,
+};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::json;
@@ -348,5 +351,61 @@ async fn connection_review_host_covers_gitlab_and_forgejo_comment_status_suggest
         fj.author_write_access(&pr).await?,
         AuthorWriteAccess::CanWrite
     );
+
+    // Default ProductionReviewHost trait methods (write_suggestions, line_suggestion_format, commit_reader)
+    struct MinimalReviewHost;
+    #[async_trait]
+    impl ProductionReviewHost for MinimalReviewHost {
+        fn provider(&self) -> CodeRepositoryType {
+            CodeRepositoryType::GitHub
+        }
+        async fn get_pull_request(
+            &self,
+            _number: u64,
+        ) -> Result<CodeHostPullRequestDetails, ReviewHostError> {
+            Err(ReviewHostError {
+                kind: ReviewHostErrorKind::NotFound,
+                message: "not found".to_string(),
+            })
+        }
+        async fn list_files(
+            &self,
+            _pull_request: &CodeHostPullRequestDetails,
+            _max_files: usize,
+        ) -> Result<CodeHostChangedFiles, ReviewHostError> {
+            Err(ReviewHostError {
+                kind: ReviewHostErrorKind::NotFound,
+                message: "not found".to_string(),
+            })
+        }
+        async fn is_repository_public(&self) -> Option<bool> {
+            None
+        }
+        async fn write_comment(
+            &self,
+            _number: u64,
+            _pull_request_url: &str,
+            _comment_id: Option<i64>,
+            _body: &str,
+        ) -> Result<CodeHostComment, ReviewHostError> {
+            Err(ReviewHostError {
+                kind: ReviewHostErrorKind::NotFound,
+                message: "not found".to_string(),
+            })
+        }
+    }
+    let min_host = MinimalReviewHost;
+    assert_eq!(min_host.pull_request_term(), "pull request");
+    assert!(min_host.review_command().await.is_none());
+    assert!(!min_host.writes_check_runs());
+    assert!(!min_host.writes_commit_statuses());
+    assert!(!min_host.writes_suggestions());
+    assert!(min_host.write_suggestions(&pr, "b", &[]).await?.is_empty());
+    assert_eq!(
+        min_host.line_suggestion_format().await,
+        LineSuggestionFormat::Suggestion
+    );
+    assert!(min_host.commit_reader().is_none());
+
     Ok(())
 }

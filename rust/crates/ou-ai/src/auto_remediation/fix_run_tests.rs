@@ -1,0 +1,226 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ou_db_pg::DbError;
+use serde_json::{json, Map};
+use uuid::Uuid;
+
+use super::*;
+use crate::ai_context::AiContextRule;
+use crate::investigation::{Attempt, QueuedRunServices};
+use crate::llm::{LLMToolDefinition, StopReason};
+use crate::run_limits::PgAiRunLimitsReader;
+use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+use crate::store::{LlmLogRecord, LlmLogStatus};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[derive(Debug)]
+struct ScriptedLlm {
+    mode: &'static str,
+}
+
+#[async_trait]
+impl ProjectLlm for ScriptedLlm {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
+        log.model_name = Some("gpt-4o-mini".to_string());
+        log.total_tokens = 140;
+        log.completion_tokens = 40;
+        match self.mode {
+            "ok" => Ok(AiLogResponse {
+                content: "Root cause identified and fixed.".to_string(),
+                tool_calls: None,
+                stop_reason: Some(StopReason::Stop),
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log: log,
+            }),
+            "empty" => Ok(AiLogResponse {
+                content: "   ".to_string(),
+                tool_calls: None,
+                stop_reason: Some(StopReason::Stop),
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log: log,
+            }),
+            _ => Err(DbError::BadData("simulated llm failure".to_string())),
+        }
+    }
+}
+
+async fn seed_run(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    attempt: i32,
+) -> Result<Uuid, sqlx::Error> {
+    let run_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "attemptCount", "title")
+           VALUES ($1, 1, $2, 'RemediationExecution', 'Running', $3, 'Fix Run Test')"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .bind(attempt)
+    .execute(pool)
+    .await?;
+    Ok(run_id)
+}
+
+fn make_services(pool: &sqlx::PgPool, mode: &'static str) -> QueuedRunServices {
+    QueuedRunServices {
+        pool: pool.clone(),
+        clickhouse: None,
+        project_llm: Arc::new(ScriptedLlm { mode }),
+        run_limits: Arc::new(PgAiRunLimitsReader::new(pool.clone())),
+        external_mcp: None,
+        model_service: None,
+        remediation: None,
+        recording_sample_percent: 0,
+    }
+}
+
+fn make_fix_run(project_id: Uuid, run_id: Uuid, subject: Subject, brief: &str) -> FixRun {
+    FixRun {
+        run_id,
+        project_id,
+        subject,
+        feature: "AutoRemediation",
+        persona: "You are an SRE.".to_string(),
+        question: "Fix the issue.".to_string(),
+        brief: brief.to_string(),
+        additional_instructions: vec!["Check deployment health.".to_string()],
+        ai_context_rules: vec![AiContextRule {
+            id: Uuid::new_v4(),
+            name: "Ops rule".to_string(),
+            ai_context: "Restart pods only when safe.".to_string(),
+        }],
+        run_tools: Vec::new(),
+        mcp: None,
+        mcp_call_tool: Some(LLMToolDefinition {
+            name: CALL_MCP_TOOL.to_string(),
+            description: "Call MCP tool".to_string(),
+            input_schema: json!({"type": "object"}),
+        }),
+        preferred_provider: None,
+    }
+}
+
+#[tokio::test]
+async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_superseded(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+    let gate = ChangesDecidedByTheToolkit;
+    assert!(gate.is_action(CALL_MCP_TOOL));
+    assert!(!gate.is_action("get_logs"));
+    let mut dummy_call = LLMToolCall {
+        id: "1".to_string(),
+        name: CALL_MCP_TOOL.to_string(),
+        arguments: Map::new(),
+        arguments_parse_error: None,
+    };
+    assert!(matches!(
+        gate.gate(&mut dummy_call, &[]).await,
+        ActionVerdict::Run
+    ));
+
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'FixRunProj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("fr-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let incident_id = Uuid::new_v4();
+    let alert_id = Uuid::new_v4();
+
+    // 1. Happy path + embedded data omission + settle Ok (Incident subject)
+    let r1 = seed_run(&pool, project_id, 1).await?;
+    let a1 = Attempt::load(&pool, r1).await?;
+    let embedded = format!("See image: data:image/png;base64,{}", "A".repeat(400));
+    let end1 = run_fix(
+        &make_services(&pool, "ok"),
+        make_fix_run(project_id, r1, Subject::Incident(incident_id), &embedded),
+        a1,
+        |analysis| async move {
+            assert!(analysis.contains("Root cause identified"));
+            Ok(())
+        },
+    )
+    .await;
+    assert!(matches!(
+        end1,
+        FixRunEnd::Completed {
+            analysis: Some(_),
+            ..
+        }
+    ));
+
+    // 2. Settle fails (Alert subject) -> run still Completed, logs RunFailed activity
+    let r2 = seed_run(&pool, project_id, 1).await?;
+    let a2 = Attempt::load(&pool, r2).await?;
+    let end2 = run_fix(
+        &make_services(&pool, "ok"),
+        make_fix_run(project_id, r2, Subject::Alert(alert_id), "Alert brief"),
+        a2,
+        |_| async move { Err("settle failed".to_string()) },
+    )
+    .await;
+    assert!(matches!(
+        end2,
+        FixRunEnd::Completed {
+            analysis: Some(_),
+            ..
+        }
+    ));
+
+    // 3. Empty answer -> Completed with analysis: None
+    let r3 = seed_run(&pool, project_id, 1).await?;
+    let a3 = Attempt::load(&pool, r3).await?;
+    let end3 = run_fix(
+        &make_services(&pool, "empty"),
+        make_fix_run(project_id, r3, Subject::Incident(incident_id), "Brief"),
+        a3,
+        |_| async move { Ok(()) },
+    )
+    .await;
+    assert!(matches!(end3, FixRunEnd::Completed { analysis: None, .. }));
+
+    // 4. LLM failure -> Ended
+    let r4 = seed_run(&pool, project_id, 1).await?;
+    let a4 = Attempt::load(&pool, r4).await?;
+    let end4 = run_fix(
+        &make_services(&pool, "err"),
+        make_fix_run(project_id, r4, Subject::Incident(incident_id), "Brief"),
+        a4,
+        |_| async move { Ok(()) },
+    )
+    .await;
+    assert!(matches!(end4, FixRunEnd::Ended(_)));
+
+    // 5. Superseded attempt (DB moved to attempt 2 while attempt 1 runs) -> Ended(ATTEMPT_SUPERSEDED)
+    let r5 = seed_run(&pool, project_id, 1).await?;
+    let a5 = Attempt::load(&pool, r5).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "attemptCount" = 2 WHERE "_id" = $1"#)
+        .bind(r5)
+        .execute(&pool)
+        .await?;
+    let end5 = run_fix(
+        &make_services(&pool, "ok"),
+        make_fix_run(project_id, r5, Subject::Incident(incident_id), "Brief"),
+        a5,
+        |_| async move { Ok(()) },
+    )
+    .await;
+    assert_eq!(end5, FixRunEnd::Ended(ATTEMPT_SUPERSEDED.to_string()));
+
+    Ok(())
+}

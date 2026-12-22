@@ -423,3 +423,7 @@ impl FixProductionVerifier {
         Ok(Some((id, text_column(&row, "name"))))
     }
 }
+
+#[cfg(test)]
+#[path = "performance_tests.rs"]
+mod coverage_tests;

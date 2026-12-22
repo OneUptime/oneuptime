@@ -540,3 +540,7 @@ impl LLMClient {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod coverage_tests;

@@ -235,5 +235,18 @@ async fn deploy_and_settle_covers_write_linked_fix_verdict_and_compare_on_code_h
         stopped_at_deadline: true,
     };
     assert!(report.summary().contains("checked 3 of 5"));
+
+    // Exercise count_occurrences with 2+ fingerprints (IN (...) SQL path) AND version filter!
+    let multi_err = verifier
+        .count_occurrences(
+            project_id,
+            &["fp-1".to_string(), "fp-2".to_string()],
+            now - chrono::Duration::hours(2),
+            now,
+            Some("v1.2.3"),
+        )
+        .await;
+    assert!(multi_err.is_err());
+
     Ok(())
 }

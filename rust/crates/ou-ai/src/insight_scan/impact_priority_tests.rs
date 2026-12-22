@@ -440,3 +440,117 @@ fn covers_full_scoring_explanations_evidence_roundtrip_and_ranking_tiebreakers()
     assert_eq!(compare_impact_priority(&r_a, &r_b), Ordering::Less);
     assert_eq!(compare_impact_priority(&r_b, &r_a), Ordering::Greater);
 }
+
+#[test]
+fn covers_factor_metadata_unscored_branches_and_rich_evaluation_sentences() {
+    for key in ImpactPriorityFactorKey::ALL {
+        assert!(!key.as_str().is_empty());
+        assert!(!key.label().is_empty());
+        assert!(key.default_weight() > 0.0);
+    }
+
+    // Empty / unscored signals (Some(default) -> available=false branches)
+    let empty_eval = score_impact_priority(
+        &ImpactPriorityInput {
+            entity_kind: ImpactPriorityEntityKind::Alert,
+            id: Some("empty".to_string()),
+            fingerprint: Some("fp-empty".to_string()),
+            title: Some("Empty signals".to_string()),
+            occurrence_count: Some(0.0),
+            detected_at_ms: 500,
+            signals: ImpactPrioritySignals {
+                slo: Some(ImpactPrioritySloSignal::default()),
+                rum: Some(ImpactPriorityRumSignal::default()),
+                cost_delta: Some(ImpactPriorityCostSignal::default()),
+                blast_radius: Some(ImpactPriorityBlastRadiusSignal::default()),
+                service_tier: Some("invalid-tier".to_string()),
+                severity: Some("not-a-severity".to_string()),
+                severity_score: None,
+                affected_users: None,
+                total_active_users: None,
+            },
+        },
+        None,
+    );
+    assert_eq!(empty_eval.available_factor_count, 0);
+
+    // Rich signals exercising every sentence/summary formatter in evaluate_slo_burn,
+    // evaluate_rum_impact, and evaluate_cost_delta (monthly fallback & percent increase).
+    let rich = score_impact_priority(
+        &ImpactPriorityInput {
+            entity_kind: ImpactPriorityEntityKind::Exception,
+            id: Some("rich".to_string()),
+            fingerprint: None,
+            title: Some("Rich signals".to_string()),
+            occurrence_count: Some(42.0),
+            detected_at_ms: 900,
+            signals: ImpactPrioritySignals {
+                affected_users: Some(500.0),
+                total_active_users: Some(1_000.0),
+                slo: Some(ImpactPrioritySloSignal {
+                    max_burn_rate: Some(12.5),
+                    min_error_budget_remaining_percent: Some(4.0),
+                    affected_slo_count: Some(2.0),
+                    is_budget_exhausted: Some(true),
+                    is_at_risk: Some(true),
+                }),
+                rum: Some(ImpactPriorityRumSignal {
+                    conversion_drop_percent: Some(18.5),
+                    frustrated_session_rate_percent: Some(25.0),
+                    error_session_rate_percent: Some(15.0),
+                    frustration_count: Some(120.0),
+                }),
+                cost_delta: Some(ImpactPriorityCostSignal {
+                    daily_cost_increase_usd: None,
+                    monthly_cost_increase_usd: Some(6_000.0),
+                    cost_increase_percent: Some(35.0),
+                }),
+                blast_radius: Some(ImpactPriorityBlastRadiusSignal {
+                    connected_service_count: Some(5.0),
+                    dependent_service_count: Some(3.0),
+                }),
+                service_tier: Some("tier1".to_string()),
+                severity: Some("Critical".to_string()),
+                severity_score: None,
+            },
+        },
+        None,
+    );
+    assert!(rich.available_factor_count >= 6);
+    assert!(rich.score > 50.0);
+
+    // SLO at-risk without exhausted + cost daily directly + negative cost (unscored or zero).
+    let mid = score_impact_priority(
+        &ImpactPriorityInput {
+            entity_kind: ImpactPriorityEntityKind::Insight,
+            id: None,
+            fingerprint: Some("fp-mid".to_string()),
+            title: None,
+            occurrence_count: Some(3.0),
+            detected_at_ms: 700,
+            signals: ImpactPrioritySignals {
+                slo: Some(ImpactPrioritySloSignal {
+                    max_burn_rate: Some(2.5),
+                    min_error_budget_remaining_percent: Some(18.0),
+                    affected_slo_count: Some(1.0),
+                    is_budget_exhausted: Some(false),
+                    is_at_risk: Some(true),
+                }),
+                rum: Some(ImpactPriorityRumSignal {
+                    conversion_drop_percent: None,
+                    frustrated_session_rate_percent: None,
+                    error_session_rate_percent: Some(8.0),
+                    frustration_count: Some(20.0),
+                }),
+                cost_delta: Some(ImpactPriorityCostSignal {
+                    daily_cost_increase_usd: Some(250.0),
+                    monthly_cost_increase_usd: None,
+                    cost_increase_percent: Some(12.0),
+                }),
+                ..Default::default()
+            },
+        },
+        None,
+    );
+    assert!(mid.available_factor_count >= 3);
+}

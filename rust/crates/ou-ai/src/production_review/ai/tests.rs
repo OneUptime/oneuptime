@@ -6,6 +6,9 @@ use serde_json::json;
 
 use super::*;
 use crate::production_review::diff::{read_changed_code, PullRequestFileInput};
+use crate::production_review::report::{
+    ProductionReviewExceptionSuspectCommitJson, ProductionReviewSuspectCommitJson,
+};
 use crate::production_review::test_fixtures::{
     empty_report, full_report, NAMED_INCIDENT_ID, OPEN_INCIDENT_ID,
 };
@@ -359,4 +362,49 @@ async fn a_read_asks_once_keeping_no_prompt_or_error_text_and_never_fails_the_re
         result.note.map(|note| note.code),
         Some(ProductionReviewAiNoteCode::Failed)
     );
+}
+
+#[test]
+fn build_facts_and_fingerprint_include_suspect_commits_and_all_match_descriptions() {
+    assert!(describe_where(ProductionReviewWhere::ChangedFunction).contains("function"));
+    assert!(describe_where(ProductionReviewWhere::ChangedFile).contains("file"));
+    assert!(describe_match(ProductionReviewOperationMatch::CodeAttribute).contains("spans"));
+    assert!(describe_match(ProductionReviewOperationMatch::FunctionName).contains("named"));
+
+    let mut report = full_report();
+    report.exceptions[0].where_ = ProductionReviewWhere::ChangedFunction;
+    report.exceptions[0].suspect_commit = Some(ProductionReviewExceptionSuspectCommitJson {
+        sha: "abcdef1234567890".to_string(),
+        short_sha: "abcdef1".to_string(),
+        author: "Ada".to_string(),
+        subject: "Refactor billing".to_string(),
+        pull_request_number: Some(42),
+        precision: "ExactBlame".to_string(),
+    });
+    report.operations[0].matched_by = ProductionReviewOperationMatch::CodeAttribute;
+    report.suspect_commits = Some(vec![ProductionReviewSuspectCommitJson {
+        sha: "abcdef1234567890".to_string(),
+        short_sha: "abcdef1".to_string(),
+        subject: "Refactor billing".to_string(),
+        author: "Ada".to_string(),
+        author_login: Some("ada".to_string()),
+        committed_at: Some("2026-10-01T00:00:00Z".to_string()),
+        pull_request_numbers: vec![42],
+        best_precision: "ExactBlame".to_string(),
+        matched_files: vec!["src/billing/charge.ts".to_string()],
+        reasons: vec!["touched changed line".to_string()],
+    }]);
+
+    let facts = build_facts(&report);
+    assert!(facts.ids.contains("C1"));
+    assert_eq!(
+        facts.json["exceptions"][0]["lastTouchedByCommit"]["pullRequest"],
+        json!(42)
+    );
+    assert_eq!(facts.json["suspectCommits"][0]["sha"], json!("abcdef1"));
+    assert_eq!(facts.json["suspectCommits"][0]["pullRequests"], json!([42]));
+
+    let h_with = input_hash(&report, "diff-text");
+    let h_without = input_hash(&full_report(), "diff-text");
+    assert_ne!(h_with, h_without);
 }

@@ -548,5 +548,48 @@ async fn mcp_fix_runner_covers_dispatch_gates_change_handler_settling_and_server
         .await?;
     assert!(has_servers_that_may_fix(&pool, project_id, &McpServerAllowance::Every).await?);
 
+    // 13. Valid 64-hex fingerprint tool -> checks ExternalMcpToolReadOnlyMark table:
+    //     unmarked -> true; marked with matching fingerprint -> false; lapsed fingerprint -> true;
+    //     Only(other_id) -> skips server -> false.
+    let fp = "a".repeat(64);
+    let stale_fp = "b".repeat(64);
+    sqlx::query(r#"UPDATE "ExternalMcpServer" SET "tools" = $1 WHERE "_id" = $2"#)
+        .bind(json!([{"name": "inspect_pod", "readsOnly": false, "serverMarksAsChange": false, "fingerprint": fp}]))
+        .bind(mcp_server)
+        .execute(&pool)
+        .await?;
+    assert!(
+        !has_servers_that_may_fix(
+            &pool,
+            project_id,
+            &McpServerAllowance::Only(HashSet::from([Uuid::new_v4()])),
+        )
+        .await?
+    );
+    assert!(has_servers_that_may_fix(&pool, project_id, &McpServerAllowance::Every).await?);
+
+    let mark_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ExternalMcpToolReadOnlyMark" (
+               "_id", "version", "projectId", "externalMcpServerId", "toolName", "toolFingerprint"
+           ) VALUES ($1, 1, $2, $3, 'inspect_pod', $4)"#,
+    )
+    .bind(mark_id)
+    .bind(project_id)
+    .bind(mcp_server)
+    .bind(&fp)
+    .execute(&pool)
+    .await?;
+    assert!(!has_servers_that_may_fix(&pool, project_id, &McpServerAllowance::Every).await?);
+
+    sqlx::query(
+        r#"UPDATE "ExternalMcpToolReadOnlyMark" SET "toolFingerprint" = $1 WHERE "_id" = $2"#,
+    )
+    .bind(&stale_fp)
+    .bind(mark_id)
+    .execute(&pool)
+    .await?;
+    assert!(has_servers_that_may_fix(&pool, project_id, &McpServerAllowance::Every).await?);
+
     Ok(())
 }
