@@ -1301,3 +1301,413 @@ where
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    fn sample_source() -> DataSourceRecord {
+        DataSourceRecord {
+            id: "ds-1".to_string(),
+            project_id: "proj-1".to_string(),
+            name: "test".to_string(),
+            data_source_type: "Prometheus".to_string(),
+            endpoint: String::new(),
+            database_host: None,
+            database_port: None,
+            database_name: None,
+            username: None,
+            password: None,
+            api_token: None,
+            custom_headers: BTreeMap::new(),
+            additional_options: None,
+        }
+    }
+
+    #[test]
+    fn sql_validation_and_macro_helpers_cover_edge_branches() {
+        assert!(validate_read_only_sql("   ").is_err());
+        assert!(validate_read_only_sql("SELECT (1 + 2").is_err());
+        assert!(validate_read_only_sql("SELECT 1; SELECT 2").is_err());
+        assert!(validate_read_only_sql("DELETE FROM users").is_err());
+        assert!(validate_read_only_sql("SELECT * FROM t FOR SHARE").is_err());
+        assert!(validate_read_only_sql("SELECT * FROM t FOR KEY SHARE").is_err());
+        assert!(validate_read_only_sql("SELECT sp_who()").is_err());
+        assert!(validate_read_only_sql("SELECT pg_read_file('/etc/passwd')").is_err());
+        assert!(validate_read_only_sql("SELECT * FROM url('http://x')").is_err());
+        assert!(validate_read_only_sql("SELECT url, share FROM events").is_ok());
+
+        let start = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let end = DateTime::parse_from_rfc3339("2026-01-01T01:00:00.250Z")
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let es = apply_elasticsearch_time_macros(
+            "$__startTime $__endTime $__startTimeMs $__endTimeMs $__rangeSeconds $__rangeSeconds_extra",
+            start,
+            end,
+        );
+        assert!(es.contains("2026-01-01T00:00:00+00:00"));
+        assert!(es.contains("$__rangeSeconds_extra"));
+        assert_eq!(format_unix_seconds(start), start.timestamp().to_string());
+        assert!(format_unix_seconds(end).ends_with(".250"));
+        assert_eq!(
+            build_url_with_query("https://example.com/", "api/v1/query", &[]),
+            "https://example.com/api/v1/query"
+        );
+        assert_eq!(
+            build_url_with_query("https://example.com", "/q", &[("a", "1 2".to_string())]),
+            "https://example.com/q?a=1+2"
+        );
+    }
+
+    #[tokio::test]
+    async fn network_ssrf_and_host_port_helpers_cover_error_and_fallback_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let strict = SsrfPolicy::default();
+        let permissive = SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: [
+                ou_http_kit::AllowlistEntry::parse("127.0.0.1"),
+                ou_http_kit::AllowlistEntry::parse("::1"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            ..SsrfPolicy::default()
+        };
+
+        assert!(resolve_and_validate_url("not a url", &strict)
+            .await
+            .is_err());
+        assert!(resolve_and_validate_url("data:text/plain,hello", &strict)
+            .await
+            .is_err());
+        assert!(resolve_and_validate_url("custom://example.com/x", &strict)
+            .await
+            .is_err());
+        assert!(resolve_and_validate_url("http://[::1]:8080/x", &strict)
+            .await
+            .is_err());
+        let (_, v6_ips) = resolve_and_validate_url("http://[::1]:8080/x", &permissive).await?;
+        assert_eq!(v6_ips.len(), 1);
+        assert!(
+            resolve_and_validate_url("http://no-such-host-r2-t3.invalid:80/", &permissive)
+                .await
+                .is_err()
+        );
+
+        assert!(resolve_and_validate_host("   ", 5432, &permissive)
+            .await
+            .is_err());
+        let ips = resolve_and_validate_host("::1", 5432, &permissive).await?;
+        assert_eq!(ips.len(), 1);
+        let ips_v4 = resolve_and_validate_host("127.0.0.1", 5432, &permissive).await?;
+        assert_eq!(ips_v4, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+
+        let empty_src = sample_source();
+        assert!(required_http_url(&empty_src, "Prometheus").is_err());
+        assert!(database_host_port(&empty_src, 5432).is_err());
+
+        let mut url_src = sample_source();
+        url_src.endpoint = "postgres://[::1]:5439/db".to_string();
+        assert_eq!(
+            database_host_port(&url_src, 5432)?,
+            ("::1".to_string(), 5439)
+        );
+        url_src.endpoint = "db.internal:6432".to_string();
+        assert_eq!(
+            database_host_port(&url_src, 5432)?,
+            ("db.internal".to_string(), 6432)
+        );
+        url_src.endpoint = "db.internal".to_string();
+        assert_eq!(
+            database_host_port(&url_src, 5432)?,
+            ("db.internal".to_string(), 5432)
+        );
+        url_src.database_host = Some("override.internal".to_string());
+        url_src.database_port = Some(7432);
+        assert_eq!(
+            database_host_port(&url_src, 5432)?,
+            ("override.internal".to_string(), 7432)
+        );
+
+        // `first_answering`: empty slice, IO fallback to 2nd IP, non-IO short-circuit, all IO fail.
+        let empty_err = first_answering::<u8, _, _>(&[], |_| async { Ok(1) }).await;
+        assert!(matches!(empty_err, Err(sqlx::Error::PoolTimedOut)));
+
+        let two_ips = [
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
+        ];
+        let ok = first_answering(&two_ips, |ip| async move {
+            if ip == two_ips[0] {
+                Err(sqlx::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionRefused,
+                    "refused",
+                )))
+            } else {
+                Ok(42u8)
+            }
+        })
+        .await?;
+        assert_eq!(ok, 42);
+
+        let immediate = first_answering(&two_ips, |_| async {
+            Err::<u8, _>(sqlx::Error::RowNotFound)
+        })
+        .await;
+        assert!(matches!(immediate, Err(sqlx::Error::RowNotFound)));
+
+        let all_fail = first_answering(&two_ips, |_| async {
+            Err::<u8, _>(sqlx::Error::PoolTimedOut)
+        })
+        .await;
+        assert!(matches!(all_fail, Err(sqlx::Error::PoolTimedOut)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn auth_headers_prometheus_loki_es_and_json_shapers_cover_edge_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut src = sample_source();
+        src.api_token = Some("bad\x00token".to_string());
+        assert!(build_auth_headers(&src).is_err());
+
+        src.api_token = None;
+        src.username = Some("alice".to_string());
+        src.password = Some("pw".to_string());
+        let h = build_auth_headers(&src)?;
+        assert!(h.contains_key(header::AUTHORIZATION));
+
+        src.custom_headers
+            .insert("X-Bad\nName".to_string(), "v".to_string());
+        assert!(build_custom_headers_only(&src).is_err());
+        src.custom_headers.clear();
+        src.custom_headers
+            .insert("bad header".to_string(), "v".to_string());
+        assert!(build_custom_headers_only(&src).is_err());
+        src.custom_headers.clear();
+        src.custom_headers
+            .insert("X-Val".to_string(), "bad\x7fval".to_string());
+        assert!(build_custom_headers_only(&src).is_err());
+
+        // Prometheus envelope & series shaping edge cases.
+        assert!(assert_prometheus_success(&json!("not-object")).is_err());
+        assert!(assert_prometheus_success(&json!({"status": "error", "error": ""})).is_err());
+        assert!(assert_prometheus_success(&json!({"status": "partial"})).is_err());
+        assert!(assert_prometheus_success(&json!({"status": "success"})).is_err());
+
+        let expected = json!({"env": "prod"})
+            .as_object()
+            .cloned()
+            .ok_or("expected map")?;
+        assert!(!metric_matches_series_labels(None, Some(&expected)));
+        assert!(metric_matches_series_labels(None, Some(&Map::new())));
+        assert!(parse_prom_sample(&json!([1])).is_none());
+        assert!(parse_prom_sample(&json!(["1700000000", "NaN"])).is_none());
+
+        let name_only = json!({"__name__": "up"}).as_object().cloned();
+        assert_eq!(
+            prometheus_metric_to_attributes(name_only.as_ref()).and_then(|m| m
+                .get("__name__")
+                .and_then(Value::as_str)
+                .map(str::to_string)),
+            Some("up".to_string())
+        );
+        let non_str_lbl = json!({"__name__": "up", "code": 200}).as_object().cloned();
+        assert_eq!(
+            prometheus_metric_to_attributes(non_str_lbl.as_ref())
+                .and_then(|m| m.get("code").and_then(Value::as_str).map(str::to_string)),
+            Some("200".to_string())
+        );
+        assert!(prometheus_metric_to_attributes(Some(&Map::new())).is_none());
+
+        let range_matrix = json!({
+            "resultType": "matrix",
+            "result": [
+                "not-obj",
+                {"metric": {"env": "staging"}, "values": [[1700000000, "1"]]},
+                {"metric": {"env": "prod"}, "values": [[1700000000, "1"], [1700000060, "2"]]},
+                {"metric": {"env": "prod"}, "values": [[1700000120, "3"]]}
+            ]
+        });
+        let range_out = parse_prometheus_range_series(
+            range_matrix.as_object().ok_or("obj")?,
+            Some(&expected),
+            1,
+            1,
+        )?;
+        assert_eq!(range_out["truncated"], json!(true));
+        assert_eq!(range_out["data"].as_array().map(Vec::len), Some(1));
+
+        let range_vec = json!({
+            "resultType": "vector",
+            "result": [
+                "skip",
+                {"metric": {"env": "staging"}, "value": [1700000000, "1"]},
+                {"metric": {"env": "prod"}, "value": [1700000000, "5"]},
+                {"metric": {"env": "prod"}, "value": [1700000060, "6"]}
+            ]
+        });
+        let vec_out = parse_prometheus_range_series(
+            range_vec.as_object().ok_or("obj")?,
+            Some(&expected),
+            1,
+            10,
+        )?;
+        assert_eq!(vec_out["truncated"], json!(true));
+
+        let scalar_data = json!({"resultType": "scalar", "result": [1700000000, "9"]});
+        let scalar_out =
+            parse_prometheus_range_series(scalar_data.as_object().ok_or("obj")?, None, 10, 10)?;
+        assert_eq!(scalar_out["data"].as_array().map(Vec::len), Some(1));
+        assert!(parse_prometheus_range_series(
+            json!({"resultType": "string", "result": []})
+                .as_object()
+                .ok_or("obj")?,
+            None,
+            10,
+            10
+        )
+        .is_err());
+
+        let tbl_mat = parse_prometheus_instant_table(
+            range_matrix.as_object().ok_or("obj")?,
+            Some(&expected),
+            1,
+        )?;
+        assert_eq!(tbl_mat["rows"].as_array().map(Vec::len), Some(1));
+        let tbl_vec = parse_prometheus_instant_table(
+            range_vec.as_object().ok_or("obj")?,
+            Some(&expected),
+            1,
+        )?;
+        assert_eq!(tbl_vec["rows"].as_array().map(Vec::len), Some(1));
+        let tbl_scalar =
+            parse_prometheus_instant_table(scalar_data.as_object().ok_or("obj")?, None, 5)?;
+        assert_eq!(tbl_scalar["rows"].as_array().map(Vec::len), Some(1));
+        assert!(parse_prometheus_instant_table(
+            json!({"resultType": "string", "result": []})
+                .as_object()
+                .ok_or("obj")?,
+            None,
+            5
+        )
+        .is_err());
+
+        // Loki streams table edge cases.
+        assert!(
+            parse_loki_streams_table(json!({"result": "bad"}).as_object().ok_or("obj")?, 10)
+                .is_err()
+        );
+        let loki = parse_loki_streams_table(
+            json!({
+                "result": [
+                    "bad",
+                    {"stream": {"app": "api", "line": "ignored", "timestamp": "ignored"}, "values": [
+                        "bad-pair",
+                        ["only-one"],
+                        [1700000000000000000i64, "hello"],
+                        ["1700000001000000000", "second"]
+                    ]}
+                ]
+            })
+            .as_object()
+            .ok_or("obj")?,
+            1,
+        )?;
+        assert_eq!(loki["rows"].as_array().map(Vec::len), Some(1));
+
+        // Elasticsearch time series edge cases (nested terms, sub-agg value, max_series/max_points).
+        assert!(parse_elasticsearch_time_series(&json!({}), 5, 10).is_err());
+        let es_ts = parse_elasticsearch_time_series(
+            &json!({
+                "aggregations": {
+                    "not_obj": 1,
+                    "no_buckets": {},
+                    "by_status": {
+                        "buckets": [
+                            "bad-bucket",
+                            {
+                                "key": 200,
+                                "over_time": {
+                                    "buckets": [
+                                        {"key": 1700000000000i64, "key_as_string": "not-rfc3339", "avg_ms": {"value": 12.5}},
+                                        {"key": 1700000060000i64, "key_as_string": "2023-11-14T22:14:20Z", "doc_count": 3}
+                                    ]
+                                }
+                            },
+                            {
+                                "key": "500",
+                                "over_time": {
+                                    "buckets": [
+                                        {"key": 1700000000000i64, "key_as_string": "2023-11-14T22:13:20Z", "doc_count": 1}
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }),
+            1,
+            2,
+        )?;
+        assert_eq!(es_ts["truncated"], json!(true));
+        assert_eq!(es_ts["data"].as_array().map(Vec::len), Some(2));
+
+        // JSON path traversal, table/time-series shaping, timestamps, decrypt_custom_headers.
+        let nested = json!({"items": [{"v": 10}, "scalar"]});
+        assert_eq!(traverse_json_path(&nested, "items.0.v")?, &json!(10));
+        assert!(traverse_json_path(&nested, "items.abc").is_err());
+        assert!(traverse_json_path(&nested, "items.9").is_err());
+        assert!(traverse_json_path(&nested, "items.1.x").is_err());
+        assert!(traverse_json_path(&nested, "missing").is_err());
+
+        let scalar_tbl = shape_json_rows_to_table(&[json!(1), json!(2)], 1);
+        assert_eq!(scalar_tbl["truncated"], json!(true));
+        assert_eq!(scalar_tbl["rows"][0]["value"], json!(1));
+
+        let ts_rows = vec![
+            json!("skip"),
+            json!({"created_at": "2026-01-01 00:00:00", "count": "4", "env": "prod", "svc": "api"}),
+            json!({"ts": "2026-01-01 00:01:00.500", "total": 5, "svc": "web"}),
+            json!({"timestamp": "1700000000000", "value": 6}),
+            json!({"timestamp": 1700000000, "value": 7}),
+            json!({"timestamp": "bad", "value": 8}),
+            json!({"timestamp": true, "value": 9}),
+            json!({"timestamp": 1700000000, "value": true}),
+        ];
+        let ts_explicit = shape_json_rows_to_time_series(
+            &ts_rows,
+            Some("created_at"),
+            Some("count"),
+            Some("svc"),
+            &["env".to_string()],
+            10,
+        )?;
+        assert_eq!(ts_explicit["data"].as_array().map(Vec::len), Some(1));
+        let ts_auto = shape_json_rows_to_time_series(&ts_rows, None, None, None, &[], 10)?;
+        assert_eq!(ts_auto["data"].as_array().map(Vec::len), Some(4));
+        assert!(parse_epoch_number(f64::NAN).is_none());
+
+        assert!(decrypt_custom_headers(None, |s| s).is_empty());
+        let from_str = decrypt_custom_headers(
+            Some(json!(r#"{"X-A":"1"," ": "skip","X-N":null,"X-Num":2}"#)),
+            |s| s,
+        );
+        assert_eq!(from_str.get("X-A").map(String::as_str), Some("1"));
+        assert_eq!(from_str.get("X-Num").map(String::as_str), Some("2"));
+        assert!(!from_str.contains_key("X-N"));
+        let from_enc = decrypt_custom_headers(
+            Some(json!({"_type": "Encrypted", "value": r#"{"X-Enc":"secret"}"#})),
+            |s| s,
+        );
+        assert_eq!(from_enc.get("X-Enc").map(String::as_str), Some("secret"));
+
+        Ok(())
+    }
+}

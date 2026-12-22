@@ -1157,28 +1157,41 @@ async fn finish_sign_in(
     let params = finish_slack_connect_request(
         state,
         pool,
-        project,
-        user,
-        token,
-        peeked_connect_request.is_some(),
-        &connection,
-        &slack,
+        &SlackConnectCompletion {
+            project,
+            user,
+            token,
+            was_peeked: peeked_connect_request.is_some(),
+            connection: &connection,
+            slack: &slack,
+        },
     )
     .await;
     Ok(back_to_page_with_params(state, record, &params))
 }
 
-#[allow(clippy::too_many_arguments)]
+struct SlackConnectCompletion<'a> {
+    project: Uuid,
+    user: Uuid,
+    token: &'a str,
+    was_peeked: bool,
+    connection: &'a ProjectConnection,
+    slack: &'a SlackClient,
+}
+
 async fn finish_slack_connect_request(
     state: &PlatformDomainState,
     pool: &PgPool,
-    project: Uuid,
-    user: Uuid,
-    token: &str,
-    was_peeked: bool,
-    connection: &ProjectConnection,
-    slack: &SlackClient,
+    completion: &SlackConnectCompletion<'_>,
 ) -> Vec<(String, String)> {
+    let &SlackConnectCompletion {
+        project,
+        user,
+        token,
+        was_peeked,
+        connection,
+        slack,
+    } = completion;
     let spent = if was_peeked {
         oauth_state::take_connect_request(
             state.workspace_lock_cache.as_ref(),

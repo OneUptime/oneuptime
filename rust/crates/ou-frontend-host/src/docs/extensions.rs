@@ -1294,3 +1294,67 @@ pub fn render_docs_markdown_extensions(
     };
     ctx.render_blocks(body_markdown)
 }
+
+#[cfg(test)]
+mod extensions_coverage_tests {
+    use super::*;
+
+    #[test]
+    fn docs_extensions_cover_callout_fallback_container_suffix_and_multiline_image_alt() {
+        assert_eq!(localized_label("unknown-callout", None), "Note");
+        assert_eq!(parse_container_open(":::tip!nope"), None);
+
+        let screens = DocsScreenManifest::default();
+        let html = render_docs_markdown_extensions(
+            "![line one\nline two](https://example.test/pic.png)\n\n:::tip!invalid\ntext\n:::\n",
+            "en",
+            "en",
+            &screens,
+            None,
+        );
+        assert!(html.contains("line one line two"), "{html}");
+
+        // Direct event-stream edge cases for render_events / render_until_end_tag.
+        let ctx = RenderCtx {
+            lang: "en",
+            content_lang: "en",
+            screens: &screens,
+            locale: None,
+            tab_set_counter: 0,
+        };
+        let mut out = String::new();
+        let mut idx = 0usize;
+        ctx.render_events(&[Event::End(TagEnd::BlockQuote(None))], &mut idx, &mut out);
+        idx = 0;
+        ctx.render_events(&[Event::End(TagEnd::Link)], &mut idx, &mut out);
+        idx = 0;
+        let unclosed = [Event::Text("unclosed".into())];
+        ctx.render_until_end_tag(&unclosed, &mut idx, TagEnd::Link, &mut out);
+        assert!(out.contains("unclosed"));
+
+        // Cover L746 (non-text event inside CodeBlock), L859 (nested Link), and L1024 (empty alert body).
+        idx = 0;
+        let code_events = [
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)),
+            Event::SoftBreak,
+            Event::Text("x".into()),
+            Event::End(TagEnd::CodeBlock),
+        ];
+        ctx.render_events(&code_events, &mut idx, &mut out);
+        idx = 0;
+        let nested_link = [
+            Event::Start(Tag::Link {
+                link_type: pulldown_cmark::LinkType::Inline,
+                dest_url: "https://oneuptime.com".into(),
+                title: "".into(),
+                id: "".into(),
+            }),
+            Event::Text("inner".into()),
+            Event::End(TagEnd::Link),
+            Event::End(TagEnd::Link),
+        ];
+        ctx.render_until_end_tag(&nested_link, &mut idx, TagEnd::Link, &mut out);
+        let empty_callout = ctx.format_blockquote_or_callout("<p>[!NOTE]");
+        assert!(empty_callout.contains("docs-callout"));
+    }
+}

@@ -328,16 +328,24 @@ fn close_refusal(refusal: &mut RefusedTelemetry, at: i64) {
     refusal.to = Some(to_iso_ms(at.max(from)));
 }
 
-#[allow(clippy::too_many_arguments)]
-fn open_refusal(
-    refusals: &mut Vec<RefusedTelemetry>,
-    budget: BudgetKey<'_>,
-    name: &str,
+struct OpenRefusalInput<'a> {
+    budget: BudgetKey<'a>,
+    name: &'a str,
     from: i64,
     to: Option<i64>,
     refused_bytes: u64,
     refused_requests: u64,
-) {
+}
+
+fn open_refusal(refusals: &mut Vec<RefusedTelemetry>, input: OpenRefusalInput<'_>) {
+    let OpenRefusalInput {
+        budget,
+        name,
+        from,
+        to,
+        refused_bytes,
+        refused_requests,
+    } = input;
     if let Some(idx) = find_joinable_index(refusals, budget, from) {
         let joinable = &mut refusals[idx];
         joinable.refused_bytes = joinable.refused_bytes.saturating_add(refused_bytes);
@@ -481,12 +489,14 @@ pub fn fold_refused_telemetry(
             };
             open_refusal(
                 &mut refusals,
-                used_up,
-                &read.name,
-                from.min(now_ms),
-                (!counters.is_used_up).then_some(now_ms),
-                dropped_bytes,
-                dropped_requests,
+                OpenRefusalInput {
+                    budget: used_up,
+                    name: &read.name,
+                    from: from.min(now_ms),
+                    to: (!counters.is_used_up).then_some(now_ms),
+                    refused_bytes: dropped_bytes,
+                    refused_requests: dropped_requests,
+                },
             );
         }
 
@@ -513,12 +523,14 @@ pub fn fold_refused_telemetry(
                 };
                 open_refusal(
                     &mut refusals,
-                    throttled,
-                    &read.name,
-                    start.min(now_ms),
-                    None,
-                    0,
-                    throttled_requests,
+                    OpenRefusalInput {
+                        budget: throttled,
+                        name: &read.name,
+                        from: start.min(now_ms),
+                        to: None,
+                        refused_bytes: 0,
+                        refused_requests: throttled_requests,
+                    },
                 );
             }
         } else if let Some(idx) = open_throttled {

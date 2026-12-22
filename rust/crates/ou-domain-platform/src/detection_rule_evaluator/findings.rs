@@ -39,6 +39,7 @@ use crate::sigma_clickhouse::{distinct_count_expression, field_expression, field
 use crate::sigma_correlations::{Correlation, CorrelationRead, TEMPORAL_CANDIDATE_LIMIT};
 use chrono::{DateTime, Utc};
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, Statement};
+use ou_markdown::FeedMarkdown;
 use ou_security::sigma::DetectionRuleHeader;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -468,19 +469,30 @@ pub(super) fn root_cause(rule_name: &str) -> String {
         .into_string()
 }
 
+pub(super) struct JudgeRequest<'a> {
+    pub(super) rule: &'a DetectionRule,
+    pub(super) definition: &'a RuleDefinition,
+    pub(super) read: &'a RuleRead,
+    pub(super) exceptions: &'a [DetectionRuleException],
+    pub(super) range: &'a ArrivalRange,
+    pub(super) judged_until: DateTime<Utc>,
+}
+
 /// One judgement of a rule's read: its groups recorded, alerted, declared, written and handed to
 /// the cases as the rule's switches say (`judge`).
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn judge(
     context: &RunContext<'_>,
-    rule: &DetectionRule,
-    definition: &RuleDefinition,
-    read: &RuleRead,
-    exceptions: &[DetectionRuleException],
-    range: &ArrivalRange,
-    judged_until: DateTime<Utc>,
+    req: &JudgeRequest<'_>,
     marked: &mut bool,
 ) -> Result<Judgement, String> {
+    let &JudgeRequest {
+        rule,
+        definition,
+        read,
+        exceptions,
+        range,
+        judged_until,
+    } = req;
     let filter = exceptions_filter(exceptions);
     let (matched, read_notice) = match definition.correlation() {
         Some(correlation) => {
@@ -695,16 +707,16 @@ pub(super) async fn judge(
             .collect();
         if let Some(notice) = &overflow_notice {
             if !setup_test {
-                signals.push(overflow_signal(
+                signals.push(overflow_signal(&OverflowSignalInput {
                     rule,
                     definition,
-                    &rule_name,
-                    &overflow,
-                    notice,
-                    covered_from,
-                    covered_until,
-                    read.firing.as_ref(),
-                ));
+                    rule_name: &rule_name,
+                    overflow: &overflow,
+                    summary: notice,
+                    start: covered_from,
+                    end: covered_until,
+                    firing: read.firing.as_ref(),
+                }));
             }
         }
         let ingested = record_detections_with_ai(context.deps, context.project_llm, signals).await;
@@ -714,31 +726,43 @@ pub(super) async fn judge(
     if !setup_test {
         record_risk(
             context,
-            rule,
-            &rule_name,
-            severity,
-            definition,
-            &opened,
-            read,
-            covered_until,
+            &RiskRecordInput {
+                rule,
+                rule_name: &rule_name,
+                severity,
+                definition,
+                opened: &opened,
+                read,
+                seen_at: covered_until,
+            },
         )
         .await;
     }
     Ok(judgement)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn overflow_signal(
-    rule: &DetectionRule,
-    definition: &RuleDefinition,
-    rule_name: &str,
-    overflow: &[MatchGroup],
-    summary: &str,
+struct OverflowSignalInput<'a> {
+    rule: &'a DetectionRule,
+    definition: &'a RuleDefinition,
+    rule_name: &'a str,
+    overflow: &'a [MatchGroup],
+    summary: &'a str,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-    firing: Option<&Firing>,
-) -> SecurityDetectionSignal {
-    use ou_markdown::FeedMarkdown;
+    firing: Option<&'a Firing>,
+}
+
+fn overflow_signal(input: &OverflowSignalInput<'_>) -> SecurityDetectionSignal {
+    let &OverflowSignalInput {
+        rule,
+        definition,
+        rule_name,
+        overflow,
+        summary,
+        start,
+        end,
+        firing,
+    } = input;
     let event_count: i64 = overflow.iter().map(|g| g.match_count).sum();
     let window_start = formatted_date(start);
     let window_end = formatted_date(end);
@@ -1093,19 +1117,28 @@ pub(super) async fn read_written_findings(
         .collect())
 }
 
+struct RiskRecordInput<'a> {
+    rule: &'a DetectionRule,
+    rule_name: &'a str,
+    severity: &'a str,
+    definition: &'a RuleDefinition,
+    opened: &'a [MatchGroup],
+    read: &'a RuleRead,
+    seen_at: DateTime<Utc>,
+}
+
 /// Each group the run opens adds to the risk of what it is about, after its case
 /// (`SecurityEntityRiskRecorder.record` of `riskFindingsForRuleMatches`).
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn record_risk(
-    context: &RunContext<'_>,
-    rule: &DetectionRule,
-    rule_name: &str,
-    severity: &str,
-    definition: &RuleDefinition,
-    opened: &[MatchGroup],
-    read: &RuleRead,
-    seen_at: DateTime<Utc>,
-) {
+async fn record_risk(context: &RunContext<'_>, input: &RiskRecordInput<'_>) {
+    let &RiskRecordInput {
+        rule,
+        rule_name,
+        severity,
+        definition,
+        opened,
+        read,
+        seen_at,
+    } = input;
     let points = rule
         .risk_score
         .unwrap_or_else(|| risk_points_for_severity(severity));

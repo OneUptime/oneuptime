@@ -51,57 +51,196 @@ pub fn escape_xml(input: &str) -> String {
     ou_config::escape::escape_xml(input)
 }
 
+/// Default product name used in rendered `llms.txt` documents when unset or blank.
+pub const DEFAULT_LLMS_PRODUCT_NAME: &str = "OneUptime";
+
+/// Shared channel metadata for [`render_rss_2_0_xml`].
+#[derive(Debug, Clone)]
+pub struct RssChannelMeta<'a> {
+    /// Channel `<title>`.
+    pub title: &'a str,
+    /// Channel `<link>`.
+    pub link: &'a str,
+    /// Channel `<description>`.
+    pub description: &'a str,
+    /// Optional Atom self-link (`<atom:link href="..." rel="self" ... />`).
+    pub atom_self_href: Option<&'a str>,
+    /// Optional RFC-2822 `<lastBuildDate>`.
+    pub last_build_date: Option<&'a str>,
+}
+
+/// Shared item entry for [`render_rss_2_0_xml`].
+#[derive(Debug, Clone)]
+pub struct RssFeedItem {
+    /// Item `<title>`.
+    pub title: String,
+    /// Item `<description>`.
+    pub description: String,
+    /// Optional item `<link>` (omitted on compact feeds).
+    pub link: Option<String>,
+    /// Item `<guid>`.
+    pub guid: String,
+    /// Optional RFC-2822 `<pubDate>`.
+    pub pub_date: Option<String>,
+}
+
+/// Shared RSS 2.0 XML renderer used by both `ou-domain-platform` and `ou-frontend-host`.
+pub fn render_rss_2_0_xml(channel: &RssChannelMeta<'_>, items: &[RssFeedItem]) -> String {
+    let mut xml = String::new();
+    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    if channel.atom_self_href.is_some() {
+        xml.push_str("<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n");
+    } else {
+        xml.push_str("<rss version=\"2.0\">\n");
+    }
+    xml.push_str("<channel>\n");
+    xml.push_str(&format!("<title>{}</title>\n", escape_xml(channel.title)));
+    xml.push_str(&format!("<link>{}</link>\n", escape_xml(channel.link)));
+    xml.push_str(&format!(
+        "<description>{}</description>\n",
+        escape_xml(channel.description)
+    ));
+    if let Some(self_href) = channel.atom_self_href {
+        xml.push_str(&format!(
+            "<atom:link href=\"{}\" rel=\"self\" type=\"application/rss+xml\" />\n",
+            escape_xml(self_href)
+        ));
+    }
+    if let Some(last_build) = channel.last_build_date {
+        xml.push_str(&format!("<lastBuildDate>{last_build}</lastBuildDate>\n"));
+    }
+
+    for item in items {
+        if channel.atom_self_href.is_some() {
+            xml.push_str("\n<item>\n");
+            xml.push_str(&format!("<title>{}</title>\n", escape_xml(&item.title)));
+            xml.push_str(&format!(
+                "<description>{}</description>\n",
+                escape_xml(&item.description)
+            ));
+            if let Some(link) = item.link.as_deref() {
+                xml.push_str(&format!("<link>{}</link>\n", escape_xml(link)));
+            }
+            xml.push_str(&format!("<guid>{}</guid>", escape_xml(&item.guid)));
+            if let Some(pub_date) = item.pub_date.as_deref() {
+                xml.push_str(&format!("\n<pubDate>{pub_date}</pubDate>"));
+            }
+            xml.push_str("\n</item>");
+        } else {
+            xml.push_str(&format!(
+                "<item><title>{}</title><description>{}</description><guid>{}</guid></item>\n",
+                escape_xml(&item.title),
+                escape_xml(&item.description),
+                escape_xml(&item.guid)
+            ));
+        }
+    }
+
+    if channel.atom_self_href.is_some() {
+        xml.push_str("\n</channel>\n</rss>");
+    } else {
+        xml.push_str("</channel>\n</rss>\n");
+    }
+    xml
+}
+
 /// Renders an RSS 2.0 XML document for a public Status Page reached at `link`.
 pub fn render_status_page_rss(
     page: &StatusPageRecord,
     content: &StatusPageContent,
     link: &str,
 ) -> String {
-    let mut xml = String::new();
-    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    xml.push_str("<rss version=\"2.0\">\n<channel>\n");
-    xml.push_str(&format!("<title>{}</title>\n", escape_xml(&page.name)));
-    xml.push_str(&format!("<link>{}</link>\n", escape_xml(link)));
-    xml.push_str(&format!(
-        "<description>{}</description>\n",
-        escape_xml(&page.description)
-    ));
-
+    let mut items = Vec::with_capacity(content.incidents.len() + content.announcements.len());
     for inc in &content.incidents {
-        let title = inc
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Incident");
-        let desc = inc.get("description").and_then(Value::as_str).unwrap_or("");
-        let id = inc.get("id").and_then(Value::as_str).unwrap_or("incident");
-        xml.push_str(&format!(
-            "<item><title>{}</title><description>{}</description><guid>incident-{}</guid></item>\n",
-            escape_xml(title),
-            escape_xml(desc),
-            escape_xml(id)
-        ));
+        items.push(RssFeedItem {
+            title: inc
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Incident")
+                .to_string(),
+            description: inc
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            link: None,
+            guid: format!(
+                "incident-{}",
+                inc.get("id").and_then(Value::as_str).unwrap_or("incident")
+            ),
+            pub_date: None,
+        });
     }
-
     for ann in &content.announcements {
-        let title = ann
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Announcement");
-        let desc = ann.get("description").and_then(Value::as_str).unwrap_or("");
-        let id = ann
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("announcement");
-        xml.push_str(&format!(
-            "<item><title>{}</title><description>{}</description><guid>announcement-{}</guid></item>\n",
-            escape_xml(title),
-            escape_xml(desc),
-            escape_xml(id)
-        ));
+        items.push(RssFeedItem {
+            title: ann
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Announcement")
+                .to_string(),
+            description: ann
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            link: None,
+            guid: format!(
+                "announcement-{}",
+                ann.get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("announcement")
+            ),
+            pub_date: None,
+        });
     }
+    render_rss_2_0_xml(
+        &RssChannelMeta {
+            title: &page.name,
+            link,
+            description: &page.description,
+            atom_self_href: None,
+            last_build_date: None,
+        },
+        &items,
+    )
+}
 
-    xml.push_str("</channel>\n</rss>\n");
-    xml
+/// Canonical status page `/llms.txt` renderer shared across `ou-domain-platform` and `ou-frontend-host`.
+pub fn render_status_page_llms_txt_with_product(
+    title: &str,
+    product_name: &str,
+    rss_feed_url: &str,
+    overview_api_url: &str,
+) -> String {
+    let product = if product_name.trim().is_empty() {
+        DEFAULT_LLMS_PRODUCT_NAME
+    } else {
+        product_name.trim()
+    };
+    format!(
+        "# {title} Status\n\n\
+> This is a service status page powered by {product}. It shows real-time status, incidents, announcements, and maintenance events.\n\n\
+- [RSS Feed]({rss_feed_url}): RSS feed of incidents, announcements, and maintenance events.\n\
+- [Status Overview JSON]({overview_api_url}): Machine-readable JSON overview of the current status, resources, active incidents, announcements, and maintenance events (HTTP GET).\n"
+    )
+}
+
+/// Canonical public dashboard `/llms.txt` renderer shared across `ou-domain-platform` and `ou-frontend-host`.
+pub fn render_public_dashboard_llms_txt_with_product(
+    title: &str,
+    product_name: &str,
+    overview_api_url: &str,
+) -> String {
+    let product = if product_name.trim().is_empty() {
+        DEFAULT_LLMS_PRODUCT_NAME
+    } else {
+        product_name.trim()
+    };
+    format!(
+        "# {title}\n\n\
+> This is a public dashboard powered by {product}. It shows real-time charts, metrics, and monitoring data.\n\n\
+- [Dashboard Overview JSON]({overview_api_url}): Machine-readable JSON overview of this dashboard — its title, description, widgets, and the metric names it displays (HTTP GET).\n"
+    )
 }
 
 /// What a status page's `/llms.txt` says, as StatusPage's LlmsTxt.ts writes
@@ -112,8 +251,11 @@ pub fn render_status_page_llms_txt(
     rss_feed_url: &str,
     overview_api_url: &str,
 ) -> String {
-    format!(
-        "# {title} Status\n\n> This is a service status page powered by OneUptime. It shows real-time status, incidents, announcements, and maintenance events.\n\n- [RSS Feed]({rss_feed_url}): RSS feed of incidents, announcements, and maintenance events.\n- [Status Overview JSON]({overview_api_url}): Machine-readable JSON overview of the current status, resources, active incidents, announcements, and maintenance events (HTTP GET).\n"
+    render_status_page_llms_txt_with_product(
+        title,
+        DEFAULT_LLMS_PRODUCT_NAME,
+        rss_feed_url,
+        overview_api_url,
     )
 }
 

@@ -743,5 +743,43 @@ mod tests {
             .say(&AcmeOrderError::NoDirectory { status: Some(404) })
             .message
             .contains("OneUptime could not reach the ACME server ca.example.internal directly, without a proxy: it answered HTTP 404."));
+
+        // Non-URL directory_url falls back to raw string; empty problem detail falls back to problem_type;
+        // non-Acme TlsError and empty unexpected message are rendered cleanly.
+        let mut custom = Setting::own();
+        custom.config.directory_url = "not-a-valid-url".to_string();
+        let refused_no_detail = AcmeOrderError::Refused {
+            problem: Box::new(AcmeProblemDetails {
+                problem_type: "urn:ietf:params:acme:error:unauthorized".to_string(),
+                detail: "   ".to_string(),
+                status: Some(403),
+                subproblems: Vec::new(),
+            }),
+            retry_after: None,
+        };
+        let said = custom.say(&refused_no_detail).message;
+        assert!(said.contains("not-a-valid-url"), "{said}");
+        assert!(
+            said.contains("urn:ietf:params:acme:error:unauthorized"),
+            "{said}"
+        );
+
+        let tls_cert_err = custom.say(&AcmeOrderError::Tls(TlsError::Certificate(
+            "bad cert chain".to_string(),
+        )));
+        assert!(tls_cert_err.message.contains("bad cert chain"));
+
+        let facts = OrderErrorFacts {
+            domain: "status.acme.com",
+            config: &custom.config,
+            proxy: &custom.proxy,
+            is_primary_host: custom.is_primary_host,
+            is_billing_enabled: custom.is_billing_enabled,
+            dns_challenge_provider: custom.dns,
+        };
+        let blank_unexpected = unexpected(&facts, "   ");
+        assert!(blank_unexpected
+            .message
+            .contains("the order failed without saying why"));
     }
 }

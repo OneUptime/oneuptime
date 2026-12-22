@@ -604,12 +604,14 @@ pub async fn evaluate_rule_for_setup_test(
     let mut marked = true;
     let judgement = judge(
         &context,
-        &rule,
-        &definition,
-        &read,
-        &[],
-        &range,
-        end_time,
+        &JudgeRequest {
+            rule: &rule,
+            definition: &definition,
+            read: &read,
+            exceptions: &[],
+            range: &range,
+            judged_until: end_time,
+        },
         &mut marked,
     )
     .await?;
@@ -969,12 +971,14 @@ pub(super) async fn judge_arrivals(
         };
         let judgement = judge(
             context,
-            rule,
-            definition,
-            &read,
-            exceptions,
-            range,
-            range.arrived_until,
+            &JudgeRequest {
+                rule,
+                definition,
+                read: &read,
+                exceptions,
+                range,
+                judged_until: range.arrived_until,
+            },
             &mut marked,
         )
         .await?;
@@ -1039,12 +1043,14 @@ pub(super) async fn judge_arrivals(
         };
         let judgement = judge(
             context,
-            rule,
-            definition,
-            &read,
-            exceptions,
-            range,
-            judged_until,
+            &JudgeRequest {
+                rule,
+                definition,
+                read: &read,
+                exceptions,
+                range,
+                judged_until,
+            },
             &mut marked,
         )
         .await?;

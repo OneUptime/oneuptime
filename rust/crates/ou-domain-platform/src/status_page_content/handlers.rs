@@ -2,7 +2,7 @@ use super::*;
 use crate::file_response::attachment_response;
 use crate::node_rows::{flag, id, ContentRead, Filter, NEWEST_FIRST};
 use crate::state::PlatformDomainState;
-use crate::status_page_uptime::compute_uptime_history;
+use crate::status_page_uptime::{compute_uptime_history, UptimeHistoryQuery};
 use crate::status_pages_forms::{attachment_not_found, is_uuid, resolve_readable_status_page};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
@@ -606,14 +606,16 @@ async fn measure_window_uptime_percentages(
     if let Some(pool) = state.store.pg_pool() {
         let hist = compute_uptime_history(
             pool,
-            &monitors_to_measure,
-            &groups_to_measure,
-            &merged_group_ids,
-            &ranked_status_ids,
-            &downtime_status_ids,
-            start_date,
-            end_date,
-            None,
+            &UptimeHistoryQuery {
+                monitor_ids: &monitors_to_measure,
+                monitor_groups: &groups_to_measure,
+                merged_downtime_group_ids: &merged_group_ids,
+                ranked_status_ids: &ranked_status_ids,
+                downtime_status_ids: &downtime_status_ids,
+                start: start_date,
+                end: end_date,
+                requested_timezone: None,
+            },
         )
         .await?;
 

@@ -329,19 +329,42 @@ fn push_in_list_or_false(stmt: &mut Statement, column: &str, keys: &[String]) {
     }
 }
 
+/// Parameters for building the ClickHouse `SpanItemV3` message-queue topology query.
+#[derive(Debug, Clone, Copy)]
+pub struct TopologyQuery<'a> {
+    /// Target ClickHouse database name.
+    pub database: &'a str,
+    /// Project UUID string.
+    pub project_id: &'a str,
+    /// All active queue keys in the project.
+    pub all_keys: &'a [String],
+    /// Queue keys using AWS RPC send spans.
+    pub aws_rpc_keys: &'a [String],
+    /// Queue keys using polled receive semantics.
+    pub polled_receive_keys: &'a [String],
+    /// Queue keys using non-polled receive semantics.
+    pub non_polled_receive_keys: &'a [String],
+    /// Inclusive window start.
+    pub start_time: DateTime<Utc>,
+    /// Exclusive window end.
+    pub end_time: DateTime<Utc>,
+    /// Telemetry service visibility filter for the caller.
+    pub service_filter: &'a TelemetryServiceFilter,
+}
+
 /// Builds the ClickHouse `SpanItemV3` aggregation statement for the project's live queues.
-#[allow(clippy::too_many_arguments)]
-pub fn build_topology_statement(
-    database: &str,
-    project_id: &str,
-    all_keys: &[String],
-    aws_rpc_keys: &[String],
-    polled_receive_keys: &[String],
-    non_polled_receive_keys: &[String],
-    start_time: DateTime<Utc>,
-    end_time: DateTime<Utc>,
-    service_filter: &TelemetryServiceFilter,
-) -> Statement {
+pub fn build_topology_statement(query: &TopologyQuery<'_>) -> Statement {
+    let &TopologyQuery {
+        database,
+        project_id,
+        all_keys,
+        aws_rpc_keys,
+        polled_receive_keys,
+        non_polled_receive_keys,
+        start_time,
+        end_time,
+        service_filter,
+    } = query;
     let mut stmt = Statement::from_sql(
         "SELECT queueKey, primaryEntityId AS serviceId, count() AS spanCount, countIf(statusCode = 2) AS errorCount",
     );
@@ -690,18 +713,39 @@ fn flow_json(queue_id: &str, direction: &str, row: &ServiceFlowFigures) -> Value
     })
 }
 
+/// Inputs for assembling the final JSON `MessageQueueTopologyResponse`.
+#[derive(Debug, Clone, Copy)]
+pub struct TopologyResponseInput<'a> {
+    /// Inclusive window start.
+    pub start_time: DateTime<Utc>,
+    /// Exclusive window end.
+    pub end_time: DateTime<Utc>,
+    /// Queue rows returned from Postgres.
+    pub queue_rows: &'a [TopologyQueueRow],
+    /// Lookup from normalized queue key to queue UUID string.
+    pub queue_id_by_key: &'a HashMap<String, String>,
+    /// Aggregated `(queue, service)` pair rows from ClickHouse.
+    pub pairs: &'a [TopologyPairRow],
+    /// Lookup from service UUID string to display name.
+    pub service_names: &'a HashMap<String, String>,
+    /// Whether the queue query hit its maximum row cap.
+    pub queues_truncated: bool,
+    /// Whether the flow query hit its maximum pair cap.
+    pub flows_truncated: bool,
+}
+
 /// Assembles the final JSON response matching `MessageQueueTopologyResponse`.
-#[allow(clippy::too_many_arguments)]
-pub fn assemble_topology_response(
-    start_time: DateTime<Utc>,
-    end_time: DateTime<Utc>,
-    queue_rows: &[TopologyQueueRow],
-    queue_id_by_key: &HashMap<String, String>,
-    pairs: &[TopologyPairRow],
-    service_names: &HashMap<String, String>,
-    queues_truncated: bool,
-    flows_truncated: bool,
-) -> Value {
+pub fn assemble_topology_response(input: &TopologyResponseInput<'_>) -> Value {
+    let &TopologyResponseInput {
+        start_time,
+        end_time,
+        queue_rows,
+        queue_id_by_key,
+        pairs,
+        service_names,
+        queues_truncated,
+        flows_truncated,
+    } = input;
     let mut pairs_by_queue: HashMap<&str, Vec<&TopologyPairRow>> = HashMap::new();
     for pair in pairs {
         if let Some(qid) = queue_id_by_key.get(&pair.queue_key) {
@@ -870,16 +914,16 @@ pub async fn post_message_queue_topology(
     };
 
     let Some(pool) = state.store.pg_pool().cloned() else {
-        let resp = assemble_topology_response(
+        let resp = assemble_topology_response(&TopologyResponseInput {
             start_time,
             end_time,
-            &[],
-            &HashMap::new(),
-            &[],
-            &HashMap::new(),
-            false,
-            false,
-        );
+            queue_rows: &[],
+            queue_id_by_key: &HashMap::new(),
+            pairs: &[],
+            service_names: &HashMap::new(),
+            queues_truncated: false,
+            flows_truncated: false,
+        });
         return (StatusCode::OK, Json(resp)).into_response();
     };
 
@@ -996,17 +1040,17 @@ pub async fn post_message_queue_topology(
                 Err(refused) => return refused,
             };
 
-            let stmt = build_topology_statement(
-                &ch_cfg.database,
-                &project_id,
-                &all_keys,
-                &aws_rpc_keys,
-                &polled_receive_keys,
-                &non_polled_receive_keys,
+            let stmt = build_topology_statement(&TopologyQuery {
+                database: &ch_cfg.database,
+                project_id: &project_id,
+                all_keys: &all_keys,
+                aws_rpc_keys: &aws_rpc_keys,
+                polled_receive_keys: &polled_receive_keys,
+                non_polled_receive_keys: &non_polled_receive_keys,
                 start_time,
                 end_time,
-                &service_filter,
-            );
+                service_filter: &service_filter,
+            });
 
             match ClickHouseClient::new(ch_cfg.clone()) {
                 Ok(client) => match client
@@ -1103,16 +1147,16 @@ pub async fn post_message_queue_topology(
         }
     }
 
-    let response = assemble_topology_response(
+    let response = assemble_topology_response(&TopologyResponseInput {
         start_time,
         end_time,
-        &queue_rows,
-        &queue_id_by_key,
-        &pairs,
-        &service_names,
+        queue_rows: &queue_rows,
+        queue_id_by_key: &queue_id_by_key,
+        pairs: &pairs,
+        service_names: &service_names,
         queues_truncated,
         flows_truncated,
-    );
+    });
     (StatusCode::OK, Json(response)).into_response()
 }
 
@@ -1326,16 +1370,16 @@ mod tests {
         let mut names = HashMap::new();
         names.insert("svc-a".to_string(), "Checkout".to_string());
 
-        let resp = assemble_topology_response(
-            now - Duration::hours(1),
-            now,
-            &[queue],
-            &by_key,
-            &pairs,
-            &names,
-            false,
-            false,
-        );
+        let resp = assemble_topology_response(&TopologyResponseInput {
+            start_time: now - Duration::hours(1),
+            end_time: now,
+            queue_rows: &[queue],
+            queue_id_by_key: &by_key,
+            pairs: &pairs,
+            service_names: &names,
+            queues_truncated: false,
+            flows_truncated: false,
+        });
         assert_eq!(resp["queues"][0]["published"], json!(10));
         assert_eq!(resp["queues"][0]["consumed"], json!(5));
         assert_eq!(resp["services"][0]["name"], json!("Checkout"));
@@ -1397,41 +1441,41 @@ mod tests {
             excluded_service_ids: Some(vec!["svc-2".into()]),
         };
         let keys = vec!["k1".into(), "k2".into()];
-        let stmt_both = build_topology_statement(
-            "oneuptime",
-            &proj,
-            &keys,
-            &["k1".into()],
-            &["k1".into()],
-            &["k2".into()],
-            now - Duration::hours(1),
-            now,
-            &sf,
-        );
+        let stmt_both = build_topology_statement(&TopologyQuery {
+            database: "oneuptime",
+            project_id: &proj,
+            all_keys: &keys,
+            aws_rpc_keys: &["k1".into()],
+            polled_receive_keys: &["k1".into()],
+            non_polled_receive_keys: &["k2".into()],
+            start_time: now - Duration::hours(1),
+            end_time: now,
+            service_filter: &sf,
+        });
         assert!(stmt_both.sql.contains("primaryEntityId IN"));
-        let stmt_only_polled = build_topology_statement(
-            "oneuptime",
-            &proj,
-            &["k1".into()],
-            &[],
-            &["k1".into()],
-            &[],
-            now - Duration::hours(1),
-            now,
-            &TelemetryServiceFilter::default(),
-        );
+        let stmt_only_polled = build_topology_statement(&TopologyQuery {
+            database: "oneuptime",
+            project_id: &proj,
+            all_keys: &["k1".into()],
+            aws_rpc_keys: &[],
+            polled_receive_keys: &["k1".into()],
+            non_polled_receive_keys: &[],
+            start_time: now - Duration::hours(1),
+            end_time: now,
+            service_filter: &TelemetryServiceFilter::default(),
+        });
         assert!(stmt_only_polled.sql.contains("messaging.operation.type"));
-        let stmt_only_non_polled = build_topology_statement(
-            "oneuptime",
-            &proj,
-            &["k2".into()],
-            &[],
-            &[],
-            &["k2".into()],
-            now - Duration::hours(1),
-            now,
-            &TelemetryServiceFilter::default(),
-        );
+        let stmt_only_non_polled = build_topology_statement(&TopologyQuery {
+            database: "oneuptime",
+            project_id: &proj,
+            all_keys: &["k2".into()],
+            aws_rpc_keys: &[],
+            polled_receive_keys: &[],
+            non_polled_receive_keys: &["k2".into()],
+            start_time: now - Duration::hours(1),
+            end_time: now,
+            service_filter: &TelemetryServiceFilter::default(),
+        });
         assert!(stmt_only_non_polled.sql.contains("SpanItemV3"));
 
         // assemble_topology_response with client-only send + aws_send + truncation flags
@@ -1453,12 +1497,12 @@ mod tests {
         let qk = key_for_message_queue(&proj, &ident);
         let mut by_key = HashMap::new();
         by_key.insert(qk.clone(), q.id.clone());
-        let resp = assemble_topology_response(
-            now - Duration::hours(1),
-            now,
-            &[q],
-            &by_key,
-            &[TopologyPairRow {
+        let resp = assemble_topology_response(&TopologyResponseInput {
+            start_time: now - Duration::hours(1),
+            end_time: now,
+            queue_rows: &[q],
+            queue_id_by_key: &by_key,
+            pairs: &[TopologyPairRow {
                 queue_key: qk,
                 service_id: "svc-x".into(),
                 spans: 5,
@@ -1477,10 +1521,10 @@ mod tests {
                 consume: GroupFigures::default(),
                 received_batch: GroupFigures::default(),
             }],
-            &HashMap::new(),
-            true,
-            true,
-        );
+            service_names: &HashMap::new(),
+            queues_truncated: true,
+            flows_truncated: true,
+        });
         assert_eq!(resp["truncation"]["queues"], json!(true));
         assert_eq!(resp["truncation"]["flows"], json!(true));
         assert_eq!(resp["queues"][0]["published"], json!(5));

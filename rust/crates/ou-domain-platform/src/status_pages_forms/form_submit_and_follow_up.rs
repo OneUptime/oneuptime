@@ -200,16 +200,26 @@ async fn emit_structured_form_submission_effects(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct StructuredFormFollowUpInput<'a> {
+    settings: FormSecuritySettings,
+    verified_email: Option<&'a str>,
+    created: &'a CreatedFormSubmission,
+    sorted: &'a SortedFormAnswers,
+    answers: Map<String, Value>,
+}
+
 async fn create_structured_form_follow_up(
     state: &PlatformDomainState,
     form: &FormRecord,
-    settings: FormSecuritySettings,
-    verified_email: Option<&str>,
-    created: &CreatedFormSubmission,
-    sorted: &SortedFormAnswers,
-    answers: Map<String, Value>,
+    input: StructuredFormFollowUpInput<'_>,
 ) -> Result<Option<Value>, PlatformError> {
+    let StructuredFormFollowUpInput {
+        settings,
+        verified_email,
+        created,
+        sorted,
+        answers,
+    } = input;
     let follow_up_email = if form.require_sign_in {
         verified_email.map(str::to_string)
     } else {
@@ -382,17 +392,28 @@ fn default_legacy_record_type(target_type: &str) -> &'static str {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct StructuredFormSubmissionInput<'a> {
+    headers: &'a RequestHeaders,
+    payload: &'a Value,
+    captcha_token: Option<&'a str>,
+    settings: FormSecuritySettings,
+    verified_email: Option<&'a str>,
+    status_page_id: Option<&'a str>,
+}
+
 async fn submit_structured_form(
     state: &PlatformDomainState,
     form: &FormRecord,
-    headers: &RequestHeaders,
-    payload: &Value,
-    captcha_token: Option<&str>,
-    settings: FormSecuritySettings,
-    verified_email: Option<&str>,
-    status_page_id: Option<&str>,
+    input: StructuredFormSubmissionInput<'_>,
 ) -> Result<Json<Value>, PlatformError> {
+    let StructuredFormSubmissionInput {
+        headers,
+        payload,
+        captcha_token,
+        settings,
+        verified_email,
+        status_page_id,
+    } = input;
     let Some(data_val) = payload.get("data").filter(|v| v.is_object()) else {
         return Err(PlatformError::BadData(
             FORM_SUBMISSION_BODY_MESSAGE.to_string(),
@@ -443,11 +464,13 @@ async fn submit_structured_form(
     let follow_up_json = create_structured_form_follow_up(
         state,
         form,
-        settings,
-        verified_email,
-        &created,
-        &sorted,
-        answers,
+        StructuredFormFollowUpInput {
+            settings,
+            verified_email,
+            created: &created,
+            sorted: &sorted,
+            answers,
+        },
     )
     .await?;
 
@@ -515,12 +538,14 @@ pub(super) async fn submit_form_core(
         return submit_structured_form(
             state,
             form,
-            headers,
-            payload,
-            captcha_token,
-            settings,
-            verified_email.as_deref(),
-            status_page_id,
+            StructuredFormSubmissionInput {
+                headers,
+                payload,
+                captcha_token,
+                settings,
+                verified_email: verified_email.as_deref(),
+                status_page_id,
+            },
         )
         .await;
     }
@@ -2073,12 +2098,14 @@ mod tests {
             submit_structured_form(
                 &state,
                 &form,
-                &headers,
-                &json!({ "data": "not-an-object" }),
-                None,
-                sec_settings,
-                Some("alice@acme.test"),
-                None,
+                StructuredFormSubmissionInput {
+                    headers: &headers,
+                    payload: &json!({ "data": "not-an-object" }),
+                    captcha_token: None,
+                    settings: sec_settings,
+                    verified_email: Some("alice@acme.test"),
+                    status_page_id: None,
+                },
             )
             .await,
             Err(PlatformError::BadData(_))
@@ -2098,24 +2125,28 @@ mod tests {
         let _ = submit_structured_form(
             &limited_state,
             &form,
-            &headers,
-            &json!({ "data": { "answers": { "f_title": "First" } } }),
-            None,
-            sec_settings,
-            Some("alice@acme.test"),
-            None,
+            StructuredFormSubmissionInput {
+                headers: &headers,
+                payload: &json!({ "data": { "answers": { "f_title": "First" } } }),
+                captcha_token: None,
+                settings: sec_settings,
+                verified_email: Some("alice@acme.test"),
+                status_page_id: None,
+            },
         )
         .await?;
         assert!(matches!(
             submit_structured_form(
                 &limited_state,
                 &form,
-                &headers,
-                &json!({ "data": { "answers": { "f_title": "Second" } } }),
-                None,
-                sec_settings,
-                Some("alice@acme.test"),
-                None,
+                StructuredFormSubmissionInput {
+                    headers: &headers,
+                    payload: &json!({ "data": { "answers": { "f_title": "Second" } } }),
+                    captcha_token: None,
+                    settings: sec_settings,
+                    verified_email: Some("alice@acme.test"),
+                    status_page_id: None,
+                },
             )
             .await,
             Err(PlatformError::TooManyRequests { .. })
@@ -2133,12 +2164,14 @@ mod tests {
             submit_structured_form(
                 &unavailable_state,
                 &form,
-                &headers,
-                &json!({ "data": { "answers": { "f_title": "Third" } } }),
-                None,
-                sec_settings,
-                Some("alice@acme.test"),
-                None,
+                StructuredFormSubmissionInput {
+                    headers: &headers,
+                    payload: &json!({ "data": { "answers": { "f_title": "Third" } } }),
+                    captcha_token: None,
+                    settings: sec_settings,
+                    verified_email: Some("alice@acme.test"),
+                    status_page_id: None,
+                },
             )
             .await,
             Err(PlatformError::ServiceUnavailable { .. })

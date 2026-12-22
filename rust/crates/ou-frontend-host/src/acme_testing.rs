@@ -642,3 +642,21 @@ fn issue(
     pem.push_str("-----END CERTIFICATE-----\n");
     Some(pem)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acme_testing_helpers_handle_malformed_csr_and_unknown_jwk_kty() {
+        assert!(thumbprint(&json!({"kty": "OKP"})).is_none());
+        assert!(spki_of_csr(&[0x01, 0x00]).is_none());
+        let bad_inner = tlv(0x30, &[0x01, 0x00]);
+        assert!(spki_of_csr(&bad_inner).is_none());
+        let bad_spki = tlv(
+            0x30,
+            &tlv(0x30, &[0x02, 0x01, 0x00, 0x30, 0x00, 0x04, 0x00]),
+        );
+        assert!(spki_of_csr(&bad_spki).is_none());
+    }
+}

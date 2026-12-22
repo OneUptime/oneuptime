@@ -9,8 +9,8 @@
 
 use super::{
     arrival_event_time_bounds, bind_definition, count_window, floor_to_second, judge,
-    judge_arrivals, read_rule, ArrivalRange, DetectionEvalSummary, DetectionRule, Judgement,
-    RuleDefinition, RuleRead, RunContext, DETECTION_MAX_WINDOWS_PER_RUN, RULE_COLUMNS,
+    judge_arrivals, read_rule, ArrivalRange, DetectionEvalSummary, DetectionRule, JudgeRequest,
+    Judgement, RuleDefinition, RuleRead, RunContext, DETECTION_MAX_WINDOWS_PER_RUN, RULE_COLUMNS,
 };
 use crate::detection_reads::{
     push_second, read_number, read_rows, ArrivedEvents, DetectionArrival,
@@ -200,12 +200,14 @@ impl RuleRun<'_, '_> {
         };
         let judgement = judge(
             self.context,
-            self.rule,
-            &self.definition,
-            read,
-            &exceptions,
-            &no_stretch,
-            read.end,
+            &JudgeRequest {
+                rule: self.rule,
+                definition: &self.definition,
+                read,
+                exceptions: &exceptions,
+                range: &no_stretch,
+                judged_until: read.end,
+            },
             &mut true,
         )
         .await?;

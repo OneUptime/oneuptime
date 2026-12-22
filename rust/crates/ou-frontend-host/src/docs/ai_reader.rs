@@ -1546,4 +1546,44 @@ mod tests {
             assert_eq!(normalize_docs_page(value).as_deref(), page, "{value}");
         }
     }
+
+    #[test]
+    fn stemmer_and_query_edge_cases_cover_empty_lang_and_non_compound() {
+        assert!(compound_parts("monitoring", "en").is_empty());
+        let tokens = tokenize_query_for_docs("how to set up 2fa", "");
+        assert!(!tokens.is_empty());
+        assert_eq!(resolve_language("xx-invalid"), DEFAULT_DOCS_LANGUAGE);
+
+        // Exercise STEM_MEMO_LIMIT eviction in both stems and compounds caches.
+        let mut stemmer = DocsStemmer::new("de");
+        for i in 0..=STEM_MEMO_LIMIT {
+            let w = format!("w{i}");
+            let _ = stemmer.stem(&w);
+            let _ = stemmer.compound_parts(&w);
+        }
+        assert!(stemmer.stems.len() <= 2);
+        assert!(stemmer.compounds.len() <= 2);
+
+        // Exercise build_once & check_for_idle outside a tokio runtime (std::thread::spawn path).
+        let reader =
+            DocsAiReader::with_builder(Arc::new(|_lang| Ok(DocsAiLanguageIndex::default())));
+        let mut rx = {
+            let mut state = reader.shared.state.lock();
+            ReaderShared::build_once(&reader.shared, &mut state, "en")
+        };
+        for _ in 0..50 {
+            if rx.borrow_and_update().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(rx.borrow().is_some());
+    }
+
+    #[tokio::test]
+    async fn wait_for_reports_error_when_builder_sender_drops() {
+        let (tx, rx) = watch::channel::<BuildResult>(None);
+        drop(tx);
+        assert!(wait_for(rx).await.is_err());
+    }
 }

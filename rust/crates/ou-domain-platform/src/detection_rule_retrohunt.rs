@@ -400,20 +400,45 @@ fn append_kept_at(stmt: &mut Statement, kept_at: Option<DateTime<Utc>>) {
     }
 }
 
+/// Inputs for building ClickHouse single-rule and uncounted retrohunt statements.
+#[derive(Debug, Clone, Copy)]
+pub struct SingleRuleRetrohuntQuery<'a> {
+    /// Target ClickHouse database name.
+    pub database: &'a str,
+    /// Project owning the detection rule.
+    pub project_id: Uuid,
+    /// Compiled Sigma WHERE predicate for the rule.
+    pub rule_where: &'a Statement,
+    /// Window and grouping parameters for the retrohunt.
+    pub counting: &'a DetectionRetrohuntCounting,
+    /// Optional compiled exception predicate for skipped events.
+    pub skipped: Option<&'a Statement>,
+    /// Telemetry service visibility filter for the caller.
+    pub service_filter: &'a TelemetryServiceFilter,
+    /// Inclusive start of the retrohunt window.
+    pub start_time: DateTime<Utc>,
+    /// Exclusive end of the retrohunt window.
+    pub end_time: DateTime<Utc>,
+    /// Maximum number of groups to return (used by single-rule retrohunt queries).
+    pub max_groups: usize,
+    /// Optional retention watermark.
+    pub kept_at: Option<DateTime<Utc>>,
+}
+
 /// Builds the ClickHouse query for a single-rule retrohunt (`buildSingleRuleRetrohuntStatement`).
-#[allow(clippy::too_many_arguments)]
-pub fn build_single_rule_retrohunt_statement(
-    database: &str,
-    project_id: Uuid,
-    rule_where: &Statement,
-    counting: &DetectionRetrohuntCounting,
-    skipped: Option<&Statement>,
-    service_filter: &TelemetryServiceFilter,
-    start_time: DateTime<Utc>,
-    end_time: DateTime<Utc>,
-    max_groups: usize,
-    kept_at: Option<DateTime<Utc>>,
-) -> Statement {
+pub fn build_single_rule_retrohunt_statement(query: &SingleRuleRetrohuntQuery<'_>) -> Statement {
+    let &SingleRuleRetrohuntQuery {
+        database,
+        project_id,
+        rule_where,
+        counting,
+        skipped,
+        service_filter,
+        start_time,
+        end_time,
+        max_groups,
+        kept_at,
+    } = query;
     let mut windows = Statement::from_sql("WITH ");
     if let Some(skipped) = skipped {
         windows.push_sql("(");
@@ -498,18 +523,21 @@ pub fn build_single_rule_retrohunt_statement(
 
 /// Builds the ClickHouse query for events a single rule that counts per value left out
 /// (`buildUncountedRetrohuntStatement`).
-#[allow(clippy::too_many_arguments)]
 pub fn build_uncounted_retrohunt_statement(
-    database: &str,
-    project_id: Uuid,
-    rule_where: &Statement,
-    counting: &DetectionRetrohuntCounting,
-    skipped: Option<&Statement>,
-    service_filter: &TelemetryServiceFilter,
-    start_time: DateTime<Utc>,
-    end_time: DateTime<Utc>,
-    kept_at: Option<DateTime<Utc>>,
+    query: &SingleRuleRetrohuntQuery<'_>,
 ) -> Option<Statement> {
+    let &SingleRuleRetrohuntQuery {
+        database,
+        project_id,
+        rule_where,
+        counting,
+        skipped,
+        service_filter,
+        start_time,
+        end_time,
+        kept_at,
+        ..
+    } = query;
     if !leaves_out_events_with_no_value(counting) {
         return None;
     }
@@ -602,19 +630,38 @@ pub fn read_uncounted_retrohunt_row(
     })
 }
 
+/// Time window, exception count, group limit, and retention metadata for summarizing a retrohunt.
+#[derive(Debug, Clone)]
+pub struct RetrohuntSummaryWindow {
+    /// Number of rule exceptions active during the retrohunt.
+    pub exception_count: usize,
+    /// Inclusive start of the retrohunt window.
+    pub start_time: DateTime<Utc>,
+    /// Exclusive end of the retrohunt window.
+    pub end_time: DateTime<Utc>,
+    /// Requested lookback period in hours.
+    pub period_in_hours: i64,
+    /// Maximum number of groups included in the summary.
+    pub max_groups: usize,
+    /// Retention metadata for the project's events.
+    pub kept: DetectionRetrohuntKept,
+}
+
 /// Summarizes single-rule retrohunt rows (`summarizeSingleRuleRetrohunt`).
-#[allow(clippy::too_many_arguments)]
 pub fn summarize_single_rule_retrohunt(
     rows: &[SingleRuleRow],
     counting: &DetectionRetrohuntCounting,
-    exception_count: usize,
-    start_time: DateTime<Utc>,
-    end_time: DateTime<Utc>,
-    period_in_hours: i64,
-    max_groups: usize,
+    window: RetrohuntSummaryWindow,
     uncounted: Option<DetectionRetrohuntUncounted>,
-    kept: DetectionRetrohuntKept,
 ) -> DetectionRetrohuntResult {
+    let RetrohuntSummaryWindow {
+        exception_count,
+        start_time,
+        end_time,
+        period_in_hours,
+        max_groups,
+        kept,
+    } = window;
     let first = rows.first();
     let fired: Vec<&SingleRuleRow> = rows.iter().filter(|row| row.fired_count > 0).collect();
     let total_groups = first.map_or(0, |row| row.total_groups);
@@ -660,17 +707,19 @@ pub fn summarize_single_rule_retrohunt(
 }
 
 /// Summarizes correlation retrohunt matches (`summarizeCorrelationRetrohunt`).
-#[allow(clippy::too_many_arguments)]
 pub fn summarize_correlation_retrohunt(
     matched: &CorrelationMatches,
-    exception_count: usize,
-    start_time: DateTime<Utc>,
-    end_time: DateTime<Utc>,
-    period_in_hours: i64,
-    max_groups: usize,
+    window: RetrohuntSummaryWindow,
     group_by_fields: &[String],
-    kept: DetectionRetrohuntKept,
 ) -> DetectionRetrohuntResult {
+    let RetrohuntSummaryWindow {
+        exception_count,
+        start_time,
+        end_time,
+        period_in_hours,
+        max_groups,
+        kept,
+    } = window;
     let groups: &[DetectionMatchGroup] = &matched.groups;
     let event_count: i64 = groups.iter().map(|group| group.match_count).sum();
     let capped_count = i64::try_from(groups.len().min(max_groups)).unwrap_or(i64::MAX);
@@ -849,21 +898,38 @@ pub async fn load_retrohunt_definition(
 
 /// Runs a retrohunt over past security events (`DetectionRuleRetrohunt.run`).
 ///
+/// Parameters for executing a detection retrohunt against ClickHouse.
+#[derive(Debug, Clone, Copy)]
+pub struct DetectionRetrohuntInput<'a> {
+    /// Project owning the detection rule.
+    pub project_id: Uuid,
+    /// Rule payload to evaluate.
+    pub rule: &'a DetectionRetrohuntRule,
+    /// Requested lookback period in hours (validated to 24, 168, or 720).
+    pub period_in_hours_raw: f64,
+    /// Telemetry service visibility filter for the caller.
+    pub service_filter: &'a TelemetryServiceFilter,
+    /// Reference timestamp for the end of the retrohunt window.
+    pub now: DateTime<Utc>,
+}
+
 /// # Errors
 ///
 /// Returns `BadDataException` for invalid inputs/YAML, `QueryTimeoutException` (504) on
 /// ClickHouse query timeout, or `Internal` on backing store failures.
-#[allow(clippy::too_many_arguments)]
 pub async fn run_detection_retrohunt(
     pool: &PgPool,
     clickhouse: &ClickHouseClient,
     valkey: Option<&ValkeyCacheBackend>,
-    project_id: Uuid,
-    rule: &DetectionRetrohuntRule,
-    period_in_hours_raw: f64,
-    service_filter: &TelemetryServiceFilter,
-    now: DateTime<Utc>,
+    input: &DetectionRetrohuntInput<'_>,
 ) -> Result<DetectionRetrohuntResult, PlatformError> {
+    let &DetectionRetrohuntInput {
+        project_id,
+        rule,
+        period_in_hours_raw,
+        service_filter,
+        now,
+    } = input;
     let period_in_hours = is_detection_retrohunt_period(period_in_hours_raw)
         .ok_or_else(|| bad_data("Choose the last day, the last 7 days or the last 30 days."))?;
     let counting = read_detection_retrohunt_counting(rule)?;
@@ -922,68 +988,64 @@ pub async fn run_detection_retrohunt(
                 .map_err(map_correlation_error)?;
             summarize_correlation_retrohunt(
                 &matched,
-                exception_count,
-                start_time,
-                end_time,
-                period_in_hours,
-                DETECTION_RETROHUNT_MAX_GROUPS,
+                RetrohuntSummaryWindow {
+                    exception_count,
+                    start_time,
+                    end_time,
+                    period_in_hours,
+                    max_groups: DETECTION_RETROHUNT_MAX_GROUPS,
+                    kept,
+                },
                 &correlation.group_by,
-                kept,
             )
         }
         DetectionRuleDefinition::Single {
             rule: parsed_rule, ..
         } => {
             let rule_where = compile(parsed_rule).map_err(bad_data)?;
-            let statement = build_single_rule_retrohunt_statement(
-                clickhouse.database(),
+            let query = SingleRuleRetrohuntQuery {
+                database: clickhouse.database(),
                 project_id,
-                &rule_where,
-                &counting,
-                skipped.as_ref(),
+                rule_where: &rule_where,
+                counting: &counting,
+                skipped: skipped.as_ref(),
                 service_filter,
                 start_time,
                 end_time,
-                DETECTION_RETROHUNT_MAX_GROUPS + 1,
-                Some(end_time),
-            );
+                max_groups: DETECTION_RETROHUNT_MAX_GROUPS + 1,
+                kept_at: Some(end_time),
+            };
+            let statement = build_single_rule_retrohunt_statement(&query);
             check_read_fits(&statement).map_err(bad_data)?;
             let rows = clickhouse
                 .query_statement_json_values(&statement, &QuerySettings::interactive())
                 .await
                 .map_err(map_clickhouse_error)?;
 
-            let uncounted = if let Some(uncounted_stmt) = build_uncounted_retrohunt_statement(
-                clickhouse.database(),
-                project_id,
-                &rule_where,
-                &counting,
-                skipped.as_ref(),
-                service_filter,
-                start_time,
-                end_time,
-                Some(end_time),
-            ) {
-                check_read_fits(&uncounted_stmt).map_err(bad_data)?;
-                let uncounted_rows = clickhouse
-                    .query_statement_json_values(&uncounted_stmt, &QuerySettings::interactive())
-                    .await
-                    .map_err(map_clickhouse_error)?;
-                read_uncounted_retrohunt_row(uncounted_rows.first(), &counting)
-            } else {
-                None
-            };
+            let uncounted =
+                if let Some(uncounted_stmt) = build_uncounted_retrohunt_statement(&query) {
+                    check_read_fits(&uncounted_stmt).map_err(bad_data)?;
+                    let uncounted_rows = clickhouse
+                        .query_statement_json_values(&uncounted_stmt, &QuerySettings::interactive())
+                        .await
+                        .map_err(map_clickhouse_error)?;
+                    read_uncounted_retrohunt_row(uncounted_rows.first(), &counting)
+                } else {
+                    None
+                };
 
             summarize_single_rule_retrohunt(
                 &read_single_rule_retrohunt_rows(&rows),
                 &counting,
-                exception_count,
-                start_time,
-                end_time,
-                period_in_hours,
-                DETECTION_RETROHUNT_MAX_GROUPS,
+                RetrohuntSummaryWindow {
+                    exception_count,
+                    start_time,
+                    end_time,
+                    period_in_hours,
+                    max_groups: DETECTION_RETROHUNT_MAX_GROUPS,
+                    kept,
+                },
                 uncounted,
-                kept,
             )
         }
     };
@@ -1203,11 +1265,13 @@ async fn handle_retrohunt(
         pool,
         clickhouse,
         valkey,
-        project_id,
-        &rule,
-        period_in_hours,
-        &service_filter,
-        Utc::now(),
+        &DetectionRetrohuntInput {
+            project_id,
+            rule: &rule,
+            period_in_hours_raw: period_in_hours,
+            service_filter: &service_filter,
+            now: Utc::now(),
+        },
     )
     .await?;
 
@@ -1409,13 +1473,15 @@ correlation:
         let summary = summarize_single_rule_retrohunt(
             &rows,
             &counting,
-            1,
-            dt("2026-10-19T00:00:00Z"),
-            dt("2026-10-20T00:00:00Z"),
-            24,
-            50,
+            RetrohuntSummaryWindow {
+                exception_count: 1,
+                start_time: dt("2026-10-19T00:00:00Z"),
+                end_time: dt("2026-10-20T00:00:00Z"),
+                period_in_hours: 24,
+                max_groups: 50,
+                kept: DetectionRetrohuntKept::default(),
+            },
             None,
-            DetectionRetrohuntKept::default(),
         );
         assert_eq!(summary.fired_count, 2);
         assert_eq!(summary.group_count, 1);

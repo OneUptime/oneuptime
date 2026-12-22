@@ -519,21 +519,44 @@ impl RecordCount {
     }
 }
 
+/// Parameters for building a ClickHouse drop-filter impact count statement.
+#[derive(Debug)]
+pub struct DropFilterCountQuery<'a> {
+    /// Target ClickHouse database name.
+    pub database: &'a str,
+    /// Telemetry signal being counted.
+    pub signal: Signal,
+    /// ClickHouse table descriptor for `signal`.
+    pub table: &'static ChTableDescriptor,
+    /// Project UUID string.
+    pub project_id: &'a str,
+    /// Compiled drop filter predicate.
+    pub filter: &'a CompiledFilter,
+    /// Inclusive window start.
+    pub since: DateTime<Utc>,
+    /// Exclusive window end.
+    pub until: DateTime<Utc>,
+    /// Optional security prefilter predicate to count alongside matched records.
+    pub security_prefilter: Option<Statement>,
+    /// Optional service visibility filter for the caller.
+    pub service_filter: Option<&'a TelemetryServiceFilter>,
+}
+
 /// The count's statement (`buildDropFilterCountStatement`): every record of the window, those
 /// the filter matches, and of those the ones `security_prefilter` holds, over the services
 /// `service_filter` leaves.
-#[allow(clippy::too_many_arguments)]
-pub fn count_statement(
-    database: &str,
-    signal: Signal,
-    table: &'static ChTableDescriptor,
-    project_id: &str,
-    filter: &CompiledFilter,
-    since: DateTime<Utc>,
-    until: DateTime<Utc>,
-    security_prefilter: Option<Statement>,
-    service_filter: Option<&TelemetryServiceFilter>,
-) -> Statement {
+pub fn count_statement(query: DropFilterCountQuery<'_>) -> Statement {
+    let DropFilterCountQuery {
+        database,
+        signal,
+        table,
+        project_id,
+        filter,
+        since,
+        until,
+        security_prefilter,
+        service_filter,
+    } = query;
     let mut statement = Statement::from_sql("SELECT count() AS total, countIf((");
     statement.append(&filter_condition(table, filter));
     statement.push_sql(") AS isMatched) AS matched");
@@ -664,17 +687,18 @@ async fn count_records(
         tracing::warn!(%project_id, "drop filter impact: this server has no ClickHouse database to count records in");
         return count;
     };
-    let statement = count_statement(
-        client.database(),
+    let statement = count_statement(DropFilterCountQuery {
+        database: client.database(),
         signal,
         table,
         project_id,
         filter,
-        now - Duration::hours(LOOKBACK_IN_HOURS),
-        now,
-        count_security_events.then(|| prefilter_condition(&security_log_prefilter())),
-        service_filter.as_ref(),
-    );
+        since: now - Duration::hours(LOOKBACK_IN_HOURS),
+        until: now,
+        security_prefilter: count_security_events
+            .then(|| prefilter_condition(&security_log_prefilter())),
+        service_filter: service_filter.as_ref(),
+    });
     match run_count(client, &statement).await {
         Ok(rows) => {
             let row = rows.first();

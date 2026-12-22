@@ -1462,3 +1462,38 @@ impl DocsEngine {
             .with_state(self)
     }
 }
+
+#[cfg(test)]
+mod cache_eviction_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn docs_engine_cache_eviction_listeners_and_not_found_nav_paths_work() {
+        let engine = DocsEngine::new(
+            "https://oneuptime.com",
+            vec![DocsNavGroup {
+                section: "Core".to_string(),
+                title: "Intro".to_string(),
+                links: vec![DocsNavLink {
+                    title: "BadUrl".to_string(),
+                    url: "/not-docs".to_string(),
+                    is_guide: false,
+                }],
+            }],
+            DocsContentStore::default(),
+            DocsPlaceholderContext::default(),
+            DocsScreenManifest::default(),
+            HashMap::new(),
+        );
+        assert!(engine.first_page_in_category("intro").is_none());
+        engine.llms_cache.insert("llms", "body".to_string()).await;
+        engine.llms_cache.invalidate(&"llms").await;
+        engine.llms_cache.run_pending_tasks().await;
+        engine
+            .page_cache
+            .insert("k".to_string(), "html".to_string())
+            .await;
+        engine.page_cache.invalidate("k").await;
+        engine.page_cache.run_pending_tasks().await;
+    }
+}

@@ -793,5 +793,18 @@ mod tests {
         let generated = resolve_request_id(Some("invalid!!"));
         assert_eq!(generated.len(), 32);
         assert!(is_valid_request_id(&generated));
+        assert!(!is_valid_request_id("abc"));
+        assert!(!is_valid_request_id(&"a".repeat(129)));
+        assert!(EdgeRateLimiter::applies_to_path("/status-page-api/foo"));
+        assert!(EdgeRateLimiter::applies_to_path(
+            "/public-dashboard-api/bar"
+        ));
+        assert!(!EdgeRateLimiter::applies_to_path("/api/other"));
+
+        let root = Path::new("/tmp/fake-static");
+        assert!(resolve_compressible_file(root, "/.hidden.js").is_none());
+        assert!(resolve_compressible_file(root, "/sub/.dot/app.js").is_none());
+        assert!(resolve_safe_static_path(root, "/bad\0file.js").is_none());
+        assert!(resolve_safe_static_path(root, "/.secret").is_none());
     }
 }

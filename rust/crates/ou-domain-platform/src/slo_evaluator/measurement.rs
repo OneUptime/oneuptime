@@ -650,20 +650,31 @@ pub(super) fn to_count(value: Option<&Value>) -> u64 {
     }
 }
 
+pub(super) struct RequestCountQuery<'a> {
+    pub(super) project_id: Uuid,
+    pub(super) service_ids: &'a [String],
+    pub(super) sli_type: SliType,
+    pub(super) latency_threshold_ms: Option<f64>,
+    pub(super) filter: &'a [SloRequestFilterTerm],
+    pub(super) range: (DateTime<Utc>, DateTime<Utc>),
+}
+
 /// The good and total requests of every step of `range` (`buildCountStatement`, `countRange`):
 /// counted in ClickHouse from the entry spans of the SLO's services in the range, within their
 /// retention, that its filter keeps; bad when their status is Error (Request Success) or when
 /// they took longer than the threshold (Request Latency). A step without requests counts zero.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn count_request_range(
     ch: &ClickHouseClient,
-    project_id: Uuid,
-    service_ids: &[String],
-    sli_type: SliType,
-    latency_threshold_ms: Option<f64>,
-    filter: &[SloRequestFilterTerm],
-    range: (DateTime<Utc>, DateTime<Utc>),
+    query: &RequestCountQuery<'_>,
 ) -> Result<StepCounts, String> {
+    let &RequestCountQuery {
+        project_id,
+        service_ids,
+        sli_type,
+        latency_threshold_ms,
+        filter,
+        range,
+    } = query;
     let mut counts: StepCounts = step_starts(range)
         .into_iter()
         .map(|step| (step, (0, 0)))
@@ -750,12 +761,14 @@ pub(super) async fn count_event_range(
         } => {
             count_request_range(
                 ch,
-                project_id,
-                service_ids,
-                *sli_type,
-                *latency_threshold_ms,
-                filter,
-                range,
+                &RequestCountQuery {
+                    project_id,
+                    service_ids,
+                    sli_type: *sli_type,
+                    latency_threshold_ms: *latency_threshold_ms,
+                    filter,
+                    range,
+                },
             )
             .await
         }
@@ -766,23 +779,36 @@ pub(super) async fn count_event_range(
     }
 }
 
+pub(super) struct EventMeasurementInput<'a> {
+    pub(super) project_id: Uuid,
+    pub(super) slo_id: Uuid,
+    pub(super) counter: &'a EventCounter<'a>,
+    pub(super) needed_from: DateTime<Utc>,
+    pub(super) stored_first: Option<DateTime<Utc>>,
+    pub(super) stored_last: Option<DateTime<Utc>>,
+    pub(super) is_same_counting: bool,
+    pub(super) now: DateTime<Utc>,
+}
+
 /// One evaluation's counting, start to finish (`SloRequestCounting.measure`): the plan, the
 /// newest steps counted - a failure is the evaluation's, measured again on its next cadence
 /// with its cursors where they were - then older pieces while time allows, a failure of
 /// which only stops them, and the counts kept in `SloHistory`, zeros included, so a step
 /// counted again replaces what was there.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn measure_events(
     ch: &ClickHouseClient,
-    project_id: Uuid,
-    slo_id: Uuid,
-    counter: &EventCounter<'_>,
-    needed_from: DateTime<Utc>,
-    stored_first: Option<DateTime<Utc>>,
-    stored_last: Option<DateTime<Utc>>,
-    is_same_counting: bool,
-    now: DateTime<Utc>,
+    input: &EventMeasurementInput<'_>,
 ) -> Result<CountedSteps, String> {
+    let &EventMeasurementInput {
+        project_id,
+        slo_id,
+        counter,
+        needed_from,
+        stored_first,
+        stored_last,
+        is_same_counting,
+        now,
+    } = input;
     let plan = plan_request_counting(
         now,
         needed_from,

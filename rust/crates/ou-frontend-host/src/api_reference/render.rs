@@ -700,3 +700,43 @@ pub(super) fn render_data_type_body_html(dt: &ReferenceDataType) -> String {
         escape_html_attribute(example_json)
     )
 }
+
+#[cfg(test)]
+mod render_coverage_tests {
+    use super::*;
+
+    #[test]
+    fn column_slugs_category_fallback_and_unknown_guide_are_covered() {
+        for (col, slug) in [
+            ("Recurring", "recurring"),
+            ("Restriction Times", "restriction-times"),
+            ("Positive Number", "positive-number"),
+            ("IP", "ip"),
+            ("Route", "route"),
+            ("Port", "port"),
+            ("Hostname", "hostname"),
+        ] {
+            assert_eq!(data_type_slug_for_column(col), Some(slug));
+        }
+        assert_eq!(category_display_label("unknown-category"), "Resources");
+        let catalog = ReferenceCatalog::from_schema_ir(false);
+        assert_eq!(
+            render_guide_body_html("nonexistent-guide", "en", "https://oneuptime.com", &catalog),
+            ""
+        );
+        let ghost = ReferenceResource {
+            table_name: "NonExistentTable".to_string(),
+            name: "Ghost".to_string(),
+            plural_name: "Ghosts".to_string(),
+            path: "ghost".to_string(),
+            crud_api_path: "/ghost".to_string(),
+            is_analytics: false,
+            is_featured: false,
+            columns: Vec::new(),
+        };
+        assert_eq!(
+            build_resource_detail_context(&ghost),
+            serde_json::Value::Null
+        );
+    }
+}

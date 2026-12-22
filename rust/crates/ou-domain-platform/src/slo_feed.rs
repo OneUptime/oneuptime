@@ -552,17 +552,41 @@ fn literal(markdown: &'static str) -> MarkdownText {
 
 /// A tier change's item (`getSloPolicyTierChangedFeedParts`): the tier left, the tier
 /// entered and its agreement, and what the change did to the deploy gate.
-#[allow(clippy::too_many_arguments)]
+/// Inputs for building policy-tier-change SLO feed markdown parts.
+#[derive(Debug, Clone, Copy)]
+pub struct PolicyTierChangedFeedInput<'a> {
+    /// Pre-escaped markdown link to the SLO.
+    pub slo_markdown_link: &'a MarkdownText,
+    /// Name of the previous active policy tier, if any.
+    pub previous_tier_name: Option<&'a str>,
+    /// Newly entered policy tier, if any.
+    pub new_tier: Option<&'a SloFeedPolicyTier>,
+    /// Whether the tier transition is an escalation (worsening).
+    pub is_escalation: bool,
+    /// Remaining error budget percentage.
+    pub error_budget_remaining_percentage: f64,
+    /// Remaining error budget in seconds.
+    pub error_budget_remaining_seconds: f64,
+    /// Optional request-based error budget summary.
+    pub request_budget: Option<&'a SloFeedRequestBudget>,
+    /// Optional deployment gate state and transition flag.
+    pub deployments: Option<SloFeedDeploymentGate>,
+}
+
+/// Builds markdown feed parts for a policy tier transition.
 pub fn policy_tier_changed_feed_parts(
-    slo_markdown_link: &MarkdownText,
-    previous_tier_name: Option<&str>,
-    new_tier: Option<&SloFeedPolicyTier>,
-    is_escalation: bool,
-    error_budget_remaining_percentage: f64,
-    error_budget_remaining_seconds: f64,
-    request_budget: Option<&SloFeedRequestBudget>,
-    deployments: Option<SloFeedDeploymentGate>,
+    input: &PolicyTierChangedFeedInput<'_>,
 ) -> SloFeedMarkdownParts {
+    let &PolicyTierChangedFeedInput {
+        slo_markdown_link,
+        previous_tier_name,
+        new_tier,
+        is_escalation,
+        error_budget_remaining_percentage,
+        error_budget_remaining_seconds,
+        request_budget,
+        deployments,
+    } = input;
     let previous_name = previous_tier_name.map(str::trim).unwrap_or_default();
     let new_name = new_tier.map(|t| t.name.trim()).unwrap_or_default();
 
@@ -760,20 +784,38 @@ pub fn slo_markdown_link(
     }
 }
 
+/// Fields for persisting one SLO feed item row.
+#[derive(Debug, Clone)]
+pub struct SloFeedItemInput<'a> {
+    /// Project UUID.
+    pub project_id: Uuid,
+    /// SLO UUID.
+    pub slo_id: Uuid,
+    /// Feed event type string.
+    pub event_type: &'a str,
+    /// Display color hex code.
+    pub display_color: &'a str,
+    /// Primary feed message markdown.
+    pub feed_info_in_markdown: String,
+    /// Secondary details markdown.
+    pub more_information_in_markdown: String,
+    /// Timestamp when the event occurred.
+    pub posted_at: DateTime<Utc>,
+}
+
 /// One item of the SLO's feed, written by OneUptime with no acting user at the
 /// evaluation's clock (`createServiceLevelObjectiveFeedItem`). Never fails: what cannot be
 /// written is logged, and the evaluation goes on.
-#[allow(clippy::too_many_arguments)]
-pub async fn post_slo_feed_item(
-    service: &PgService,
-    project_id: Uuid,
-    slo_id: Uuid,
-    event_type: &str,
-    display_color: &str,
-    feed_info_in_markdown: String,
-    more_information_in_markdown: String,
-    posted_at: DateTime<Utc>,
-) -> bool {
+pub async fn post_slo_feed_item(service: &PgService, item: SloFeedItemInput<'_>) -> bool {
+    let SloFeedItemInput {
+        project_id,
+        slo_id,
+        event_type,
+        display_color,
+        feed_info_in_markdown,
+        more_information_in_markdown,
+        posted_at,
+    } = item;
     create_feed_item(
         service,
         SLO_FEED,
@@ -918,19 +960,19 @@ mod tests {
             threshold_percentage: Some(0.0),
             what_we_do: Some("Stop <!channel> releasing.".to_string()),
         };
-        let parts = policy_tier_changed_feed_parts(
-            &link(),
-            None,
-            Some(&tier),
-            true,
-            -5.0,
-            -60.0,
-            None,
-            Some(SloFeedDeploymentGate {
+        let parts = policy_tier_changed_feed_parts(&PolicyTierChangedFeedInput {
+            slo_markdown_link: &link(),
+            previous_tier_name: None,
+            new_tier: Some(&tier),
+            is_escalation: true,
+            error_budget_remaining_percentage: -5.0,
+            error_budget_remaining_seconds: -60.0,
+            request_budget: None,
+            deployments: Some(SloFeedDeploymentGate {
                 is_allowed: false,
                 has_changed: true,
             }),
-        );
+        });
         assert!(parts.feed_info.as_str().starts_with("📉 [SLO Checkout]"));
         assert!(parts.feed_info.as_str().ends_with(
             " entered the **Freeze** tier of its error budget policy. Deployments are frozen."
@@ -1001,19 +1043,19 @@ mod tests {
         assert!(blank_link.as_str().starts_with("[SLO]("));
 
         // 3. policy_tier_changed_feed_parts: leaving tier, no previous tier, recovery, still frozen
-        let left_tier = policy_tier_changed_feed_parts(
-            &link(),
-            Some("Freeze"),
-            None,
-            false,
-            80.0,
-            1800.0,
-            None,
-            Some(SloFeedDeploymentGate {
+        let left_tier = policy_tier_changed_feed_parts(&PolicyTierChangedFeedInput {
+            slo_markdown_link: &link(),
+            previous_tier_name: Some("Freeze"),
+            new_tier: None,
+            is_escalation: false,
+            error_budget_remaining_percentage: 80.0,
+            error_budget_remaining_seconds: 1800.0,
+            request_budget: None,
+            deployments: Some(SloFeedDeploymentGate {
                 is_allowed: true,
                 has_changed: true,
             }),
-        );
+        });
         assert!(left_tier
             .feed_info
             .as_str()
@@ -1023,8 +1065,16 @@ mod tests {
             .as_str()
             .ends_with("Deployments are allowed again."));
 
-        let no_tier =
-            policy_tier_changed_feed_parts(&link(), None, None, false, 90.0, 2000.0, None, None);
+        let no_tier = policy_tier_changed_feed_parts(&PolicyTierChangedFeedInput {
+            slo_markdown_link: &link(),
+            previous_tier_name: None,
+            new_tier: None,
+            is_escalation: false,
+            error_budget_remaining_percentage: 90.0,
+            error_budget_remaining_seconds: 2000.0,
+            request_budget: None,
+            deployments: None,
+        });
         assert!(no_tier
             .feed_info
             .as_str()
@@ -1035,19 +1085,19 @@ mod tests {
             threshold_percentage: Some(50.0),
             what_we_do: None,
         };
-        let recovered = policy_tier_changed_feed_parts(
-            &link(),
-            Some("Freeze"),
-            Some(&warn_tier),
-            false,
-            25.0,
-            500.0,
-            None,
-            Some(SloFeedDeploymentGate {
+        let recovered = policy_tier_changed_feed_parts(&PolicyTierChangedFeedInput {
+            slo_markdown_link: &link(),
+            previous_tier_name: Some("Freeze"),
+            new_tier: Some(&warn_tier),
+            is_escalation: false,
+            error_budget_remaining_percentage: 25.0,
+            error_budget_remaining_seconds: 500.0,
+            request_budget: None,
+            deployments: Some(SloFeedDeploymentGate {
                 is_allowed: false,
                 has_changed: false,
             }),
-        );
+        });
         assert!(recovered
             .feed_info
             .as_str()
@@ -1092,13 +1142,15 @@ mod tests {
 
         let posted = post_slo_feed_item(
             &service,
-            project_id,
-            slo_id,
-            "StatusChanged",
-            GREEN,
-            "SLO is healthy.".to_string(),
-            "Details here.".to_string(),
-            Utc::now(),
+            SloFeedItemInput {
+                project_id,
+                slo_id,
+                event_type: "StatusChanged",
+                display_color: GREEN,
+                feed_info_in_markdown: "SLO is healthy.".to_string(),
+                more_information_in_markdown: "Details here.".to_string(),
+                posted_at: Utc::now(),
+            },
         )
         .await;
         assert!(posted, "post_slo_feed_item should persist feed row");

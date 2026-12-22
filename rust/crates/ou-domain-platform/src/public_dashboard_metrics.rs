@@ -1242,4 +1242,285 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn metrics_aggregation_scopes_and_validation_edge_cases_are_covered(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. All AggregationType variants & errors.
+        for raw in [
+            "Sum", "Avg", "Min", "Max", "Count", "P50", "P75", "P90", "P95", "P99",
+        ] {
+            assert!(parse_aggregation_type(Some(&json!(raw))).is_ok());
+        }
+        assert!(parse_aggregation_type(None).is_ok());
+        assert!(parse_aggregation_type(Some(&json!(123))).is_err());
+        assert!(parse_aggregation_type(Some(&json!("Median"))).is_err());
+
+        // 2. All AggregationInterval variants, empty string, errors, and interval_seconds.
+        for raw in [
+            "1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mo", "1y", "Total",
+        ] {
+            let parsed = parse_aggregation_interval(Some(&json!(raw)))?;
+            let iv = parsed.ok_or("expected interval")?;
+            let _ = interval_seconds(iv);
+        }
+        assert_eq!(parse_aggregation_interval(Some(&json!("  ")))?, None);
+        assert!(parse_aggregation_interval(Some(&json!(42))).is_err());
+        assert!(parse_aggregation_interval(Some(&json!("2h"))).is_err());
+
+        // 3. Service ID normalization (ObjectID + Number + dedupe) & request validation errors.
+        let svc_id = "11111111-1111-1111-1111-111111111111";
+        let normalized = normalize_saved_service_ids(Some(&json!([
+            { "_type": "ObjectID", "value": svc_id },
+            42,
+            svc_id,
+            null
+        ])));
+        assert_eq!(normalized, vec![svc_id.to_string(), "42".to_string()]);
+        assert!(
+            read_requested_service_ids(Some(&json!({ "_type": "EqualTo", "value": svc_id })))
+                .is_none()
+        );
+        assert!(
+            read_requested_service_ids(Some(&json!({ "_type": "Includes", "value": [] })))
+                .is_none()
+        );
+        assert!(read_requested_service_ids(Some(
+            &json!({ "_type": "Includes", "value": ["not-uuid"] })
+        ))
+        .is_none());
+        assert!(read_requested_service_ids(Some(&json!("raw"))).is_none());
+
+        // 4. ScopeOperator IsNull & NotNull round-trip.
+        assert_eq!(
+            ScopeOperator::from_value(&json!({ "_type": "IsNull" })),
+            Some(ScopeOperator::IsNull)
+        );
+        assert_eq!(
+            ScopeOperator::IsNull.to_value(),
+            json!({ "_type": "IsNull" })
+        );
+        assert_eq!(
+            ScopeOperator::from_value(&json!({ "_type": "Other" })),
+            None
+        );
+
+        // 5. Template detection in arrays and objects, plus mixed fixed/variable widget queries.
+        assert!(value_contains_template(&json!(["plain", "{{env}}"])));
+        assert!(value_contains_template(&json!({ "nested": "$host" })));
+        assert!(!value_contains_template(&json!(42)));
+
+        let cfg = json!({
+            "variables": [
+                {
+                    "id": "v1",
+                    "name": "host",
+                    "type": "Telemetry Attribute",
+                    "attributeKey": "host.name",
+                    "resourceScope": "Host"
+                },
+                {
+                    "id": "v2",
+                    "name": "host_unscoped",
+                    "type": "Telemetry Attribute",
+                    "attributeKey": "host.name"
+                },
+                {
+                    "id": "v3",
+                    "name": "k8s_pod",
+                    "type": "Telemetry Attribute",
+                    "attributeKey": "k8s.pod.name",
+                    "resourceScope": "KubernetesCluster"
+                },
+                {
+                    "id": "v4",
+                    "name": "k8s_host",
+                    "type": "Telemetry Attribute",
+                    "attributeKey": "k8s.pod.name",
+                    "resourceScope": "Host"
+                },
+                {
+                    "id": "v5",
+                    "name": "custom_only",
+                    "type": "Custom",
+                    "attributeKey": "ignored"
+                }
+            ],
+            "components": [
+                {
+                    "componentType": "Text",
+                    "arguments": {}
+                },
+                {
+                    "componentType": "Chart",
+                    "arguments": {
+                        "attributeFilters": { "region": "us-east" },
+                        "groupBy": {
+                            "serviceId": true,
+                            "numCol": 1,
+                            "strCol": "yes",
+                            "nullCol": null,
+                            "objCol": {}
+                        },
+                        "groupByAttributeKeys": ["env"],
+                        "groupByAttributes": [{ "key": "tier" }],
+                        "metricQueryConfig": {
+                            "metricName": "cpu.usage",
+                            "attributes": { "region": "us-east", "dynamic": "{{env}}" }
+                        },
+                        "secondaryQuery": {
+                            "metricName": "cpu.usage",
+                            "attributes": { "region": "eu-west" }
+                        }
+                    }
+                }
+            ]
+        });
+
+        let gb_cols = collect_dashboard_group_by_columns(&cfg);
+        assert!(gb_cols.contains("serviceId"));
+        assert!(gb_cols.contains("numCol"));
+        assert!(gb_cols.contains("strCol"));
+        assert!(gb_cols.contains("objCol"));
+        assert!(!gb_cols.contains("nullCol"));
+        let gb_attrs = collect_dashboard_group_by_attribute_keys(&cfg);
+        assert!(gb_attrs.contains("env"));
+        assert!(gb_attrs.contains("tier"));
+
+        // Attribute value scope resolution: unknown scope, unknown key, single/multi scope ambiguity.
+        assert!(
+            resolve_attribute_value_scope(&cfg, "host.name", Some(&json!("BadScope"))).is_err()
+        );
+        assert_eq!(
+            resolve_attribute_value_scope(&cfg, "unknown.key", None)?,
+            None
+        );
+        assert!(resolve_attribute_value_scope(&cfg, "unknown.key", Some(&json!("Host"))).is_err());
+        assert_eq!(
+            resolve_attribute_value_scope(&cfg, "host.name", None)?,
+            None
+        );
+        assert_eq!(
+            resolve_attribute_value_scope(&cfg, "host.name", Some(&json!("Host")))?,
+            Some("Host".to_string())
+        );
+        assert!(resolve_attribute_value_scope(
+            &cfg,
+            "host.name",
+            Some(&json!("KubernetesCluster"))
+        )
+        .is_err());
+        // Ambiguous scoped-only key requires explicit scope.
+        assert!(resolve_attribute_value_scope(&cfg, "k8s.pod.name", None).is_err());
+        assert_eq!(
+            resolve_attribute_value_scope(&cfg, "k8s.pod.name", Some(&json!("KubernetesCluster")))?,
+            Some("KubernetesCluster".to_string())
+        );
+
+        // Build aggregate request validation errors: bad columns, groupBy, timestamps, timezone, attributes.
+        let now = Utc::now();
+        let proj = "22222222-2222-2222-2222-222222222222";
+        let run_req = |body: Value| {
+            let Some(obj) = body.as_object() else {
+                return Err(PlatformError::BadData("not obj".to_string()));
+            };
+            build_public_metrics_aggregate_request(&cfg, proj, obj, now)
+        };
+        assert!(run_req(json!({})).is_err());
+        assert!(run_req(json!({ "query": {} })).is_err());
+        assert!(run_req(json!({ "query": { "name": "other.metric" } })).is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "aggregateColumnName": "other"
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "aggregationTimestampColumnName": "other"
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "groupByAttributeKeys": "not-array"
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "groupByAttributeKeys": ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"]
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "groupByAttributeKeys": [123]
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "groupByAttributeKeys": ["foreign"]
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "groupBy": "not-obj"
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "groupBy": { "foreignCol": true }
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "startTimestamp": "not-a-date"
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "endTimestamp": "not-a-date"
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "startTimestamp": now.to_rfc3339(),
+            "endTimestamp": (now - Duration::hours(1)).to_rfc3339()
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "startTimestamp": (now - Duration::days(400)).to_rfc3339(),
+            "endTimestamp": now.to_rfc3339()
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "timezone": "Mars/Olympus"
+        }))
+        .is_err());
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage", "attributes": "not-obj" }
+        }))
+        .is_err());
+        // Ambiguous fixed attribute ("us-east" vs "eu-west") rejected if caller omits it, accepted when matching.
+        assert!(run_req(json!({
+            "query": { "name": "cpu.usage" },
+            "timezone": "UTC"
+        }))
+        .is_err());
+        let ok_req = run_req(json!({
+            "query": {
+                "name": "cpu.usage",
+                "attributes": { "region": "us-east" }
+            },
+            "groupBy": { "serviceId": true },
+            "groupByAttributeKeys": ["env"],
+            "timezone": "UTC",
+            "limit": 50,
+            "skip": 5
+        }))?;
+        assert_eq!(ok_req.group_by, vec!["serviceId".to_string()]);
+        assert_eq!(ok_req.group_by_attribute_keys, vec!["env".to_string()]);
+        assert_eq!(ok_req.timezone.as_deref(), Some("UTC"));
+
+        Ok(())
+    }
 }

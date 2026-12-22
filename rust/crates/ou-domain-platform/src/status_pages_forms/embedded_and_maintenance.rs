@@ -1002,3 +1002,216 @@ pub(super) fn build_form_follow_up_url(
         format!("{base}{sep}followUp={cred}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{FormPrivateUserSessionRecord, InMemoryPlatformStore};
+    use axum::http::{header, HeaderValue};
+    use chrono::Duration;
+    use ou_crypto::sign_hs256_jwt;
+
+    fn sample_form(form_id: &str, project_id: &str, require_sign_in: bool) -> FormRecord {
+        FormRecord {
+            id: form_id.to_string(),
+            project_id: project_id.to_string(),
+            share_key: "share-key-1".to_string(),
+            title: "Support Form".to_string(),
+            description: "Help".to_string(),
+            is_enabled: true,
+            require_sign_in,
+            ..FormRecord::default()
+        }
+    }
+
+    fn cookie_headers(
+        cookie_name: &str,
+        token: &str,
+    ) -> Result<HeaderMap, Box<dyn std::error::Error>> {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("{cookie_name}={token}"))?,
+        );
+        Ok(h)
+    }
+
+    #[tokio::test]
+    async fn form_private_user_session_validation_covers_all_jwt_and_state_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mem = Arc::new(InMemoryPlatformStore::new());
+        let form_id = Uuid::new_v4().to_string();
+        let other_form_id = Uuid::new_v4().to_string();
+        let user_id = Uuid::new_v4().to_string();
+        let session_id = Uuid::new_v4().to_string();
+        let project_id = Uuid::new_v4().to_string();
+        let form = sample_form(&form_id, &project_id, true);
+        mem.seed_form(form.clone());
+
+        let base_state = PlatformDomainState::in_memory();
+        let state = Arc::new(PlatformDomainState::with_components(
+            PlatformConfig::default(),
+            mem.clone(),
+            base_state.data_source_executor.clone(),
+            base_state.oauth_provider.clone(),
+            base_state.health_probe.clone(),
+        ));
+        let key = &state.config.token_signing_key;
+        let cookie_name = form_private_user_cookie_name(&form_id);
+        let now = state.config.now();
+        let future_exp = (now + Duration::hours(1)).timestamp();
+        let settings = FormSecuritySettings::default();
+
+        // non_empty_claim & email/credential parsing edges
+        let claims = json!({"a": null, "b": "   ", "c": "ok", "d": 1});
+        assert!(!non_empty_claim(&claims, "missing"));
+        assert!(!non_empty_claim(&claims, "a"));
+        assert!(!non_empty_claim(&claims, "b"));
+        assert!(non_empty_claim(&claims, "c"));
+        assert!(non_empty_claim(&claims, "d"));
+        assert!(parse_follow_up_email(Some("bad")).is_none());
+        assert!(parse_follow_up_email(Some("a@.example.com")).is_none());
+        assert!(parse_follow_up_email(Some("a@example.com.")).is_none());
+        assert!(parse_follow_up_email(Some("a@b@c.com")).is_none());
+        assert!(parse_follow_up_credential("no-hyphen").is_none());
+        assert!(parse_follow_up_credential("short-").is_none());
+
+        // No cookie & bad JWT
+        assert!(
+            find_signed_in_form_session(&state, &form, &HeaderMap::new(), settings)
+                .await?
+                .is_none()
+        );
+        assert!(find_signed_in_form_session(
+            &state,
+            &form,
+            &cookie_headers(&cookie_name, "not.a.jwt")?,
+            settings
+        )
+        .await?
+        .is_none());
+
+        // Reject wrong purpose, forbidden cross-surface claims, missing/expired exp,
+        // missing/non-UUID IDs, and mismatched formId.
+        let invalid_payloads = [
+            json!({"purpose": "Other", "exp": future_exp}),
+            json!({"purpose": FORM_PRIVATE_USER_SESSION_PURPOSE, "statusPageId": "sp", "exp": future_exp}),
+            json!({"purpose": FORM_PRIVATE_USER_SESSION_PURPOSE, "ssoProviderId": "p", "exp": future_exp}),
+            json!({"purpose": FORM_PRIVATE_USER_SESSION_PURPOSE, "ssoProviderType": "t", "exp": future_exp}),
+            json!({"purpose": FORM_PRIVATE_USER_SESSION_PURPOSE, "projectSsoId": "s", "exp": future_exp}),
+            json!({"purpose": FORM_PRIVATE_USER_SESSION_PURPOSE}),
+            json!({"purpose": FORM_PRIVATE_USER_SESSION_PURPOSE, "exp": (now - Duration::minutes(1)).timestamp()}),
+            json!({"purpose": FORM_PRIVATE_USER_SESSION_PURPOSE, "exp": future_exp, "formId": form_id}),
+            json!({"purpose": FORM_PRIVATE_USER_SESSION_PURPOSE, "exp": future_exp, "formId": "bad", "userId": user_id, "sessionId": session_id}),
+            json!({"purpose": FORM_PRIVATE_USER_SESSION_PURPOSE, "exp": future_exp, "formId": other_form_id, "userId": user_id, "sessionId": session_id}),
+        ];
+        for payload in invalid_payloads {
+            let tok = sign_hs256_jwt(&payload, key)?;
+            let h = cookie_headers(&cookie_name, &tok)?;
+            assert!(find_signed_in_form_session(&state, &form, &h, settings)
+                .await?
+                .is_none());
+        }
+
+        // Valid JWT + active session in store -> succeeds across find/require/sign_in_state/visitor.
+        mem.seed_form_private_user_session(FormPrivateUserSessionRecord {
+            session_id: session_id.clone(),
+            form_id: form_id.clone(),
+            private_user_id: user_id.clone(),
+            email: "visitor@example.test".to_string(),
+            is_revoked: false,
+            refresh_token_expires_at: now + Duration::hours(2),
+            is_login_code: false,
+            is_sso_session: false,
+        });
+        let valid_tok = sign_hs256_jwt(
+            &json!({
+                "purpose": FORM_PRIVATE_USER_SESSION_PURPOSE,
+                "exp": future_exp,
+                "formId": form_id,
+                "userId": user_id,
+                "sessionId": session_id,
+            }),
+            key,
+        )?;
+        let authed = cookie_headers(&cookie_name, &valid_tok)?;
+        let active = require_signed_in_form_session(&state, &form, &authed).await?;
+        assert_eq!(active.email, "visitor@example.test");
+        assert!(
+            require_signed_in_form_session(&state, &form, &HeaderMap::new())
+                .await
+                .is_err()
+        );
+
+        assert_eq!(
+            signed_in_form_visitor(&state, &form, &authed, settings, FormPage::Own).await?,
+            Some("visitor@example.test".to_string())
+        );
+        let page_sp = FormPage::StatusPage {
+            id: "sp-1",
+            reader: Some("reader@example.test"),
+        };
+        assert_eq!(page_sp.status_page_id(), Some("sp-1"));
+        assert_eq!(FormPage::Own.status_page_id(), None);
+        assert_eq!(
+            signed_in_form_visitor(&state, &form, &HeaderMap::new(), settings, page_sp).await?,
+            Some("reader@example.test".to_string())
+        );
+
+        let sign_in_yes = form_sign_in_state_response(&state, &form, &authed).await?;
+        assert_eq!(sign_in_yes.0["isSignedIn"], json!(true));
+        assert_eq!(sign_in_yes.0["signedInAs"], json!("visitor@example.test"));
+
+        let public_form = sample_form(&other_form_id, &project_id, false);
+        let sign_in_no =
+            form_sign_in_state_response(&state, &public_form, &HeaderMap::new()).await?;
+        assert_eq!(sign_in_no.0["requireSignIn"], json!(false));
+
+        // URL builders (http, https, custom domain, require_sign_in true/false)
+        let cfg = PlatformConfig {
+            http_protocol: "https".to_string(),
+            host: "status.example.test".to_string(),
+            ..PlatformConfig::default()
+        };
+        assert!(
+            build_form_follow_up_url(&cfg, &form, "sub-1", "fol-1", "tok-1")
+                .contains("?request=sub-1")
+        );
+        assert!(
+            build_form_follow_up_url(&cfg, &public_form, "sub-1", "fol-1", "tok-1")
+                .contains("?followUp=")
+        );
+        let mut custom = public_form;
+        custom.custom_domain = Some("forms.example.test".to_string());
+        assert_eq!(
+            build_public_form_url(&cfg, &custom),
+            "https://forms.example.test"
+        );
+
+        // CNAME verification
+        let cname_tok = Uuid::new_v4().to_string();
+        custom.cname_verification_token = Some(cname_tok.clone());
+        mem.seed_form(custom);
+        let mut dom_headers = HeaderMap::new();
+        dom_headers.insert(
+            header::HOST,
+            HeaderValue::from_static("forms.example.test:443"),
+        );
+        assert!(form_custom_domain_cname_verification(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(dom_headers.clone()),
+            Path("not-a-uuid".to_string()),
+        )
+        .await
+        .is_err());
+        assert!(form_custom_domain_cname_verification(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(dom_headers),
+            Path(cname_tok),
+        )
+        .await
+        .is_ok());
+
+        Ok(())
+    }
+}

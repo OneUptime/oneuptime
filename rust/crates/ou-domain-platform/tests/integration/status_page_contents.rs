@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_domain_platform::state::{
     PlatformStore, StatusPageRecord, StoredFile, CONTENTS_IN_POSTGRES_ONLY,
 };
-use ou_domain_platform::status_page_uptime::compute_uptime_history;
+use ou_domain_platform::status_page_uptime::{compute_uptime_history, UptimeHistoryQuery};
 use ou_domain_platform::testing::postgres;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -1157,14 +1157,16 @@ async fn a_status_page_read_in_british_columbia_starts_its_days_at_its_midnight(
             async move {
                 let history = compute_uptime_history(
                     &pool,
-                    &[Uuid::parse_str(&monitor)?],
-                    &[],
-                    &HashSet::new(),
-                    &[Uuid::parse_str(&operational)?],
-                    &HashSet::new(),
-                    DateTime::parse_from_rfc3339(start)?.with_timezone(&Utc),
-                    DateTime::parse_from_rfc3339(end)?.with_timezone(&Utc),
-                    Some(zone),
+                    &UptimeHistoryQuery {
+                        monitor_ids: &[Uuid::parse_str(&monitor)?],
+                        monitor_groups: &[],
+                        merged_downtime_group_ids: &HashSet::new(),
+                        ranked_status_ids: &[Uuid::parse_str(&operational)?],
+                        downtime_status_ids: &HashSet::new(),
+                        start: DateTime::parse_from_rfc3339(start)?.with_timezone(&Utc),
+                        end: DateTime::parse_from_rfc3339(end)?.with_timezone(&Utc),
+                        requested_timezone: Some(zone),
+                    },
                 )
                 .await?;
                 let aggregate = history.uptime_daily_aggregate;

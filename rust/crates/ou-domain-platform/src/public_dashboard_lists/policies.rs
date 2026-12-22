@@ -1471,3 +1471,142 @@ pub fn build_policy(
         slo_target: draft.slo_target,
     })
 }
+
+#[cfg(test)]
+mod policies_coverage_tests {
+    use super::*;
+
+    #[test]
+    fn policy_filter_branches_and_slo_validation_errors_are_covered(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let status_id = "11111111-1111-1111-1111-111111111111";
+
+        // MonitorList: operational + monitorStatusIds.
+        let mon = build_policy(
+            &json!({
+                "componentType": "MonitorList",
+                "arguments": {
+                    "statusFilter": "operational",
+                    "monitorStatusIds": [status_id]
+                }
+            }),
+            &[],
+            None,
+            None,
+            None,
+        )?;
+        assert_eq!(
+            mon.query.get("disableActiveMonitoring"),
+            Some(&json!(false))
+        );
+        assert!(mon.query.contains_key("firstMeasuredAt"));
+        assert!(mon.query.contains_key("currentMonitorStatusId"));
+
+        // NetworkMap: operational filter.
+        let net = build_policy(
+            &json!({
+                "componentType": "NetworkMap",
+                "arguments": { "statusFilter": "operational" }
+            }),
+            &[],
+            None,
+            None,
+            None,
+        )?;
+        assert_eq!(
+            net.query.get("currentMonitorStatus"),
+            Some(&json!({ "isOperationalState": true }))
+        );
+
+        // KubernetesNodeList: ready filter.
+        let k8s = build_policy(
+            &json!({
+                "componentType": "KubernetesNodeList",
+                "arguments": { "readinessFilter": "ready" }
+            }),
+            &[],
+            None,
+            None,
+            None,
+        )?;
+        assert_eq!(k8s.query.get("isReady"), Some(&json!(true)));
+
+        // XcpNgHostList: running; CephOsdList: down.
+        let xcp = build_policy(
+            &json!({
+                "componentType": "XcpNgHostList",
+                "arguments": { "statusFilter": "running" }
+            }),
+            &[],
+            None,
+            None,
+            None,
+        )?;
+        assert_eq!(xcp.query.get("isUp"), Some(&json!(true)));
+
+        let ceph = build_policy(
+            &json!({
+                "componentType": "CephOsdList",
+                "arguments": { "stateFilter": "down" }
+            }),
+            &[],
+            None,
+            None,
+            None,
+        )?;
+        assert_eq!(ceph.query.get("isUp"), Some(&json!(false)));
+
+        // SLO widget error branches: non-id target, invalid variable id, blank variable id,
+        // empty selection, oversized name, invalid displayType.
+        let slo_var_empty = json!({
+            "id": "v_slo",
+            "name": "slo",
+            "type": "Telemetry Attribute",
+            "attributeKey": "slo.name",
+            "isMultiSelect": true,
+            "values": []
+        })
+        .as_object()
+        .cloned()
+        .ok_or("obj")?;
+        for bad_args in [
+            json!({ "serviceLevelObjectiveId": 12345 }),
+            json!({ "serviceLevelObjectiveVariableId": 12345 }),
+            json!({ "serviceLevelObjectiveVariableId": "   " }),
+            json!({ "serviceLevelObjectiveVariableId": "v_slo" }),
+            json!({ "serviceLevelObjectiveId": status_id, "displayType": "Invalid" }),
+            json!({ "serviceLevelObjectiveId": status_id, "sloMetric": "BadMetric" }),
+        ] {
+            let res = build_policy(
+                &json!({ "componentType": "Slo", "arguments": bad_args }),
+                std::slice::from_ref(&slo_var_empty),
+                None,
+                None,
+                None,
+            );
+            assert!(res.is_err(), "expected error for args {bad_args}");
+        }
+
+        // build_policy structural errors.
+        assert!(build_policy(&json!("not-object"), &[], None, None, None).is_err());
+        assert!(build_policy(
+            &json!({ "componentType": "HostList" }),
+            &[],
+            None,
+            None,
+            None
+        )
+        .is_err());
+        assert!(build_policy(&json!({ "arguments": {} }), &[], None, None, None).is_err());
+        assert!(build_policy(
+            &json!({ "componentType": "UnknownWidget", "arguments": {} }),
+            &[],
+            None,
+            None,
+            None
+        )
+        .is_err());
+
+        Ok(())
+    }
+}

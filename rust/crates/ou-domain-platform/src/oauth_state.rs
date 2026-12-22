@@ -930,13 +930,15 @@ pub async fn create_oauth_state(
         cache,
         config,
         req_headers,
-        flow,
-        project_id,
-        user_id,
-        start_page,
-        include_oidc_nonce,
-        payload,
-        None,
+        OAuthStateMintRequest {
+            flow,
+            project_id,
+            user_id,
+            start_page,
+            include_oidc_nonce,
+            payload,
+            tenant_id: None,
+        },
     )
     .await
 }
@@ -959,13 +961,15 @@ pub async fn create_oauth_state_for_tenant(
         cache,
         config,
         req_headers,
-        flow,
-        project_id,
-        user_id,
-        start_page,
-        include_oidc_nonce,
-        None,
-        tenant_id,
+        OAuthStateMintRequest {
+            flow,
+            project_id,
+            user_id,
+            start_page,
+            include_oidc_nonce,
+            payload: None,
+            tenant_id,
+        },
     )
     .await
 }
@@ -988,6 +992,36 @@ pub async fn create_oauth_state_for_tenant_with_payload(
         cache,
         config,
         req_headers,
+        OAuthStateMintRequest {
+            flow,
+            project_id,
+            user_id,
+            start_page,
+            include_oidc_nonce,
+            payload,
+            tenant_id,
+        },
+    )
+    .await
+}
+
+struct OAuthStateMintRequest<'a> {
+    flow: WorkspaceOAuthFlow,
+    project_id: &'a str,
+    user_id: &'a str,
+    start_page: ConnectStartPage,
+    include_oidc_nonce: bool,
+    payload: Option<Map<String, Value>>,
+    tenant_id: Option<String>,
+}
+
+async fn mint_oauth_state(
+    cache: &dyn AtomicCacheBackend,
+    config: &PlatformConfig,
+    req_headers: &HeaderMap,
+    req: OAuthStateMintRequest<'_>,
+) -> Result<CreatedOAuthState, String> {
+    let OAuthStateMintRequest {
         flow,
         project_id,
         user_id,
@@ -995,23 +1029,7 @@ pub async fn create_oauth_state_for_tenant_with_payload(
         include_oidc_nonce,
         payload,
         tenant_id,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn mint_oauth_state(
-    cache: &dyn AtomicCacheBackend,
-    config: &PlatformConfig,
-    req_headers: &HeaderMap,
-    flow: WorkspaceOAuthFlow,
-    project_id: &str,
-    user_id: &str,
-    start_page: ConnectStartPage,
-    include_oidc_nonce: bool,
-    payload: Option<Map<String, Value>>,
-    tenant_id: Option<String>,
-) -> Result<CreatedOAuthState, String> {
+    } = req;
     let existing_binding = extract_cookie_value(req_headers, BROWSER_BINDING_COOKIE_NAME);
     let browser_binding = existing_binding
         .filter(|tok| is_well_formed_token(tok))
