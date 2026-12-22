@@ -14,9 +14,9 @@
   kubectl it needs, with no privileges.
 
   Its resources, when doctor.schedule.resources is empty: what one run of
-  kubectl and node takes, with the memory limit a Node.js container's heap
-  is sized to, and, under a scale profile, a CPU limit, as every profile
-  gives each Node.js container (Tests/Ops/HelmStockResources.test.js).
+  kubectl, curl and bash takes in the Rust Runner image, with a 512Mi memory
+  limit and, under a scale profile, a 500m CPU limit matching the chart's
+  stock container profiles (Tests/Ops/HelmStockResources.test.js).
 */ -}}
 {{- $schedule := (($.Values.doctor).schedule) | default dict }}
 {{- if and (ne (toString $schedule.enabled) "false") $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}

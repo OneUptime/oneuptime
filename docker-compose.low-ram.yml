@@ -142,17 +142,13 @@ services:
       - full-stack
 
   ingress:
-    # nginx and the Node.js sidecar beside it. The 256m this had was less than
-    # the ingress needs to start: measured on 18.3.0, the kernel killed it
-    # within seconds, on 4 cores and on 32, so every request to OneUptime
-    # failed while it restarted (#12494). nginx starts a worker per CPU core,
-    # about 7 MiB each, and the sidecar's heap is three quarters of this limit
-    # (384 MB). Held to two workers, the ingress started, and stayed up, even
-    # under 384m; under this limit it used 348 MiB at rest. On 32 cores, with
-    # a worker per core, it was killed under 512m too, and used 570 MiB under
-    # 768m. Two workers hold 16384 connections each, more than the one app
-    # behind them answers on a server this size. NGINX_WORKER_PROCESSES in
-    # config.env sets another count: with four, the ingress used 359 MiB.
+    # nginx and the Rust certificate sidecar (oneuptime-ingress) beside it.
+    # nginx starts a worker per CPU core, about 7 MiB each; holding nginx to
+    # two workers keeps ingress memory well within 512m even on high-core
+    # hosts (previously 256m caused OOM restarts on 18.3.0, #12494). Two
+    # workers hold 16384 connections each, more than the one app behind them
+    # answers on a server this size. NGINX_WORKER_PROCESSES in config.env sets
+    # another count.
     mem_limit: 512m
     environment:
       NGINX_WORKER_PROCESSES: "${NGINX_WORKER_PROCESSES:-2}"

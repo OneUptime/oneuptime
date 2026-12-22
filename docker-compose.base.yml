@@ -1362,7 +1362,7 @@ services:
     restart: always
     stop_grace_period: 30s
     network_mode: host
-    # All the memory the probe may take: its Node.js process and its
+    # All the memory the probe may take: the Rust probe process and its
     # synthetic checks' browsers, which it fits to this limit. On a server
     # under 16 GB npm start sets 2048m, room for one check at a time of up to
     # 1.5 GiB (Scripts/Install/MemoryBudget.js, #12514). 0, when empty: no
@@ -1783,7 +1783,7 @@ services:
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       # 80 when empty or unset, as the ports below publish it.
       ONEUPTIME_HTTP_PORT: ${ONEUPTIME_HTTP_PORT:-80}
-      # Fixed port for the ingress Node.js status/certificate sidecar (matches
+      # Fixed port for the ingress Rust status/certificate sidecar (matches
       # HelmChart/Public/oneuptime/templates/nginx.yaml) so Docker healthchecks
       # can probe /status/ready deterministically.
       PORT: "7851"
