@@ -1252,7 +1252,18 @@ impl DomainJobExecutor for SloEvaluateExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::MonitorTimelineEntry;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_domain_incidents::hooks::{
+        register_model_hooks as register_record_hooks, IncidentsHookDeps,
+    };
+    use ou_jobs::PgJobQueue;
+    use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+    use ou_workers::execution::JobDeadline;
     use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     const SERVICE: &str = "a0000000-0000-4000-8000-000000000001";
 
@@ -1276,6 +1287,86 @@ mod tests {
             )])),
             DEFAULT_SLO_EVALUATION_CONCURRENCY
         );
+    }
+
+    #[test]
+    fn parse_helpers_and_monitor_context_cover_all_variants() {
+        assert_eq!(parse_sli_type("Monitor Uptime"), SliType::MonitorUptime);
+        assert_eq!(parse_sli_type("Request Success"), SliType::RequestSuccess);
+        assert_eq!(parse_sli_type("Request Latency"), SliType::RequestLatency);
+        assert_eq!(parse_sli_type("Metric"), SliType::Metric);
+        assert_eq!(parse_sli_type("Other"), SliType::MonitorUptime);
+
+        assert_eq!(
+            parse_window_type("Calendar Month"),
+            SloWindowType::CalendarMonth
+        );
+        assert_eq!(parse_window_type("Rolling"), SloWindowType::Rolling);
+        assert_eq!(
+            parse_multi_monitor_mode("Monitor Seconds Average"),
+            SloMultiMonitorMode::MonitorSecondsAverage
+        );
+        assert_eq!(
+            parse_multi_monitor_mode("AnyDown"),
+            SloMultiMonitorMode::AnyDown
+        );
+
+        for (raw, expected) in [
+            (Some("Healthy"), SloStatus::Healthy),
+            (Some("At Risk"), SloStatus::AtRisk),
+            (Some("Budget Exhausted"), SloStatus::BudgetExhausted),
+            (Some("Misconfigured"), SloStatus::Misconfigured),
+            (Some("Paused"), SloStatus::Paused),
+            (Some("Unknown"), SloStatus::Healthy),
+            (None, SloStatus::Healthy),
+        ] {
+            let parsed = parse_slo_status(raw);
+            assert_eq!(parsed, expected);
+            assert!(!slo_status_str(parsed).is_empty());
+        }
+
+        // metric_fingerprint_parts edge cases: non-object, Counter, bool goodAtOrUnder
+        assert!(metric_fingerprint_parts(&json!("not-an-obj")).is_none());
+        let counter_fp = metric_fingerprint_parts(&json!({
+            "metricName": "req_total",
+            "kind": "Counter",
+            "goodFilter": "@status:200",
+            "filter": "@env:prod"
+        }));
+        assert!(counter_fp
+            .as_deref()
+            .is_some_and(|s| s.contains("Counter") && s.contains("@status:200")));
+        let bool_hist = metric_fingerprint_parts(&json!({
+            "metricName": "dur",
+            "kind": "Histogram",
+            "goodAtOrUnder": true
+        }));
+        assert!(bool_hist
+            .as_deref()
+            .is_some_and(|s| s.contains("\"goodAtOrUnder\":1")));
+
+        // MonitorUptimeContext helpers
+        let t1 = Utc::now() - Duration::hours(2);
+        let t2 = Utc::now() - Duration::hours(1);
+        let ctx_waiting = MonitorUptimeContext {
+            attached_monitor_count: 1,
+            monitor_ids: vec!["m1".to_string()],
+            monitors: vec![SloMonitorFacts {
+                is_paused: false,
+                is_never_measured: true,
+            }],
+            downtime_status_ids: Vec::new(),
+            first_measured_at: BTreeMap::from([("m1".to_string(), t2)]),
+            timelines: vec![MonitorTimelineEntry {
+                monitor_id: "m1".to_string(),
+                status_id: "s1".to_string(),
+                starts_at: t1,
+                ends_at: None,
+                is_monitoring_off: false,
+            }],
+        };
+        assert!(ctx_waiting.is_waiting_for_first_check());
+        assert_eq!(ctx_waiting.earliest_data(), Some(t2));
     }
 
     /// Each expected value is Node's own: `crypto.createHash("sha256")` of `JSON.stringify` of
@@ -1353,5 +1444,586 @@ mod tests {
         assert_eq!(to_count(Some(&json!(-3))), 0);
         assert_eq!(to_count(Some(&json!("none"))), 0);
         assert_eq!(to_count(None), 0);
+    }
+
+    #[tokio::test]
+    async fn live_pg_and_ch_evaluate_due_slos_covers_guards_rules_tiers_and_event_slis(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let ch_bundle = ou_db_ch::testing::fresh_clickhouse_tables(&[
+            "SloHistory",
+            "SpanItemV3",
+            "MetricItemV3",
+        ])
+        .await?;
+
+        let now = Utc::now();
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        let mut hooks = PgHookRegistry::new();
+        register_base_model_hooks(
+            &mut hooks,
+            &ModelHookDeps::default().with_postgres(pool.clone()),
+        )?;
+        register_record_hooks(
+            &mut hooks,
+            &IncidentsHookDeps::default()
+                .with_postgres(pool.clone())
+                .with_encryption_secret("slo-eval-test-secret"),
+        )?;
+        let pg_svc = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                encryption_secret: "slo-eval-test-secret".to_string(),
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        ));
+        let mut deps =
+            ExecutorDeps::new(pool.clone(), pg_svc, Arc::new(LocalCacheBackend::new(64)));
+        if let Some((_, ref ch_client)) = ch_bundle {
+            deps.clickhouse = Some(ch_client.clone());
+        }
+
+        // Expired deadline returns empty summary immediately.
+        let expired = JobDeadline::new(Some(now - Duration::seconds(1)));
+        let skipped = evaluate_due_slos_until(&deps, now, &expired)
+            .await
+            .map_err(|e| format!("expired deadline: {e}"))?;
+        assert_eq!(skipped.evaluated, 0);
+
+        let project_id = Uuid::new_v4();
+        let svc_id = Uuid::new_v4();
+        let mon_paused_id = Uuid::new_v4();
+        let mon_wait_id = Uuid::new_v4();
+        let mon_notl_id = Uuid::new_v4();
+        let mon_live_id = Uuid::new_v4();
+        let status_up = Uuid::new_v4();
+        let status_down = Uuid::new_v4();
+        let alert_state_created = Uuid::new_v4();
+        let alert_state_resolved = Uuid::new_v4();
+        let alert_sev = Uuid::new_v4();
+        let inc_state_created = Uuid::new_v4();
+        let inc_state_resolved = Uuid::new_v4();
+        let inc_sev = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'SLO Eval Project', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("slo-eval-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Checkout API', $3, NOW(), NOW())"#,
+        )
+        .bind(svc_id)
+        .bind(project_id)
+        .bind(format!("svc-{}", svc_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        for (sid, name, is_op, prio) in [
+            (status_up, "Operational", true, 1),
+            (status_down, "Offline", false, 2),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "MonitorStatus"
+                     ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, '#00ff00', $5, $6, NOW(), NOW())"#,
+            )
+            .bind(sid)
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("ms-{}", sid.simple()))
+            .bind(prio)
+            .bind(is_op)
+            .execute(&pool)
+            .await?;
+        }
+
+        for (sid, name, order, created, resolved) in [
+            (alert_state_created, "Triggered", 1, true, false),
+            (alert_state_resolved, "Resolved", 2, false, true),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "AlertState"
+                     ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, '#ff0000', $4, $5, $6, NOW(), NOW())"#,
+            )
+            .bind(sid)
+            .bind(project_id)
+            .bind(name)
+            .bind(order)
+            .bind(created)
+            .bind(resolved)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity"
+                 ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Critical', $3, '#ff0000', 1, NOW(), NOW())"#,
+        )
+        .bind(alert_sev)
+        .bind(project_id)
+        .bind(format!("asev-{}", alert_sev.simple()))
+        .execute(&pool)
+        .await?;
+
+        for (sid, name, order, created, resolved) in [
+            (inc_state_created, "Identified", 1, true, false),
+            (inc_state_resolved, "Resolved", 2, false, true),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "IncidentState"
+                     ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, '#ff0000', $5, $6, $7, NOW(), NOW())"#,
+            )
+            .bind(sid)
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("is-{}", sid.simple()))
+            .bind(order)
+            .bind(created)
+            .bind(resolved)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity"
+                 ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'SEV1', $3, '#ff0000', 1, NOW(), NOW())"#,
+        )
+        .bind(inc_sev)
+        .bind(project_id)
+        .bind(format!("isev-{}", inc_sev.simple()))
+        .execute(&pool)
+        .await?;
+
+        // 4 monitors: paused, never-measured (waiting), measured-but-no-timeline, live-measured
+        for (mid, name, disabled, mon_type, first_check) in [
+            (
+                mon_paused_id,
+                "Paused Mon",
+                true,
+                "Website",
+                Some(now - Duration::hours(6)),
+            ),
+            (mon_wait_id, "Waiting Mon", false, "Website", None),
+            (
+                mon_notl_id,
+                "NoTL Mon",
+                false,
+                "Website",
+                Some(now - Duration::hours(6)),
+            ),
+            (
+                mon_live_id,
+                "Live Mon",
+                false,
+                "Website",
+                Some(now - Duration::hours(6)),
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "Monitor"
+                     ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+                      "disableActiveMonitoring", "firstMeasuredAt", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())"#,
+            )
+            .bind(mid)
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("mon-{}", mid.simple()))
+            .bind(mon_type)
+            .bind(status_up)
+            .bind(disabled)
+            .bind(first_check)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Timeline on mon_live_id: 3h operational, then 3h offline -> heavy budget burn!
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatusTimeline"
+                 ("_id", "version", "projectId", "monitorId", "monitorStatusId", "startsAt", "endsAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, NOW(), NOW()),
+                      ($7, 1, $2, $3, $8, $6, NULL, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(mon_live_id)
+        .bind(status_up)
+        .bind(now - Duration::hours(6))
+        .bind(now - Duration::hours(3))
+        .bind(Uuid::new_v4())
+        .bind(status_down)
+        .execute(&pool)
+        .await?;
+
+        // Seed SLO rows covering guard branches + live monitor uptime + event SLIs
+        let slo_unknown = Uuid::new_v4();
+        let slo_nomon = Uuid::new_v4();
+        let slo_bad_target = Uuid::new_v4();
+        let slo_paused = Uuid::new_v4();
+        let slo_waiting = Uuid::new_v4();
+        let slo_notl = Uuid::new_v4();
+        let slo_bad_tz = Uuid::new_v4();
+        let slo_req_nosvc = Uuid::new_v4();
+        let slo_req_badfilter = Uuid::new_v4();
+        let slo_lat_nothresh = Uuid::new_v4();
+        let slo_metric_nocfg = Uuid::new_v4();
+        let slo_metric_badcfg = Uuid::new_v4();
+        let slo_req_empty = Uuid::new_v4();
+        let slo_metric_empty = Uuid::new_v4();
+        let slo_live_mon = Uuid::new_v4();
+
+        let seed_slo = |id: Uuid,
+                        name: &'static str,
+                        sli_type: &'static str,
+                        target: f64,
+                        wtype: &'static str,
+                        tz: Option<&'static str>,
+                        req_filter: Option<&'static str>,
+                        lat_ms: Option<f64>,
+                        metric_cfg: Option<Value>| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    r#"INSERT INTO "ServiceLevelObjective"
+                         ("_id", "version", "projectId", "name", "slug", "sliType", "targetPercentage",
+                          "windowType", "windowDays", "timezone", "requestFilter",
+                          "latencyThresholdInMilliseconds", "metricQueryConfig",
+                          "multiMonitorMode", "sloStatus", "isEnabled", "isArchived",
+                          "atRiskThresholdPercentage", "deploymentsAllowed", "createdAt", "updatedAt")
+                       VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 7, $8, $9, $10, $11, 'AnyDown', 'Healthy',
+                               true, false, 25.0, true, NOW(), NOW())"#,
+                )
+                .bind(id)
+                .bind(project_id)
+                .bind(name)
+                .bind(format!("slo-{}", id.simple()))
+                .bind(sli_type)
+                .bind(target)
+                .bind(wtype)
+                .bind(tz)
+                .bind(req_filter)
+                .bind(lat_ms)
+                .bind(metric_cfg)
+                .execute(&pool)
+                .await
+            }
+        };
+
+        seed_slo(
+            slo_unknown,
+            "Unknown",
+            "UnknownSli",
+            99.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_nomon,
+            "NoMon",
+            "Monitor Uptime",
+            99.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_bad_target,
+            "BadTarget",
+            "Monitor Uptime",
+            100.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_paused,
+            "PausedSlo",
+            "Monitor Uptime",
+            99.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_waiting,
+            "WaitingSlo",
+            "Monitor Uptime",
+            99.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_notl,
+            "NoTlSlo",
+            "Monitor Uptime",
+            99.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_bad_tz,
+            "BadTz",
+            "Monitor Uptime",
+            99.0,
+            "Calendar Month",
+            Some("Mars/Olympus"),
+            None,
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_req_nosvc,
+            "ReqNoSvc",
+            "Request Success",
+            99.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_req_badfilter,
+            "ReqBadFilter",
+            "Request Success",
+            99.0,
+            "Rolling",
+            None,
+            Some("@bad:::\"unterminated"),
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_lat_nothresh,
+            "LatNoThresh",
+            "Request Latency",
+            99.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_metric_nocfg,
+            "MetricNoCfg",
+            "Metric",
+            99.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_metric_badcfg,
+            "MetricBadCfg",
+            "Metric",
+            99.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            Some(json!({ "kind": "Counter", "metricName": "", "goodFilter": "" })),
+        )
+        .await?;
+        seed_slo(
+            slo_req_empty,
+            "ReqEmpty",
+            "Request Success",
+            99.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        seed_slo(
+            slo_metric_empty,
+            "MetricEmpty",
+            "Metric",
+            99.0,
+            "Rolling",
+            None,
+            None,
+            None,
+            Some(json!({ "kind": "Counter", "metricName": "http.reqs", "goodFilter": "@status:200" })),
+        )
+        .await?;
+        seed_slo(
+            slo_live_mon,
+            "LiveMonSlo",
+            "Monitor Uptime",
+            99.9,
+            "Rolling",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+
+        // Attach monitors & services
+        for (slo, mon) in [
+            (slo_bad_target, mon_live_id),
+            (slo_paused, mon_paused_id),
+            (slo_waiting, mon_wait_id),
+            (slo_notl, mon_notl_id),
+            (slo_live_mon, mon_live_id),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId")
+                   VALUES ($1, $2)"#,
+            )
+            .bind(slo)
+            .bind(mon)
+            .execute(&pool)
+            .await?;
+        }
+        for slo in [
+            slo_req_badfilter,
+            slo_lat_nothresh,
+            slo_metric_nocfg,
+            slo_metric_badcfg,
+            slo_req_empty,
+            slo_metric_empty,
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ServiceLevelObjectiveService" ("serviceLevelObjectiveId", "serviceId")
+                   VALUES ($1, $2)"#,
+            )
+            .bind(slo)
+            .bind(svc_id)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Attach 2 burn rate rules (1 invalid threshold, 1 firing threshold) + 2 policy tiers on slo_live_mon
+        let rule_invalid = Uuid::new_v4();
+        let rule_fire = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveBurnRateRule"
+                 ("_id", "version", "projectId", "serviceLevelObjectiveId", "name", "burnRateThreshold",
+                  "longWindowInMinutes", "shortWindowInMinutes", "isEnabled",
+                  "shouldCreateAlert", "shouldCreateIncident", "autoResolveAlert", "autoResolveIncident",
+                  "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'Invalid Rule', 0.0, 60, 5, true, true, false, true, true, NOW(), NOW()),
+                      ($4, 1, $2, $3, 'Fast Burn', 2.0, 60, 5, true, true, true, true, true, NOW(), NOW())"#,
+        )
+        .bind(rule_invalid)
+        .bind(project_id)
+        .bind(slo_live_mon)
+        .bind(rule_fire)
+        .execute(&pool)
+        .await?;
+
+        let tier_warn = Uuid::new_v4();
+        let tier_crit = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveErrorBudgetPolicyTier"
+                 ("_id", "version", "projectId", "serviceLevelObjectiveId", "name",
+                  "thresholdPercentage", "whatWeDo", "freezesDeployments", "isEnabled",
+                  "shouldCreateAlert", "shouldCreateIncident", "autoResolveAlert", "autoResolveIncident",
+                  "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'Warning Tier', 50.0, 'Slow releases', false, true, true, false, true, true, NOW(), NOW()),
+                      ($4, 1, $2, $3, 'Freeze Tier', 10.0, 'Freeze deploys', true, true, true, true, true, true, NOW(), NOW())"#,
+        )
+        .bind(tier_warn)
+        .bind(project_id)
+        .bind(slo_live_mon)
+        .bind(tier_crit)
+        .execute(&pool)
+        .await?;
+
+        // Run evaluate_due_slos across all 15 SLOs!
+        let summary = evaluate_due_slos(&deps, now)
+            .await
+            .map_err(|e| format!("evaluate_due_slos: {e}"))?;
+        assert!(summary.evaluated >= 15);
+        assert!(summary.misconfigured >= 11);
+        assert!(summary.burn_rate_actions >= 2);
+        assert!(summary.policy_tier_actions >= 2);
+
+        // Verify live SLO moved to Budget Exhausted and froze deployments
+        let (status_after, deploys_allowed): (String, bool) = sqlx::query_as(
+            r#"SELECT "sloStatus", "deploymentsAllowed" FROM "ServiceLevelObjective" WHERE "_id" = $1"#,
+        )
+        .bind(slo_live_mon)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(status_after, BUDGET_EXHAUSTED);
+        assert!(!deploys_allowed);
+
+        // Now recover monitor to 100% operational timeline & re-evaluate slo_live_mon so
+        // open burn-rate + policy-tier alerts & incidents auto-resolve!
+        sqlx::query(r#"DELETE FROM "MonitorStatusTimeline" WHERE "monitorId" = $1"#)
+            .bind(mon_live_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatusTimeline"
+                 ("_id", "version", "projectId", "monitorId", "monitorStatusId", "startsAt", "endsAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, NULL, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(mon_live_id)
+        .bind(status_up)
+        .bind(now - Duration::hours(6))
+        .execute(&pool)
+        .await?;
+
+        let recovery =
+            evaluate_single_slo(&deps, project_id, slo_live_mon, now + Duration::minutes(10))
+                .await
+                .map_err(|e| format!("recovery eval: {e}"))?;
+        assert!(recovery.burn_rate_actions >= 2);
+        assert!(recovery.policy_tier_actions >= 2);
+
+        // Non-existent SLO returns empty summary
+        let missing = evaluate_single_slo(&deps, project_id, Uuid::new_v4(), now)
+            .await
+            .map_err(|e| format!("missing slo: {e}"))?;
+        assert_eq!(missing.evaluated, 0);
+
+        Ok(())
     }
 }

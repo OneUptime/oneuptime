@@ -1615,4 +1615,112 @@ mod tests {
         .unwrap_or_default();
         assert_eq!(with, json!({"code": "OverLimit", "values": {"limit": 200}}));
     }
+
+    #[test]
+    fn sources_kinds_statuses_notes_and_progress_round_trip() {
+        for source in ToolImportSource::ALL {
+            assert_eq!(ToolImportSource::parse(source.as_str()), Some(source));
+        }
+        assert_eq!(ToolImportSource::parse("UnknownTool"), None);
+
+        for kind in [
+            ToolImportResourceKind::Person,
+            ToolImportResourceKind::Team,
+            ToolImportResourceKind::Service,
+            ToolImportResourceKind::IncidentSeverity,
+            ToolImportResourceKind::IncidentState,
+            ToolImportResourceKind::IncidentRole,
+            ToolImportResourceKind::IncidentCustomField,
+            ToolImportResourceKind::OnCallSchedule,
+            ToolImportResourceKind::OnCallPolicy,
+            ToolImportResourceKind::Monitor,
+            ToolImportResourceKind::StatusPage,
+            ToolImportResourceKind::StatusPageSubscriber,
+        ] {
+            assert_eq!(ToolImportResourceKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(ToolImportResourceKind::parse("NotAKind"), None);
+
+        for status in [
+            ToolImportRunStatus::Reading,
+            ToolImportRunStatus::ReadyToReview,
+            ToolImportRunStatus::Importing,
+            ToolImportRunStatus::Completed,
+            ToolImportRunStatus::Failed,
+            ToolImportRunStatus::Cancelled,
+            ToolImportRunStatus::Expired,
+        ] {
+            assert_eq!(ToolImportRunStatus::parse(status.as_str()), Some(status));
+            assert_eq!(
+                status.is_active(),
+                matches!(
+                    status,
+                    ToolImportRunStatus::Reading | ToolImportRunStatus::Importing
+                )
+            );
+        }
+        assert_eq!(ToolImportRunStatus::parse("Bogus"), None);
+
+        let n = note_with(
+            NoteCode::OverLimit,
+            [
+                ("limit", NoteValue::from(50_usize)),
+                ("name", NoteValue::from("Alpha")),
+            ],
+        );
+        assert_eq!(n.value_text("limit"), "50");
+        assert_eq!(n.value_text("name"), "Alpha");
+        assert_eq!(n.value_text("missing"), "");
+
+        let parsed_notes = read_notes(Some(&json!([
+            { "code": "OverLimit", "values": { "limit": 10, "msg": "hi", "nested": { "skip": true } } },
+            { "code": "NotARealCode" },
+            "not-an-object",
+            { "code": "NotSelected" }
+        ])));
+        assert_eq!(parsed_notes.len(), 2);
+        assert_eq!(parsed_notes[0].value_text("limit"), "10");
+        assert_eq!(parsed_notes[0].value_text("msg"), "hi");
+        assert_eq!(parsed_notes[0].value_text("nested"), "");
+        assert!(read_notes(None).is_empty());
+        assert!(read_notes(Some(&json!("bad"))).is_empty());
+
+        // ToolImportProgress::read handles numbers, strings, bools, nulls, and rejects bad inputs.
+        let p1 = ToolImportProgress::read(&json!({ "done": 3, "total": 10, "kind": "Team" }));
+        assert_eq!(
+            p1,
+            Some(ToolImportProgress {
+                done: 3,
+                total: 10,
+                kind: Some(ToolImportResourceKind::Team),
+            })
+        );
+        let p2 = ToolImportProgress::read(&json!({ "done": "4.5", "total": true, "kind": "Nope" }));
+        assert_eq!(
+            p2,
+            Some(ToolImportProgress {
+                done: 4,
+                total: 1,
+                kind: None,
+            })
+        );
+        let p3 = ToolImportProgress::read(&json!({ "done": null, "total": -5 }));
+        assert_eq!(
+            p3,
+            Some(ToolImportProgress {
+                done: 0,
+                total: 0,
+                kind: None,
+            })
+        );
+        assert_eq!(
+            ToolImportProgress::read(&json!({ "done": "nan", "total": 1 })),
+            None
+        );
+        assert_eq!(
+            ToolImportProgress::read(&json!({ "done": [], "total": 1 })),
+            None
+        );
+        assert_eq!(ToolImportProgress::read(&json!("not-object")), None);
+    }
 }

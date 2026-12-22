@@ -102,12 +102,84 @@ impl DataReads for ProductionReviewDataReads {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::data_observability::collection::EgressDatabaseHostGuard;
+    use crate::data_security::checks::check_of;
+    use crate::data_security::risk::Sensitivity;
+    use ou_ai::code_fix::telemetry_scope::RepositoryServices;
+    use ou_ai::code_task::readiness::ResolvableRepository;
+    use ou_ai::production_review::runner::{LeakReviewInput, RepositoryPrivacy};
+    use ou_ai::production_review::scope::{RumApplicationFacts, ScopeReads};
     use ou_ai::production_review::sensitive_report::{
         infrastructure_severity, INFRASTRUCTURE_CHECK_SEVERITIES, INFRASTRUCTURE_LEAK_CHECK_IDS,
     };
+    use ou_ai::store::{LlmLogRecord, LlmLogStatus};
+    use ou_ai::{AiLogRequest, AiLogResponse};
+    use ou_db_pg::DbError;
 
-    use crate::data_security::checks::check_of;
-    use crate::data_security::risk::Sensitivity;
+    #[derive(Debug)]
+    struct StubProjectLlm;
+
+    #[async_trait]
+    impl ProjectLlm for StubProjectLlm {
+        async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+            Ok(())
+        }
+
+        async fn execute_with_logging(
+            &self,
+            request: AiLogRequest,
+        ) -> Result<AiLogResponse, DbError> {
+            Ok(AiLogResponse {
+                content: r#"{"readings":[]}"#.to_string(),
+                tool_calls: None,
+                stop_reason: None,
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log: LlmLogRecord::new(request.project_id, LlmLogStatus::Success),
+            })
+        }
+    }
+
+    struct EmptyScopeReads;
+
+    #[async_trait]
+    impl ScopeReads for EmptyScopeReads {
+        async fn repository_services(
+            &self,
+            _project_id: Uuid,
+            _code_repository_id: Uuid,
+        ) -> Result<RepositoryServices, DbError> {
+            Ok(RepositoryServices {
+                repository: None,
+                services: Vec::new(),
+                gap: None,
+            })
+        }
+
+        async fn resolvable_repositories(
+            &self,
+            _project_id: Uuid,
+        ) -> Result<Vec<ResolvableRepository>, DbError> {
+            Ok(Vec::new())
+        }
+
+        async fn rum_applications(
+            &self,
+            _project_id: Uuid,
+        ) -> Result<Vec<RumApplicationFacts>, DbError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct PrivateRepo;
+
+    #[async_trait]
+    impl RepositoryPrivacy for PrivateRepo {
+        async fn is_private(&self) -> bool {
+            true
+        }
+    }
 
     /// A reader who may not read Data Security reads an infrastructure point at the severity its
     /// own sensitivity gives it (`ou_ai`'s `withoutProduction`), from a table of the catalog's
@@ -137,5 +209,64 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn production_review_data_reads_delegates_all_methods_against_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let scope = Arc::new(ProductionReviewScope::new(Arc::new(EmptyScopeReads)));
+        let staging = StagingTableComparison::new(
+            pool.clone(),
+            Arc::new(EgressDatabaseHostGuard {
+                block_private_addresses: false,
+            }),
+            "test-secret",
+            None,
+        );
+        let reads = ProductionReviewDataReads::new(
+            pool.clone(),
+            None,
+            scope,
+            Arc::new(StubProjectLlm),
+            staging,
+        );
+        assert!(format!("{reads:?}").contains("ProductionReviewDataReads"));
+
+        let project_id = Uuid::new_v4();
+        let impact = reads.data_impact(project_id, &[], &[], Utc::now()).await;
+        assert_eq!(impact.ok().map(|v| v.len()), Some(0));
+
+        let privacy = PrivateRepo;
+        let sensitive = reads
+            .sensitive_data(SensitiveDataInput {
+                project_id,
+                code_repository_id: Uuid::new_v4(),
+                files: &[],
+                services: &[],
+                is_fail_on: false,
+                now: Utc::now(),
+                privacy: &privacy,
+            })
+            .await;
+        assert!(sensitive.is_ok(), "sensitive_data failed: {sensitive:?}");
+
+        let hash = reads.leak_input_hash("PR title", &[], &[]);
+        assert_eq!(hash.len(), 64);
+
+        let leak = reads
+            .leak_review(LeakReviewInput {
+                project_id,
+                ai_run_id: Uuid::new_v4(),
+                pull_request_title: "PR title",
+                section: &ProductionReviewSensitiveDataJson::default(),
+                files: &[],
+                picked_llm_provider_id: None,
+            })
+            .await;
+        assert!(leak.section.points.is_empty());
+        Ok(())
     }
 }

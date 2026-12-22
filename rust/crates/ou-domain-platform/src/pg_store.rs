@@ -1483,3 +1483,76 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pg_store_loads_form_with_branding_logo_and_favicon_files_live(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let logo_id = Uuid::new_v4();
+        let favicon_id = Uuid::new_v4();
+        let form_id = Uuid::new_v4();
+        let share_key = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'Brand Form', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("bf-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "File" ("_id", "version", "projectId", "name", "slug", "fileType", "file", "isPublic", "createdAt", "updatedAt")
+               VALUES
+                 ($1, 1, $3, 'logo.png', $4, 'image/png', E'\\x89504e47', true, NOW(), NOW()),
+                 ($2, 1, $3, 'fav.ico', $5, 'image/x-icon', E'\\x00000100', true, NOW(), NOW())"#,
+        )
+        .bind(logo_id)
+        .bind(favicon_id)
+        .bind(project_id)
+        .bind(format!("logo-{}", logo_id.simple()))
+        .bind(format!("fav-{}", favicon_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Form"
+                 ("_id", "version", "projectId", "name", "shareKey", "targetType", "isEnabled", "logoFileId", "faviconFileId", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Support Form', $3, 'Incident', true, $4, $5, NOW(), NOW())"#,
+        )
+        .bind(form_id)
+        .bind(project_id)
+        .bind(share_key)
+        .bind(logo_id)
+        .bind(favicon_id)
+        .execute(&pool)
+        .await?;
+
+        let cfg = PlatformConfig::default();
+        let store = PgPlatformStore::new(pool.clone(), &cfg);
+        let form = store
+            .find_form_by_share_key(&share_key.to_string())
+            .await?
+            .ok_or("expected form")?;
+        assert_eq!(form.id, form_id.to_string());
+        assert_eq!(
+            form.branding_logo.as_ref().map(|(t, _)| t.as_str()),
+            Some("image/png")
+        );
+        assert_eq!(
+            form.branding_favicon.as_ref().map(|(t, _)| t.as_str()),
+            Some("image/x-icon")
+        );
+        assert!(store.get_form(&form_id.to_string()).await?.is_some());
+        assert!(store.get_form("not-a-uuid").await?.is_none());
+        Ok(())
+    }
+}

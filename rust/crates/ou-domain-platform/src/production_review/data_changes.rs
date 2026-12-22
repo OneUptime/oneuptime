@@ -1413,4 +1413,70 @@ mod tests {
             });
         }
     }
+
+    #[test]
+    fn rails_python_django_and_js_migration_patterns_detect_all_schema_changes() {
+        let rails = file(
+            "db/migrate/20261220_changes.rb",
+            &[
+                "remove_column :orders, :legacy_note",
+                "remove_columns :orders, :total, :coupon, type: :string",
+                "rename_column :orders, :amt, :amount",
+                "change_column :orders, :status, :integer",
+                "drop_table :temp_carts",
+                "rename_table :old_logs, :audit_logs",
+            ],
+            "added",
+        );
+        let rails_kinds = kinds(&read_data_changes(&[rails]));
+        assert!(rails_kinds.contains(&"DropColumn orders legacy_note".to_string()));
+        assert!(rails_kinds.contains(&"DropColumn orders total".to_string()));
+        assert!(rails_kinds.contains(&"DropColumn orders coupon".to_string()));
+        assert!(rails_kinds.contains(&"RenameColumn orders amt amount".to_string()));
+        assert!(rails_kinds.contains(&"AlterColumn orders status".to_string()));
+        assert!(rails_kinds.contains(&"DropTable temp_carts".to_string()));
+        assert!(rails_kinds.contains(&"RenameTable old_logs audit_logs".to_string()));
+
+        let python = file(
+            "alembic/versions/0001_changes.py",
+            &[
+                "op.drop_column('invoices', 'old_tax')",
+                "op.drop_table('legacy_sessions')",
+                "op.rename_table('bills', 'invoices_v2')",
+                "migrations.RemoveField(model_name='Customer', name='fax')",
+                "migrations.RenameField(model_name='Customer', old_name='zip', new_name='postal')",
+                "migrations.DeleteModel(name='LegacyAudit')",
+            ],
+            "added",
+        );
+        let py_changes = read_data_changes(&[python]);
+        assert!(py_changes
+            .iter()
+            .any(|c| c.is_model_name && c.table == "Customer"));
+        assert!(py_changes
+            .iter()
+            .any(|c| c.is_model_name && c.table == "LegacyAudit"));
+        let py_kinds = kinds(&py_changes);
+        assert!(py_kinds.contains(&"DropColumn invoices old_tax".to_string()));
+        assert!(py_kinds.contains(&"DropTable legacy_sessions".to_string()));
+        assert!(py_kinds.contains(&"RenameTable bills invoices_v2".to_string()));
+
+        let js = file(
+            "migrations/20261220_update.ts",
+            &[
+                "await queryInterface.removeColumn('payments', 'cvv');",
+                "await queryRunner.renameColumn('payments', 'ref', 'reference_id');",
+                "await queryInterface.changeColumn('payments', 'amount', { type: 'BIGINT' });",
+                "await knex.schema.dropTableIfExists('staging_imports');",
+                "await queryInterface.renameTable('txns', 'transactions');",
+            ],
+            "added",
+        );
+        let js_kinds = kinds(&read_data_changes(&[js]));
+        assert!(js_kinds.contains(&"DropColumn payments cvv".to_string()));
+        assert!(js_kinds.contains(&"RenameColumn payments ref reference_id".to_string()));
+        assert!(js_kinds.contains(&"AlterColumn payments amount".to_string()));
+        assert!(js_kinds.contains(&"DropTable staging_imports".to_string()));
+        assert!(js_kinds.contains(&"RenameTable txns transactions".to_string()));
+    }
 }

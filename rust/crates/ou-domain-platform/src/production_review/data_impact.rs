@@ -560,3 +560,322 @@ fn escape_like(text: &str) -> String {
     }
     escaped
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_observability::collection::DatabaseHostGuard;
+    use async_trait::async_trait;
+    use chrono::TimeZone;
+    use ou_ai::production_review::report::ProductionReviewDataChange;
+
+    #[derive(Debug)]
+    struct AllowAnyHost;
+
+    #[async_trait]
+    impl DatabaseHostGuard for AllowAnyHost {
+        async fn refusal(&self, _host: &str) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn group_services_escape_like_and_column_query_statement_work() {
+        let s1 = Uuid::new_v4();
+        let t1 = Utc.with_ymd_and_hms(2026, 6, 1, 10, 0, 0).single();
+        let t2 = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).single();
+        let grouped = group_services(&[
+            TableUsage {
+                service_id: Some(s1),
+                service_name: "checkout".into(),
+                access_kind: "Read".into(),
+                last_seen_at: t1,
+            },
+            TableUsage {
+                service_id: Some(s1),
+                service_name: "checkout".into(),
+                access_kind: "Write".into(),
+                last_seen_at: t2,
+            },
+            TableUsage {
+                service_id: None,
+                service_name: "".into(),
+                access_kind: "Other".into(),
+                last_seen_at: None,
+            },
+        ]);
+        assert_eq!(grouped.len(), 2);
+        assert!(grouped[0].reads && grouped[0].writes);
+        assert_eq!(
+            grouped[0].last_seen_at.as_deref(),
+            Some("2026-06-01T12:00:00.000Z")
+        );
+        assert_eq!(grouped[1].name, "A service");
+        assert!(!grouped[1].reads && !grouped[1].writes);
+
+        assert_eq!(escape_like(r"a_b%c\d"), r"a\_b\%c\\d");
+
+        let proj = Uuid::new_v4();
+        let stmt = build_column_query_statement(
+            "oneuptime",
+            proj,
+            &[s1.to_string()],
+            "orders",
+            "legacy_code",
+            Utc::now(),
+        );
+        let sql = format!("{stmt:?}");
+        assert!(sql.contains("SPAN_KIND_CLIENT"), "{sql}");
+        assert!(sql.contains("positionCaseInsensitive"), "{sql}");
+    }
+
+    #[tokio::test]
+    async fn live_pg_ch_data_impact_reads_finds_tables_usages_lineage_products_and_column_counts(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let ch_fixture =
+            ou_db_ch::testing::fresh_clickhouse_tables(&[ou_telemetry::otlp_codec::TABLE_SPAN_V3])
+                .await?;
+        let ch_client = ch_fixture.as_ref().map(|(_, c)| c.clone());
+
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Impact Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("impact-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let svc_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, 'billing-api', $3)"#,
+        )
+        .bind(svc_id)
+        .bind(project_id)
+        .bind(format!("billing-{}", svc_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let team_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, 'Data Eng', $3)"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .bind(format!("data-eng-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Two tables named `orders` across two databases so service_ids disambiguation runs,
+        // plus one downstream table in lineage, plus a DataProduct owning the primary table.
+        let asset_primary = Uuid::new_v4();
+        let asset_other = Uuid::new_v4();
+        let ds_prod = Uuid::new_v4();
+        let ds_bi = Uuid::new_v4();
+        for (dsid, name, skey) in [
+            (ds_prod, "prod-pg", "postgres:prod-pg"),
+            (ds_bi, "bi-pg", "postgres:bi-pg"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "DataStore"
+                     ("_id", "version", "projectId", "name", "kind", "storeKey", "sensitivity", "exposure")
+                   VALUES ($1, 1, $2, $3, 'PostgreSQL', $4, 'Internal', 'Private')"#,
+            )
+            .bind(dsid)
+            .bind(project_id)
+            .bind(name)
+            .bind(skey)
+            .execute(&pool)
+            .await?;
+        }
+        let asset_down = Uuid::new_v4();
+        for (aid, dsid, name, schema, key, store, rows) in [
+            (
+                asset_primary,
+                ds_prod,
+                "orders",
+                "public",
+                "prod.public.orders",
+                "prod-pg",
+                5000_i64,
+            ),
+            (
+                asset_other,
+                ds_bi,
+                "orders",
+                "public",
+                "analytics.public.orders",
+                "bi-pg",
+                1000_i64,
+            ),
+            (
+                asset_down,
+                ds_prod,
+                "orders_summary",
+                "public",
+                "prod.public.orders_summary",
+                "prod-pg",
+                200_i64,
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "DataAsset"
+                     ("_id", "version", "projectId", "dataStoreId", "name", "schemaName", "assetKey",
+                      "dataStoreName", "rowCount", "isDropped")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, FALSE)"#,
+            )
+            .bind(aid)
+            .bind(project_id)
+            .bind(dsid)
+            .bind(name)
+            .bind(schema)
+            .bind(key)
+            .bind(store)
+            .bind(rows)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Only asset_primary is used by svc_id -> narrows to asset_primary!
+        let now = Utc::now();
+        sqlx::query(
+            r#"INSERT INTO "DataAssetUsage"
+                 ("_id", "version", "projectId", "dataAssetId", "dataStoreId", "serviceId",
+                  "serviceName", "accessKind", "usageKey", "callCount", "firstSeenAt", "lastSeenAt")
+               VALUES ($1, 1, $2, $3, $4, $5, 'billing-api', 'Read', 'uk-billing-orders', 42, $6, $6)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(asset_primary)
+        .bind(ds_prod)
+        .bind(svc_id)
+        .bind(now)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "DataAssetLineage"
+                 ("_id", "version", "projectId", "upstreamDataAssetId",
+                  "downstreamDataAssetId", "edgeKey", "firstSeenAt", "lastSeenAt")
+               VALUES ($1, 1, $2, $3, $4, 'edge-orders-summary', $5, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(asset_primary)
+        .bind(asset_down)
+        .bind(now)
+        .execute(&pool)
+        .await?;
+
+        let product_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "DataProduct"
+                 ("_id", "version", "projectId", "name", "ownerTeamId")
+               VALUES ($1, 1, $2, 'Revenue Mart', $3)"#,
+        )
+        .bind(product_id)
+        .bind(project_id)
+        .bind(team_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "DataProductDataAsset" ("dataProductId", "dataAssetId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(product_id)
+        .bind(asset_primary)
+        .execute(&pool)
+        .await?;
+
+        // Seed ClickHouse SpanItemV3 row referencing `orders.legacy_code`
+        if let Some(ref ch) = ch_client {
+            let at_start = (now - Duration::minutes(5))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            let at_end = (now - Duration::minutes(4))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            ch.execute(&format!(
+                "INSERT INTO SpanItemV3 (projectId, primaryEntityId, primaryEntityType, traceId, spanId, name, kind, startTime, endTime, durationUnixNano, attributes, attributeKeys, retentionDate, _id, createdAt) \
+                 VALUES ('{project_id}', '{svc_id}', 'OpenTelemetry', 'trace-impact-1', 'span-impact-1', 'SELECT orders', 'SPAN_KIND_CLIENT', \
+                         toDateTime64('{at_start}', 9), toDateTime64('{at_end}', 9), 1000000, \
+                         map('db.query.text', 'SELECT legacy_code FROM orders'), ['db.query.text'], \
+                         now() + INTERVAL 30 DAY, toString(generateUUIDv4()), now())"
+            ))
+            .await?;
+        }
+
+        let staging = StagingTableComparison::new(
+            pool.clone(),
+            std::sync::Arc::new(AllowAnyHost),
+            "test-secret",
+            None,
+        );
+        let reads = DataImpactReads::new(pool.clone(), ch_client.clone(), staging);
+        assert!(format!("{reads:?}").contains("DataImpactReads"));
+
+        let files = vec![CodeHostChangedFile {
+            filename: "migrations/001_drop_legacy.sql".into(),
+            previous_filename: None,
+            status: "added".into(),
+            additions: 1,
+            deletions: 0,
+            patch: Some(
+                "@@ -0,0 +1 @@\n+ALTER TABLE public.orders DROP COLUMN legacy_code;".into(),
+            ),
+        }];
+        let impacts = reads
+            .find(project_id, &files, &[svc_id], now)
+            .await
+            .map_err(|e| format!("find failed: {e}"))?;
+        assert_eq!(impacts.len(), 1);
+        assert_eq!(impacts[0].data_asset_id, asset_primary.to_string());
+        assert_eq!(impacts[0].table, "prod.public.orders");
+        assert_eq!(impacts[0].services.len(), 1);
+        assert_eq!(impacts[0].downstream_count, 1);
+        assert_eq!(
+            impacts[0].downstream_tables[0].table,
+            "prod.public.orders_summary"
+        );
+        assert_eq!(impacts[0].data_products.len(), 1);
+        assert_eq!(
+            impacts[0].data_products[0].owner.as_deref(),
+            Some("Data Eng")
+        );
+        if ch_client.is_some() {
+            assert_eq!(impacts[0].services[0].column_query_count, Some(1));
+        }
+
+        // Without service_ids, both matching tables are returned (for non-model change),
+        // while Django model name returns empty when ambiguous!
+        let change_sql = PullRequestDataChange {
+            path: "m.sql".into(),
+            change: ProductionReviewDataChange::DropColumn,
+            schema: Some("public".into()),
+            table: "orders".into(),
+            column: Some("legacy_code".into()),
+            new_name: None,
+            is_model_name: false,
+        };
+        assert_eq!(
+            reads.find_tables(project_id, &change_sql, &[]).await?.len(),
+            2
+        );
+        let change_model = PullRequestDataChange {
+            is_model_name: true,
+            schema: None,
+            ..change_sql
+        };
+        assert!(reads
+            .find_tables(project_id, &change_model, &[])
+            .await?
+            .is_empty());
+        Ok(())
+    }
+}

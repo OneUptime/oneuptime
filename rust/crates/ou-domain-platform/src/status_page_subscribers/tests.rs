@@ -1,19 +1,38 @@
 use super::{
-    describe_subscriber_contact, language_to_store, page_template_email, reader_language_of,
-    status_page_language, subscriber_chat_message, subscriber_language, subscriber_sms_text,
-    subscriber_webhook_payload, team_unsubscribe_notice_email, LiveSubscriberNotifier,
+    confirm_subscription, default_email_subject, describe_subscriber_contact,
+    describe_subscriber_limit, enforce_subscriber_rate_limit, get_subscription,
+    get_unsubscribe_link_details, holds_its_contact, is_valid_email, is_valid_phone,
+    is_valid_slack_webhook, is_valid_teams_webhook, language_to_store, manage_subscription,
+    normalize_subscriber_language, notice_channel_name, page_template_email,
+    post_subscriber_webhook, read_resource_ids, reader_language_of, resolve_status_page_base_url,
+    resolve_status_page_logo_url, status_page_language, subscribe, subscriber_chat_message,
+    subscriber_language, subscriber_list_tab, subscriber_list_url, subscriber_sms_text,
+    subscriber_webhook_payload, team_unsubscribe_notice_email, unsubscribe_with_link,
+    update_subscription, validate_public_subscriber_webhook, verify_subscriber_token,
+    ConfirmSubscriptionQuery, LiveSubscriberNotifier, NewSubscriberMessages, SubscriberMessageKind,
+    SubscriberMessageLimits, SubscriberRateLimitChannel, SubscriberRateLimitContact,
+    SubscriberRateLimitScope,
 };
-use crate::state::SubscriberMessageTemplate;
+use crate::pg_store::PgPlatformStore;
 use crate::state::{
-    NoticeRecipient, SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
+    NoticeRecipient, PlatformConfig, PlatformDomainState, PlatformStore, StatusPageSubscriberFull,
+    StatusPageSubscriberPolicy, StatusPageSubscriberRecord, SubscriberMessageTemplate,
+    SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
     TeamUnsubscribeNotice,
 };
-use crate::state::{StatusPageSubscriberFull, StatusPageSubscriberRecord};
+use crate::RequestHeaders;
 use async_trait::async_trait;
+use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue};
+use axum::routing::post;
+use axum::{Json, Router};
+use chrono::Utc;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
 use ou_db_pg::{DbError, PgRow};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_model_hooks::StatusPageSubscriberMessages;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_log::EmailLogRow;
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -23,10 +42,12 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::NotificationRecords;
+use ou_security::{CounterRefusal, DistinctRefusal, RateLimitStore, RateLimitStoreError};
 use parking_lot::Mutex;
 use serde_json::{json, Map};
 use std::sync::Arc;
 use std::time::Duration;
+use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 struct CapturedEmail {
@@ -1056,4 +1077,1274 @@ async fn the_team_s_notice_is_a_simple_message_to_each_teammate() {
     assert!(logs
         .iter()
         .all(|row| row.template_type.as_deref() == Some("SimpleMessage.hbs")));
+}
+
+#[tokio::test]
+async fn live_subscriber_webhook_and_chat_delivery_cover_http_and_error_paths(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    assert!(
+        default_email_subject(SubscriberNotificationKind::Confirmation)
+            .to_lowercase()
+            .contains("confirm")
+    );
+    assert!(
+        default_email_subject(SubscriberNotificationKind::Subscribed)
+            .to_lowercase()
+            .contains("subscribed")
+    );
+    assert!(
+        default_email_subject(SubscriberNotificationKind::ManageSubscriptionLink)
+            .to_lowercase()
+            .contains("manage")
+    );
+
+    // Local mock webhook server for Slack, Teams, and custom webhook subscriber delivery
+    let hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let hits_clone = Arc::clone(&hits);
+    let app = Router::new().route(
+        "/hook",
+        post(move |body: axum::body::Bytes| {
+            let hits = Arc::clone(&hits_clone);
+            async move {
+                hits.lock().push(String::from_utf8_lossy(&body).to_string());
+                axum::http::StatusCode::OK
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let hook_url = format!("http://{addr}/hook");
+
+    // Direct post_subscriber_webhook: error cases + loopback allowlisted success
+    let default_policy = SsrfPolicy::default();
+    assert!(
+        post_subscriber_webhook(&default_policy, "not a url", &json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        post_subscriber_webhook(&default_policy, "ftp://example.com/x", &json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        post_subscriber_webhook(&default_policy, &hook_url, &json!({"ok": true}))
+            .await
+            .is_err()
+    );
+
+    let local_policy = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".into())],
+        ..SsrfPolicy::default()
+    };
+    post_subscriber_webhook(&local_policy, &hook_url, &json!({"event": "subscribed"})).await?;
+    assert_eq!(hits.lock().len(), 1);
+
+    // send_webhook_message across slack, microsoft-teams, and webhook (error & team-added paths)
+    let store = Arc::new(CapturingStore::default());
+    let transports = Arc::new(CapturingTransports::default());
+    let mail = Arc::new(MailService::new(
+        store,
+        transports,
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    ));
+    let notifier = LiveSubscriberNotifier::with_mail_service(mail);
+    for (channel, is_team) in [
+        ("slack", false),
+        ("microsoft-teams", false),
+        ("webhook", false),
+        ("webhook", true),
+    ] {
+        let msg = SubscriberNotificationMessage {
+            kind: SubscriberNotificationKind::Subscribed,
+            project_id: "p1".into(),
+            status_page_id: "sp1".into(),
+            subscriber_id: "sub1".into(),
+            page_title: "Acme Status".into(),
+            channel: channel.into(),
+            destination: hook_url.clone(),
+            action_url: "https://status.acme.test/manage/1".into(),
+            unsubscribe_url: "https://status.acme.test/unsub/1".into(),
+            language: Some("en".into()),
+            status_page_url: "https://status.acme.test".into(),
+            logo_url: None,
+            is_public_status_page: true,
+            smtp_config_id: None,
+            call_sms_config_id: None,
+            footer_text: None,
+            template: None,
+            is_added_by_team: is_team,
+        };
+        notifier.send_webhook_message(&msg).await;
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FailingRateLimitStore;
+
+#[async_trait]
+impl RateLimitStore for FailingRateLimitStore {
+    fn now_ms(&self) -> u64 {
+        1_700_000_000_000
+    }
+
+    async fn get_count(&self, _key: &str) -> Result<u64, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("valkey down".into()))
+    }
+
+    async fn increment_by(
+        &self,
+        _key: &str,
+        _amount: u64,
+        _ttl_secs: u64,
+    ) -> Result<u64, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("valkey down".into()))
+    }
+
+    async fn decrement_by(
+        &self,
+        _key: &str,
+        _amount: u64,
+        _ttl_secs: u64,
+    ) -> Result<u64, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("valkey down".into()))
+    }
+
+    async fn check_and_add_distinct(
+        &self,
+        _address_key: &str,
+        _network_key: Option<&str>,
+        _value: Option<&str>,
+        _address_limit: u64,
+        _network_limit: u64,
+        _ttl_seconds: u64,
+    ) -> Result<DistinctRefusal, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("valkey down".into()))
+    }
+
+    async fn claim_once(
+        &self,
+        _key: &str,
+        _value: &str,
+        _ttl_seconds: u64,
+    ) -> Result<bool, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("valkey down".into()))
+    }
+}
+
+fn empty_sub_record() -> StatusPageSubscriberRecord {
+    StatusPageSubscriberRecord {
+        id: String::new(),
+        status_page_id: String::new(),
+        project_id: String::new(),
+        subscriber_email: None,
+        unsubscribe_token: String::new(),
+        is_confirmed: false,
+        is_unsubscribed: false,
+        subscribed_resource_ids: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn subscriber_validation_urls_limits_and_rate_limit_behaviors() {
+    // 1. Teams webhook hosts
+    assert!(is_valid_teams_webhook(
+        "https://acme.webhook.office.com/webhookb2/abc"
+    ));
+    assert!(is_valid_teams_webhook(
+        "https://prod.logic.azure.com/workflows/1"
+    ));
+    assert!(is_valid_teams_webhook(
+        "https://env.environment.api.powerplatform.com/invoke"
+    ));
+    assert!(is_valid_teams_webhook(
+        "https://outlook.office365.com/webhook/1"
+    ));
+    assert!(!is_valid_teams_webhook("http://acme.webhook.office.com/x"));
+    assert!(!is_valid_teams_webhook("https://evil.example.com/hook"));
+    assert!(!is_valid_teams_webhook("not a url"));
+
+    // 2. Public subscriber webhook SSRF validation
+    assert!(validate_public_subscriber_webhook("not-a-url")
+        .await
+        .is_err());
+    assert!(validate_public_subscriber_webhook("ftp://93.184.216.34/a")
+        .await
+        .is_err());
+    assert!(validate_public_subscriber_webhook("https://localhost/hook")
+        .await
+        .is_err());
+    assert!(validate_public_subscriber_webhook("https://127.0.0.1/hook")
+        .await
+        .is_err());
+    assert!(validate_public_subscriber_webhook("https://10.0.0.1/hook")
+        .await
+        .is_err());
+    assert!(
+        validate_public_subscriber_webhook("https://93.184.216.34/hook")
+            .await
+            .is_ok()
+    );
+
+    // 3. holds_its_contact
+    let now = Utc::now();
+    let mut sub = StatusPageSubscriberFull::from_record(empty_sub_record());
+    sub.record.is_unsubscribed = true;
+    assert!(!holds_its_contact(&sub, now));
+    sub.record.is_unsubscribed = false;
+    sub.record.is_confirmed = true;
+    assert!(holds_its_contact(&sub, now));
+    sub.record.is_confirmed = false;
+    sub.created_at = Some(now - chrono::Duration::hours(2));
+    assert!(holds_its_contact(&sub, now));
+    sub.created_at = Some(now - chrono::Duration::hours(25));
+    assert!(!holds_its_contact(&sub, now));
+    sub.created_at = None;
+    assert!(holds_its_contact(&sub, now));
+
+    // 4. resolve_status_page_base_url & resolve_status_page_logo_url
+    let state = PlatformDomainState::in_memory();
+    let mut policy = StatusPageSubscriberPolicy {
+        status_page_url: "https://status.acme.test/".into(),
+        logo_url: Some("https://cdn.acme.test/logo.png".into()),
+        ..StatusPageSubscriberPolicy::default()
+    };
+    assert_eq!(
+        resolve_status_page_base_url(&state, &policy, "sp-1"),
+        "https://status.acme.test"
+    );
+    assert_eq!(
+        resolve_status_page_logo_url(&state, &policy).as_deref(),
+        Some("https://cdn.acme.test/logo.png")
+    );
+    policy.status_page_url = "/custom-status".into();
+    policy.logo_url = Some("/img/logo.png".into());
+    assert!(resolve_status_page_base_url(&state, &policy, "sp-1").ends_with("/custom-status"));
+    assert!(resolve_status_page_logo_url(&state, &policy)
+        .unwrap_or_default()
+        .ends_with("/img/logo.png"));
+    policy.status_page_url = String::new();
+    policy.logo_url = Some("img/bare.png".into());
+    assert!(resolve_status_page_base_url(&state, &policy, "sp-1").ends_with("/status-page/sp-1"));
+    assert!(resolve_status_page_logo_url(&state, &policy)
+        .unwrap_or_default()
+        .ends_with("/img/bare.png"));
+    policy.logo_url = Some("   ".into());
+    assert!(resolve_status_page_logo_url(&state, &policy).is_none());
+
+    // 5. read_resource_ids + SubscriberMessageLimits::from_env + refusal descriptions
+    let ids = read_resource_ids(
+        &json!({ "r": ["id-1", { "_id": "id-2" }, { "value": "id-3" }, "", { "x": 1 }] }),
+        "r",
+    );
+    assert_eq!(ids, vec!["id-1", "id-2", "id-3"]);
+
+    let env = EnvSource::from_pairs([
+        ("PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS", "300"),
+        ("PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP", "2"),
+    ]);
+    let mut warnings = Vec::new();
+    let parsed_limits = SubscriberMessageLimits::from_env(&env, &mut warnings);
+    assert_eq!(parsed_limits.client_window_secs, 300);
+    assert_eq!(parsed_limits.text_messages_per_ip, 2);
+
+    let ref_v6 = CounterRefusal {
+        scope: SubscriberRateLimitScope::ClientTextMessages,
+        is_first_refusal_in_window: true,
+        ipv6_network_64: Some("2001:db8::/64".into()),
+    };
+    assert!(
+        describe_subscriber_limit(&ref_v6, Some(SubscriberRateLimitChannel::TextMessage))
+            .contains("2001:db8::/64")
+    );
+    assert!(SubscriberMessageKind::ManageLink
+        .client_text_message_refusal()
+        .contains("text message"));
+    assert!(SubscriberMessageKind::SignUp
+        .contact_refusal(SubscriberRateLimitChannel::Slack)
+        .contains("Slack"));
+    assert!(SubscriberMessageKind::ManageLink
+        .contact_refusal(SubscriberRateLimitChannel::MicrosoftTeams)
+        .contains("Microsoft Teams"));
+    assert!(SubscriberMessageKind::SignUp
+        .contact_refusal(SubscriberRateLimitChannel::Webhook)
+        .contains("webhook"));
+
+    // 6. Rate limit enforcement: SMS per-IP limit, contact limit, and unavailable store fail-closed (SMS) vs fail-open (Email)
+    let mut tight_cfg = PlatformConfig::default();
+    tight_cfg.subscriber_message_limits.text_messages_per_ip = 1;
+    tight_cfg.subscriber_message_limits.sign_ups = (10, 1);
+    let tight_state = PlatformDomainState::with_components(
+        tight_cfg,
+        state.store.clone(),
+        state.data_source_executor.clone(),
+        state.oauth_provider.clone(),
+        state.health_probe.clone(),
+    );
+    let sms_contact = SubscriberRateLimitContact::for_phone("+14155550101");
+    let p1 = enforce_subscriber_rate_limit(
+        &tight_state,
+        SubscriberMessageKind::SignUp,
+        Some("198.51.100.1"),
+        &sms_contact,
+    )
+    .await;
+    assert!(p1.is_ok());
+    let p2 = enforce_subscriber_rate_limit(
+        &tight_state,
+        SubscriberMessageKind::SignUp,
+        Some("198.51.100.1"),
+        &SubscriberRateLimitContact::for_phone("+14155550102"),
+    )
+    .await;
+    assert!(p2.is_err());
+
+    let email_contact = SubscriberRateLimitContact::for_email("bob@example.test");
+    assert!(email_contact.is_ok());
+    if let Ok(ec) = email_contact {
+        let e1 = enforce_subscriber_rate_limit(
+            &tight_state,
+            SubscriberMessageKind::SignUp,
+            Some("198.51.100.2"),
+            &ec,
+        )
+        .await;
+        assert!(e1.is_ok());
+        // Second attempt for same contact from different IP hits contact limit.
+        let e2 = enforce_subscriber_rate_limit(
+            &tight_state,
+            SubscriberMessageKind::SignUp,
+            Some("198.51.100.3"),
+            &ec,
+        )
+        .await;
+        assert!(e2.is_err());
+
+        // Failing rate-limit store: SMS fails closed (503), Email fails open (Ok).
+        let mut fail_cfg = PlatformConfig::default();
+        fail_cfg.subscriber_message_limits.text_messages_per_ip = 1;
+        fail_cfg.subscriber_message_limits.sign_ups = (10, 1);
+        let failing_state = PlatformDomainState::with_components(
+            fail_cfg,
+            state.store.clone(),
+            state.data_source_executor.clone(),
+            state.oauth_provider.clone(),
+            state.health_probe.clone(),
+        )
+        .with_rate_limits(Arc::new(FailingRateLimitStore), &EnvSource::default());
+        assert!(enforce_subscriber_rate_limit(
+            &failing_state,
+            SubscriberMessageKind::ManageLink,
+            Some("198.51.100.4"),
+            &sms_contact,
+        )
+        .await
+        .is_err());
+        assert!(enforce_subscriber_rate_limit(
+            &failing_state,
+            SubscriberMessageKind::ManageLink,
+            Some("198.51.100.4"),
+            &ec,
+        )
+        .await
+        .is_ok());
+    }
+}
+
+#[tokio::test]
+async fn pg_subscribers_full_lifecycle_and_routes_work_against_live_pg(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cfg = PlatformConfig::default();
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &cfg));
+
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let page_id = Uuid::new_v4();
+    let monitor_status_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    let resource_id = Uuid::new_v4();
+    let sub_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Sub Test Project', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("sub-proj-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "slug", "email", "isEmailVerified", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Page Owner', $2, $3, true, NOW(), NOW())"#,
+    )
+    .bind(user_id)
+    .bind(format!("sp-owner-{}", user_id.simple()))
+    .bind(format!("sp-owner-{}@example.test", user_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus"
+             ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Operational', $3, '#00ff00', 1, true, NOW(), NOW())"#,
+    )
+    .bind(monitor_status_id)
+    .bind(project_id)
+    .bind(format!("op-{}", monitor_status_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Monitor"
+             ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'API Monitor', $3, 'Website', $4, NOW(), NOW())"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .bind(format!("mon-{}", monitor_id.simple()))
+    .bind(monitor_status_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "StatusPage"
+             ("_id", "version", "projectId", "name", "slug", "pageTitle", "isPublicStatusPage", "showSubscriberPageOnStatusPage", "enableEmailSubscribers", "enableSmsSubscribers", "enableSlackSubscribers", "enableMicrosoftTeamsSubscribers", "enableWebhookSubscribers", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Acme Status', $3, 'Acme Live Status', true, true, true, true, true, true, true, NOW(), NOW())"#,
+    )
+    .bind(page_id)
+    .bind(project_id)
+    .bind(format!("sp-{}", page_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource"
+             ("_id", "version", "projectId", "statusPageId", "monitorId", "displayName", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, 'API', 1, NOW(), NOW())"#,
+    )
+    .bind(resource_id)
+    .bind(project_id)
+    .bind(page_id)
+    .bind(monitor_id)
+    .execute(&pool)
+    .await?;
+
+    // 1. Validate resource IDs (empty, invalid UUID, valid live resource, non-existent)
+    assert!(
+        store
+            .validate_status_page_resource_ids(&page_id.to_string(), &[])
+            .await?
+    );
+    assert!(
+        !store
+            .validate_status_page_resource_ids(&page_id.to_string(), &["not-a-uuid".into()])
+            .await?
+    );
+    assert!(
+        store
+            .validate_status_page_resource_ids(&page_id.to_string(), &[resource_id.to_string()])
+            .await?
+    );
+    assert!(
+        !store
+            .validate_status_page_resource_ids(&page_id.to_string(), &[Uuid::new_v4().to_string()])
+            .await?
+    );
+
+    // 2. Upsert full subscriber with resource join, atomic unsubscribe (idempotent), soft delete
+    let token = "a".repeat(64);
+    let sub_full = StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+        id: sub_id.to_string(),
+        status_page_id: page_id.to_string(),
+        project_id: project_id.to_string(),
+        subscriber_email: Some("visitor@example.test".into()),
+        unsubscribe_token: token,
+        is_confirmed: true,
+        is_unsubscribed: false,
+        subscribed_resource_ids: vec![resource_id.to_string()],
+    });
+    store.upsert_subscriber_full(sub_full).await?;
+    let loaded = store.get_subscriber_full(&sub_id.to_string()).await?;
+    assert!(loaded.is_some());
+
+    let unsub1 = store
+        .atomic_unsubscribe_subscriber(&page_id.to_string(), &sub_id.to_string(), Utc::now())
+        .await?;
+    assert!(unsub1.is_some());
+    let unsub2 = store
+        .atomic_unsubscribe_subscriber(&page_id.to_string(), &sub_id.to_string(), Utc::now())
+        .await?;
+    assert!(unsub2.is_none());
+
+    store.soft_delete_subscriber(&sub_id.to_string()).await?;
+    assert_eq!(
+        store
+            .find_user_name_or_email(&user_id.to_string())
+            .await?
+            .as_deref(),
+        Some("Page Owner")
+    );
+    assert_eq!(
+        store
+            .find_status_page_name(&page_id.to_string())
+            .await?
+            .as_deref(),
+        Some("Acme Status")
+    );
+    let _ = store
+        .find_status_page_notice_recipients(&page_id.to_string(), Some(&user_id.to_string()))
+        .await?;
+    assert!(store
+        .signed_in_status_page_reader(
+            &page_id.to_string(),
+            &Uuid::new_v4().to_string(),
+            &Uuid::new_v4().to_string(),
+        )
+        .await?
+        .is_none());
+
+    // 3. Exercise subscribe & manage_subscription routes against live PG
+    let in_mem = PlatformDomainState::in_memory();
+    let state = Arc::new(PlatformDomainState::with_components(
+        cfg,
+        store,
+        in_mem.data_source_executor.clone(),
+        in_mem.oauth_provider.clone(),
+        in_mem.health_probe.clone(),
+    ));
+    let sub_resp = subscribe(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({
+            "subscriberEmail": "newsub@example.test",
+            "isSubscribedToAllResources": true
+        })),
+    )
+    .await?;
+    assert_eq!(sub_resp.0["subscribed"], json!(true));
+    assert!(sub_resp.0["subscriberId"].is_string());
+
+    let manage_resp = manage_subscription(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({ "subscriberEmail": "newsub@example.test" })),
+    )
+    .await?;
+    assert!(manage_resp.0.is_object());
+
+    // 4. Exercise subscribe across SMS, Slack, Teams, Webhook + error paths (multi-contact, bad language, duplicate)
+    assert!(subscribe(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({
+            "subscriberEmail": "a@example.test",
+            "subscriberPhone": "+14155550199"
+        })),
+    )
+    .await
+    .is_err());
+
+    assert!(subscribe(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({
+            "subscriberEmail": "badlang@example.test",
+            "language": "xx-INVALID"
+        })),
+    )
+    .await
+    .is_err());
+
+    let sms_sub = subscribe(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({
+            "subscriberPhone": "+14155550188",
+            "isSubscribedToAllResources": true
+        })),
+    )
+    .await?;
+    assert_eq!(sms_sub.0["subscribed"], json!(true));
+
+    let slack_sub = subscribe(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({
+            "slackIncomingWebhookUrl": "https://hooks.slack.com/services/T000/B000/XXXX",
+            "slackWorkspaceName": "AcmeSlack",
+            "isSubscribedToAllResources": true
+        })),
+    )
+    .await?;
+    assert_eq!(slack_sub.0["subscribed"], json!(true));
+
+    let teams_sub = subscribe(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({
+            "microsoftTeamsIncomingWebhookUrl": "https://acme.webhook.office.com/webhookb2/xyz",
+            "microsoftTeamsWorkspaceName": "AcmeTeams",
+            "isSubscribedToAllResources": true
+        })),
+    )
+    .await?;
+    assert_eq!(teams_sub.0["subscribed"], json!(true));
+
+    let hook_sub = subscribe(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({
+            "subscriberWebhook": "https://93.184.216.34/status-hook",
+            "isSubscribedToAllResources": true
+        })),
+    )
+    .await?;
+    assert_eq!(hook_sub.0["subscribed"], json!(true));
+
+    // Manage subscription across SMS, Slack, Teams, and Webhook channels
+    for payload in [
+        json!({ "subscriberPhone": "+14155550188" }),
+        json!({ "slackWorkspaceName": "AcmeSlack" }),
+        json!({ "microsoftTeamsWorkspaceName": "AcmeTeams" }),
+        json!({ "subscriberWebhook": "https://93.184.216.34/status-hook" }),
+    ] {
+        let m = manage_subscription(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(HeaderMap::new()),
+            Path(page_id.to_string()),
+            Json(payload),
+        )
+        .await?;
+        assert_eq!(m.0["status"], json!("ok"));
+    }
+
+    // Confirm subscription with wrong token fails; missing subscriber fails
+    let new_sub_id = sub_resp.0["subscriberId"]
+        .as_str()
+        .ok_or("missing subscriberId")?
+        .to_string();
+    assert!(confirm_subscription(
+        State(Arc::clone(&state)),
+        Path(new_sub_id),
+        axum::extract::Query(ConfirmSubscriptionQuery {
+            verification_token: Some("0".repeat(64)),
+        }),
+    )
+    .await
+    .is_err());
+    assert!(confirm_subscription(
+        State(Arc::clone(&state)),
+        Path(Uuid::new_v4().to_string()),
+        axum::extract::Query(ConfirmSubscriptionQuery {
+            verification_token: Some("0".repeat(64)),
+        }),
+    )
+    .await
+    .is_err());
+
+    // Archived status page refuses subscribe
+    sqlx::query(r#"UPDATE "StatusPage" SET "isArchived" = true WHERE "_id" = $1"#)
+        .bind(page_id)
+        .execute(&pool)
+        .await?;
+    assert!(subscribe(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({ "subscriberEmail": "archived@example.test" })),
+    )
+    .await
+    .is_err());
+
+    // Disabled subscribes refuses subscribe & manage_subscription
+    sqlx::query(
+        r#"UPDATE "StatusPage" SET "isArchived" = false, "showSubscriberPageOnStatusPage" = false WHERE "_id" = $1"#,
+    )
+    .bind(page_id)
+    .execute(&pool)
+    .await?;
+    assert!(subscribe(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({ "subscriberEmail": "disabled@example.test" })),
+    )
+    .await
+    .is_err());
+    assert!(manage_subscription(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({ "subscriberEmail": "disabled@example.test" })),
+    )
+    .await
+    .is_err());
+
+    // Blocked project refuses subscribe
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    assert!(subscribe(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({ "subscriberEmail": "blocked@example.test" })),
+    )
+    .await
+    .is_err());
+
+    // Cleanup seeded rows
+    let _ = sqlx::query(
+        r#"DELETE FROM "StatusPageSubscriberStatusPageResource" WHERE "statusPageResourceId" = $1"#,
+    )
+    .bind(resource_id)
+    .execute(&pool)
+    .await;
+    let _ = sqlx::query(r#"DELETE FROM "StatusPageSubscriber" WHERE "statusPageId" = $1"#)
+        .bind(page_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query(r#"DELETE FROM "StatusPageResource" WHERE "_id" = $1"#)
+        .bind(resource_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query(r#"DELETE FROM "StatusPage" WHERE "_id" = $1"#)
+        .bind(page_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query(r#"DELETE FROM "Monitor" WHERE "_id" = $1"#)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query(r#"DELETE FROM "MonitorStatus" WHERE "_id" = $1"#)
+        .bind(monitor_status_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query(r#"DELETE FROM "User" WHERE "_id" = $1"#)
+        .bind(user_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn subscriber_validation_routes_and_notifier_cover_all_channels_and_unsubscribe_flows(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Validation helpers
+    assert_eq!(normalize_subscriber_language(None)?, None);
+    assert_eq!(normalize_subscriber_language(Some(&json!(null)))?, None);
+    assert_eq!(normalize_subscriber_language(Some(&json!("  ")))?, None);
+    assert!(normalize_subscriber_language(Some(&json!(123))).is_err());
+    assert_eq!(
+        normalize_subscriber_language(Some(&json!("zh_Hant-TW")))?,
+        Some("zh-TW".to_string())
+    );
+    assert_eq!(
+        normalize_subscriber_language(Some(&json!("zh-HK")))?,
+        Some("zh-TW".to_string())
+    );
+    assert_eq!(
+        normalize_subscriber_language(Some(&json!("zh-Hans")))?,
+        Some("zh-CN".to_string())
+    );
+    assert_eq!(
+        normalize_subscriber_language(Some(&json!("nb-NO")))?,
+        Some("no".to_string())
+    );
+    assert_eq!(
+        normalize_subscriber_language(Some(&json!("de-AT")))?,
+        Some("de".to_string())
+    );
+    assert!(normalize_subscriber_language(Some(&json!("xx-YY"))).is_err());
+
+    assert!(is_valid_email("user@example.com"));
+    assert!(!is_valid_email("bad email@example.com"));
+    assert!(!is_valid_email("no-at-sign"));
+    assert!(!is_valid_email("a@.example.com"));
+    assert!(is_valid_phone("+1 (555) 123-4567"));
+    assert!(!is_valid_phone("123"));
+    assert!(!is_valid_phone("+1-555-abc-1234"));
+    assert!(is_valid_slack_webhook(
+        "https://hooks.slack.com/services/T0/B0/XX"
+    ));
+    assert!(!is_valid_slack_webhook(
+        "http://hooks.slack.com/services/T0/B0/XX"
+    ));
+    assert!(!is_valid_slack_webhook("https://example.com/services/T0"));
+    assert!(is_valid_teams_webhook(
+        "https://contoso.webhook.office.com/webhookb2/abc"
+    ));
+    assert!(!is_valid_teams_webhook(
+        "http://contoso.webhook.office.com/webhookb2/abc"
+    ));
+    assert!(!is_valid_teams_webhook("https://evil.example/webhook"));
+
+    assert!(validate_public_subscriber_webhook("not a url")
+        .await
+        .is_err());
+    assert!(
+        validate_public_subscriber_webhook("ftp://93.184.216.34/hook")
+            .await
+            .is_err()
+    );
+    assert!(validate_public_subscriber_webhook("http://127.0.0.1/hook")
+        .await
+        .is_err());
+    assert!(validate_public_subscriber_webhook("http://10.0.0.5/hook")
+        .await
+        .is_err());
+    assert!(
+        validate_public_subscriber_webhook("https://93.184.216.34/hook")
+            .await
+            .is_ok()
+    );
+
+    let now = Utc::now();
+    let mut sub_check = StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+        id: Uuid::new_v4().to_string(),
+        status_page_id: Uuid::new_v4().to_string(),
+        project_id: Uuid::new_v4().to_string(),
+        subscriber_email: Some("hold@example.test".into()),
+        unsubscribe_token: "b".repeat(64),
+        is_confirmed: false,
+        is_unsubscribed: false,
+        subscribed_resource_ids: Vec::new(),
+    });
+    assert!(holds_its_contact(&sub_check, now));
+    sub_check.created_at = Some(now - chrono::Duration::hours(1));
+    assert!(holds_its_contact(&sub_check, now));
+    sub_check.created_at = Some(now - chrono::Duration::hours(30));
+    assert!(!holds_its_contact(&sub_check, now));
+    sub_check.record.is_confirmed = true;
+    assert!(holds_its_contact(&sub_check, now));
+    sub_check.record.is_unsubscribed = true;
+    assert!(!holds_its_contact(&sub_check, now));
+
+    // 2. Notice email formatting & channel tab/name helpers
+    for (ch, expected_name, expected_tab) in [
+        ("SMS", "SMS subscriber", Some("sms")),
+        ("Slack", "Slack subscriber", Some("slack")),
+        (
+            "MicrosoftTeams",
+            "Microsoft Teams subscriber",
+            Some("microsoft-teams"),
+        ),
+        ("Webhook", "webhook subscriber", Some("webhook")),
+        ("Email", "email subscriber", None),
+    ] {
+        assert_eq!(notice_channel_name(ch), expected_name);
+        assert_eq!(subscriber_list_tab(ch), expected_tab);
+    }
+    let state = Arc::new(PlatformDomainState::in_memory());
+    assert!(subscriber_list_url(&state, "p1", "sp1", "Email")
+        .ends_with("/p1/status-pages/sp1/subscribers"));
+    assert!(subscriber_list_url(&state, "p1", "sp1", "Slack").contains("?channel=slack"));
+
+    let (subj_empty, body_empty) = team_unsubscribe_notice_email(&TeamUnsubscribeNotice {
+        project_id: "p1".into(),
+        status_page_id: "sp1".into(),
+        subscriber_id: "s1".into(),
+        status_page_name: "Acme <Status>".into(),
+        channel: "Email".into(),
+        contact: "   ".into(),
+        source: "manage-subscription".into(),
+        recipients: Vec::new(),
+        unsubscribed_at: now,
+        added_by_name: None,
+        added_at: None,
+        subscriber_list_url: "https://status.example.test/list".into(),
+    });
+    assert!(subj_empty.contains("Acme <Status>"));
+    assert!(body_empty.contains("A email subscriber"));
+    assert!(body_empty.contains("Someone on your team"));
+    assert!(body_empty.contains("Update Subscription page"));
+
+    // 3. NewSubscriberMessages + routes: get_unsubscribe_link_details, unsubscribe_with_link,
+    //    get_subscription, update_subscription, verify_subscriber_token
+    let hooks = NewSubscriberMessages::new(Arc::clone(&state));
+    assert!(format!("{hooks:?}").contains("NewSubscriberMessages"));
+    hooks.subscriber_created("nonexistent-id").await;
+
+    let page_id = Uuid::new_v4().to_string();
+    let project_id = Uuid::new_v4().to_string();
+    let sub_id = Uuid::new_v4().to_string();
+    let token = "c".repeat(64);
+    let mut team_sub = StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+        id: sub_id.clone(),
+        status_page_id: page_id.clone(),
+        project_id: project_id.clone(),
+        subscriber_email: Some("team-added@example.test".into()),
+        unsubscribe_token: token.clone(),
+        is_confirmed: true,
+        is_unsubscribed: false,
+        subscribed_resource_ids: Vec::new(),
+    });
+    team_sub.is_added_by_team = true;
+    team_sub.created_by_user_id = Some(Uuid::new_v4().to_string());
+    state.store.upsert_subscriber_full(team_sub).await?;
+
+    // Missing page policy -> subscriber_created returns cleanly
+    hooks.subscriber_created(&sub_id).await;
+
+    // Invalid / non-UUID unsubscribe details
+    let bad_uuid_resp = get_unsubscribe_link_details(
+        State(Arc::clone(&state)),
+        Path(("not-uuid".into(), "also-bad".into(), token.clone())),
+    )
+    .await?;
+    assert_eq!(bad_uuid_resp.status(), axum::http::StatusCode::OK);
+
+    let bad_tok_resp = get_unsubscribe_link_details(
+        State(Arc::clone(&state)),
+        Path((page_id.clone(), sub_id.clone(), "d".repeat(64))),
+    )
+    .await?;
+    assert_eq!(bad_tok_resp.status(), axum::http::StatusCode::OK);
+    assert!(
+        verify_subscriber_token(&state, &page_id, &sub_id, &"d".repeat(64))
+            .await
+            .is_err()
+    );
+    assert!(verify_subscriber_token(&state, &page_id, &sub_id, &token)
+        .await
+        .is_ok());
+
+    // Valid subscribed details + get_subscription + update_subscription
+    let valid_details = get_unsubscribe_link_details(
+        State(Arc::clone(&state)),
+        Path((page_id.clone(), sub_id.clone(), token.clone())),
+    )
+    .await?;
+    assert_eq!(valid_details.status(), axum::http::StatusCode::OK);
+
+    let got_sub = get_subscription(
+        State(Arc::clone(&state)),
+        Path((page_id.clone(), sub_id.clone(), token.clone())),
+    )
+    .await?;
+    assert_eq!(got_sub.status(), axum::http::StatusCode::OK);
+
+    // update_subscription with no recognized fields -> 400
+    assert!(update_subscription(
+        State(Arc::clone(&state)),
+        HeaderMap::new(),
+        Path((page_id.clone(), sub_id.clone(), token.clone())),
+        Json(json!({ "unknownField": 1 })),
+    )
+    .await
+    .is_err());
+
+    // update_subscription updating resources, all flags, event types, language, and unsubscribing
+    let mut lang_hdrs = HeaderMap::new();
+    lang_hdrs.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("fr-FR"));
+    let updated = update_subscription(
+        State(Arc::clone(&state)),
+        lang_hdrs,
+        Path((page_id.clone(), sub_id.clone(), token.clone())),
+        Json(json!({
+            "subscribedResourceIds": [],
+            "isSubscribedToAllResources": false,
+            "isSubscribedToAllEventTypes": false,
+            "statusPageEventTypes": ["Incident"],
+            "language": "de",
+            "isUnsubscribed": true
+        })),
+    )
+    .await?;
+    assert_eq!(updated.0["updated"], json!(true));
+    assert_eq!(updated.0["isUnsubscribed"], json!(true));
+
+    // Re-subscribe via update_subscription (`isUnsubscribed: false`) then unsubscribe_with_link
+    let resub = update_subscription(
+        State(Arc::clone(&state)),
+        HeaderMap::new(),
+        Path((page_id.clone(), sub_id.clone(), token.clone())),
+        Json(json!({ "isUnsubscribed": false })),
+    )
+    .await?;
+    assert_eq!(resub.0["isUnsubscribed"], json!(false));
+
+    let unsub_invalid = unsubscribe_with_link(
+        State(Arc::clone(&state)),
+        Path((page_id.clone(), sub_id.clone(), "e".repeat(64))),
+    )
+    .await?;
+    assert_eq!(unsub_invalid.status(), axum::http::StatusCode::OK);
+
+    let unsub_ok = unsubscribe_with_link(
+        State(Arc::clone(&state)),
+        Path((page_id.clone(), sub_id.clone(), token.clone())),
+    )
+    .await?;
+    assert_eq!(unsub_ok.status(), axum::http::StatusCode::OK);
+
+    // 4. LiveSubscriberNotifier::from_env (None + live pool) & deliver across channels
+    let env = EnvSource::new();
+    let no_pool_notifier =
+        LiveSubscriberNotifier::from_env(None, &env, false, "localhost", "http://localhost");
+    for (channel, dest, kind) in [
+        (
+            "sms",
+            "+15551234567",
+            SubscriberNotificationKind::Confirmation,
+        ),
+        (
+            "email",
+            "a@example.test",
+            SubscriberNotificationKind::Subscribed,
+        ),
+        (
+            "webhook",
+            "ftp://invalid",
+            SubscriberNotificationKind::ManageSubscriptionLink,
+        ),
+        ("unknown", "x", SubscriberNotificationKind::Subscribed),
+    ] {
+        no_pool_notifier
+            .deliver(SubscriberNotificationMessage {
+                kind,
+                project_id: project_id.clone(),
+                status_page_id: page_id.clone(),
+                subscriber_id: sub_id.clone(),
+                page_title: "Acme Status".into(),
+                channel: channel.into(),
+                destination: dest.into(),
+                action_url: "https://status.example.test/manage".into(),
+                unsubscribe_url: "https://status.example.test/unsub".into(),
+                language: Some("en".into()),
+                status_page_url: "https://status.example.test".into(),
+                logo_url: None,
+                is_public_status_page: true,
+                smtp_config_id: None,
+                call_sms_config_id: None,
+                footer_text: None,
+                template: None,
+                is_added_by_team: false,
+            })
+            .await;
+    }
+    no_pool_notifier
+        .send_team_notice(TeamUnsubscribeNotice {
+            project_id: project_id.clone(),
+            status_page_id: page_id.clone(),
+            subscriber_id: sub_id.clone(),
+            status_page_name: "Acme".into(),
+            channel: "Email".into(),
+            contact: "a@example.test".into(),
+            source: "unsubscribe-link".into(),
+            recipients: vec![NoticeRecipient {
+                user_id: Uuid::new_v4().to_string(),
+                email: "owner@example.test".into(),
+            }],
+            unsubscribed_at: now,
+            added_by_name: Some("Alice".into()),
+            added_at: Some(now),
+            subscriber_list_url: "https://status.example.test/list".into(),
+        })
+        .await;
+
+    if let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+        let live_notifier = LiveSubscriberNotifier::from_env(
+            Some(pool),
+            &env,
+            false,
+            "localhost",
+            "http://localhost",
+        );
+        // Exercises `deliver` with live mail_service & sms_dispatcher (fails gracefully without SMTP/SMS creds)
+        live_notifier
+            .deliver(SubscriberNotificationMessage {
+                kind: SubscriberNotificationKind::Confirmation,
+                project_id: project_id.clone(),
+                status_page_id: page_id.clone(),
+                subscriber_id: sub_id.clone(),
+                page_title: "Acme".into(),
+                channel: "sms".into(),
+                destination: "+15551234567".into(),
+                action_url: "https://status.example.test/confirm".into(),
+                unsubscribe_url: String::new(),
+                language: None,
+                status_page_url: "https://status.example.test".into(),
+                logo_url: None,
+                is_public_status_page: true,
+                smtp_config_id: None,
+                call_sms_config_id: None,
+                footer_text: None,
+                template: None,
+                is_added_by_team: false,
+            })
+            .await;
+    }
+
+    assert!(
+        post_subscriber_webhook(&SsrfPolicy::default(), "ftp://example.com", &json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        post_subscriber_webhook(&SsrfPolicy::default(), "http://127.0.0.1/x", &json!({}))
+            .await
+            .is_err()
+    );
+
+    // 5. Exercise every subscribe() & manage_subscription() validation error branch on an
+    //    in-memory status page (missing/multiple contacts, disabled channels, invalid formats).
+    let mem = Arc::new(crate::state::InMemoryPlatformStore::new());
+    let p_id = Uuid::new_v4().to_string();
+    let sp_id = Uuid::new_v4().to_string();
+    mem.seed_status_page(crate::state::StatusPageRecord {
+        id: sp_id.clone(),
+        project_id: p_id.clone(),
+        name: "Validation Status".into(),
+        is_public: true,
+        ..crate::state::StatusPageRecord::default()
+    });
+    let base_mem_state = PlatformDomainState::in_memory();
+    let v_state = Arc::new(PlatformDomainState::with_components(
+        PlatformConfig::default(),
+        Arc::clone(&mem) as Arc<dyn PlatformStore>,
+        base_mem_state.data_source_executor.clone(),
+        base_mem_state.oauth_provider.clone(),
+        base_mem_state.health_probe.clone(),
+    ));
+    let anon = || RequestHeaders::anonymous(HeaderMap::new());
+    // 5a. All 5 channels disabled while subscriber page is enabled -> exercises channel-disabled rejections
+    mem.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: sp_id.clone(),
+        project_id: p_id.clone(),
+        page_title: "Validation Status".into(),
+        show_subscriber_page_on_status_page: true,
+        is_public_status_page: true,
+        enable_email_subscribers: false,
+        enable_sms_subscribers: false,
+        enable_slack_subscribers: false,
+        enable_microsoft_teams_subscribers: false,
+        enable_webhook_subscribers: false,
+        ..StatusPageSubscriberPolicy::default()
+    });
+    for disabled_body in [
+        json!({}),
+        json!({ "subscriberEmail": "a@example.com", "subscriberPhone": "+15551234567" }),
+        json!({ "subscriberEmail": "ok@example.com" }),
+        json!({ "subscriberPhone": "+15551234567" }),
+        json!({ "slackIncomingWebhookUrl": "https://hooks.slack.com/services/T0/B0/XX" }),
+        json!({ "microsoftTeamsIncomingWebhookUrl": "https://contoso.webhook.office.com/webhookb2/abc" }),
+        json!({ "subscriberWebhook": "https://93.184.216.34/hook" }),
+    ] {
+        assert!(subscribe(
+            State(Arc::clone(&v_state)),
+            anon(),
+            Path(sp_id.clone()),
+            Json(disabled_body),
+        )
+        .await
+        .is_err());
+    }
+
+    // 5b. All 5 channels enabled with allowed_subscriber_email_domains -> exercises format + domain rejections
+    mem.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: sp_id.clone(),
+        project_id: p_id.clone(),
+        page_title: "Validation Status".into(),
+        show_subscriber_page_on_status_page: true,
+        is_public_status_page: true,
+        enable_email_subscribers: true,
+        enable_sms_subscribers: true,
+        enable_slack_subscribers: true,
+        enable_microsoft_teams_subscribers: true,
+        enable_webhook_subscribers: true,
+        allowed_subscriber_email_domains: vec!["acme.test".into()],
+        ..StatusPageSubscriberPolicy::default()
+    });
+    for bad_body in [
+        json!({ "subscriberEmail": "not-an-email" }),
+        json!({ "subscriberEmail": "user@other.test" }),
+        json!({ "subscriberPhone": "123" }),
+        json!({ "slackIncomingWebhookUrl": "https://evil.example/hook" }),
+        json!({ "microsoftTeamsIncomingWebhookUrl": "https://evil.example/hook" }),
+        json!({ "subscriberWebhook": "http://127.0.0.1/ssrf" }),
+    ] {
+        assert!(subscribe(
+            State(Arc::clone(&v_state)),
+            anon(),
+            Path(sp_id.clone()),
+            Json(bad_body),
+        )
+        .await
+        .is_err());
+    }
+    // Valid sign-ups across SMS, Slack, Teams, Webhook, and allowed-domain Email!
+    for ok_sub in [
+        json!({ "subscriberEmail": "dev@acme.test" }),
+        json!({ "subscriberPhone": "+15551234567" }),
+        json!({ "slackIncomingWebhookUrl": "https://hooks.slack.com/services/T0/B0/XX", "slackWorkspaceName": "Acme" }),
+        json!({ "microsoftTeamsIncomingWebhookUrl": "https://contoso.webhook.office.com/webhookb2/abc", "microsoftTeamsWorkspaceName": "Contoso" }),
+        json!({ "subscriberWebhook": "https://93.184.216.34/hook" }),
+    ] {
+        let resp = subscribe(
+            State(Arc::clone(&v_state)),
+            anon(),
+            Path(sp_id.clone()),
+            Json(ok_sub),
+        )
+        .await?;
+        assert_eq!(resp.0["subscribed"], json!(true));
+    }
+    // manage_subscription error branches (no contact, invalid email) + non-email channel lookups
+    assert!(manage_subscription(
+        State(Arc::clone(&v_state)),
+        anon(),
+        Path(sp_id.clone()),
+        Json(json!({})),
+    )
+    .await
+    .is_err());
+    assert!(manage_subscription(
+        State(Arc::clone(&v_state)),
+        anon(),
+        Path(sp_id.clone()),
+        Json(json!({ "subscriberEmail": "bad-email" })),
+    )
+    .await
+    .is_err());
+    for ok_manage in [
+        json!({ "subscriberPhone": "+15551234567" }),
+        json!({ "slackWorkspaceName": "Acme" }),
+        json!({ "microsoftTeamsWorkspaceName": "Contoso" }),
+        json!({ "subscriberWebhook": "https://93.184.216.34/hook" }),
+    ] {
+        let resp = manage_subscription(
+            State(Arc::clone(&v_state)),
+            anon(),
+            Path(sp_id.clone()),
+            Json(ok_manage),
+        )
+        .await?;
+        assert!(resp.0.is_object());
+    }
+    Ok(())
 }

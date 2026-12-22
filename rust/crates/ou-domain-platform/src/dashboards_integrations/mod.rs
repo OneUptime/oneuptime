@@ -359,3 +359,118 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             post(crate::rule_run::post_rule_run),
         )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{InMemoryPlatformStore, PlatformStore, StatusPageRecord};
+    use axum::http::HeaderMap;
+    use http_body_util::BodyExt as _;
+    use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn root_and_id_llms_txt_routes_cover_status_pages_and_dashboards(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mem = Arc::new(InMemoryPlatformStore::new());
+        mem.seed_status_page(StatusPageRecord {
+            id: "sp-pub".into(),
+            project_id: "p1".into(),
+            name: "Public Status".into(),
+            is_public: true,
+            domains: vec![crate::state::StatusPageDomainRecord {
+                full_domain: "status.public.test".into(),
+                cname_verification_token: "t1".into(),
+                is_cname_verified: true,
+                is_ssl_provisioned: true,
+                is_custom_certificate: false,
+            }],
+            ..StatusPageRecord::default()
+        });
+        mem.seed_status_page(StatusPageRecord {
+            id: "sp-priv".into(),
+            project_id: "p1".into(),
+            name: "Private Status".into(),
+            is_public: false,
+            domains: vec![crate::state::StatusPageDomainRecord {
+                full_domain: "status.private.test".into(),
+                cname_verification_token: "t2".into(),
+                is_cname_verified: true,
+                is_ssl_provisioned: true,
+                is_custom_certificate: false,
+            }],
+            ..StatusPageRecord::default()
+        });
+        let mut queries = BTreeMap::new();
+        queries.insert("w1".into(), "up".into());
+        mem.seed_dashboard(DashboardRecord {
+            id: "dash-pub".into(),
+            project_id: "p1".into(),
+            name: "Public Metrics".into(),
+            description: "Live KPIs".into(),
+            is_public: true,
+            custom_domain: Some("metrics.public.test".into()),
+            stored_promql_queries: queries,
+            ..DashboardRecord::default()
+        });
+        mem.seed_dashboard(DashboardRecord {
+            id: "dash-priv".into(),
+            project_id: "p1".into(),
+            name: "Secret Metrics".into(),
+            is_public: false,
+            custom_domain: Some("metrics.private.test".into()),
+            ..DashboardRecord::default()
+        });
+
+        let base = PlatformDomainState::in_memory();
+        let state = Arc::new(PlatformDomainState {
+            store: Arc::clone(&mem) as Arc<dyn PlatformStore>,
+            ..base
+        });
+
+        let mk_host = |host: &str| {
+            let mut h = HeaderMap::new();
+            if let Ok(v) = HeaderValue::from_str(host) {
+                h.insert(header::HOST, v);
+            }
+            RequestHeaders::anonymous(h)
+        };
+
+        // 1. Public StatusPage custom domain -> 200
+        let r1 =
+            root_llms_txt(State(Arc::clone(&state)), mk_host("status.public.test:443")).await?;
+        assert_eq!(r1.status(), StatusCode::OK);
+        // 2. Private StatusPage custom domain -> 404
+        let r2 = root_llms_txt(State(Arc::clone(&state)), mk_host("status.private.test")).await?;
+        assert_eq!(r2.status(), StatusCode::NOT_FOUND);
+        // 3. Public Dashboard custom domain -> 200 with markdown content
+        let r3 = root_llms_txt(State(Arc::clone(&state)), mk_host("metrics.public.test")).await?;
+        assert_eq!(r3.status(), StatusCode::OK);
+        let b3 = String::from_utf8_lossy(&r3.into_body().collect().await?.to_bytes()).to_string();
+        assert!(b3.contains("# Public Metrics"));
+        assert!(b3.contains("> Live KPIs"));
+        assert!(b3.contains("Stored PromQL Widgets: 1"));
+        // 4. Private Dashboard custom domain -> 404 noindex
+        let r4 = root_llms_txt(State(Arc::clone(&state)), mk_host("metrics.private.test")).await?;
+        assert_eq!(r4.status(), StatusCode::NOT_FOUND);
+        // 5. Unknown host -> 404
+        let r5 = root_llms_txt(State(Arc::clone(&state)), mk_host("unknown.test")).await?;
+        assert_eq!(r5.status(), StatusCode::NOT_FOUND);
+        // 6. public_dashboard_llms_by_id: public -> 200, private/missing -> 404
+        let r6 = public_dashboard_llms_by_id(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(HeaderMap::new()),
+            Path("dash-pub".into()),
+        )
+        .await?;
+        assert_eq!(r6.status(), StatusCode::OK);
+        let r7 = public_dashboard_llms_by_id(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(HeaderMap::new()),
+            Path("dash-priv".into()),
+        )
+        .await?;
+        assert_eq!(r7.status(), StatusCode::NOT_FOUND);
+        let _ = root_public_dashboard_routes();
+        Ok(())
+    }
+}

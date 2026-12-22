@@ -645,7 +645,22 @@ pub fn to_minutes(delay: &Value) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_import::adapters::fixture_api::{
+        context, json as ok_json, json_status, FixtureApi,
+    };
+    use crate::tool_import::catalog::ToolImportCredentials;
     use serde_json::json;
+
+    fn opsgenie_settings() -> ReadSettings {
+        ReadSettings {
+            source: ToolImportSource::OpsGenie,
+            credentials: ToolImportCredentials {
+                api_key: "og-secret-key".into(),
+                ..ToolImportCredentials::default()
+            },
+            region: "US".into(),
+        }
+    }
 
     #[test]
     fn rules_with_the_same_delay_page_together() {
@@ -679,5 +694,322 @@ mod tests {
             to_minutes(&json!({"timeAmount": 90, "timeUnit": "seconds"})),
             2
         );
+        assert_eq!(
+            to_minutes(&json!({"timeAmount": 2, "timeUnit": "days"})),
+            2880
+        );
+        assert_eq!(
+            to_minutes(&json!({"timeAmount": 3, "timeUnit": "hours"})),
+            180
+        );
+        assert_eq!(
+            to_minutes(&json!({"timeAmount": 120000, "timeUnit": "milliseconds"})),
+            2
+        );
+        assert_eq!(
+            to_minutes(&json!({"timeAmount": 60000, "timeUnit": "miliseconds"})),
+            1
+        );
+        assert_eq!(
+            to_minutes(&json!({"timeAmount": 500, "timeUnit": "micros"})),
+            0
+        );
+        assert_eq!(
+            to_minutes(&json!({"timeAmount": 500, "timeUnit": "nanos"})),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn read_parses_full_opsgenie_account_rotations_restrictions_and_escalations(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now_ms = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")?.timestamp_millis();
+        let api = FixtureApi::new();
+        api.route("/v2/account", vec![ok_json(json!({ "data": { "name": "Acme Ops" } }))])
+            .route(
+                "/v2/users",
+                vec![ok_json(json!({
+                    "data": [
+                        { "id": "", "username": "skip@acme.test" },
+                        { "id": "u1", "username": "alice@acme.test", "fullName": "Alice", "blocked": false },
+                        { "id": "u2", "username": "bob@acme.test", "fullName": "Bob", "blocked": true }
+                    ],
+                    "totalCount": 3
+                }))],
+            )
+            .route(
+                "/v2/teams",
+                vec![ok_json(json!({
+                    "data": [
+                        { "id": "", "name": "Ignored" },
+                        {
+                            "id": "t1",
+                            "name": "Core",
+                            "description": "Core team",
+                            "members": [{ "user": { "id": "u1", "username": "alice@acme.test" } }]
+                        },
+                        { "id": "t2", "name": "Platform" },
+                        { "id": "t3", "name": "MissingDetail" }
+                    ]
+                }))],
+            )
+            .route(
+                "/v2/teams/t2",
+                vec![ok_json(json!({
+                    "data": { "members": [{ "user": { "id": "u2", "username": "bob@acme.test" } }] }
+                }))],
+            )
+            .route("/v2/teams/t3", vec![json_status(json!({}), 404)])
+            .route(
+                "/v2/schedules",
+                vec![ok_json(json!({
+                    "data": [
+                        { "id": "", "name": "NoId" },
+                        {
+                            "id": "s1",
+                            "name": "Primary",
+                            "description": "Main schedule",
+                            "timezone": "America/New_York",
+                            "enabled": true,
+                            "ownerTeam": { "id": "t1" },
+                            "rotations": [
+                                {
+                                    "id": "r-ended",
+                                    "name": "Old Rotation",
+                                    "startDate": "2025-01-01T00:00:00Z",
+                                    "endDate": "2026-01-01T00:00:00Z",
+                                    "type": "weekly",
+                                    "length": 1,
+                                    "participants": []
+                                },
+                                {
+                                    "id": "r-daily",
+                                    "name": "Business Hours",
+                                    "startDate": "2026-01-01T09:00:00Z",
+                                    "endDate": "2027-01-01T00:00:00Z",
+                                    "type": "daily",
+                                    "length": 2,
+                                    "participants": [
+                                        { "type": "user", "id": "u1", "username": "alice@acme.test" },
+                                        { "type": "none" },
+                                        { "type": "team", "id": "t1" }
+                                    ],
+                                    "timeRestriction": {
+                                        "type": "time-of-day",
+                                        "restriction": { "startHour": 9, "startMin": 0, "endHour": 17, "endMin": 30 }
+                                    }
+                                },
+                                {
+                                    "id": "",
+                                    "name": "",
+                                    "startDate": "2026-01-01T09:00:00Z",
+                                    "type": "weekly",
+                                    "length": 0,
+                                    "participants": [{ "type": "user", "username": "bob@acme.test" }],
+                                    "timeRestriction": {
+                                        "type": "weekday-and-time-of-day",
+                                        "restrictions": [
+                                            { "startDay": "monday", "endDay": "friday", "startHour": 8, "startMin": 0, "endHour": 18, "endMin": 0 },
+                                            { "startDay": "bad", "endDay": "friday", "startHour": 8, "startMin": 0, "endHour": 18, "endMin": 0 }
+                                        ]
+                                    }
+                                },
+                                {
+                                    "id": "r-arr",
+                                    "name": "Fallback Array",
+                                    "startDate": "2026-01-01T09:00:00Z",
+                                    "type": "hourly",
+                                    "length": 4,
+                                    "participants": [],
+                                    "timeRestriction": {
+                                        "type": "time-of-day",
+                                        "restriction": null,
+                                        "restrictions": [{ "startHour": 10, "startMin": 15, "endHour": 12, "endMin": 45 }]
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "id": "s2",
+                            "name": "Secondary",
+                            "enabled": false,
+                            "timezone": ""
+                        },
+                        { "id": "s3", "name": "ForbiddenRotations", "enabled": true }
+                    ]
+                }))],
+            )
+            .route(
+                "/v2/schedules/s2/rotations",
+                vec![ok_json(json!({
+                    "data": [{
+                        "id": "r2",
+                        "name": "Night",
+                        "startDate": "2026-02-01T00:00:00Z",
+                        "type": "weekly",
+                        "length": 1,
+                        "participants": [{ "type": "user", "id": "u1" }],
+                        "timeRestriction": { "type": "unknown" }
+                    }]
+                }))],
+            )
+            .route("/v2/schedules/s3/rotations", vec![json_status(json!({}), 403)])
+            .route(
+                "/v2/escalations",
+                vec![ok_json(json!({
+                    "data": [
+                        { "id": "", "name": "Skip" },
+                        {
+                            "id": "e1",
+                            "name": "Primary Esc",
+                            "description": "Main escalation",
+                            "ownerTeam": { "id": "t1" },
+                            "repeat": { "count": 2, "waitInterval": 15 },
+                            "rules": [
+                                {
+                                    "delay": { "timeAmount": 5, "timeUnit": "minutes" },
+                                    "condition": "if-not-closed",
+                                    "notifyType": "all",
+                                    "recipient": { "type": "schedule", "id": "s1" }
+                                },
+                                {
+                                    "delay": { "timeAmount": 10, "timeUnit": "minutes" },
+                                    "notifyType": "admins",
+                                    "recipient": { "type": "team", "id": "t1" }
+                                },
+                                {
+                                    "delay": { "timeAmount": 10, "timeUnit": "minutes" },
+                                    "notifyType": "previous",
+                                    "recipient": { "type": "schedule", "id": "s2" }
+                                },
+                                {
+                                    "delay": { "timeAmount": 10, "timeUnit": "minutes" },
+                                    "recipient": { "type": "user", "id": "ghost" }
+                                },
+                                {
+                                    "delay": { "timeAmount": 10, "timeUnit": "minutes" },
+                                    "recipient": { "type": "other", "id": "x" }
+                                }
+                            ]
+                        }
+                    ]
+                }))],
+            )
+            .route(
+                "/v1/services",
+                vec![ok_json(json!({
+                    "data": [
+                        { "id": "", "name": "Skip" },
+                        { "id": "svc1", "name": "Checkout", "description": "Payments", "teamId": "t1" },
+                        { "id": "svc2", "name": "Search" }
+                    ],
+                    "totalCount": 3
+                }))],
+            );
+
+        let (ctx, _pacer) = context(&api, now_ms);
+        let snap = read(&opsgenie_settings(), &ctx)
+            .await
+            .map_err(|e| e.message().to_string())?;
+        assert_eq!(snap.account_name.as_deref(), Some("Acme Ops"));
+        assert_eq!(snap.people.len(), 2);
+        assert!(!snap.people[1].is_active);
+        assert_eq!(snap.teams.len(), 3);
+        assert_eq!(snap.teams[0].member_source_ids, vec!["u1"]);
+        assert_eq!(snap.teams[1].member_source_ids, vec!["u2"]);
+        assert!(snap.teams[2].member_source_ids.is_empty());
+        assert_eq!(snap.schedules.len(), 3);
+        assert_eq!(snap.schedules[0].rotations.len(), 3);
+        assert!(snap.schedules[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::RotationEnded));
+        assert!(snap.schedules[0].rotations[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::RotationEnds));
+        assert!(snap.schedules[0].rotations[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::RotationGaps));
+        assert!(snap.schedules[0].rotations[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::RotationNonPersonTurns));
+        assert!(matches!(
+            snap.schedules[0].rotations[0].restriction,
+            Some(ImportedRestriction::Daily { .. })
+        ));
+        assert!(matches!(
+            snap.schedules[0].rotations[1].restriction,
+            Some(ImportedRestriction::Weekly { .. })
+        ));
+        assert!(matches!(
+            snap.schedules[0].rotations[2].restriction,
+            Some(ImportedRestriction::Daily { .. })
+        ));
+        assert_eq!(snap.schedules[1].timezone, "UTC");
+        assert!(!snap.schedules[1].is_enabled);
+        assert!(snap.schedules[1]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::TurnedOffInSource));
+        assert_eq!(snap.policies.len(), 1);
+        assert_eq!(snap.policies[0].repeat_times, 2);
+        assert_eq!(snap.policies[0].levels.len(), 2);
+        assert_eq!(snap.policies[0].levels[1].escalate_after_minutes, 15.0);
+        assert!(snap.policies[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::PolicyWaitsForClose));
+        assert!(snap.policies[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::PolicyTeamAdmins));
+        assert!(snap.policies[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::PolicyNextOnCall));
+        assert!(snap.policies[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::PolicyUnknownTarget));
+        assert!(snap.policies[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::PolicyFirstStepWaits));
+        assert_eq!(snap.services.len(), 2);
+        assert_eq!(snap.services[0].owner_team_source_ids, vec!["t1"]);
+        assert!(snap.services[1].owner_team_source_ids.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_fails_when_all_five_endpoints_are_forbidden_and_tolerates_missing_account(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now_ms = 1_700_000_000_000;
+        let api = FixtureApi::new();
+        for path in [
+            "/v2/account",
+            "/v2/users",
+            "/v2/teams",
+            "/v2/schedules",
+            "/v2/escalations",
+            "/v1/services",
+        ] {
+            api.route(path, vec![json_status(json!({}), 403)]);
+        }
+        let (ctx, _) = context(&api, now_ms);
+        let err = read(&opsgenie_settings(), &ctx)
+            .await
+            .err()
+            .ok_or("expected all-403 error")?;
+        assert!(
+            err.message()
+                .contains("could not read anything from Opsgenie"),
+            "{}",
+            err.message()
+        );
+        Ok(())
     }
 }

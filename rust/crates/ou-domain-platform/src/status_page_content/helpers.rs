@@ -1111,3 +1111,132 @@ pub(super) fn compute_overall_status_for_page<'a>(
         50,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Map};
+
+    fn status_row(id: Uuid, name: &str, priority: f64, is_op: bool, is_off: bool) -> NodeRow {
+        let mut m = Map::new();
+        m.insert("_id".into(), json!(id.to_string()));
+        m.insert("name".into(), json!(name));
+        m.insert("priority".into(), json!(priority));
+        m.insert("isOperationalState".into(), json!(is_op));
+        m.insert("isOfflineState".into(), json!(is_off));
+        m.insert("isArchived".into(), json!(false));
+        m
+    }
+
+    #[test]
+    fn offline_threshold_severity_partial_outage_and_aggregation_work() {
+        assert_eq!(resolve_offline_threshold_percent(None), 50);
+        assert_eq!(resolve_offline_threshold_percent(Some(&json!(0))), 1);
+        assert_eq!(resolve_offline_threshold_percent(Some(&json!(150))), 100);
+        assert_eq!(resolve_offline_threshold_percent(Some(&json!(" 75 "))), 75);
+        assert_eq!(resolve_offline_threshold_percent(Some(&json!("  "))), 50);
+        assert_eq!(
+            resolve_offline_threshold_percent(Some(&json!({"value": 25.4}))),
+            25
+        );
+
+        let id_op = Uuid::new_v4();
+        let id_deg = Uuid::new_v4();
+        let id_part = Uuid::new_v4();
+        let id_maint = Uuid::new_v4();
+        let id_off = Uuid::new_v4();
+
+        let op = status_row(id_op, "Operational", 1.0, true, false);
+        let maint = status_row(id_maint, "Under Maintenance", 2.0, false, false);
+        let deg = status_row(id_deg, "Degraded", 3.0, false, false);
+        let part = status_row(id_part, "Partial Outage", 4.0, false, false);
+        let off = status_row(id_off, "Offline", 5.0, false, true);
+
+        let statuses = vec![
+            op.clone(),
+            maint.clone(),
+            deg.clone(),
+            part.clone(),
+            off.clone(),
+        ];
+        let idx: HashMap<Uuid, usize> = statuses
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| id(s, "_id").map(|u| (u, i)))
+            .collect();
+
+        assert_eq!(min_offline_priority(&statuses), Some(5.0));
+        assert!(!is_offline_status(&op, &statuses));
+        assert!(is_offline_status(&off, &statuses));
+
+        // Partial outage resolution: prefers "Partial Outage", then "Degraded", then non-maintenance max
+        let p_out = resolve_partial_outage_status(&statuses, &idx);
+        assert_eq!(p_out.and_then(|s| id(s, "_id")), Some(id_part));
+
+        let without_part = vec![op.clone(), maint.clone(), deg.clone(), off.clone()];
+        let idx2: HashMap<Uuid, usize> = without_part
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| id(s, "_id").map(|u| (u, i)))
+            .collect();
+        assert_eq!(
+            resolve_partial_outage_status(&without_part, &idx2).and_then(|s| id(s, "_id")),
+            Some(id_deg)
+        );
+
+        let single_cand = vec![op.clone(), maint.clone(), off.clone()];
+        let idx3: HashMap<Uuid, usize> = single_cand
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| id(s, "_id").map(|u| (u, i)))
+            .collect();
+        assert_eq!(
+            resolve_partial_outage_status(&single_cand, &idx3).and_then(|s| id(s, "_id")),
+            Some(id_maint)
+        );
+
+        // Named "Offline" without isOfflineState flag still yields min_offline_priority
+        let named_off = status_row(Uuid::new_v4(), "Offline", 6.0, false, false);
+        assert_eq!(min_offline_priority(&[op.clone(), named_off]), Some(6.0));
+        // Fallback to max non-operational priority when neither flag nor name matches
+        let custom_bad = status_row(Uuid::new_v4(), "Down", 7.0, false, false);
+        assert_eq!(min_offline_priority(&[op.clone(), custom_bad]), Some(7.0));
+
+        // Aggregation methods
+        let members = [&op, &off];
+        assert_eq!(
+            aggregate_monitor_statuses(
+                &members,
+                &statuses,
+                &idx,
+                GroupStatusAggregation::WorstStatus,
+                50
+            )
+            .and_then(|s| id(s, "_id")),
+            Some(id_off)
+        );
+        assert_eq!(
+            aggregate_monitor_statuses(
+                &members,
+                &statuses,
+                &idx,
+                GroupStatusAggregation::BestStatus,
+                50
+            )
+            .and_then(|s| id(s, "_id")),
+            Some(id_op)
+        );
+        // 1 of 2 offline = 50% < threshold 80% -> partial outage status!
+        assert_eq!(
+            aggregate_monitor_statuses(
+                &members,
+                &statuses,
+                &idx,
+                GroupStatusAggregation::Threshold,
+                80
+            )
+            .and_then(|s| id(s, "_id")),
+            Some(id_part)
+        );
+    }
+}

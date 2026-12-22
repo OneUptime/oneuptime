@@ -958,3 +958,154 @@ impl PgPlatformStore {
         }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{PlatformConfig, PlatformStore};
+
+    #[tokio::test]
+    async fn pg_forms_follow_up_lookup_covers_all_target_types_and_missing_session(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let form_id = Uuid::new_v4();
+        let sub_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'FU Test', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("fu-proj-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Form"
+                 ("_id", "version", "projectId", "name", "shareKey", "targetType", "isEnabled", "enableFollowUps", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Follow Up Form', $3, 'Incident', true, true, NOW(), NOW())"#,
+        )
+        .bind(form_id)
+        .bind(project_id)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "FormSubmission"
+                 ("_id", "version", "projectId", "formId", "submitterEmail", "targetType", "answers", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'user@example.test', 'CustomTarget', '[]'::jsonb, NOW(), NOW())"#,
+        )
+        .bind(sub_id)
+        .bind(project_id)
+        .bind(form_id)
+        .execute(&pool)
+        .await?;
+
+        let cfg = PlatformConfig::default();
+        let store = PgPlatformStore::new(pool.clone(), &cfg);
+
+        // Non-FK custom targetType hits the `None =>` SQL branch in pg_get_follow_up!
+        let fu = store
+            .get_follow_up("CustomTarget", &sub_id.to_string())
+            .await?;
+        assert!(fu.is_some());
+        if let Some(rec) = fu {
+            assert_eq!(rec.form_id, form_id.to_string());
+            assert_eq!(rec.submitter_email, "user@example.test");
+        }
+
+        // Missing Incident / ScheduledMaintenance / Alert follow-ups return None cleanly
+        assert!(store
+            .get_follow_up("Incident", &Uuid::new_v4().to_string())
+            .await?
+            .is_none());
+        assert!(store
+            .get_follow_up("ScheduledMaintenance", &Uuid::new_v4().to_string())
+            .await?
+            .is_none());
+        assert!(store
+            .get_follow_up("Alert", &Uuid::new_v4().to_string())
+            .await?
+            .is_none());
+        // pg_upsert_follow_up: invalid UUIDs error, custom target insert + update, and Incident FK target
+        let mut bad_rec = FormFollowUpRecord {
+            record_id: "not-a-uuid".into(),
+            record_type: "Incident".into(),
+            form_id: form_id.to_string(),
+            project_id: project_id.to_string(),
+            submitter_email: "alice@example.test".into(),
+            answers: json!({}),
+            replies: Vec::new(),
+            followers: std::collections::BTreeMap::new(),
+            stopped_emails: std::collections::HashSet::new(),
+        };
+        assert!(store.upsert_follow_up(bad_rec.clone()).await.is_err());
+
+        // Valid custom follow-up upsert (insert then update)
+        let custom_rec_id = Uuid::new_v4();
+        bad_rec.record_type = "CustomTarget".into();
+        bad_rec.record_id = custom_rec_id.to_string();
+        store.upsert_follow_up(bad_rec.clone()).await?;
+        bad_rec.submitter_email = "updated@example.test".into();
+        store.upsert_follow_up(bad_rec.clone()).await?;
+        let reloaded = store
+            .get_follow_up("CustomTarget", &custom_rec_id.to_string())
+            .await?;
+        assert!(reloaded.is_some());
+
+        // Real Incident FK target upsert + hydrate_follow_up_detail
+        let inc_state_id = Uuid::new_v4();
+        let inc_sev_id = Uuid::new_v4();
+        let inc_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Investigating', $3, '#ff0000', 1, true, NOW(), NOW())"#,
+        )
+        .bind(inc_state_id)
+        .bind(project_id)
+        .bind(format!("fu-st-{}", inc_state_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'SEV1', $3, '#ff0000', 1, NOW(), NOW())"#,
+        )
+        .bind(inc_sev_id)
+        .bind(project_id)
+        .bind(format!("fu-sev-{}", inc_sev_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "declaredAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Checkout Down', $3, $4, $5, NOW(), NOW(), NOW())"#,
+        )
+        .bind(inc_id)
+        .bind(project_id)
+        .bind(format!("fu-inc-{}", inc_id.simple()))
+        .bind(inc_state_id)
+        .bind(inc_sev_id)
+        .execute(&pool)
+        .await?;
+        bad_rec.record_type = "Incident".into();
+        bad_rec.record_id = inc_id.to_string();
+        store.upsert_follow_up(bad_rec).await?;
+        let inc_fu = store.get_follow_up("Incident", &inc_id.to_string()).await?;
+        assert!(inc_fu.is_some());
+
+        assert!(store
+            .find_active_form_private_user_session(
+                &form_id.to_string(),
+                &Uuid::new_v4().to_string(),
+                &Uuid::new_v4().to_string(),
+                false,
+                Utc::now(),
+            )
+            .await?
+            .is_none());
+        Ok(())
+    }
+}

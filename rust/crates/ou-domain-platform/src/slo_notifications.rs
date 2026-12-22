@@ -573,4 +573,215 @@ mod tests {
         assert_eq!(two_decimals(99.0), "99");
         assert_eq!(two_decimals(-45.6), "-45.6");
     }
+
+    #[tokio::test]
+    async fn post_slo_policy_and_status_changes_and_owner_notice_run_live(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = std::sync::Arc::new(ou_db_pg::PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            service,
+            std::sync::Arc::new(ou_cache::LocalCacheBackend::new(64)),
+        );
+
+        let project_id = Uuid::new_v4();
+        let slo_id = Uuid::new_v4();
+        let slug = format!("slo-notif-{}", project_id.simple());
+        let p_ins = sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'SLO Notif Project', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(&slug)
+        .execute(&pool)
+        .await;
+        assert!(p_ins.is_ok(), "insert Project failed: {p_ins:?}");
+
+        let msg = ou_markdown::FeedMarkdown::template(&["SLO tier changed"], &[]);
+        // Empty changes is a no-op; non-empty posts cleanly via workspace_messaging.
+        post_slo_policy_change(&deps, project_id, slo_id, &[], &msg).await;
+        post_slo_policy_change(
+            &deps,
+            project_id,
+            slo_id,
+            &[ENTERED_MORE_SEVERE_TIER, DEPLOYMENTS_FROZEN],
+            &msg,
+        )
+        .await;
+
+        let now = Utc::now();
+        // First status change posts and caches remembered status.
+        let first = post_slo_status_change(
+            &deps,
+            project_id,
+            slo_id,
+            Some(HEALTHY),
+            AT_RISK,
+            now,
+            |from| {
+                assert_eq!(from, Some(HEALTHY));
+                ou_markdown::FeedMarkdown::template(&["SLO at risk"], &[])
+            },
+        )
+        .await;
+        assert_eq!(first.as_ref().map(|d| d.change), Some(BECAME_AT_RISK));
+
+        // Healthy within 60 minutes is suppressed by interval.
+        let suppressed = post_slo_status_change(
+            &deps,
+            project_id,
+            slo_id,
+            Some(AT_RISK),
+            HEALTHY,
+            now + chrono::Duration::minutes(10),
+            |_| ou_markdown::FeedMarkdown::template(&["should not build"], &[]),
+        )
+        .await;
+        assert!(suppressed.is_none());
+
+        // Budget exhausted bypasses interval immediately.
+        let exhausted = post_slo_status_change(
+            &deps,
+            project_id,
+            slo_id,
+            Some(AT_RISK),
+            BUDGET_EXHAUSTED,
+            now + chrono::Duration::minutes(15),
+            |from| {
+                assert_eq!(from, Some(AT_RISK));
+                ou_markdown::FeedMarkdown::template(&["SLO budget exhausted"], &[])
+            },
+        )
+        .await;
+        assert_eq!(
+            exhausted.as_ref().map(|d| d.change),
+            Some(BUDGET_EXHAUSTED_CHANGE)
+        );
+
+        // No owners on SLO or project -> returns false cleanly.
+        let req_budget = SloFeedRequestBudget {
+            remaining_events: -12.0,
+            sli_type: "RequestAvailability".to_string(),
+        };
+        let notice = SloStatusChangeNotice {
+            project_id,
+            slo_id,
+            slo_name: "",
+            new_status: BUDGET_EXHAUSTED,
+            sli_percentage: 98.5,
+            target_percentage: 99.9,
+            error_budget_remaining_percentage: -5.0,
+            error_budget_remaining_seconds: -120.0,
+            request_budget: Some(&req_budget),
+            slo_view_link: "https://oneuptime.test/slo",
+        };
+        let sent_no_owner = send_slo_status_change_notification(&deps, &notice).await;
+        assert!(!sent_no_owner);
+
+        // Add an SLO owner user and verify send_slo_status_change_notification resolves owner & runs.
+        let user_id = Uuid::new_v4();
+        let slo_ins = sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjective"
+                 ("_id", "version", "projectId", "name", "slug", "targetPercentage", "windowDays", "windowType", "sliType", "sloStatus", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Checkout SLO', $3, 99.9, 30, 'Rolling', 'Monitor Uptime', 'Healthy', NOW(), NOW())"#,
+        )
+        .bind(slo_id)
+        .bind(project_id)
+        .bind(format!("checkout-{}", slo_id.simple()))
+        .execute(&pool)
+        .await;
+        assert!(slo_ins.is_ok(), "insert SLO failed: {slo_ins:?}");
+
+        let user_ins = sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "slug", "email", "isEmailVerified", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'Owner User', $2, $3, true, NOW(), NOW())"#,
+        )
+        .bind(user_id)
+        .bind(format!("slo-owner-{}", user_id.simple()))
+        .bind(format!("slo-owner-{}@example.test", user_id.simple()))
+        .execute(&pool)
+        .await;
+        assert!(user_ins.is_ok(), "insert User failed: {user_ins:?}");
+
+        let team_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'SLO Owners', $3, NOW(), NOW())"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .bind(format!("slo-team-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, true, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+
+        let owner_ins = sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveOwnerUser"
+                 ("_id", "version", "projectId", "serviceLevelObjectiveId", "userId", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(slo_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await;
+        assert!(owner_ins.is_ok(), "insert owner failed: {owner_ins:?}");
+
+        let _ = send_slo_status_change_notification(&deps, &notice).await;
+        let req_budget = SloFeedRequestBudget {
+            sli_type: "Request Latency".to_string(),
+            remaining_events: -12.0,
+        };
+        let req_notice = SloStatusChangeNotice {
+            slo_name: "",
+            request_budget: Some(&req_budget),
+            ..notice
+        };
+        let _ = send_slo_status_change_notification(&deps, &req_notice).await;
+
+        // Cleanup.
+        let _ = sqlx::query(
+            r#"DELETE FROM "ServiceLevelObjectiveOwnerUser" WHERE "serviceLevelObjectiveId" = $1"#,
+        )
+        .bind(slo_id)
+        .execute(&pool)
+        .await;
+        let _ = sqlx::query(r#"DELETE FROM "TeamMember" WHERE "teamId" = $1"#)
+            .bind(team_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Team" WHERE "_id" = $1"#)
+            .bind(team_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "ServiceLevelObjective" WHERE "_id" = $1"#)
+            .bind(slo_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "User" WHERE "_id" = $1"#)
+            .bind(user_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await;
+        Ok(())
+    }
 }

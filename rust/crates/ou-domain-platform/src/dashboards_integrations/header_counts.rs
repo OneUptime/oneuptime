@@ -1749,3 +1749,562 @@ pub(super) async fn dashboard_header_counts(
         "aiInsightsCount": ai_insights_count,
     })))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build_router;
+    use crate::caller::PlatformAuth;
+    use axum::body::Body;
+    use axum::http::{header, Method, Request, StatusCode};
+    use http_body_util::BodyExt;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    #[tokio::test]
+    async fn live_pg_collect_data_observability_attention_candidates_covers_all_eight_kinds(
+    ) -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let project_id = Uuid::new_v4();
+        let store_id = Uuid::new_v4();
+        let now = Utc::now();
+        let late_at = (now - chrono::Duration::minutes(30)).to_rfc3339();
+        let ts = now.to_rfc3339();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Hdr Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("hdr-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "DataStore"
+                 ("_id", "version", "projectId", "name", "kind", "storeKey", "sensitivity", "exposure")
+               VALUES ($1, 1, $2, 'Warehouse', 'PostgreSQL', 'pg:wh', 'Internal', 'Private')"#,
+        )
+        .bind(store_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "DataAsset"
+                 ("_id", "version", "projectId", "dataStoreId", "name", "assetKey", "isDropped")
+               VALUES ($1, 1, $2, $3, 'orders', 'pg.orders', FALSE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(store_id)
+        .execute(&pool)
+        .await?;
+
+        let disconnected_store = json_object([
+            ("_id", json!(Uuid::new_v4().to_string())),
+            ("name", json!("Disconnected")),
+            ("kind", json!("PostgreSQL")),
+            ("dataSourceId", Value::Null),
+        ]);
+        let connected_store = json_object([
+            ("_id", json!(store_id.to_string())),
+            ("name", json!("Warehouse")),
+            ("kind", json!("PostgreSQL")),
+            ("connectionString", json!("postgres://wh.internal/db")),
+            ("tableHealthMessage", json!("connection refused")),
+            ("tableHealthAttemptedAt", json!(ts)),
+        ]);
+        let rows = DataObservabilityAttentionRows {
+            failed_stores: vec![disconnected_store, connected_store],
+            failed_pipelines: vec![json_object([
+                ("_id", json!(Uuid::new_v4().to_string())),
+                ("jobName", json!("etl_orders")),
+                ("jobNamespace", json!("airflow")),
+                ("lastErrorMessage", json!("OOM")),
+                ("lastFailureAt", json!(ts)),
+            ])],
+            stopped_pipelines: vec![json_object([
+                ("_id", json!(Uuid::new_v4().to_string())),
+                ("jobName", json!("etl_billing")),
+                ("jobNamespace", json!("airflow")),
+                ("circuitBreakerStoppedAt", json!(ts)),
+            ])],
+            checks: vec![
+                json_object([
+                    ("_id", json!(Uuid::new_v4().to_string())),
+                    ("dataAssetId", json!(Uuid::new_v4().to_string())),
+                    ("name", json!("not_null_id")),
+                    ("health", json!("Failing")),
+                    ("lastRunMessage", json!("3 nulls")),
+                    ("lastRunAt", json!(ts)),
+                ]),
+                json_object([
+                    ("_id", json!(Uuid::new_v4().to_string())),
+                    ("dataAssetId", json!(Uuid::new_v4().to_string())),
+                    ("name", json!("bad_sql_check")),
+                    ("health", json!("Could Not Run")),
+                    ("lastRunAt", json!(ts)),
+                ]),
+            ],
+            reconciliations: vec![
+                json_object([
+                    ("_id", json!(Uuid::new_v4().to_string())),
+                    ("name", json!("Stripe vs Ledger")),
+                    ("status", json!("Drifted")),
+                    ("statusMessage", json!("delta 12")),
+                    ("statusChangedAt", json!(ts)),
+                ]),
+                json_object([
+                    ("_id", json!(Uuid::new_v4().to_string())),
+                    ("name", json!("Broken Recon")),
+                    ("status", json!("Failed")),
+                    ("comparedAt", json!(ts)),
+                ]),
+            ],
+            late_products: vec![json_object([
+                ("_id", json!(Uuid::new_v4().to_string())),
+                ("name", json!("Revenue Mart")),
+                ("dataAsOf", json!(ts)),
+            ])],
+            late_tables: vec![json_object([
+                ("_id", json!(Uuid::new_v4().to_string())),
+                ("dataStoreId", json!(store_id.to_string())),
+                ("name", json!("orders")),
+                ("dataStoreName", json!("Warehouse")),
+                ("lateAt", json!(late_at)),
+                ("lastChangedAt", json!(late_at)),
+            ])],
+            late_pipelines: vec![json_object([
+                ("_id", json!(Uuid::new_v4().to_string())),
+                ("jobName", json!("nightly_rollup")),
+                ("jobNamespace", json!("dbt")),
+                ("lateAt", json!(late_at)),
+            ])],
+        };
+
+        // 1. reads_all_assets = true -> all 10 candidates returned
+        let all = collect_data_observability_attention_candidates(
+            &service,
+            &project_id.to_string(),
+            true,
+            &InteractionProps::root(),
+            &rows,
+            now,
+        )
+        .await?;
+        assert_eq!(all.len(), 10);
+        let kinds: Vec<&str> = all.iter().map(|c| c.kind).collect();
+        for expected in [
+            "Collection Failed",
+            "Pipeline Failed",
+            "Pipeline Stopped",
+            "Check Failing",
+            "Check Could Not Run",
+            "Reconciliation Drifted",
+            "Reconciliation Could Not Run",
+            "Data Product Late",
+            "Table Late",
+            "Pipeline Late",
+        ] {
+            assert!(kinds.contains(&expected), "missing {expected} in {kinds:?}");
+        }
+
+        // 2. reads_all_assets = false with root props -> checks DataAsset readability per failed store!
+        let filtered = collect_data_observability_attention_candidates(
+            &service,
+            &project_id.to_string(),
+            false,
+            &InteractionProps::root(),
+            &rows,
+            now,
+        )
+        .await?;
+        assert_eq!(filtered.len(), 10);
+
+        // 3. In-memory fallback for POST /api/dashboard/header-counts
+        let resolver = Arc::new(InMemoryAuthResolver::default());
+        let uid = Uuid::new_v4();
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_tenant_permissions(
+            uid.to_string(),
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let tok = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let app = build_router(
+            Arc::new(PlatformDomainState::in_memory()),
+            PlatformAuth::new(resolver as Arc<dyn AuthResolver>),
+        );
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/dashboard/header-counts")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .header("tenantid", project_id.to_string())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "includeSecurityEvents": true }).to_string(),
+            ))?;
+        let resp = app.oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&resp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(body["securityCasesCount"], json!(0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_pg_header_counts_hydrates_multi_tenant_and_counts_data_obs_attention(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let blocked_project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let team_perm_id = Uuid::new_v4();
+        let store_id = Uuid::new_v4();
+        let asset_id = Uuid::new_v4();
+        let pipe_fail_id = Uuid::new_v4();
+        let pipe_late_id = Uuid::new_v4();
+        let pipe_stop_id = Uuid::new_v4();
+        let check_id = Uuid::new_v4();
+        let prod_id = Uuid::new_v4();
+        let recon_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "isBlocked", "createdAt", "updatedAt")
+               VALUES
+                 ($1, 1, 'HC Live', $2, false, NOW(), NOW()),
+                 ($3, 1, 'HC Blocked', $4, true, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("hc-live-{}", project_id.simple()))
+        .bind(blocked_project_id)
+        .bind(format!("hc-blk-{}", blocked_project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "slug", "email", "isEmailVerified", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'HC User', $2, $3, true, NOW(), NOW())"#,
+        )
+        .bind(user_id)
+        .bind(format!("hc-user-{}", user_id.simple()))
+        .bind(format!("hc-user-{}@example.test", user_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Owners', $3, NOW(), NOW())"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .bind(format!("owners-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, true, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'ProjectOwner', false, NOW(), NOW())"#,
+        )
+        .bind(team_perm_id)
+        .bind(project_id)
+        .bind(team_id)
+        .execute(&pool)
+        .await?;
+
+        // Seed Data Observability attention items across every category
+        sqlx::query(
+            r#"INSERT INTO "DataStore"
+                 ("_id", "version", "projectId", "name", "storeKey", "kind", "environment", "exposure", "sensitivity",
+                  "connectionString", "isTableHealthEnabled", "tableHealthStatus", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Primary PG', 'pg-main', 'PostgreSQL', 'Production', 'Private', 'Internal',
+                       'postgres://db', true, 'Failed', NOW(), NOW())"#,
+        )
+        .bind(store_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "DataAsset"
+                 ("_id", "version", "projectId", "dataStoreId", "name", "assetKey", "assetKind", "isDropped", "lateAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'orders', 'public.orders', 'Table', false, NOW() - INTERVAL '2 hours', NOW(), NOW())"#,
+        )
+        .bind(asset_id)
+        .bind(project_id)
+        .bind(store_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "DataPipeline"
+                 ("_id", "version", "projectId", "pipelineKey", "jobNamespace", "jobName", "lastRunState", "lastRunStartedAt", "lateAt", "circuitBreakerStoppedAt", "createdAt", "updatedAt")
+               VALUES
+                 ($1, 1, $4, 'p-fail', 'ns', 'etl_fail', 'FAIL', NOW() - INTERVAL '1 hour', NULL, NULL, NOW(), NOW()),
+                 ($2, 1, $4, 'p-late', 'ns', 'etl_late', 'Complete', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '30 minutes', NULL, NOW(), NOW()),
+                 ($3, 1, $4, 'p-stop', 'ns', 'etl_stop', 'Complete', NOW() - INTERVAL '1 hour', NULL, NOW() - INTERVAL '10 minutes', NOW(), NOW())"#,
+        )
+        .bind(pipe_fail_id)
+        .bind(pipe_late_id)
+        .bind(pipe_stop_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "DataCheck"
+                 ("_id", "version", "projectId", "dataAssetId", "name", "checkType", "intervalInMinutes", "isEnabled", "isManagedByFile", "health", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'Null check', 'NullRate', 15, true, false, 'Failing', NOW(), NOW())"#,
+        )
+        .bind(check_id)
+        .bind(project_id)
+        .bind(asset_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "DataProduct"
+                 ("_id", "version", "projectId", "name", "status", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Orders Product', 'Late', NOW(), NOW())"#,
+        )
+        .bind(prod_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "DataReconciliation"
+                 ("_id", "version", "projectId", "name", "sourceMeasure", "targetMeasure", "tolerance", "toleranceType", "status", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Orders Recon', '{}'::jsonb, '{}'::jsonb, 1.0, 'Percent', 'Drifted', NOW(), NOW())"#,
+        )
+        .bind(recon_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let cfg = crate::state::PlatformConfig::default();
+        let pg_store = Arc::new(crate::pg_store::PgPlatformStore::new(pool.clone(), &cfg));
+        let in_mem = PlatformDomainState::in_memory();
+        let state = Arc::new(PlatformDomainState::with_components(
+            cfg,
+            pg_store,
+            in_mem.data_source_executor.clone(),
+            in_mem.oauth_provider.clone(),
+            in_mem.health_probe.clone(),
+        ));
+
+        // Hydrate multi-tenant permissions directly for user across live + blocked projects,
+        // plus API-key / missing-user early exits and SSO-awaited project branch.
+        let mut api_props = InteractionProps {
+            api_key_name: Some("ci-key".to_string()),
+            user_type: ou_db_pg::UserType::User,
+            ..Default::default()
+        };
+        hydrate_multi_tenant_permissions(&pool, &state, &HeaderMap::new(), &mut api_props).await?;
+        assert!(api_props.user_tenant_access_permission.is_empty());
+
+        let mut no_user_props = InteractionProps {
+            user_type: ou_db_pg::UserType::User,
+            ..Default::default()
+        };
+        hydrate_multi_tenant_permissions(&pool, &state, &HeaderMap::new(), &mut no_user_props)
+            .await?;
+        assert!(no_user_props.user_tenant_access_permission.is_empty());
+
+        // Also seed a project requiring SSO so hydrate_multi_tenant_permissions records `is_sso_sign_in_awaited`.
+        let sso_project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "requireSsoForLogin", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'SSO Project', $2, true, NOW(), NOW())"#,
+        )
+        .bind(sso_project_id)
+        .bind(format!("hc-sso-{}", sso_project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let mut props = InteractionProps {
+            user_id: Some(user_id.to_string()),
+            user_type: ou_db_pg::UserType::User,
+            user_global_access_permission: Some(ou_db_pg::UserGlobalAccessPermission {
+                project_ids: vec![
+                    project_id.to_string(),
+                    blocked_project_id.to_string(),
+                    sso_project_id.to_string(),
+                ],
+                global_permissions: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        hydrate_multi_tenant_permissions(&pool, &state, &HeaderMap::new(), &mut props).await?;
+        assert!(props
+            .user_tenant_access_permission
+            .contains_key(&project_id.to_string().to_ascii_lowercase()));
+        assert!(!props
+            .user_tenant_access_permission
+            .contains_key(&blocked_project_id.to_string().to_ascii_lowercase()));
+        assert!(props
+            .user_tenant_access_permission
+            .get(&sso_project_id.to_string().to_ascii_lowercase())
+            .is_some_and(|p| p.is_sso_sign_in_awaited));
+
+        // Count AND list Data Observability attention items via PgService (master admin, scoped, and unauthorized)
+        let svc = dashboard_pg_service(&pool, &state);
+        let root_props = InteractionProps::root();
+        let admin_principal = crate::state::CallerPrincipal {
+            kind: crate::state::CredentialKind::HumanSession,
+            user_id: Some(user_id.to_string()),
+            user_name: None,
+            project_id: Some(project_id.to_string()),
+            permissions: std::collections::HashSet::from(["ProjectOwner".to_string()]),
+            project_wide_permissions: std::collections::HashSet::from(["ProjectOwner".to_string()]),
+            blocked_permissions: std::collections::HashSet::new(),
+            label_blocked_permissions: std::collections::HashSet::new(),
+            is_master_admin: true,
+            is_project_member: true,
+            is_read_only: false,
+        };
+        let now_obs = Utc::now();
+        let total = count_data_observability_attention(
+            &svc,
+            &project_id.to_string(),
+            &root_props,
+            &admin_principal,
+            now_obs,
+        )
+        .await?;
+        assert_eq!(total, 8);
+        let (admin_items, admin_list_total) = read_data_observability_attention_items(
+            &svc,
+            &project_id.to_string(),
+            &root_props,
+            &admin_principal,
+            now_obs,
+        )
+        .await?;
+        assert_eq!(admin_list_total, 8);
+        assert!(!admin_items.is_empty());
+
+        let mut scoped_principal = admin_principal.clone();
+        scoped_principal.is_master_admin = false;
+        scoped_principal.project_wide_permissions.clear();
+        let scoped_total = count_data_observability_attention(
+            &svc,
+            &project_id.to_string(),
+            &root_props,
+            &scoped_principal,
+            now_obs,
+        )
+        .await?;
+        assert_eq!(scoped_total, 8);
+        let (scoped_items, scoped_list_total) = read_data_observability_attention_items(
+            &svc,
+            &project_id.to_string(),
+            &root_props,
+            &scoped_principal,
+            now_obs,
+        )
+        .await?;
+        assert_eq!(scoped_list_total, 8);
+        assert!(!scoped_items.is_empty());
+
+        let mut unauth_principal = admin_principal;
+        unauth_principal.is_master_admin = false;
+        unauth_principal.permissions.clear();
+        unauth_principal.project_wide_permissions.clear();
+        assert!(read_data_observability_attention_items(
+            &svc,
+            &project_id.to_string(),
+            &root_props,
+            &unauth_principal,
+            now_obs,
+        )
+        .await
+        .is_err());
+
+        // Cleanup
+        let _ = sqlx::query(r#"DELETE FROM "DataReconciliation" WHERE "_id" = $1"#)
+            .bind(recon_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "DataProduct" WHERE "_id" = $1"#)
+            .bind(prod_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "DataCheck" WHERE "_id" = $1"#)
+            .bind(check_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "DataPipeline" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "DataAsset" WHERE "_id" = $1"#)
+            .bind(asset_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "DataStore" WHERE "_id" = $1"#)
+            .bind(store_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "TeamPermission" WHERE "_id" = $1"#)
+            .bind(team_perm_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "TeamMember" WHERE "teamId" = $1"#)
+            .bind(team_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Team" WHERE "_id" = $1"#)
+            .bind(team_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "User" WHERE "_id" = $1"#)
+            .bind(user_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Project" WHERE "_id" IN ($1, $2, $3)"#)
+            .bind(project_id)
+            .bind(blocked_project_id)
+            .bind(sso_project_id)
+            .execute(&pool)
+            .await;
+        Ok(())
+    }
+}

@@ -4,14 +4,23 @@
 //! store a migration's table is in. All of it kept apart from the point.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_ai::code_fix::telemetry_scope::ScopedService;
-use ou_ai::production_review::scope::RumApplicationOfRepository;
+use ou_ai::code_fix::telemetry_scope::{RepositoryServices, ScopedService};
+use ou_ai::code_task::readiness::ResolvableRepository;
+use ou_ai::production_review::runner::{RepositoryPrivacy, SensitiveDataInput};
+use ou_ai::production_review::scope::{
+    ProductionReviewScope, RumApplicationFacts, RumApplicationOfRepository, ScopeReads,
+};
 use ou_ai::production_review::sensitive_report::{
     ProductionReviewLeakJson, ProductionReviewLeakStoreJson, ProductionReviewLeakTableColumnJson,
     ProductionReviewLeakTableJson, SensitiveDataColumn, SensitiveDataLeakKind, SensitiveDataSink,
 };
+use ou_code_host::hosts::types::CodeHostChangedFile;
+use ou_db_pg::DbError;
+use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
@@ -89,7 +98,10 @@ fn store() -> StoreRow {
         name: "acme-card-exports".to_string(),
         kind: kind::AWS_S3_BUCKET.to_string(),
         sensitivity: Some("Restricted".to_string()),
-        data_type_ids: vec!["credit-card-number".to_string(), "email-address".to_string()],
+        data_type_ids: vec![
+            "credit-card-number".to_string(),
+            "email-address".to_string(),
+        ],
         ..StoreRow::default()
     }
 }
@@ -100,7 +112,14 @@ fn point_of(
     telemetry: &TelemetryKnowledge,
     is_fail_on: bool,
 ) -> Option<ProductionReviewLeakJson> {
-    to_point(candidate, stores, telemetry, None, is_fail_on, &mut HashMap::new())
+    to_point(
+        candidate,
+        stores,
+        telemetry,
+        None,
+        is_fail_on,
+        &mut HashMap::new(),
+    )
 }
 
 fn no_telemetry() -> TelemetryKnowledge {
@@ -111,11 +130,19 @@ fn no_telemetry() -> TelemetryKnowledge {
 fn a_store_of_restricted_data_its_severity_and_the_store_kept_apart() {
     let point = point_of(&bucket_candidate(), &[store()], &no_telemetry(), true);
     let point = point.as_ref();
-    assert_eq!(point.map(|point| point.sensitivity.as_str()), Some("Confidential"));
-    assert_eq!(point.map(|point| point.severity.as_str()), Some("Critical"));
-    assert_eq!(point.map(|point| (point.is_blocking, point.fails_check)), Some((true, true)));
     assert_eq!(
-        point.and_then(|point| point.production.as_ref()).and_then(|production| production.store.clone()),
+        point.map(|point| point.sensitivity.as_str()),
+        Some("Confidential")
+    );
+    assert_eq!(point.map(|point| point.severity.as_str()), Some("Critical"));
+    assert_eq!(
+        point.map(|point| (point.is_blocking, point.fails_check)),
+        Some((true, true))
+    );
+    assert_eq!(
+        point
+            .and_then(|point| point.production.as_ref())
+            .and_then(|production| production.store.clone()),
         Some(ProductionReviewLeakStoreJson {
             data_store_id: BUCKET_STORE_ID.to_string(),
             name: "acme-card-exports".to_string(),
@@ -133,7 +160,15 @@ fn a_store_marked_public_by_design_gets_no_point_for_being_public_but_one_for_th
         is_public_by_design: true,
         ..store()
     };
-    assert_eq!(point_of(&bucket_candidate(), &[by_design.clone()], &no_telemetry(), true), None);
+    assert_eq!(
+        point_of(
+            &bucket_candidate(),
+            std::slice::from_ref(&by_design),
+            &no_telemetry(),
+            true
+        ),
+        None
+    );
     let unencrypted = SensitiveDataCandidate {
         check_id: "not-encrypted-at-rest".to_string(),
         is_blocking: false,
@@ -143,12 +178,18 @@ fn a_store_marked_public_by_design_gets_no_point_for_being_public_but_one_for_th
 }
 
 #[test]
-fn a_store_that_holds_nothing_sensitive_gets_a_point_that_never_fails_and_none_its_check_does_not_raise() {
+fn a_store_that_holds_nothing_sensitive_gets_a_point_that_never_fails_and_none_its_check_does_not_raise(
+) {
     let public = StoreRow {
         sensitivity: Some("Public".to_string()),
         ..store()
     };
-    let point = point_of(&bucket_candidate(), std::slice::from_ref(&public), &no_telemetry(), true);
+    let point = point_of(
+        &bucket_candidate(),
+        std::slice::from_ref(&public),
+        &no_telemetry(),
+        true,
+    );
     assert_eq!(
         point.map(|point| (point.is_blocking, point.fails_check, point.severity)),
         Some((false, false, "Low".to_string()))
@@ -158,7 +199,10 @@ fn a_store_that_holds_nothing_sensitive_gets_a_point_that_never_fails_and_none_i
         is_blocking: false,
         ..bucket_candidate()
     };
-    assert_eq!(point_of(&unencrypted, &[public], &no_telemetry(), true), None);
+    assert_eq!(
+        point_of(&unencrypted, &[public], &no_telemetry(), true),
+        None
+    );
 }
 
 #[test]
@@ -197,7 +241,8 @@ fn no_store_known_the_rules_own_word_and_with_the_switch_off_nothing_fails() {
         Some((true, true, None))
     );
     assert_eq!(
-        point_of(&bucket_candidate(), &[store()], &no_telemetry(), false).map(|point| point.fails_check),
+        point_of(&bucket_candidate(), &[store()], &no_telemetry(), false)
+            .map(|point| point.fails_check),
         Some(false)
     );
 }
@@ -249,7 +294,10 @@ fn email_rule(service_id: Option<&str>) -> CoveringScrubRule {
     }
 }
 
-fn service_telemetry(findings: Vec<FindingRow>, rules: Vec<CoveringScrubRule>) -> TelemetryKnowledge {
+fn service_telemetry(
+    findings: Vec<FindingRow>,
+    rules: Vec<CoveringScrubRule>,
+) -> TelemetryKnowledge {
     TelemetryKnowledge {
         services_by_path: HashMap::from([(
             "services/checkout/src/signup.ts".to_string(),
@@ -267,7 +315,8 @@ fn held_of(point: Option<ProductionReviewLeakJson>) -> Option<ProductionReviewLe
 }
 
 #[test]
-fn what_the_services_telemetry_held_its_own_location_first_then_another_of_the_same_data_two_at_most() {
+fn what_the_services_telemetry_held_its_own_location_first_then_another_of_the_same_data_two_at_most(
+) {
     let production = held_of(point_of(
         &email_candidate(),
         &[],
@@ -287,14 +336,25 @@ fn what_the_services_telemetry_held_its_own_location_first_then_another_of_the_s
             .and_then(|production| production.held_before.as_ref())
             .map(|held| held
                 .iter()
-                .map(|place| (place.location.as_str(), place.service_name.as_str(), place.store_kind.as_str()))
+                .map(|place| (
+                    place.location.as_str(),
+                    place.service_name.as_str(),
+                    place.store_kind.as_str()
+                ))
                 .collect::<Vec<_>>()),
         Some(vec![
             ("attributes.email", "checkout-api", kind::TELEMETRY_LOGS),
-            ("attributes.user.email", "checkout-api", kind::TELEMETRY_LOGS),
+            (
+                "attributes.user.email",
+                "checkout-api",
+                kind::TELEMETRY_LOGS
+            ),
         ])
     );
-    assert_eq!(production.and_then(|production| production.masked_at_ingest_by), None);
+    assert_eq!(
+        production.and_then(|production| production.masked_at_ingest_by),
+        None
+    );
 }
 
 #[test]
@@ -302,7 +362,10 @@ fn masked_at_ingest_where_it_is_written_still_a_point_that_says_by_what() {
     let named = held_of(point_of(
         &email_candidate(),
         &[],
-        &service_telemetry(vec![logs_finding("attributes.email", true)], vec![email_rule(None)]),
+        &service_telemetry(
+            vec![logs_finding("attributes.email", true)],
+            vec![email_rule(None)],
+        ),
         true,
     ));
     assert_eq!(
@@ -316,7 +379,10 @@ fn masked_at_ingest_where_it_is_written_still_a_point_that_says_by_what() {
         &service_telemetry(vec![logs_finding("attributes.email", true)], Vec::new()),
         true,
     ));
-    assert_eq!(unnamed.and_then(|production| production.masked_at_ingest_by), Some(String::new()));
+    assert_eq!(
+        unnamed.and_then(|production| production.masked_at_ingest_by),
+        Some(String::new())
+    );
 }
 
 #[test]
@@ -353,7 +419,10 @@ fn replays_store(store_id: &str, application_id: &str) -> StoreRow {
     StoreRow {
         id: id(store_id),
         kind: kind::TELEMETRY_SESSION_REPLAYS.to_string(),
-        store_key: Some(telemetry_store_key(application_id, kind::TELEMETRY_SESSION_REPLAYS)),
+        store_key: Some(telemetry_store_key(
+            application_id,
+            kind::TELEMETRY_SESSION_REPLAYS,
+        )),
         ..StoreRow::default()
     }
 }
@@ -368,7 +437,8 @@ fn replay_finding(location: &str) -> FindingRow {
 fn browser_log() -> SensitiveDataCandidate {
     SensitiveDataCandidate {
         path: PAYMENT_PATH.to_string(),
-        line_text: "    logger.warn(\"Payment declined\", { \"user.email\": customer.email });".to_string(),
+        line_text: "    logger.warn(\"Payment declined\", { \"user.email\": customer.email });"
+            .to_string(),
         subject: "user.email".to_string(),
         where_: Some("logger.warn".to_string()),
         location: Some("attributes.user.email".to_string()),
@@ -422,7 +492,13 @@ fn a_browser_logs_point_the_applications_browser_logs_held_it_named_for_the_appl
     let production = held_of(point_of(
         &browser_log(),
         &[],
-        &front_end(vec![replay_finding("logs.attributes.user.email")], None, None, Vec::new(), Vec::new()),
+        &front_end(
+            vec![replay_finding("logs.attributes.user.email")],
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+        ),
         true,
     ));
     assert_eq!(
@@ -472,7 +548,10 @@ fn a_log_point_is_told_only_of_its_own_kind_of_record_and_a_session_point_of_the
         ),
         true,
     ));
-    assert_eq!(locations_of(session), Some(vec!["sessions.identifiedUserLabel".to_string()]));
+    assert_eq!(
+        locations_of(session),
+        Some(vec!["sessions.identifiedUserLabel".to_string()])
+    );
 }
 
 #[test]
@@ -529,11 +608,15 @@ fn a_browser_spans_point_the_browser_spans_attribute_never_a_browser_logs() {
         ),
         true,
     ));
-    assert_eq!(locations_of(production), Some(vec!["spans.attributes.user.email".to_string()]));
+    assert_eq!(
+        locations_of(production),
+        Some(vec!["spans.attributes.user.email".to_string()])
+    );
 }
 
 #[test]
-fn a_file_that_may_be_either_the_services_logs_and_the_applications_browser_logs_each_named_for_its_own() {
+fn a_file_that_may_be_either_the_services_logs_and_the_applications_browser_logs_each_named_for_its_own(
+) {
     let production = held_of(point_of(
         &browser_log(),
         &[],
@@ -542,7 +625,10 @@ fn a_file_that_may_be_either_the_services_logs_and_the_applications_browser_logs
                 replay_finding("logs.attributes.user.email"),
                 logs_finding("attributes.user.email", false),
             ],
-            Some(vec![logs_store(), replays_store(REPLAYS_STORE_ID, RUM_APP_ID)]),
+            Some(vec![
+                logs_store(),
+                replays_store(REPLAYS_STORE_ID, RUM_APP_ID),
+            ]),
             None,
             vec![checkout_api()],
             Vec::new(),
@@ -550,10 +636,17 @@ fn a_file_that_may_be_either_the_services_logs_and_the_applications_browser_logs
         true,
     ));
     assert_eq!(
-        production.and_then(|production| production.held_before).map(|held| held
-            .into_iter()
-            .map(|place| (place.service_name, place.store_kind, place.location, place.owner_kind))
-            .collect::<Vec<_>>()),
+        production
+            .and_then(|production| production.held_before)
+            .map(|held| held
+                .into_iter()
+                .map(|place| (
+                    place.service_name,
+                    place.store_kind,
+                    place.location,
+                    place.owner_kind
+                ))
+                .collect::<Vec<_>>()),
         Some(vec![
             (
                 "storefront-web".to_string(),
@@ -614,7 +707,13 @@ fn a_browser_logs_message_is_told_of_another_place_its_browser_logs_held_the_sam
     let production = held_of(point_of(
         &body,
         &[],
-        &front_end(vec![replay_finding("logs.attributes.user.email")], None, None, Vec::new(), Vec::new()),
+        &front_end(
+            vec![replay_finding("logs.attributes.user.email")],
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+        ),
         true,
     ));
     assert_eq!(
@@ -638,7 +737,13 @@ fn only_a_rule_of_every_service_masks_a_front_ends_records_and_none_a_sessions_u
     let own = point_of(
         &browser_log(),
         &[],
-        &front_end(Vec::new(), None, None, Vec::new(), vec![email_rule(Some(SERVICE_ID))]),
+        &front_end(
+            Vec::new(),
+            None,
+            None,
+            Vec::new(),
+            vec![email_rule(Some(SERVICE_ID))],
+        ),
         true,
     );
     assert_eq!(own.map(|point| point.production), Some(None));
@@ -654,11 +759,31 @@ fn only_a_rule_of_every_service_masks_a_front_ends_records_and_none_a_sessions_u
 #[test]
 fn a_columns_location_read_for_a_table() {
     for (location, table, named, column) in [
-        ("public.customers.ssn_last4", "customers", "public.customers", "ssn_last4"),
+        (
+            "public.customers.ssn_last4",
+            "customers",
+            "public.customers",
+            "ssn_last4",
+        ),
         ("customers.ssn", "customers", "customers", "ssn"),
-        ("analytics.public.customers.email", "customers", "analytics.public.customers", "email"),
-        ("Public.Customers.SSN", "customers", "Public.Customers", "SSN"),
-        ("customers.address.city", "customers", "customers", "address.city"),
+        (
+            "analytics.public.customers.email",
+            "customers",
+            "analytics.public.customers",
+            "email",
+        ),
+        (
+            "Public.Customers.SSN",
+            "customers",
+            "Public.Customers",
+            "SSN",
+        ),
+        (
+            "customers.address.city",
+            "customers",
+            "customers",
+            "address.city",
+        ),
     ] {
         assert_eq!(
             parse_column_location(location, table),
@@ -676,7 +801,11 @@ fn a_columns_location_read_for_a_table() {
         "a.b.c.customers.ssn",
         "",
     ] {
-        assert_eq!(parse_column_location(location, "customers"), None, "{location}");
+        assert_eq!(
+            parse_column_location(location, "customers"),
+            None,
+            "{location}"
+        );
     }
 }
 
@@ -750,7 +879,8 @@ fn knowledge() -> TableKnowledge {
 }
 
 #[test]
-fn a_point_is_told_the_store_the_table_is_in_what_it_holds_and_the_column_that_holds_the_same_data() {
+fn a_point_is_told_the_store_the_table_is_in_what_it_holds_and_the_column_that_holds_the_same_data()
+{
     assert_eq!(
         read_table_known(&ssn_column(), &knowledge()),
         Some((
@@ -801,7 +931,10 @@ fn other_kinds_of_data_the_table_holds_are_named_never_as_the_same_data() {
     assert_eq!(table.as_ref().map(|table| table.same_data.len()), Some(0));
     let mut names = table.map(|table| table.data_type_names).unwrap_or_default();
     names.sort();
-    assert_eq!(names, vec!["Email address".to_string(), "Phone number".to_string()]);
+    assert_eq!(
+        names,
+        vec!["Email address".to_string(), "Phone number".to_string()]
+    );
 }
 
 #[test]
@@ -819,7 +952,11 @@ fn the_most_sensitive_kinds_first_three_at_most_each_once() {
         &TableKnowledge {
             findings: vec![
                 named("Email address", "Confidential", "public.customers.email"),
-                named("Email address", "Confidential", "public.customers.backup_email"),
+                named(
+                    "Email address",
+                    "Confidential",
+                    "public.customers.backup_email",
+                ),
                 column_finding("public.customers.ssn"),
                 named("City", "Internal", "public.customers.city"),
                 named("Phone number", "Confidential", "public.customers.phone"),
@@ -827,7 +964,9 @@ fn the_most_sensitive_kinds_first_three_at_most_each_once() {
             ..knowledge()
         },
     );
-    let names = known.map(|(_, table)| table.data_type_names).unwrap_or_default();
+    let names = known
+        .map(|(_, table)| table.data_type_names)
+        .unwrap_or_default();
     assert_eq!(names.len(), 3);
     assert_eq!(names[0], "US Social Security number");
     assert!(!names.contains(&"City".to_string()));
@@ -873,7 +1012,10 @@ fn a_store_not_encrypted_at_rest_says_so() {
                 ..knowledge()
             },
         );
-        assert_eq!(known.and_then(|(store, _)| store.is_not_encrypted_at_rest), said);
+        assert_eq!(
+            known.and_then(|(store, _)| store.is_not_encrypted_at_rest),
+            said
+        );
     }
 }
 
@@ -892,7 +1034,10 @@ fn a_table_only_data_observability_watches_its_store_its_schema() {
             ..knowledge()
         },
     );
-    assert_eq!(known.as_ref().map(|(store, _)| store.name.as_str()), Some("orders-db"));
+    assert_eq!(
+        known.as_ref().map(|(store, _)| store.name.as_str()),
+        Some("orders-db")
+    );
     assert_eq!(
         known.map(|(_, table)| table),
         Some(ProductionReviewLeakTableJson {
@@ -905,7 +1050,8 @@ fn a_table_only_data_observability_watches_its_store_its_schema() {
 }
 
 #[test]
-fn of_several_stores_the_one_the_repositorys_services_use_then_productions_then_the_one_found_holding_data() {
+fn of_several_stores_the_one_the_repositorys_services_use_then_productions_then_the_one_found_holding_data(
+) {
     let used = read_table_known(
         &ssn_column(),
         &TableKnowledge {
@@ -919,8 +1065,14 @@ fn of_several_stores_the_one_the_repositorys_services_use_then_productions_then_
             }],
         },
     );
-    assert_eq!(used.as_ref().map(|(store, _)| store.name.as_str()), Some("orders-db-staging"));
-    assert_eq!(used.as_ref().map(|(_, table)| table.other_store_count), Some(1));
+    assert_eq!(
+        used.as_ref().map(|(store, _)| store.name.as_str()),
+        Some("orders-db-staging")
+    );
+    assert_eq!(
+        used.as_ref().map(|(_, table)| table.other_store_count),
+        Some(1)
+    );
     // Its own findings only: the other store's column is not this table's.
     assert_eq!(used.map(|(_, table)| table.same_data.len()), Some(0));
     let staging_finding = FindingRow {
@@ -931,11 +1083,17 @@ fn of_several_stores_the_one_the_repositorys_services_use_then_productions_then_
         &ssn_column(),
         &TableKnowledge {
             stores: vec![staging_store(), db_store()],
-            findings: vec![staging_finding.clone(), column_finding("public.customers.ssn_last4")],
+            findings: vec![
+                staging_finding.clone(),
+                column_finding("public.customers.ssn_last4"),
+            ],
             assets: Vec::new(),
         },
     );
-    assert_eq!(production.map(|(store, _)| store.name), Some("orders-db".to_string()));
+    assert_eq!(
+        production.map(|(store, _)| store.name),
+        Some("orders-db".to_string())
+    );
     let found = read_table_known(
         &ssn_column(),
         &TableKnowledge {
@@ -955,7 +1113,10 @@ fn of_several_stores_the_one_the_repositorys_services_use_then_productions_then_
             }],
         },
     );
-    assert_eq!(found.map(|(store, _)| store.name), Some("orders-db-staging".to_string()));
+    assert_eq!(
+        found.map(|(store, _)| store.name),
+        Some("orders-db-staging".to_string())
+    );
 }
 
 #[test]
@@ -989,7 +1150,8 @@ fn nothing_known_no_table_named_another_tables_columns_no_store_holding_it_not_a
 }
 
 #[test]
-fn on_the_point_production_knows_the_store_and_the_table_but_its_severity_and_failing_are_the_columns_own() {
+fn on_the_point_production_knows_the_store_and_the_table_but_its_severity_and_failing_are_the_columns_own(
+) {
     let tables = TableKnowledge {
         stores: vec![StoreRow {
             sensitivity: Some("Public".to_string()),
@@ -997,15 +1159,33 @@ fn on_the_point_production_knows_the_store_and_the_table_but_its_severity_and_fa
         }],
         ..knowledge()
     };
-    let point = to_point(&ssn_column(), &[], &no_telemetry(), Some(&tables), true, &mut HashMap::new());
-    let without = to_point(&ssn_column(), &[], &no_telemetry(), None, true, &mut HashMap::new());
+    let point = to_point(
+        &ssn_column(),
+        &[],
+        &no_telemetry(),
+        Some(&tables),
+        true,
+        &mut HashMap::new(),
+    );
+    let without = to_point(
+        &ssn_column(),
+        &[],
+        &no_telemetry(),
+        None,
+        true,
+        &mut HashMap::new(),
+    );
     let production = point.as_ref().and_then(|point| point.production.as_ref());
     assert_eq!(
-        production.and_then(|production| production.store.as_ref()).map(|store| store.name.as_str()),
+        production
+            .and_then(|production| production.store.as_ref())
+            .map(|store| store.name.as_str()),
         Some("orders-db")
     );
     assert_eq!(
-        production.and_then(|production| production.table.as_ref()).map(|table| table.name.as_str()),
+        production
+            .and_then(|production| production.table.as_ref())
+            .map(|table| table.name.as_str()),
         Some("public.customers")
     );
     let facts = |point: &Option<ProductionReviewLeakJson>| {
@@ -1038,4 +1218,339 @@ fn the_tables_a_reviews_migrations_name_each_once() {
         ]),
         vec!["customers".to_string(), "orders".to_string()]
     );
+}
+
+struct StubScopeReads {
+    rum_apps: Vec<RumApplicationFacts>,
+}
+
+#[async_trait]
+impl ScopeReads for StubScopeReads {
+    async fn repository_services(
+        &self,
+        _project_id: Uuid,
+        _code_repository_id: Uuid,
+    ) -> Result<RepositoryServices, DbError> {
+        Ok(RepositoryServices {
+            repository: None,
+            services: Vec::new(),
+            gap: None,
+        })
+    }
+
+    async fn resolvable_repositories(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<Vec<ResolvableRepository>, DbError> {
+        Ok(Vec::new())
+    }
+
+    async fn rum_applications(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<Vec<RumApplicationFacts>, DbError> {
+        Ok(self.rum_apps.clone())
+    }
+}
+
+struct FixedPrivacy(bool);
+
+#[async_trait]
+impl RepositoryPrivacy for FixedPrivacy {
+    async fn is_private(&self) -> bool {
+        self.0
+    }
+}
+
+#[tokio::test]
+async fn live_pg_sensitive_data_section_reads_custom_types_stores_telemetry_rum_and_migrations(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let repo_id = Uuid::new_v4();
+    let service_id = Uuid::new_v4();
+    let rum_app_id = Uuid::new_v4();
+    let now = Utc::now();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Review Co', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("rev-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'checkout-api', $3)"#,
+    )
+    .bind(service_id)
+    .bind(project_id)
+    .bind(format!("checkout-{}", service_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // 1. Custom data type with nameHints
+    let custom_dt_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataSecurityCustomDataType"
+             ("_id", "version", "projectId", "name", "sensitivity", "category", "nameHints", "isEnabled")
+           VALUES ($1, 1, $2, 'Loyalty Token', 'Confidential', 'Auth', $3, TRUE)"#,
+    )
+    .bind(custom_dt_id)
+    .bind(project_id)
+    .bind(json!(["loyalty_token"]))
+    .execute(&pool)
+    .await?;
+
+    // 2. DataStore rows: S3 bucket (infrastructure), telemetry logs, RUM session replays, and orders Postgres DB
+    let bucket_id = Uuid::new_v4();
+    let logs_id = Uuid::new_v4();
+    let rum_store_id = Uuid::new_v4();
+    let db_id = Uuid::new_v4();
+    let rum_key = telemetry_store_key(&rum_app_id.to_string(), kind::TELEMETRY_SESSION_REPLAYS);
+
+    for (sid, name, k, sens, svc, skey, exp, dts) in [
+        (
+            bucket_id,
+            "acme-card-exports",
+            kind::AWS_S3_BUCKET,
+            "Restricted",
+            None,
+            "aws:s3:acme-card-exports",
+            "Public",
+            json!(["credit-card-number", "email-address"]),
+        ),
+        (
+            logs_id,
+            "checkout-api logs",
+            kind::TELEMETRY_LOGS,
+            "Confidential",
+            Some(service_id),
+            "telemetry:logs:checkout-api",
+            "Private",
+            json!(["email-address"]),
+        ),
+        (
+            rum_store_id,
+            "web-app replays",
+            kind::TELEMETRY_SESSION_REPLAYS,
+            "Confidential",
+            None,
+            rum_key.as_str(),
+            "Private",
+            json!(["email-address"]),
+        ),
+        (
+            db_id,
+            "orders-db",
+            kind::POSTGRESQL,
+            "Restricted",
+            None,
+            "postgres:orders-db",
+            "Public",
+            json!(["ssn"]),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "DataStore"
+                 ("_id", "version", "projectId", "name", "kind", "sensitivity",
+                  "serviceId", "storeKey", "exposure", "dataTypeIds", "isPublicByDesign", "isArchived")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, FALSE)"#,
+        )
+        .bind(sid)
+        .bind(project_id)
+        .bind(name)
+        .bind(k)
+        .bind(sens)
+        .bind(svc)
+        .bind(skey)
+        .bind(exp)
+        .bind(dts)
+        .execute(&pool)
+        .await?;
+    }
+
+    // 3. Findings on telemetry logs, RUM replays, and database column
+    for (ds_id, fkey, dt_id, dt_name, loc, loc_kind) in [
+        (
+            logs_id,
+            "fk-logs-email",
+            "email-address",
+            "Email address",
+            "attributes.email",
+            "LogAttribute",
+        ),
+        (
+            rum_store_id,
+            "fk-rum-email",
+            "email-address",
+            "Email address",
+            "logs.email",
+            "SessionReplay",
+        ),
+        (
+            db_id,
+            "fk-db-email",
+            "email-address",
+            "Email address",
+            "public.customers.email",
+            "Column",
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "DataStoreFinding"
+                 ("_id", "version", "projectId", "dataStoreId", "findingKey", "dataTypeId", "dataTypeName",
+                  "location", "locationKind", "sensitivity", "lastSeenAt", "isScrubbed",
+                  "isSuppressed", "matchCount", "isConfirmed", "isAiSuggested")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'Confidential', $9, FALSE, FALSE, 5, TRUE, FALSE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(ds_id)
+        .bind(fkey)
+        .bind(dt_id)
+        .bind(dt_name)
+        .bind(loc)
+        .bind(loc_kind)
+        .bind(now)
+        .execute(&pool)
+        .await?;
+    }
+
+    // 4. Watched DataAsset + DataAssetUsage linking `customers` to orders-db and checkout-api
+    let asset_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataAsset"
+             ("_id", "version", "projectId", "dataStoreId", "name", "schemaName",
+              "assetKey", "dataStoreName", "isDropped")
+           VALUES ($1, 1, $2, $3, 'customers', 'public', 'orders.public.customers', 'orders-db', FALSE)"#,
+    )
+    .bind(asset_id)
+    .bind(project_id)
+    .bind(db_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataAssetUsage"
+             ("_id", "version", "projectId", "dataAssetId", "dataStoreId", "serviceId",
+              "serviceName", "accessKind", "usageKey", "firstSeenAt", "lastSeenAt")
+           VALUES ($1, 1, $2, $3, $4, $5, 'checkout-api', 'Read', 'uk-cust-read', $6, $6)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(db_id)
+    .bind(service_id)
+    .bind(now)
+    .execute(&pool)
+    .await?;
+
+    let scope = Arc::new(ProductionReviewScope::new(Arc::new(StubScopeReads {
+        rum_apps: vec![RumApplicationFacts {
+            id: rum_app_id,
+            name: "web-app".into(),
+            app_identifier: "web-app".into(),
+        }],
+    })));
+    let sec = SensitiveDataSection::new(pool.clone(), scope);
+    assert!(format!("{sec:?}").contains("SensitiveDataSection"));
+
+    let scoped = vec![ScopedService {
+        id: service_id,
+        name: "checkout-api".into(),
+        method: "stack-trace",
+        evidence: String::new(),
+        path_in_repository: None,
+    }];
+    let files = vec![
+        CodeHostChangedFile {
+            filename: "web/src/signup.tsx".into(),
+            previous_filename: None,
+            status: "modified".into(),
+            additions: 1,
+            deletions: 0,
+            patch: Some("@@ -1,1 +1,2 @@\n+logger.info('signup', { email: user.email });".into()),
+        },
+        CodeHostChangedFile {
+            filename: "infra/s3.tf".into(),
+            previous_filename: None,
+            status: "modified".into(),
+            additions: 3,
+            deletions: 0,
+            patch: Some(
+                "@@ -1,1 +1,4 @@\n+resource \"aws_s3_bucket\" \"exports\" {\n+  bucket = \"acme-card-exports\"\n+  acl    = \"public-read\"\n+}".into(),
+            ),
+        },
+        CodeHostChangedFile {
+            filename: "migrations/002_add_ssn.sql".into(),
+            previous_filename: None,
+            status: "added".into(),
+            additions: 1,
+            deletions: 0,
+            patch: Some("@@ -0,0 +1 @@\n+ALTER TABLE public.customers ADD COLUMN ssn TEXT;".into()),
+        },
+    ];
+
+    let private_privacy = FixedPrivacy(true);
+    let out = sec
+        .find(SensitiveDataInput {
+            project_id,
+            code_repository_id: repo_id,
+            files: &files,
+            services: &scoped,
+            is_fail_on: true,
+            privacy: &private_privacy,
+            now,
+        })
+        .await?;
+    assert!(
+        out.points.len() >= 2,
+        "expected points across telemetry/infra/migration: {out:?}"
+    );
+    assert!(
+        out.points.iter().any(|l| l
+            .production
+            .as_ref()
+            .and_then(|p| p.store.as_ref())
+            .is_some()),
+        "expected production store enrichment: {out:?}"
+    );
+    assert!(
+        out.points.iter().any(|l| l
+            .production
+            .as_ref()
+            .and_then(|p| p.held_before.as_ref())
+            .is_some()),
+        "expected telemetry held_before enrichment: {out:?}"
+    );
+    assert!(
+        out.points.iter().any(|l| l
+            .production
+            .as_ref()
+            .and_then(|p| p.table.as_ref())
+            .is_some()),
+        "expected migration table enrichment on private repo: {out:?}"
+    );
+
+    // Public repo skips table knowledge lookup!
+    let public_privacy = FixedPrivacy(false);
+    let pub_out = sec
+        .find(SensitiveDataInput {
+            project_id,
+            code_repository_id: repo_id,
+            files: &files[2..3],
+            services: &scoped,
+            is_fail_on: false,
+            privacy: &public_privacy,
+            now,
+        })
+        .await?;
+    assert!(pub_out.points.iter().all(|l| l
+        .production
+        .as_ref()
+        .and_then(|p| p.table.as_ref())
+        .is_none()));
+    Ok(())
 }

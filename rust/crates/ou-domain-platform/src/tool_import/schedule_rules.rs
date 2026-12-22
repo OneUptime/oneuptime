@@ -920,4 +920,100 @@ mod tests {
         );
         assert_eq!(resolve_imported_timezone("Mars/Base"), None);
     }
+
+    #[test]
+    fn weekly_restrictions_midnight_rollover_and_calendar_unit_math_work() {
+        let reference = Utc
+            .with_ymd_and_hms(2026, 3, 4, 12, 0, 0)
+            .single()
+            .unwrap_or_default();
+
+        // Weekly restriction with 24:00 rollover to next day + invalid window ignored.
+        let weekly = ImportedRestriction::Weekly {
+            windows: vec![
+                ImportedWeeklyWindow {
+                    start_day: "Friday".into(),
+                    start_time: "09:00".into(),
+                    end_day: "Friday".into(),
+                    end_time: "24:00".into(),
+                },
+                ImportedWeeklyWindow {
+                    start_day: "NotADay".into(),
+                    start_time: "09:00".into(),
+                    end_day: "Monday".into(),
+                    end_time: "17:00".into(),
+                },
+            ],
+        };
+        let cols = layer_columns(
+            &rotation("weekly", Some(weekly), None),
+            "Weekly Layer",
+            2,
+            "UTC",
+            reference,
+        );
+        let r = &cols["restrictionTimes"]["value"];
+        assert_eq!(r["restrictionType"], json!("Weekly"));
+        let wlist = r["weeklyRestrictionTimes"].as_array();
+        assert_eq!(wlist.map(Vec::len), Some(1));
+        assert_eq!(r["weeklyRestrictionTimes"][0]["endDay"], json!("Saturday"));
+
+        // Empty/all-invalid weekly restriction falls back to None.
+        let empty_weekly = ImportedRestriction::Weekly {
+            windows: vec![ImportedWeeklyWindow {
+                start_day: "BadDay".into(),
+                start_time: "xx:yy".into(),
+                end_day: "Monday".into(),
+                end_time: "12:00".into(),
+            }],
+        };
+        let cols_none = layer_columns(
+            &rotation("empty", Some(empty_weekly), None),
+            "None Layer",
+            1,
+            "UTC",
+            reference,
+        );
+        assert_eq!(
+            cols_none["restrictionTimes"]["value"]["restrictionType"],
+            json!("None")
+        );
+
+        // rotation_json clamps interval_count >= 1
+        assert_eq!(
+            rotation_json("Month", 0)["value"]["intervalCount"]["value"],
+            json!(1)
+        );
+
+        // add_calendar_units across Hour, Day, Week, Month, Year, unknown, and zero count.
+        let tz = tz_of("UTC");
+        assert_eq!(
+            add_calendar_units(reference, "Hour", 3, tz),
+            reference + Duration::hours(3)
+        );
+        assert_eq!(
+            add_calendar_units(reference, "Day", 2, tz),
+            reference + Duration::days(2)
+        );
+        assert_eq!(
+            add_calendar_units(reference, "Week", 1, tz),
+            reference + Duration::weeks(1)
+        );
+        let plus_month = add_calendar_units(reference, "Month", 1, tz);
+        assert_eq!(
+            plus_month,
+            Utc.with_ymd_and_hms(2026, 4, 4, 12, 0, 0)
+                .single()
+                .unwrap_or_default()
+        );
+        let plus_year = add_calendar_units(reference, "Year", 1, tz);
+        assert_eq!(
+            plus_year,
+            Utc.with_ymd_and_hms(2027, 3, 4, 12, 0, 0)
+                .single()
+                .unwrap_or_default()
+        );
+        assert_eq!(add_calendar_units(reference, "Month", 0, tz), reference);
+        assert_eq!(add_calendar_units(reference, "Decade", 1, tz), reference);
+    }
 }

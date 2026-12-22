@@ -1153,4 +1153,260 @@ mod tests {
         assert!(!subset.is_empty());
         assert!(subset.len() < pruned.len());
     }
+
+    #[test]
+    fn sort_and_lenient_json_readers_cover_all_validation_and_ordering_paths() {
+        let now = dt("2026-10-20T12:00:00.000Z");
+        let r_ended_old = RefusedTelemetry {
+            signal: "Logs".into(),
+            kind: KIND_BUDGET_USED_UP.into(),
+            scope: "project".into(),
+            scope_id: "p1".into(),
+            scope_name: String::new(),
+            from: iso(now - chrono::Duration::hours(5)),
+            to: Some(iso(now - chrono::Duration::hours(4))),
+            refused_bytes: 100,
+            refused_requests: 2,
+        };
+        let r_ended_new = RefusedTelemetry {
+            from: iso(now - chrono::Duration::hours(2)),
+            to: Some(iso(now - chrono::Duration::hours(1))),
+            ..r_ended_old.clone()
+        };
+        let r_ongoing_old = RefusedTelemetry {
+            from: iso(now - chrono::Duration::hours(3)),
+            to: None,
+            ..r_ended_old.clone()
+        };
+        let r_ongoing_new = RefusedTelemetry {
+            from: iso(now - chrono::Duration::minutes(30)),
+            to: None,
+            ..r_ended_old.clone()
+        };
+        let sorted = sort_refused_telemetry_for_reading(&[
+            r_ended_old.clone(),
+            r_ongoing_old.clone(),
+            r_ended_new.clone(),
+            r_ongoing_new.clone(),
+        ]);
+        assert_eq!(sorted[0].from, r_ongoing_new.from);
+        assert_eq!(sorted[1].from, r_ongoing_old.from);
+        assert_eq!(sorted[2].from, r_ended_new.from);
+        assert_eq!(sorted[3].from, r_ended_old.from);
+
+        // Lenient entry & list readers
+        assert!(read_refused_telemetry_entry(&json!("not-an-object")).is_none());
+        assert!(read_refused_telemetry_entry(&json!({
+            "signal": "Metrics", "kind": "rate-limited", "scope": "project", "from": "2026-10-20T00:00:00Z", "to": null
+        }))
+        .is_none());
+        assert!(read_refused_telemetry_entry(&json!({
+            "signal": "Logs", "kind": "rate-limited", "scope": "project", "from": "2026-10-20T00:00:00Z", "to": "bad-date"
+        }))
+        .is_none());
+        let parsed_list = read_refused_telemetry_list(Some(&json!([
+            {
+                "signal": "Logs",
+                "kind": "budget-used-up",
+                "scope": "ingestion-key",
+                "scopeId": "k1",
+                "scopeName": "Prod Key",
+                "from": "2026-10-20T10:00:00.000Z",
+                "to": null,
+                "refusedBytes": "500",
+                "refusedRequests": 3
+            },
+            {
+                "signal": "Traces",
+                "kind": "rate-limited",
+                "scope": "team",
+                "scopeId": "t1",
+                "scopeName": "SRE",
+                "from": "2026-10-20T09:00:00.000Z",
+                "to": "2026-10-20T09:15:00.000Z",
+                "refusedBytes": -5,
+                "refusedRequests": 7
+            },
+            { "bad": true }
+        ])));
+        assert_eq!(parsed_list.len(), 2);
+        assert_eq!(parsed_list[0].refused_bytes, 500);
+        assert_eq!(parsed_list[1].refused_bytes, 0);
+        assert!(read_refused_telemetry_list(None).is_empty());
+
+        // Observation & record reader (valid + invalid cases)
+        assert_eq!(
+            read_refused_telemetry_record(None),
+            RefusedTelemetryRecord::default()
+        );
+        let mut scan_map = Map::new();
+        scan_map.insert(
+            REFUSED_TELEMETRY_OBSERVATION_RESULT_KEY.into(),
+            json!({
+                "observedAt": "2026-10-20T12:00:00.000Z",
+                "dayStartsAt": "2026-10-20T00:00:00.000Z",
+                "dayResetsAt": "2026-10-21T00:00:00.000Z",
+                "scopes": [
+                    "skip-non-obj",
+                    { "scope": "invalid", "scopeId": "x" },
+                    { "scope": "label", "scopeId": "" },
+                    {
+                        "scope": "label",
+                        "scopeId": "l1",
+                        "droppedBytes": 120,
+                        "droppedRequests": 2,
+                        "throttledRequests": 1,
+                        "isUsedUp": true
+                    }
+                ]
+            }),
+        );
+        scan_map.insert(
+            REFUSED_TELEMETRY_RESULT_KEY.into(),
+            serde_json::to_value(&parsed_list).unwrap_or(Value::Null),
+        );
+        let rec = read_refused_telemetry_record(Some(&scan_map));
+        assert_eq!(rec.refusals.len(), 2);
+        assert_eq!(rec.observation.as_ref().map(|o| o.scopes.len()), Some(1));
+        assert!(read_observation(Some(&json!({
+            "observedAt": "bad",
+            "dayStartsAt": "2026-10-20T00:00:00.000Z",
+            "dayResetsAt": "2026-10-21T00:00:00.000Z"
+        })))
+        .is_none());
+
+        // Also cover team/label/ingestion-key scope readers + unavailable status fallback
+        let team_status = json!({
+            "countersAvailable": true,
+            "dayStartsAt": "2026-10-20T00:00:00.000Z",
+            "resetsAt": "2026-10-21T00:00:00.000Z",
+            "ingestionKeys": [{
+                "scope": "ingestion-key",
+                "ingestionKeyId": "k1",
+                "ingestionKeyName": "Prod Key",
+                "signals": [{ "signal": "Logs", "state": "exhausted", "droppedBytes": 100, "droppedRequests": 1, "throttledRequests": 0 }]
+            }],
+            "teamsAndLabels": [
+                {
+                    "scope": "team",
+                    "teamId": "t1",
+                    "teamName": "SRE",
+                    "signals": [{ "signal": "Logs", "state": "ok", "droppedBytes": 0, "droppedRequests": 0, "throttledRequests": 2 }]
+                },
+                {
+                    "scope": "label",
+                    "labelId": "l1",
+                    "labelName": "Tier1",
+                    "signals": [{ "signal": "Logs", "state": "ok", "droppedBytes": 0, "droppedRequests": 0, "throttledRequests": 1 }]
+                }
+            ]
+        });
+        let baseline_obs = RefusedTelemetryRecord {
+            observation: Some(RefusedTelemetryObservation {
+                observed_at: "2026-10-20T11:55:00.000Z".into(),
+                day_starts_at: "2026-10-20T00:00:00.000Z".into(),
+                day_resets_at: "2026-10-21T00:00:00.000Z".into(),
+                scopes: Vec::new(),
+            }),
+            refusals: Vec::new(),
+        };
+        let folded =
+            fold_refused_telemetry(&baseline_obs, Some(&team_status), "Logs", "proj-1", now);
+        assert_eq!(folded.refusals.len(), 3);
+        let unavail = fold_refused_telemetry(
+            &folded,
+            Some(&json!({ "countersAvailable": false })),
+            "Logs",
+            "proj-1",
+            now,
+        );
+        assert_eq!(unavail.refusals.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn live_pg_valkey_reads_budget_status_cache_and_project_refused_telemetry(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let valkey_url = std::env::var("OU_TEST_VALKEY_URL")
+            .unwrap_or_else(|_| "redis://127.0.0.1:56379".into());
+        let valkey = ValkeyCacheBackend::connect(&valkey_url).await.ok();
+        clear_refused_telemetry_cache();
+
+        let project_id = Uuid::new_v4();
+        let now = Utc::now();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Budget Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("bud-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let log_scan = json!({
+            "refusedTelemetry": [{
+                "signal": "Logs",
+                "kind": "rate-limited",
+                "scope": "project",
+                "scopeId": project_id.to_string(),
+                "scopeName": "",
+                "from": iso(now - chrono::Duration::minutes(20)),
+                "to": iso(now - chrono::Duration::minutes(10)),
+                "refusedBytes": 0,
+                "refusedRequests": 5
+            }]
+        });
+        let trace_scan = json!({
+            "refusedTelemetry": [{
+                "signal": "Traces",
+                "kind": "budget-used-up",
+                "scope": "project",
+                "scopeId": project_id.to_string(),
+                "scopeName": "",
+                "from": iso(now - chrono::Duration::minutes(30)),
+                "to": null,
+                "refusedBytes": 2048,
+                "refusedRequests": 4
+            }]
+        });
+        sqlx::query(
+            r#"INSERT INTO "SecurityLogSource" ("_id", "version", "projectId", "isEnabled", "lastScanResult")
+               VALUES ($1, 1, $2, TRUE, $3)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(&log_scan)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "SecurityTelemetrySource" ("_id", "version", "projectId", "kind", "isEnabled", "lastScanResult")
+               VALUES ($1, 1, $2, 'traces', TRUE, $3)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(&trace_scan)
+        .execute(&pool)
+        .await?;
+
+        // First call populates status cache; second hits cached entry!
+        let _ = read_budget_status(&pool, None, project_id, now).await;
+        if let Some(ref vk) = valkey {
+            let first = read_budget_status(&pool, Some(vk), project_id, now).await;
+            let second = read_budget_status(&pool, Some(vk), project_id, now).await;
+            assert_eq!(first.is_some(), second.is_some());
+        }
+        let all = read_refused_telemetry_for_project(&pool, valkey.as_ref(), project_id, now).await;
+        assert_eq!(all.len(), 2);
+        assert!(all
+            .iter()
+            .any(|r| r.signal == "Logs" && r.refused_requests == 5));
+        assert!(all
+            .iter()
+            .any(|r| r.signal == "Traces" && r.refused_bytes == 2048));
+        log_failed_read(project_id, "test warning throttled");
+        log_failed_read(project_id, "test warning suppressed within interval");
+        Ok(())
+    }
 }

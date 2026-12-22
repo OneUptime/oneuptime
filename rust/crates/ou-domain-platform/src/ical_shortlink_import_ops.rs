@@ -1039,3 +1039,148 @@ pub fn new_short_link_record(
         created_at,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pg_store::PgPlatformStore;
+    use crate::state::{CallerPrincipal, CredentialKind, PlatformConfig};
+    use axum::http::HeaderMap;
+    use ou_db_pg::{InteractionProps, UserPermission, UserTenantAccessPermission, UserType};
+    use std::collections::HashSet;
+
+    #[tokio::test]
+    async fn tool_import_route_handlers_and_version_handler_work_against_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'TI Routes', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("ti-rt-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "slug", "email", "isEmailVerified", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'Importer', $2, $3, true, NOW(), NOW())"#,
+        )
+        .bind(user_id)
+        .bind(format!("ti-u-{}", user_id.simple()))
+        .bind(format!("ti-u-{}@example.test", user_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let cfg = PlatformConfig::default();
+        let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &cfg));
+        let in_mem = PlatformDomainState::in_memory();
+        let state = Arc::new(PlatformDomainState::with_components(
+            cfg,
+            pg_store,
+            in_mem.data_source_executor.clone(),
+            in_mem.oauth_provider.clone(),
+            in_mem.health_probe.clone(),
+        ));
+
+        let mk_headers = || {
+            let mut props = InteractionProps {
+                user_id: Some(user_id.to_string()),
+                tenant_id: Some(project_id.to_string()),
+                user_type: UserType::User,
+                ..Default::default()
+            };
+            props.user_tenant_access_permission.insert(
+                project_id.to_string().to_ascii_lowercase(),
+                UserTenantAccessPermission {
+                    permissions: vec![UserPermission::allow("ProjectOwner")],
+                    is_sso_sign_in_awaited: false,
+                },
+            );
+            let principal = CallerPrincipal {
+                kind: CredentialKind::HumanSession,
+                user_id: Some(user_id.to_string()),
+                user_name: None,
+                project_id: Some(project_id.to_string()),
+                permissions: HashSet::from(["ProjectOwner".to_string()]),
+                project_wide_permissions: HashSet::from(["ProjectOwner".to_string()]),
+                blocked_permissions: HashSet::new(),
+                label_blocked_permissions: HashSet::new(),
+                is_master_admin: false,
+                is_project_member: true,
+                is_read_only: false,
+            };
+            RequestHeaders::for_test(HeaderMap::new(), Some(principal), props)
+        };
+
+        // 1. version_handler
+        let ver = version_handler(State(Arc::clone(&state))).await;
+        assert!(ver.0.get("version").is_some());
+
+        // 2. tool_import_list_runs initially empty
+        let list = tool_import_list_runs(State(Arc::clone(&state)), mk_headers()).await?;
+        assert!(list.0["runs"].is_array());
+
+        // 3. tool_import_upload with valid Uptime Kuma JSON backup -> creates runId
+        let upload_body = json!({
+            "source": "UptimeKuma",
+            "fileName": "kuma.json",
+            "content": json!({
+                "version": "1.23.0",
+                "monitorList": [{
+                    "id": 1,
+                    "name": "Homepage",
+                    "type": "http",
+                    "url": "https://example.com",
+                    "interval": 60,
+                    "active": true
+                }]
+            }).to_string()
+        });
+        let uploaded =
+            tool_import_upload(State(Arc::clone(&state)), mk_headers(), Json(upload_body)).await?;
+        let run_id = uploaded.0["runId"]
+            .as_str()
+            .ok_or("expected runId")?
+            .to_string();
+
+        // 4. tool_import_get_run returns ReadyToReview plan
+        let got = tool_import_get_run(
+            State(Arc::clone(&state)),
+            mk_headers(),
+            Path(run_id.clone()),
+        )
+        .await?;
+        assert_eq!(got.0["run"]["status"], json!("ReadyToReview"));
+
+        // 5. tool_import_start_run starts import
+        let started = tool_import_start_run(
+            State(Arc::clone(&state)),
+            mk_headers(),
+            Path(run_id.clone()),
+            Json(json!({ "selectedKeys": ["Monitor:1"] })),
+        )
+        .await?;
+        assert_eq!(started.0["started"], json!(true));
+
+        // 6. tool_import_cancel_run cancels the run
+        let cancelled =
+            tool_import_cancel_run(State(Arc::clone(&state)), mk_headers(), Path(run_id)).await?;
+        assert_eq!(cancelled.0["cancelled"], json!(true));
+
+        // 7. tool_import_read starts a PagerDuty read run
+        let read_res = tool_import_read(
+            State(Arc::clone(&state)),
+            mk_headers(),
+            Json(json!({ "source": "PagerDuty", "apiKey": "pd-test-key-123456" })),
+        )
+        .await?;
+        assert!(read_res.0["runId"].is_string());
+        Ok(())
+    }
+}

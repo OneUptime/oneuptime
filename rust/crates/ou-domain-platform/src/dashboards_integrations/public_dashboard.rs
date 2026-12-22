@@ -1914,3 +1914,676 @@ fn shape_data_source_table_result(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build_router;
+    use crate::caller::PlatformAuth;
+    use crate::pg_store::PgPlatformStore;
+    use crate::public_dashboard::PROJECT_METRICS_DATA_SOURCE_ID;
+    use crate::state::{
+        InMemoryPlatformStore, SliType, SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
+    };
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use chrono::Utc;
+    use http_body_util::BodyExt;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver};
+    use std::collections::BTreeMap;
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    #[test]
+    fn metric_aggregation_and_interval_sql_helpers_cover_all_variants() {
+        assert_eq!(parse_metric_aggregation_fn(Some("Sum")), "sum(value)");
+        assert_eq!(parse_metric_aggregation_fn(Some("min")), "min(value)");
+        assert_eq!(parse_metric_aggregation_fn(Some("Max")), "max(value)");
+        assert_eq!(parse_metric_aggregation_fn(Some("count")), "count()");
+        assert_eq!(parse_metric_aggregation_fn(None), "avg(value)");
+
+        let now = Utc::now();
+        for (req, expected) in [
+            (Some("1m"), "INTERVAL 1 MINUTE"),
+            (Some("5m"), "INTERVAL 5 MINUTE"),
+            (Some("15m"), "INTERVAL 15 MINUTE"),
+            (Some("1h"), "INTERVAL 1 HOUR"),
+            (Some("1d"), "INTERVAL 1 DAY"),
+        ] {
+            assert_eq!(
+                parse_metric_interval_sql(now - chrono::Duration::hours(1), now, req),
+                expected
+            );
+        }
+        assert!(!parse_metric_interval_sql(now - chrono::Duration::days(60), now, None).is_empty());
+        assert!(!parse_metric_interval_sql(now - chrono::Duration::hours(2), now, None).is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_pg_and_in_memory_resolve_public_slo_target_and_metric_types() -> TestResult {
+        let project_id = Uuid::new_v4();
+        let slo_a = Uuid::new_v4();
+        let slo_b = Uuid::new_v4();
+        let slo_dup1 = Uuid::new_v4();
+        let slo_dup2 = Uuid::new_v4();
+
+        // 1. In-memory resolve_public_slo_target_id: pinned, unique, duplicate 400, missing 404
+        let mem = Arc::new(InMemoryPlatformStore::new());
+        let mk_slo = |id: Uuid, name: &str| SloRecord {
+            id: id.to_string(),
+            project_id: project_id.to_string(),
+            name: name.into(),
+            target_percentage: 99.9,
+            window_type: SloWindowType::Rolling,
+            window_days: Some(30),
+            timezone: Some("UTC".into()),
+            multi_monitor_mode: SloMultiMonitorMode::AnyDown,
+            monitor_ids: Vec::new(),
+            monitor_names: BTreeMap::new(),
+            downtime_status_ids: Vec::new(),
+            monitor_timelines: Vec::new(),
+            monitor_first_measured_at: BTreeMap::new(),
+            event_buckets: Vec::new(),
+            metric_query_config: None,
+            status: SloStatus::Healthy,
+            sli_type: SliType::MonitorUptime,
+            at_risk_threshold_percentage: 25.0,
+            active_policy_tier_id: None,
+            active_policy_tier_name: None,
+            deployments_allowed: true,
+            deployments_frozen_at: None,
+        };
+        mem.seed_slo(mk_slo(slo_a, "Checkout SLO"));
+        mem.seed_slo(mk_slo(slo_dup1, "Dup SLO"));
+        mem.seed_slo(mk_slo(slo_dup2, "Dup SLO"));
+        let base_mem = PlatformDomainState::in_memory();
+        let mem_state = PlatformDomainState {
+            store: Arc::clone(&mem) as Arc<dyn crate::state::PlatformStore>,
+            ..base_mem
+        };
+        assert_eq!(
+            resolve_public_slo_target_id(
+                &mem_state,
+                &project_id.to_string(),
+                &SloWidgetTarget::Pinned(slo_a)
+            )
+            .await?,
+            slo_a.to_string()
+        );
+        assert_eq!(
+            resolve_public_slo_target_id(
+                &mem_state,
+                &project_id.to_string(),
+                &SloWidgetTarget::Selected("Checkout SLO".into())
+            )
+            .await?,
+            slo_a.to_string()
+        );
+        assert!(matches!(
+            resolve_public_slo_target_id(
+                &mem_state,
+                &project_id.to_string(),
+                &SloWidgetTarget::Selected("Dup SLO".into())
+            )
+            .await,
+            Err(PlatformError::BadData(_))
+        ));
+        assert!(matches!(
+            resolve_public_slo_target_id(
+                &mem_state,
+                &project_id.to_string(),
+                &SloWidgetTarget::Selected("Ghost".into())
+            )
+            .await,
+            Err(PlatformError::NotFound(_))
+        ));
+
+        // 2. Live PG resolve_public_slo_target_id + public dashboard metric-types endpoint!
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'PubDash Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("pd-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        for (id, name, slug) in [
+            (slo_a, "API Availability", "api-avail"),
+            (slo_b, "Dup PG SLO", "dup-pg-1"),
+            (slo_dup1, "Dup PG SLO", "dup-pg-2"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ServiceLevelObjective"
+                     ("_id", "version", "projectId", "name", "slug", "sliType", "targetPercentage",
+                      "windowType", "windowDays", "multiMonitorMode", "sloStatus", "isEnabled",
+                      "isArchived", "atRiskThresholdPercentage", "deploymentsAllowed")
+                   VALUES ($1, 1, $2, $3, $4, 'Monitor Uptime', 99.9, 'Rolling', 30, 'AnyDown',
+                           'Healthy', TRUE, FALSE, 25.0, TRUE)"#,
+            )
+            .bind(id)
+            .bind(project_id)
+            .bind(name)
+            .bind(slug)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "MetricType" ("_id", "version", "projectId", "name", "unit", "isMonotonic")
+               VALUES ($1, 1, $2, 'http_requests_total', '1', TRUE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let dash_id = Uuid::new_v4();
+        let view_config = json!({
+            "components": [{
+                "componentType": "Chart",
+                "id": "w1",
+                "arguments": {
+                    "metricQueryConfig": {
+                        "metricQueryData": {
+                            "filterData": { "metricName": "http_requests_total" }
+                        }
+                    }
+                }
+            }]
+        });
+        sqlx::query(
+            r#"INSERT INTO "Dashboard"
+                 ("_id", "version", "projectId", "name", "slug", "isPublicDashboard", "dashboardViewConfig")
+               VALUES ($1, 1, $2, 'Public Metrics', 'public-metrics', TRUE, $3)"#,
+        )
+        .bind(dash_id)
+        .bind(project_id)
+        .bind(&view_config)
+        .execute(&pool)
+        .await?;
+
+        let base_pg = PlatformDomainState::in_memory();
+        let pg_store = PgPlatformStore::new(pool.clone(), &base_pg.config);
+        let pg_state = Arc::new(PlatformDomainState {
+            store: Arc::new(pg_store),
+            ..base_pg
+        });
+
+        assert_eq!(
+            resolve_public_slo_target_id(
+                &pg_state,
+                &project_id.to_string(),
+                &SloWidgetTarget::Selected("API Availability".into())
+            )
+            .await?,
+            slo_a.to_string()
+        );
+        assert!(matches!(
+            resolve_public_slo_target_id(
+                &pg_state,
+                &project_id.to_string(),
+                &SloWidgetTarget::Selected("Dup PG SLO".into())
+            )
+            .await,
+            Err(PlatformError::BadData(_))
+        ));
+        assert!(matches!(
+            resolve_public_slo_target_id(
+                &pg_state,
+                &project_id.to_string(),
+                &SloWidgetTarget::Selected("Missing PG".into())
+            )
+            .await,
+            Err(PlatformError::NotFound(_))
+        ));
+
+        let app = build_router(
+            pg_state,
+            PlatformAuth::new(Arc::new(InMemoryAuthResolver::default()) as Arc<dyn AuthResolver>),
+        );
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/dashboard/metric-types/{dash_id}"))
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))?;
+        let resp = app.oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&resp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(body["metricTypes"][0]["name"], json!("http_requests_total"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn public_dashboard_assets_promql_slo_resources_and_clickhouse_slo_history_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mem = Arc::new(InMemoryPlatformStore::new());
+        let project_id = Uuid::new_v4().to_string();
+        let dash_id = Uuid::new_v4().to_string();
+        let slo_id = Uuid::new_v4();
+
+        let mut assets = std::collections::BTreeMap::new();
+        assets.insert("favicon".into(), vec![0x00, 0x00, 0x01, 0x00]);
+        assets.insert("logo".into(), vec![0x89, 0x50, 0x4E, 0x47]);
+        let mut stored_queries = std::collections::BTreeMap::new();
+        stored_queries.insert("w-prom".into(), "up".into());
+
+        let dash = DashboardRecord {
+            id: dash_id.clone(),
+            project_id: project_id.clone(),
+            name: "Ops Dash".into(),
+            is_public: true,
+            assets,
+            stored_promql_queries: stored_queries,
+            ..DashboardRecord::default()
+        };
+        mem.seed_dashboard(dash.clone());
+        mem.seed_slo(crate::state::SloRecord {
+            id: slo_id.to_string(),
+            project_id: project_id.clone(),
+            name: "Checkout SLO".into(),
+            sli_type: crate::state::SliType::MonitorUptime,
+            target_percentage: 99.9,
+            window_type: crate::state::SloWindowType::Rolling,
+            window_days: Some(30),
+            timezone: Some("UTC".into()),
+            multi_monitor_mode: crate::state::SloMultiMonitorMode::AnyDown,
+            monitor_ids: Vec::new(),
+            monitor_names: std::collections::BTreeMap::new(),
+            downtime_status_ids: Vec::new(),
+            monitor_timelines: Vec::new(),
+            monitor_first_measured_at: std::collections::BTreeMap::new(),
+            event_buckets: Vec::new(),
+            metric_query_config: None,
+            status: crate::state::SloStatus::Healthy,
+            at_risk_threshold_percentage: 25.0,
+            active_policy_tier_id: None,
+            active_policy_tier_name: None,
+            deployments_allowed: true,
+            deployments_frozen_at: None,
+        });
+
+        let base = PlatformDomainState::in_memory();
+        let state = Arc::new(PlatformDomainState {
+            store: Arc::clone(&mem) as Arc<dyn crate::state::PlatformStore>,
+            ..base
+        });
+
+        let anon = || RequestHeaders::anonymous(axum::http::HeaderMap::new());
+
+        // 1. Assets: favicon, logo, missing dark logo, and IP-forbidden favicon
+        let fav =
+            dashboard_favicon(State(Arc::clone(&state)), anon(), Path(dash_id.clone())).await?;
+        assert_eq!(fav.status(), StatusCode::OK);
+        let logo = dashboard_logo(State(Arc::clone(&state)), anon(), Path(dash_id.clone())).await?;
+        assert_eq!(logo.status(), StatusCode::OK);
+        assert!(
+            dashboard_dark_logo(State(Arc::clone(&state)), anon(), Path(dash_id.clone()))
+                .await
+                .is_err()
+        );
+
+        // IP-whitelisted dashboard refuses unlisted visitor favicon with 403
+        let mut ip_dash = dash.clone();
+        ip_dash.id = Uuid::new_v4().to_string();
+        ip_dash.ip_whitelist = vec!["198.51.100.5".into()];
+        mem.seed_dashboard(ip_dash.clone());
+        let mut req_h = axum::http::HeaderMap::new();
+        req_h.insert(
+            axum::http::HeaderName::from_static("x-forwarded-for"),
+            axum::http::HeaderValue::from_static("203.0.113.9"),
+        );
+        let forbidden = dashboard_favicon(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(req_h),
+            Path(ip_dash.id.clone()),
+        )
+        .await;
+        assert!(matches!(forbidden, Err(PlatformError::Forbidden(_))));
+
+        // 2. PromQL query validation branches + valid stored query execution
+        assert!(dashboard_promql_query(
+            State(Arc::clone(&state)),
+            anon(),
+            Path(dash_id.clone()),
+            Json(json!({})),
+        )
+        .await
+        .is_err());
+        assert!(dashboard_promql_query(
+            State(Arc::clone(&state)),
+            anon(),
+            Path(dash_id.clone()),
+            Json(json!({ "componentId": "w-prom", "queryIndex": -1 })),
+        )
+        .await
+        .is_err());
+        assert!(dashboard_promql_query(
+            State(Arc::clone(&state)),
+            anon(),
+            Path(dash_id.clone()),
+            Json(json!({
+                "componentId": "w-prom",
+                "startDate": "2026-06-02T00:00:00Z",
+                "endDate": "2026-06-01T00:00:00Z"
+            })),
+        )
+        .await
+        .is_err());
+        assert!(dashboard_promql_query(
+            State(Arc::clone(&state)),
+            anon(),
+            Path(dash_id.clone()),
+            Json(json!({ "componentId": "no-such-widget" })),
+        )
+        .await
+        .is_err());
+        let prom_ok = dashboard_promql_query(
+            State(Arc::clone(&state)),
+            anon(),
+            Path(dash_id.clone()),
+            Json(json!({
+                "componentId": "w-prom",
+                "startDate": "2026-06-01T00:00:00Z",
+                "endDate": "2026-06-01T01:00:00Z"
+            })),
+        )
+        .await?;
+        assert_eq!(prom_ok.0["resultKind"], json!("TimeSeries"));
+
+        // 3. in_memory_resource_rows across Pinned, Selected, slo-list, and other
+        let mk_policy =
+            |rt: &'static str, target: Option<crate::public_dashboard_lists::SloTarget>| {
+                crate::public_dashboard_lists::ResourceListPolicy {
+                    resource_type: rt,
+                    component_type: rt.to_string(),
+                    query: Map::new(),
+                    select: Map::new(),
+                    sort: Vec::new(),
+                    limit: 10,
+                    resolved_state_filter: None,
+                    sort_choice: None,
+                    slo_target: target,
+                }
+            };
+        assert_eq!(
+            in_memory_resource_rows(
+                &state,
+                &dash,
+                &mk_policy(
+                    "slo",
+                    Some(crate::public_dashboard_lists::SloTarget::Pinned(slo_id))
+                ),
+            )
+            .await?
+            .len(),
+            1
+        );
+        assert_eq!(
+            in_memory_resource_rows(
+                &state,
+                &dash,
+                &mk_policy(
+                    "slo",
+                    Some(crate::public_dashboard_lists::SloTarget::Selected(
+                        "Checkout SLO".into(),
+                    )),
+                ),
+            )
+            .await?
+            .len(),
+            1
+        );
+        assert_eq!(
+            in_memory_resource_rows(&state, &dash, &mk_policy("slo-list", None))
+                .await?
+                .len(),
+            1
+        );
+        assert!(
+            in_memory_resource_rows(&state, &dash, &mk_policy("incident-list", None))
+                .await?
+                .is_empty()
+        );
+
+        // 4. js_parse_int & collect_metric_filter_attribute_keys_recursive
+        assert_eq!(js_parse_int("42px"), Some(42));
+        assert_eq!(js_parse_int("nope"), None);
+        let mut attr_keys = std::collections::BTreeSet::new();
+        collect_metric_filter_attribute_keys_recursive(
+            &json!({
+                "filterData": { "attributes": { "service.name": "api", "__proto__": "x", "": "y" } },
+                "nested": [{ "attributeFilters": { "env": "prod" } }]
+            }),
+            &mut attr_keys,
+        );
+        assert!(attr_keys.contains("service.name"));
+        assert!(attr_keys.contains("env"));
+        assert!(!attr_keys.contains("__proto__"));
+
+        // 5. Public dashboard SEO, overview, metadata, view-config, and domain lookup
+        let seo = dashboard_seo(State(Arc::clone(&state)), anon(), Path(dash_id.clone())).await?;
+        assert_eq!(seo.0["title"], json!("Ops Dash"));
+        let ov =
+            dashboard_overview(State(Arc::clone(&state)), anon(), Path(dash_id.clone())).await?;
+        assert!(ov.0.is_object());
+        let meta = dashboard_metadata(
+            State(Arc::clone(&state)),
+            anon(),
+            Path(dash_id.clone()),
+            Bytes::new(),
+        )
+        .await?;
+        assert!(meta.0.is_object());
+        let vc = dashboard_view_config(
+            State(Arc::clone(&state)),
+            anon(),
+            Path(dash_id.clone()),
+            Bytes::new(),
+        )
+        .await?;
+        assert!(vc.0.is_object());
+
+        // 6. Live PG + ClickHouse dashboard_slo_history_aggregate with real SloHistory rows!
+        if let (Some((_pg_db, pool)), Some((ch_db, ch_client))) = (
+            ou_db_pg::testing::fresh_pool().await?,
+            ou_db_ch::testing::fresh_clickhouse_tables(&["SloHistory"]).await?,
+        ) {
+            let pid = Uuid::new_v4();
+            let did = Uuid::new_v4();
+            let sid = Uuid::new_v4();
+            let now = chrono::Utc::now();
+
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+                   VALUES ($1, 1, 'SLO Hist Dash', $2, NOW(), NOW())"#,
+            )
+            .bind(pid)
+            .bind(format!("shd-{}", pid.simple()))
+            .execute(&pool)
+            .await?;
+
+            sqlx::query(
+                r#"INSERT INTO "ServiceLevelObjective"
+                     ("_id", "version", "projectId", "name", "slug", "targetPercentage", "windowDays", "windowType", "sliType", "sloStatus", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, 'Checkout SLO', $3, 99.9, 30, 'Rolling', 'Monitor Uptime', 'Healthy', NOW(), NOW())"#,
+            )
+            .bind(sid)
+            .bind(pid)
+            .bind(format!("shd-slo-{}", sid.simple()))
+            .execute(&pool)
+            .await?;
+
+            let comp_id = Uuid::new_v4().to_string();
+            let slo_view_cfg = json!({
+                "_type": "DashboardViewConfig",
+                "heightInDashboardUnits": 100,
+                "components": [{
+                    "_type": "DashboardComponent",
+                    "componentId": comp_id,
+                    "componentType": "Slo",
+                    "widthInDashboardUnits": 6,
+                    "heightInDashboardUnits": 6,
+                    "topInDashboardUnits": 0,
+                    "leftInDashboardUnits": 0,
+                    "minHeightInDashboardUnits": 1,
+                    "minWidthInDashboardUnits": 1,
+                    "arguments": {
+                        "serviceLevelObjectiveId": sid.to_string(),
+                        "displayType": "Chart",
+                        "sloMetric": "Sli"
+                    }
+                }]
+            });
+            sqlx::query(
+                r#"INSERT INTO "Dashboard"
+                     ("_id", "version", "projectId", "name", "slug", "isPublicDashboard", "dashboardViewConfig", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, 'SLO Public Dash', $3, true, $4, NOW(), NOW())"#,
+            )
+            .bind(did)
+            .bind(pid)
+            .bind(format!("shd-dash-{}", did.simple()))
+            .bind(&slo_view_cfg)
+            .execute(&pool)
+            .await?;
+
+            let bucket_ts = (now - chrono::Duration::minutes(15))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            let ch_sql = format!(
+                "INSERT INTO SloHistory (projectId, sloId, metricName, bucketStart, value, version, _id, createdAt) \
+                 VALUES ('{pid}', '{sid}', 'sli.percent', toDateTime('{bucket_ts}'), 99.95, 1, toString(generateUUIDv4()), now())"
+            );
+            ch_client.execute(&ch_sql).await?;
+
+            let mut ch_cfg = ou_db_ch::ClickHouseConfig::new(ch_db.server().base_url.clone());
+            ch_cfg.database = ch_db.database().to_string();
+            ch_cfg.username = ch_db.server().username.clone();
+            ch_cfg.password = ch_db.server().password.clone();
+
+            let cfg = crate::state::PlatformConfig {
+                clickhouse: Some(ch_cfg),
+                ..Default::default()
+            };
+            let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &cfg));
+            let in_mem = PlatformDomainState::in_memory();
+            let live_state = Arc::new(PlatformDomainState::with_components(
+                cfg,
+                pg_store,
+                in_mem.data_source_executor.clone(),
+                in_mem.oauth_provider.clone(),
+                in_mem.health_probe.clone(),
+            ));
+
+            let body = json!({
+                "componentId": comp_id,
+                "aggregateBy": {
+                    "startTimestamp": (now - chrono::Duration::hours(1)).to_rfc3339(),
+                    "endTimestamp": (now + chrono::Duration::minutes(5)).to_rfc3339()
+                }
+            })
+            .to_string();
+            let hist_resp = dashboard_slo_history_aggregate(
+                State(live_state),
+                anon(),
+                Path(did.to_string()),
+                Bytes::from(body),
+            )
+            .await?;
+            assert_eq!(hist_resp.0["data"].as_array().map(Vec::len), Some(1));
+        }
+
+        // 5. dashboard_promql_query validation, drawn widget, stored_promql_queries & variable interpolation
+        let p_dash_id = Uuid::new_v4().to_string();
+        let mut stored_q = std::collections::BTreeMap::new();
+        stored_q.insert("legacy-w".to_string(), "up{env=\"$env\"}".to_string());
+        mem.seed_dashboard(DashboardRecord {
+            id: p_dash_id.clone(),
+            project_id: dash.project_id.clone(),
+            name: "PromQL Dash".into(),
+            is_public: true,
+            stored_promql_queries: stored_q,
+            view_config: json!({
+                "_type": "DashboardViewConfig",
+                "variables": [
+                    { "id": "v1", "name": "env", "type": "Custom List", "defaultValue": "prod" }
+                ],
+                "components": [
+                    {
+                        "_type": "DashboardComponent",
+                        "componentId": "ds-w",
+                        "componentType": "DataSourceChart",
+                        "arguments": {
+                            "queries": [
+                                {
+                                    "id": "q1",
+                                    "dataSourceId": PROJECT_METRICS_DATA_SOURCE_ID,
+                                    "query": "rate(http_requests_total[5m])"
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "_type": "DashboardComponent",
+                        "componentId": "ds-val",
+                        "componentType": "DataSourceValue",
+                        "arguments": {
+                            "query": {
+                                "dataSourceId": PROJECT_METRICS_DATA_SOURCE_ID,
+                                "query": "up{env=\"$env\"}"
+                            }
+                        }
+                    }
+                ]
+            }),
+            ..DashboardRecord::default()
+        });
+        let now_p = state.config.now();
+        // Missing componentId, invalid queryIndex, invalid startDate/endDate, start>=end, missing widget
+        for bad_prom in [
+            json!({}),
+            json!({ "componentId": "ds-w", "queryIndex": -1 }),
+            json!({ "componentId": "ds-w", "startDate": "bad", "endDate": now_p.to_rfc3339() }),
+            json!({ "componentId": "ds-w", "startDate": now_p.to_rfc3339(), "endDate": "bad" }),
+            json!({ "componentId": "ds-w", "startDate": now_p.to_rfc3339(), "endDate": now_p.to_rfc3339() }),
+            json!({ "componentId": "ds-w", "queryIndex": 5 }),
+            json!({ "componentId": "unknown-w", "queryIndex": 0 }),
+            json!({ "componentId": "unknown-w", "queryIndex": 1 }),
+        ] {
+            assert!(dashboard_promql_query(
+                State(Arc::clone(&state)),
+                anon(),
+                Path(p_dash_id.clone()),
+                Json(bad_prom),
+            )
+            .await
+            .is_err());
+        }
+        // Valid calls: drawn widget with explicit window + legacy stored_promql_queries with default 1h window
+        let ok_drawn = dashboard_promql_query(
+            State(Arc::clone(&state)),
+            anon(),
+            Path(p_dash_id.clone()),
+            Json(json!({
+                "componentId": "ds-w",
+                "queryIndex": 0,
+                "startDate": (now_p - chrono::Duration::hours(1)).to_rfc3339(),
+                "endDate": now_p.to_rfc3339()
+            })),
+        )
+        .await?;
+        assert!(ok_drawn.0.is_object());
+
+        let ok_legacy = dashboard_promql_query(
+            State(Arc::clone(&state)),
+            anon(),
+            Path(p_dash_id),
+            Json(json!({ "componentId": "legacy-w" })),
+        )
+        .await?;
+        assert!(ok_legacy.0.is_object());
+        Ok(())
+    }
+}

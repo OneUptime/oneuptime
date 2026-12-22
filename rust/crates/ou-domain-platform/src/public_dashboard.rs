@@ -1718,3 +1718,474 @@ pub fn format_public_slo_record(slo: &SloRecord) -> Value {
         "errorBudgetRemainingEvents": Value::Null,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{SloMultiMonitorMode, SloWindowType};
+    use chrono::TimeZone;
+
+    #[test]
+    fn theme_type_checks_and_all_widget_settings_decisions_are_covered() {
+        assert_eq!(parse_dashboard_theme(Some("Dark")), "Dark");
+        assert_eq!(parse_dashboard_theme(Some("System")), "System");
+        assert_eq!(parse_dashboard_theme(Some("Light")), "Light");
+        assert_eq!(parse_dashboard_theme(None), "Light");
+
+        assert!(is_data_source_component_type("DataSourceChart"));
+        assert!(is_data_source_component_type("DataSourceValue"));
+        assert!(is_data_source_component_type("DataSourceGauge"));
+        assert!(is_data_source_component_type("DataSourceTable"));
+        assert!(!is_data_source_component_type("Chart"));
+
+        assert!(is_metric_component_type("Chart"));
+        assert!(is_metric_component_type("Value"));
+        assert!(is_metric_component_type("Gauge"));
+        assert!(is_metric_component_type("Table"));
+        assert!(!is_metric_component_type("Text"));
+
+        for known in [
+            "Chart",
+            "Value",
+            "Text",
+            "Clock",
+            "Table",
+            "Gauge",
+            "LogStream",
+            "LogChart",
+            "SecurityEventsList",
+            "SecurityEventsFlow",
+            "ProductAnalyticsFunnel",
+            "ProductAnalyticsRetention",
+            "CloudCost",
+            "TraceChart",
+            "TraceTable",
+            "TraceList",
+            "IncidentList",
+            "AlertList",
+            "MonitorList",
+            "Slo",
+            "SloList",
+            "Html",
+            "DataSourceChart",
+            "DataSourceValue",
+            "DataSourceGauge",
+            "DataSourceTable",
+            "KubernetesPodList",
+            "KubernetesNodeList",
+            "KubernetesNamespaceList",
+            "KubernetesDeploymentList",
+            "KubernetesStatefulSetList",
+            "KubernetesDaemonSetList",
+            "KubernetesJobList",
+            "KubernetesCronJobList",
+            "DockerHostList",
+            "PodmanHostList",
+            "DockerContainerList",
+            "DockerImageList",
+            "DockerNetworkList",
+            "DockerVolumeList",
+            "PodmanContainerList",
+            "PodmanImageList",
+            "PodmanNetworkList",
+            "PodmanVolumeList",
+            "HostList",
+            "ProxmoxNodeList",
+            "ProxmoxGuestList",
+            "VMwareHostList",
+            "VMwareVirtualMachineList",
+            "XcpNgHostList",
+            "XcpNgVmList",
+            "DockerSwarmNodeList",
+            "DockerSwarmServiceList",
+            "CephOsdList",
+            "CephPoolList",
+            "StorageArrayVolumeList",
+            "StorageArrayHardwareList",
+            "NetworkMap",
+        ] {
+            assert!(is_known_dashboard_component_type(known), "{known}");
+        }
+        assert!(!is_known_dashboard_component_type("UnknownFutureWidget"));
+    }
+
+    #[test]
+    fn sanitize_drawn_config_variables_summaries_and_widget_selection_cover_all_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert!(sanitize_public_dashboard_view_config(&Value::Null).is_none());
+
+        // Wrapped JSON string + DashboardViewConfig envelope + numeric-keyed components + DashboardComponent envelope + stringified arguments
+        let ds_chart_id = Uuid::new_v4().to_string();
+        let slo_widget_id = Uuid::new_v4().to_string();
+        let inner_config = json!({
+            "_type": "DashboardViewConfig",
+            "value": {
+                "heightInDashboardUnits": "80",
+                "timeRange": { "startDate": "now-1h" },
+                "refreshInterval": "5m",
+                "variables": [
+                    json!({
+                        "id": "v1",
+                        "name": "env",
+                        "type": "TelemetryAttribute",
+                        "attributeKey": "deployment.environment",
+                        "resourceScope": "service",
+                        "defaultValue": "prod",
+                        "query": "SECRET SQL"
+                    }).to_string(),
+                    {
+                        "id": "v2",
+                        "name": "lbl",
+                        "type": "ProjectLabel",
+                        "labelOptions": ["tier-1"],
+                        "selectedValues": ["tier-1"]
+                    },
+                    {
+                        "id": "v3",
+                        "name": "custom",
+                        "type": "CustomList",
+                        "customListValues": ["a", "b"],
+                        "selectedValue": "a"
+                    }
+                ],
+                "components": {
+                    "1": {
+                        "_type": "DashboardComponent",
+                        "value": {
+                            "componentId": { "_type": "ObjectID", "value": ds_chart_id },
+                            "componentType": "DataSourceChart",
+                            "topInDashboardUnits": "2",
+                            "leftInDashboardUnits": 0,
+                            "widthInDashboardUnits": 0,
+                            "heightInDashboardUnits": -5,
+                            "arguments": json!({
+                                "chartTitle": "Built-in PromQL",
+                                "queries": [
+                                    { "id": "q1", "dataSourceId": PROJECT_METRICS_DATA_SOURCE_ID, "query": "up{env=\"{{env}}\"}", "legend": "up" }
+                                ]
+                            }).to_string()
+                        }
+                    },
+                    "0": {
+                        "componentType": "DataSourceValue",
+                        "arguments": {
+                            "title": "External SQL Stripped",
+                            "query": { "dataSourceId": "external-pg-id", "query": "SELECT secret FROM users" }
+                        }
+                    },
+                    "2": {
+                        "componentType": "DataSourceTable",
+                        "arguments": {
+                            "tableTitle": "Metrics Table",
+                            "query": json!({ "dataSourceId": PROJECT_METRICS_DATA_SOURCE_ID, "query": "http_total{env=\"$env\"}" }).to_string()
+                        }
+                    },
+                    "3": {
+                        "componentId": slo_widget_id,
+                        "componentType": "Html",
+                        "arguments": {
+                            "html": "<b>ok</b>",
+                            "allowScripts": true,
+                            "javascript": "console.log(1)",
+                            "secretExtra": "stripped"
+                        }
+                    },
+                    "4": {
+                        "componentType": "Html",
+                        "arguments": {
+                            "html": "<i>no js</i>",
+                            "allowScripts": false,
+                            "javascript": "alert(1)"
+                        }
+                    },
+                    "5": {
+                        "componentType": "Chart",
+                        "arguments": {
+                            "chartTitle": "CPU",
+                            "chartDescription": "Host CPU",
+                            "metricQueryConfigs": [{ "metricName": "system.cpu.usage" }]
+                        }
+                    },
+                    "6": {
+                        "componentType": "UnknownCustomCard",
+                        "arguments": { "secret": "gone" }
+                    }
+                }
+            }
+        });
+        let raw_wrapped = Value::String(inner_config.to_string());
+        let drawn = get_drawn_view_config(&raw_wrapped);
+        let comps = drawn["components"].as_array().ok_or("components array")?;
+        // External DataSourceValue stripped -> 6 widgets remain
+        assert_eq!(comps.len(), 6);
+        assert_eq!(comps[0]["componentType"], json!("DataSourceChart"));
+        // Query text stripped from public view config!
+        assert!(comps[0]["arguments"]["queries"][0].get("query").is_none());
+        assert_eq!(comps[2]["arguments"]["javascript"], json!("console.log(1)"));
+        assert!(comps[2]["arguments"].get("secretExtra").is_none());
+        assert!(comps[3]["arguments"].get("javascript").is_none());
+        assert_eq!(drawn["refreshInterval"], json!("5m"));
+        assert!(drawn["variables"][0].get("query").is_none());
+
+        // Drawn data source widgets & stored PromQL extraction
+        let ds_widgets = extract_drawn_data_source_widgets(&raw_wrapped);
+        assert_eq!(ds_widgets.len(), 2);
+        assert_eq!(ds_widgets[0].result_kind, "TimeSeries");
+        assert_eq!(ds_widgets[1].result_kind, "Table");
+        let stored_promql = extract_stored_promql_queries(&raw_wrapped);
+        assert_eq!(stored_promql.len(), 2);
+
+        // Variable interpolation & control-char/brace rejection
+        let vars = drawn["variables"].as_array().ok_or("vars")?;
+        let interpolated =
+            interpolate_dashboard_promql_variables("up{env=\"{{env}}\",c=\"$custom\"}", vars)?;
+        assert_eq!(interpolated, "up{env=\"prod\",c=\"a\"}");
+        assert!(interpolate_dashboard_promql_variables(
+            "up{env=\"{{env}}\"}",
+            &[json!({"name": "env", "selectedValue": "bad\nline"})]
+        )
+        .is_err());
+        assert!(interpolate_dashboard_promql_variables(
+            "up{env=\"{{env}}\"}",
+            &[json!({"name": "env", "selectedValue": "{{nested}}"})]
+        )
+        .is_err());
+
+        // Attribute keys, summaries, and metrics used
+        let attr_keys = collect_dashboard_variable_attribute_keys(&drawn);
+        assert!(attr_keys.contains("deployment.environment"));
+        let summaries = build_public_component_summaries(&drawn);
+        assert_eq!(summaries.len(), 6);
+        let metrics_used = collect_public_dashboard_metrics_used(&drawn);
+        assert_eq!(metrics_used, vec!["system.cpu.usage".to_string()]);
+
+        // select_public_resource_widget: missing, single-default, multi-requires-id, invalid UUID, non-string, exact match
+        assert!(select_public_resource_widget(&drawn, &["Slo"], None).is_err());
+        assert!(select_public_resource_widget(&drawn, &["Chart"], None).is_ok());
+        assert!(select_public_resource_widget(&drawn, &["Html"], None).is_err());
+        assert!(select_public_resource_widget(&drawn, &["Html"], Some(&json!(123))).is_err());
+        assert!(
+            select_public_resource_widget(&drawn, &["Html"], Some(&json!("not-a-uuid"))).is_err()
+        );
+        assert!(select_public_resource_widget(
+            &drawn,
+            &["Html"],
+            Some(&json!(Uuid::new_v4().to_string()))
+        )
+        .is_err());
+        assert!(
+            select_public_resource_widget(&drawn, &["Html"], Some(&json!(slo_widget_id))).is_ok()
+        );
+
+        // resolve_dashboard_variable_selections
+        let resolved = resolve_dashboard_variable_selections(
+            &drawn,
+            Some(&json!([
+                { "id": "v1", "selectedValue": "staging", "selectedValues": ["staging"] }
+            ])),
+        );
+        assert_eq!(resolved[0]["selectedValue"], json!("staging"));
+        assert_eq!(resolved[0]["selectedValues"], json!(["staging"]));
+
+        // Array root & single component object unwrapping
+        let arr_drawn = get_drawn_view_config(&json!([
+            { "componentType": "Text", "arguments": { "text": "Hi" } },
+            { "componentType": "Text", "arguments": { "text": "Dup" } }
+        ]));
+        assert_eq!(arr_drawn["components"].as_array().map(Vec::len), Some(2));
+        let single_drawn = get_drawn_view_config(&json!({
+            "components": { "componentType": "Clock", "arguments": { "timezone": "UTC" } }
+        }));
+        assert_eq!(single_drawn["components"].as_array().map(Vec::len), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn slo_widget_config_history_policy_and_format_record_cover_all_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let slo_id = Uuid::new_v4();
+        let vars = vec![
+            json!({ "id": "var-one", "selectedValues": ["Checkout Availability"] }),
+            json!({ "id": "var-two", "selectedValues": ["A", "B"] }),
+            json!({ "id": "var-empty", "selectedValues": ["All"] }),
+            json!({ "id": "var-def", "defaultValue": "Latency SLO" }),
+        ];
+
+        // Pinned Chart widget + all 4 interval buckets + 400-day clamping
+        let pinned_chart = json!({
+            "arguments": {
+                "serviceLevelObjectiveId": slo_id.to_string(),
+                "sloMetric": "ErrorBudgetRemaining",
+                "displayType": "Chart"
+            }
+        });
+        let cfg = read_slo_widget_config(&pinned_chart, &vars)?;
+        assert_eq!(cfg.target, SloWidgetTarget::Pinned(slo_id));
+        assert_eq!(cfg.slo_metric, "ErrorBudgetRemaining");
+        assert_eq!(cfg.display_type, "Chart");
+
+        let end = Utc
+            .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
+            .single()
+            .ok_or("end")?;
+        for (delta, expected_iv, expected_sql) in [
+            (
+                Duration::hours(6),
+                SloHistoryInterval::FiveMinutes,
+                "INTERVAL 5 MINUTE",
+            ),
+            (
+                Duration::days(2),
+                SloHistoryInterval::ThirtyMinutes,
+                "INTERVAL 30 MINUTE",
+            ),
+            (
+                Duration::days(20),
+                SloHistoryInterval::Hour,
+                "INTERVAL 1 HOUR",
+            ),
+            (
+                Duration::days(500),
+                SloHistoryInterval::Day,
+                "INTERVAL 1 DAY",
+            ),
+        ] {
+            let start = end - delta;
+            let policy = build_slo_history_policy(
+                &pinned_chart,
+                &vars,
+                &json!({
+                    "startTimestamp": { "_type": "DateTime", "value": start.to_rfc3339() },
+                    "endTimestamp": end.to_rfc3339()
+                }),
+            )?;
+            assert_eq!(policy.interval, expected_iv);
+            assert_eq!(policy.interval.clickhouse_interval_sql(), expected_sql);
+            assert_eq!(policy.metric_name, "error.budget.remaining.percent");
+            if delta > Duration::days(400) {
+                assert_eq!((policy.end_date - policy.start_date).num_days(), 400);
+            }
+        }
+        assert_eq!(get_slo_history_metric_name("BurnRate"), "burn.rate");
+        assert_eq!(get_slo_history_metric_name("Sli"), "sli.percent");
+
+        // Variable-bound valid & error cases
+        let var_tile = json!({
+            "arguments": {
+                "serviceLevelObjectiveVariableId": "var-def",
+                "sloMetric": "BurnRate",
+                "displayType": "Tile"
+            }
+        });
+        let vcfg = read_slo_widget_config(&var_tile, &vars)?;
+        assert_eq!(vcfg.target, SloWidgetTarget::Selected("Latency SLO".into()));
+        // Non-Chart refused by build_slo_history_policy
+        assert!(build_slo_history_policy(&var_tile, &vars, &json!({})).is_err());
+
+        for bad_widget in [
+            json!({ "arguments": {} }),
+            json!({ "arguments": { "serviceLevelObjectiveId": "not-uuid" } }),
+            json!({ "arguments": { "serviceLevelObjectiveId": 123 } }),
+            json!({ "arguments": { "serviceLevelObjectiveVariableId": "" } }),
+            json!({ "arguments": { "serviceLevelObjectiveVariableId": 123 } }),
+            json!({ "arguments": { "serviceLevelObjectiveVariableId": "   " } }),
+            json!({ "arguments": { "serviceLevelObjectiveVariableId": "x".repeat(MAX_VARIABLE_ID_LENGTH + 5) } }),
+            json!({ "arguments": { "serviceLevelObjectiveVariableId": "missing" } }),
+            json!({ "arguments": { "serviceLevelObjectiveVariableId": "var-empty" } }),
+            json!({ "arguments": { "serviceLevelObjectiveVariableId": "var-two" } }),
+            json!({ "arguments": { "serviceLevelObjectiveId": slo_id.to_string(), "sloMetric": "Bad" } }),
+            json!({ "arguments": { "serviceLevelObjectiveId": slo_id.to_string(), "sloMetric": 1 } }),
+            json!({ "arguments": { "serviceLevelObjectiveId": slo_id.to_string(), "displayType": "Bad" } }),
+            json!({ "arguments": { "serviceLevelObjectiveId": slo_id.to_string(), "displayType": 1 } }),
+        ] {
+            assert!(read_slo_widget_config(&bad_widget, &vars).is_err());
+        }
+        let extra_vars = vec![
+            json!({ "id": "var-sel-all", "selectedValues": ["All", "Checkout", "Checkout"] }),
+            json!({ "id": "var-long", "selectedValue": "x".repeat(MAX_SLO_NAME_LENGTH + 10) }),
+        ];
+        let sel_cfg = read_slo_widget_config(
+            &json!({ "arguments": { "serviceLevelObjectiveVariableId": "var-sel-all" } }),
+            &extra_vars,
+        )?;
+        assert_eq!(sel_cfg.target, SloWidgetTarget::Selected("Checkout".into()));
+        assert!(read_slo_widget_config(
+            &json!({ "arguments": { "serviceLevelObjectiveVariableId": "var-long" } }),
+            &extra_vars,
+        )
+        .is_err());
+
+        // Bad aggregateBy inputs
+        assert!(build_slo_history_policy(&pinned_chart, &vars, &json!("bad")).is_err());
+        assert!(build_slo_history_policy(
+            &pinned_chart,
+            &vars,
+            &json!({ "startTimestamp": "bad", "endTimestamp": end.to_rfc3339() })
+        )
+        .is_err());
+        assert!(build_slo_history_policy(
+            &pinned_chart,
+            &vars,
+            &json!({ "startTimestamp": end.to_rfc3339(), "endTimestamp": end.to_rfc3339() })
+        )
+        .is_err());
+
+        // format_public_slo_record across all SloStatus & SliType variants
+        for (status, sli_type, exp_status, exp_sli) in [
+            (
+                SloStatus::Healthy,
+                SliType::MonitorUptime,
+                "Healthy",
+                "Monitor Uptime",
+            ),
+            (
+                SloStatus::AtRisk,
+                SliType::RequestSuccess,
+                "At Risk",
+                "Request Success",
+            ),
+            (
+                SloStatus::BudgetExhausted,
+                SliType::RequestLatency,
+                "Budget Exhausted",
+                "Request Latency",
+            ),
+            (
+                SloStatus::Misconfigured,
+                SliType::Metric,
+                "Misconfigured",
+                "Metric",
+            ),
+            (SloStatus::Paused, SliType::Metric, "Paused", "Metric"),
+        ] {
+            let rec = SloRecord {
+                id: slo_id.to_string(),
+                project_id: Uuid::new_v4().to_string(),
+                name: "SLO".into(),
+                target_percentage: 99.9,
+                window_type: SloWindowType::Rolling,
+                window_days: Some(30),
+                timezone: Some("UTC".into()),
+                multi_monitor_mode: SloMultiMonitorMode::AnyDown,
+                monitor_ids: Vec::new(),
+                monitor_names: BTreeMap::new(),
+                downtime_status_ids: Vec::new(),
+                monitor_timelines: Vec::new(),
+                monitor_first_measured_at: BTreeMap::new(),
+                event_buckets: Vec::new(),
+                metric_query_config: None,
+                status,
+                sli_type,
+                at_risk_threshold_percentage: 25.0,
+                active_policy_tier_id: None,
+                active_policy_tier_name: None,
+                deployments_allowed: true,
+                deployments_frozen_at: None,
+            };
+            let formatted = format_public_slo_record(&rec);
+            assert_eq!(formatted["sloStatus"], json!(exp_status));
+            assert_eq!(formatted["sliType"], json!(exp_sli));
+        }
+        Ok(())
+    }
+}

@@ -1228,3 +1228,973 @@ impl PlatformDomainState {
         self.health_coordinator.lock().await.invalidate("ready");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node_rows::{ContentRead, NodeRow};
+    use crate::oncall_calendar_feed::ScheduleSegments;
+    use crate::rule_run::{RuleRunRefusal, RuleRunRequest, RuleRuns};
+    use crate::security_own_load_balancers::{DnsResolution, OwnLoadBalancerDnsResolver};
+    use crate::security_playbook_one_step::{OneStepBlockRunRequest, OneStepBlockRunStarter};
+    use crate::topology::{
+        TopologyCollectionRequest, TopologyCollectionSearchRequest,
+        TopologyEntityAllTimeConnectionsRequest, TopologyEntityAllTimeRequest,
+        TopologyEntityConnectionsRequest, TopologyEntityRequest,
+    };
+    use async_trait::async_trait;
+    use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
+    use ou_base_api::InMemoryAuthResolver;
+    use ou_cache::LocalCacheBackend;
+    use ou_config::EnvSource;
+    use ou_db_pg::server_products::{ServerProductOffReason, ServerProducts};
+    use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+    use ou_db_pg::{DbError, ModelEventEmitters, PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_domain_core::cloud_savings::clouds::Clouds;
+    use ou_security::{
+        FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore, PublicDashboardRateLimit,
+        PublicDashboardRateLimitConfig,
+    };
+    use ou_security_connectors::transport::GuardedTransport;
+    use parking_lot::Mutex as SyncMutex;
+    use serde_json::{json, Value};
+
+    struct TestRuleRuns;
+
+    #[async_trait]
+    impl RuleRuns for TestRuleRuns {
+        fn runs(&self, _rule_type: &str) -> bool {
+            false
+        }
+        async fn run_pass(&self, _request: RuleRunRequest) -> Result<Value, RuleRunRefusal> {
+            Ok(json!({}))
+        }
+    }
+
+    #[derive(Debug)]
+    struct TestDnsResolver;
+
+    #[async_trait]
+    impl OwnLoadBalancerDnsResolver for TestDnsResolver {
+        async fn lookup(&self, _hostname: &str) -> DnsResolution {
+            DnsResolution {
+                addresses: Vec::new(),
+                is_resolved: false,
+            }
+        }
+    }
+
+    struct TestOneStepStarter;
+
+    #[async_trait]
+    impl OneStepBlockRunStarter for TestOneStepStarter {
+        async fn start(
+            &self,
+            _request: OneStepBlockRunRequest,
+        ) -> Result<uuid::Uuid, PlatformError> {
+            Ok(uuid::Uuid::new_v4())
+        }
+    }
+
+    #[derive(Debug)]
+    struct TestProjectLlm;
+
+    #[async_trait]
+    impl ProjectLlm for TestProjectLlm {
+        async fn assert_project_ai_enabled(&self, _project_id: uuid::Uuid) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn execute_with_logging(
+            &self,
+            _request: AiLogRequest,
+        ) -> Result<AiLogResponse, DbError> {
+            Err(DbError::BadData("stub".to_string()))
+        }
+    }
+
+    /// Minimal `PlatformStore` wrapper that delegates only required methods so we
+    /// exercise every default trait method in `state/traits.rs`.
+    #[derive(Debug)]
+    struct DefaultMethodsStore {
+        inner: InMemoryPlatformStore,
+        upserts: SyncMutex<usize>,
+    }
+
+    impl DefaultMethodsStore {
+        fn new() -> Self {
+            Self {
+                inner: InMemoryPlatformStore::new(),
+                upserts: SyncMutex::new(0),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl PlatformStore for DefaultMethodsStore {
+        async fn get_slo(&self, p: &str, id: &str) -> StoreResult<Option<SloRecord>> {
+            self.inner.get_slo(p, id).await
+        }
+        async fn list_slos(&self, p: &str) -> StoreResult<Vec<SloRecord>> {
+            self.inner.list_slos(p).await
+        }
+        async fn list_burn_rate_rules(&self, id: &str) -> StoreResult<Vec<SloBurnRateRuleRecord>> {
+            self.inner.list_burn_rate_rules(id).await
+        }
+        async fn add_burn_rate_rules(&self, r: Vec<SloBurnRateRuleRecord>) -> StoreResult<()> {
+            self.inner.add_burn_rate_rules(r).await
+        }
+        async fn list_policy_tiers(
+            &self,
+            id: &str,
+        ) -> StoreResult<Vec<SloErrorBudgetPolicyTierRecord>> {
+            self.inner.list_policy_tiers(id).await
+        }
+        async fn add_policy_tiers(
+            &self,
+            t: Vec<SloErrorBudgetPolicyTierRecord>,
+        ) -> StoreResult<()> {
+            self.inner.add_policy_tiers(t).await
+        }
+        async fn find_status_page(&self, id: &str) -> StoreResult<Option<StatusPageRecord>> {
+            self.inner.find_status_page(id).await
+        }
+        async fn status_page_content(&self, id: &str) -> StoreResult<StatusPageContent> {
+            self.inner.status_page_content(id).await
+        }
+        async fn find_status_page_domains(
+            &self,
+            id: &str,
+        ) -> StoreResult<Vec<StatusPageDomainRecord>> {
+            self.inner.find_status_page_domains(id).await
+        }
+        async fn has_verified_status_page_custom_domain(
+            &self,
+            id: &str,
+            h: &str,
+        ) -> StoreResult<bool> {
+            self.inner
+                .has_verified_status_page_custom_domain(id, h)
+                .await
+        }
+        async fn get_status_page_master_page(
+            &self,
+            id: &str,
+            c: bool,
+            i: bool,
+        ) -> StoreResult<Option<StatusPageMasterPageRecord>> {
+            self.inner.get_status_page_master_page(id, c, i).await
+        }
+        async fn find_acme_challenge(&self, tok: &str) -> StoreResult<Option<String>> {
+            self.inner.find_acme_challenge(tok).await
+        }
+        async fn find_status_page_badge(
+            &self,
+            id: &str,
+        ) -> StoreResult<Option<StatusPageBadgeRecord>> {
+            self.inner.find_status_page_badge(id).await
+        }
+        async fn read_content(&self, r: &ContentRead) -> StoreResult<Vec<NodeRow>> {
+            self.inner.read_content(r).await
+        }
+        async fn get_subscriber(
+            &self,
+            id: &str,
+        ) -> StoreResult<Option<StatusPageSubscriberRecord>> {
+            self.inner.get_subscriber(id).await
+        }
+        async fn list_subscribers(&self, id: &str) -> StoreResult<Vec<StatusPageSubscriberRecord>> {
+            self.inner.list_subscribers(id).await
+        }
+        async fn upsert_subscriber(&self, s: StatusPageSubscriberRecord) -> StoreResult<()> {
+            *self.upserts.lock() += 1;
+            self.inner.upsert_subscriber(s).await
+        }
+        async fn get_scheduled_maintenance(
+            &self,
+            p: &str,
+            id: &str,
+        ) -> StoreResult<Option<ScheduledMaintenanceRecord>> {
+            self.inner.get_scheduled_maintenance(p, id).await
+        }
+        async fn list_scheduled_maintenances(
+            &self,
+            p: &str,
+        ) -> StoreResult<Vec<ScheduledMaintenanceRecord>> {
+            self.inner.list_scheduled_maintenances(p).await
+        }
+        async fn find_attachment_holder(
+            &self,
+            o: AttachmentOwner,
+            id: &str,
+        ) -> StoreResult<Option<AttachmentHolder>> {
+            self.inner.find_attachment_holder(o, id).await
+        }
+        async fn get_file(&self, id: &str) -> StoreResult<Option<StoredFile>> {
+            self.inner.get_file(id).await
+        }
+        async fn find_form_by_share_key(&self, k: &str) -> StoreResult<Option<FormRecord>> {
+            self.inner.find_form_by_share_key(k).await
+        }
+        async fn find_form_by_custom_domain(&self, d: &str) -> StoreResult<Option<FormRecord>> {
+            self.inner.find_form_by_custom_domain(d).await
+        }
+        async fn get_form(&self, id: &str) -> StoreResult<Option<FormRecord>> {
+            self.inner.get_form(id).await
+        }
+        async fn get_follow_up(
+            &self,
+            rt: &str,
+            rid: &str,
+        ) -> StoreResult<Option<FormFollowUpRecord>> {
+            self.inner.get_follow_up(rt, rid).await
+        }
+        async fn upsert_follow_up(&self, r: FormFollowUpRecord) -> StoreResult<()> {
+            self.inner.upsert_follow_up(r).await
+        }
+        async fn set_follow_up_follower_token(&self, id: &str, tok: &str) -> StoreResult<()> {
+            self.inner.set_follow_up_follower_token(id, tok).await
+        }
+        async fn find_form_follow_up_by_id(
+            &self,
+            fid: &str,
+            sid: &str,
+        ) -> StoreResult<Option<FormFollowUpDetail>> {
+            self.inner.find_form_follow_up_by_id(fid, sid).await
+        }
+        async fn find_form_follow_up_by_follower(
+            &self,
+            fid: &str,
+            flid: &str,
+        ) -> StoreResult<Option<(FormFollowUpDetail, FormFollowerRecord)>> {
+            self.inner.find_form_follow_up_by_follower(fid, flid).await
+        }
+        async fn list_form_follow_ups(&self, fid: &str) -> StoreResult<Vec<FormFollowUpDetail>> {
+            self.inner.list_form_follow_ups(fid).await
+        }
+        async fn get_form_security_settings(&self, fid: &str) -> StoreResult<FormSecuritySettings> {
+            self.inner.get_form_security_settings(fid).await
+        }
+        async fn find_active_form_private_user_session(
+            &self,
+            fid: &str,
+            sid: &str,
+            puid: &str,
+            sso: bool,
+            now: DateTime<Utc>,
+        ) -> StoreResult<Option<ActiveFormPrivateUserSession>> {
+            self.inner
+                .find_active_form_private_user_session(fid, sid, puid, sso, now)
+                .await
+        }
+        async fn get_security_case(
+            &self,
+            p: &str,
+            id: &str,
+        ) -> StoreResult<Option<SecurityCaseRecord>> {
+            self.inner.get_security_case(p, id).await
+        }
+        async fn list_security_cases(&self, p: &str) -> StoreResult<Vec<SecurityCaseRecord>> {
+            self.inner.list_security_cases(p).await
+        }
+        async fn upsert_security_case(&self, r: SecurityCaseRecord) -> StoreResult<()> {
+            self.inner.upsert_security_case(r).await
+        }
+        async fn get_playbook_run(
+            &self,
+            p: &str,
+            id: &str,
+        ) -> StoreResult<Option<SecurityPlaybookRunRecord>> {
+            self.inner.get_playbook_run(p, id).await
+        }
+        async fn cas_playbook_run(
+            &self,
+            v: u64,
+            s: PlaybookRunStatus,
+            u: SecurityPlaybookRunRecord,
+        ) -> StoreResult<bool> {
+            self.inner.cas_playbook_run(v, s, u).await
+        }
+        async fn upsert_playbook_run(&self, r: SecurityPlaybookRunRecord) -> StoreResult<()> {
+            self.inner.upsert_playbook_run(r).await
+        }
+        async fn get_blocklist_feed(
+            &self,
+            id: &str,
+        ) -> StoreResult<Option<SecurityBlocklistFeedRecord>> {
+            self.inner.get_blocklist_feed(id).await
+        }
+        async fn upsert_blocklist_feed(&self, r: SecurityBlocklistFeedRecord) -> StoreResult<()> {
+            self.inner.upsert_blocklist_feed(r).await
+        }
+        async fn record_blocklist_feed_fetch(
+            &self,
+            id: &str,
+            at: DateTime<Utc>,
+        ) -> StoreResult<()> {
+            self.inner.record_blocklist_feed_fetch(id, at).await
+        }
+        async fn get_data_source(
+            &self,
+            p: &str,
+            id: &str,
+        ) -> StoreResult<Option<DataSourceRecord>> {
+            self.inner.get_data_source(p, id).await
+        }
+        async fn find_dashboard(&self, id: &str) -> StoreResult<Option<DashboardRecord>> {
+            self.inner.find_dashboard(id).await
+        }
+        async fn find_calendar_feed_by_token_hash(
+            &self,
+            k: CalendarFeedKind,
+            h: &str,
+        ) -> StoreResult<Option<(CalendarFeedRecord, bool)>> {
+            self.inner.find_calendar_feed_by_token_hash(k, h).await
+        }
+        async fn find_calendar_feed_by_scope(
+            &self,
+            k: CalendarFeedKind,
+            p: &str,
+            u: Option<&str>,
+            s: Option<&str>,
+        ) -> StoreResult<Option<CalendarFeedRecord>> {
+            self.inner.find_calendar_feed_by_scope(k, p, u, s).await
+        }
+        async fn upsert_calendar_feed(&self, f: CalendarFeedRecord) -> StoreResult<()> {
+            self.inner.upsert_calendar_feed(f).await
+        }
+        async fn record_calendar_feed_fetch(&self, f: &CalendarFeedRecord) -> StoreResult<()> {
+            self.inner.record_calendar_feed_fetch(f).await
+        }
+        async fn list_member_project_ids(&self, u: &str) -> StoreResult<Vec<String>> {
+            self.inner.list_member_project_ids(u).await
+        }
+        async fn list_user_shift_schedules(
+            &self,
+            u: &str,
+            p: &[String],
+            s: DateTime<Utc>,
+            e: DateTime<Utc>,
+        ) -> StoreResult<Vec<UserShiftSchedule>> {
+            self.inner.list_user_shift_schedules(u, p, s, e).await
+        }
+        async fn read_calendar_feed_facts(
+            &self,
+            f: &CalendarFeedRecord,
+            sf: Option<&str>,
+            s: DateTime<Utc>,
+            e: DateTime<Utc>,
+        ) -> StoreResult<CalendarFeedFacts> {
+            self.inner.read_calendar_feed_facts(f, sf, s, e).await
+        }
+        async fn materialize_calendar_schedules(
+            &self,
+            p: &str,
+            sc: &[CalendarFeedSchedule],
+            s: DateTime<Utc>,
+            e: DateTime<Utc>,
+            n: DateTime<Utc>,
+        ) -> StoreResult<Vec<ScheduleSegments>> {
+            self.inner
+                .materialize_calendar_schedules(p, sc, s, e, n)
+                .await
+        }
+        async fn read_project_name(&self, p: &str) -> StoreResult<Option<String>> {
+            self.inner.read_project_name(p).await
+        }
+        async fn read_team_maintenance_calendar(
+            &self,
+            p: &str,
+            s: DateTime<Utc>,
+            e: DateTime<Utc>,
+        ) -> StoreResult<crate::maintenance_calendar::TeamMaintenanceCalendarData> {
+            self.inner.read_team_maintenance_calendar(p, s, e).await
+        }
+        async fn find_short_link(&self, id: &str) -> StoreResult<Option<ShortLinkRecord>> {
+            self.inner.find_short_link(id).await
+        }
+        async fn delete_short_link(&self, id: &str) -> StoreResult<()> {
+            self.inner.delete_short_link(id).await
+        }
+        async fn topology_service_map(
+            &self,
+            p: &str,
+            rs: DateTime<Utc>,
+            ga: DateTime<Utc>,
+        ) -> StoreResult<Value> {
+            self.inner.topology_service_map(p, rs, ga).await
+        }
+        async fn topology_infrastructure(
+            &self,
+            p: &str,
+            rs: DateTime<Utc>,
+            ga: DateTime<Utc>,
+        ) -> StoreResult<Value> {
+            self.inner.topology_infrastructure(p, rs, ga).await
+        }
+        async fn topology_collection_page(
+            &self,
+            p: &str,
+            r: &TopologyCollectionRequest,
+            ga: DateTime<Utc>,
+        ) -> StoreResult<Value> {
+            self.inner.topology_collection_page(p, r, ga).await
+        }
+        async fn topology_collection_search(
+            &self,
+            p: &str,
+            r: &TopologyCollectionSearchRequest,
+            ga: DateTime<Utc>,
+        ) -> StoreResult<Value> {
+            self.inner.topology_collection_search(p, r, ga).await
+        }
+        async fn topology_entity(
+            &self,
+            p: &str,
+            r: &TopologyEntityRequest,
+            ga: DateTime<Utc>,
+        ) -> StoreResult<Value> {
+            self.inner.topology_entity(p, r, ga).await
+        }
+        async fn topology_entity_connections(
+            &self,
+            p: &str,
+            r: &TopologyEntityConnectionsRequest,
+            ga: DateTime<Utc>,
+        ) -> StoreResult<Value> {
+            self.inner.topology_entity_connections(p, r, ga).await
+        }
+        async fn topology_entity_all_time(
+            &self,
+            p: &str,
+            r: &TopologyEntityAllTimeRequest,
+            ga: DateTime<Utc>,
+        ) -> StoreResult<Value> {
+            self.inner.topology_entity_all_time(p, r, ga).await
+        }
+        async fn topology_entity_all_time_connections(
+            &self,
+            p: &str,
+            r: &TopologyEntityAllTimeConnectionsRequest,
+            ga: DateTime<Utc>,
+        ) -> StoreResult<Value> {
+            self.inner
+                .topology_entity_all_time_connections(p, r, ga)
+                .await
+        }
+    }
+
+    #[tokio::test]
+    async fn state_builders_wiring_products_shutdown_and_for_server_work() {
+        let env = EnvSource::from_pairs([
+            ("DISABLE_TELEMETRY_INGESTION", "true"),
+            ("SERVER_PRODUCTS", "dashboards=off"),
+        ]);
+        let store = Arc::new(InMemoryPlatformStore::new());
+        let rl = Arc::new(InMemoryRateLimitStore::new());
+        let cache = Arc::new(LocalCacheBackend::new(64));
+        let emitters = ModelEventEmitters::recording();
+        let emitters2 = ModelEventEmitters::recording();
+        let state = PlatformDomainState::for_server(
+            PlatformConfig::default(),
+            store,
+            rl.clone(),
+            Arc::clone(&cache),
+            emitters,
+            &env,
+        )
+        .with_workspace_cache(Arc::clone(&cache))
+        .with_trial_gate(Arc::new(NothingHeldBack))
+        .with_watched_table_billing(Default::default())
+        .with_rule_runs(Arc::new(TestRuleRuns))
+        .with_own_load_balancer_dns(Arc::new(TestDnsResolver))
+        .with_calendar_feed_cache(CalendarFeedCache::in_process())
+        .with_one_step_block_run_starter(Arc::new(TestOneStepStarter))
+        .with_bi_transport(Arc::new(GuardedTransport::new(false, "oneuptime-test")))
+        .with_workspace_messaging(Arc::new(NotPortedWorkspaceMessaging))
+        .with_data_source_executor(Arc::new(InMemoryDataSourceExecutor::default()))
+        .with_form_rate_limit(FormRateLimit::new(
+            rl.clone(),
+            FormRateLimitConfig::default(),
+        ))
+        .with_public_dashboard_rate_limit(PublicDashboardRateLimit::new(
+            rl.clone(),
+            PublicDashboardRateLimitConfig::default(),
+        ))
+        .with_message_limits(Arc::new(MessageLimits::new(
+            rl,
+            MessageLimitConfig::default(),
+            ClientIpResolver::default(),
+        )))
+        .with_subscriber_notifier(Arc::new(RecordingSubscriberNotifier::default()))
+        .with_project_llm(Arc::new(TestProjectLlm))
+        .with_workflow_emitter(emitters2.workflow)
+        .with_realtime_emitter(emitters2.realtime);
+
+        let clouds_env = Arc::new(EnvSource::new());
+        let state = if let Ok(clouds) = Clouds::new(clouds_env) {
+            state.with_clouds(Arc::new(clouds))
+        } else {
+            state
+        };
+
+        let dbg = format!("{state:?}");
+        assert!(dbg.contains("PlatformDomainState"));
+        let wiring = state.wiring();
+        assert_eq!(wiring.len(), 5);
+        assert!(state.workspace_messaging().is_some());
+
+        // Product off checks + record table checks + clear
+        state.set_product_off(ProductKey::Dashboards, ServerProductOffReason::SwitchedOff);
+        assert!(state
+            .assert_product_is_on(ProductKey::Dashboards)
+            .await
+            .is_err());
+        assert!(state
+            .assert_products_on(&[ProductKey::StatusPages, ProductKey::Dashboards])
+            .await
+            .is_err());
+        assert!(state.assert_record_table_is_on("Dashboard").await.is_err());
+        assert!(state.assert_record_table_is_on("").await.is_ok());
+
+        state.clear_disabled_products();
+        assert!(state
+            .assert_product_is_on(ProductKey::Dashboards)
+            .await
+            .is_ok());
+        assert!(state.assert_record_table_is_on("Dashboard").await.is_ok());
+
+        // Live PG-backed builders (`with_auth_resolver`, `with_security_connections`,
+        // `with_server_products` + `assert_record_table_is_on` via ServerProducts).
+        if let Ok(Some((_db, pool))) = ou_db_pg::testing::fresh_pool().await {
+            let auth: Arc<dyn AuthResolver> = Arc::new(InMemoryAuthResolver::default());
+            let pg_svc = Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                PgServiceConfig::default(),
+            ));
+            let deps = ou_workers::ExecutorDeps::new(
+                pool.clone(),
+                Arc::clone(&pg_svc),
+                Arc::new(LocalCacheBackend::new(16)),
+            );
+            let sec = SecurityConnections::new(deps);
+            let mut sp_warnings = Vec::new();
+            let sp = ServerProducts::from_env(
+                pg_svc,
+                &EnvSource::from_pairs([("SERVER_PRODUCTS", "incident-response")]),
+                &mut sp_warnings,
+            );
+            let state = state
+                .with_auth_resolver(auth)
+                .with_security_connections(sec)
+                .with_server_products(sp);
+            assert!(state
+                .assert_product_is_on(ProductKey::Dashboards)
+                .await
+                .is_err());
+            assert!(state.assert_record_table_is_on("Dashboard").await.is_err());
+            assert!(state.assert_record_table_is_on("Project").await.is_ok());
+            state.begin_graceful_shutdown().await;
+            assert!(state.config.graceful_shutdown.load(Ordering::SeqCst));
+            return;
+        }
+
+        state.begin_graceful_shutdown().await;
+        assert!(state.config.graceful_shutdown.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn platform_store_and_oauth_provider_default_trait_methods_work() {
+        let store = DefaultMethodsStore::new();
+        assert!(store.pg_pool().is_none());
+        assert!(store.clickhouse_client().is_none());
+        assert!(store.protected_addresses().is_none());
+        assert!(InMemoryOAuthProvider.as_video_call_oauth().is_none());
+
+        let page_id = uuid::Uuid::new_v4().to_string();
+        let proj_id = uuid::Uuid::new_v4().to_string();
+        store.inner.seed_status_page(StatusPageRecord {
+            id: page_id.clone(),
+            project_id: proj_id.clone(),
+            name: "Main Status".to_string(),
+            page_title: Some("Main Title".to_string()),
+            is_public: true,
+            domains: vec![StatusPageDomainRecord {
+                full_domain: "status.example.test".to_string(),
+                cname_verification_token: "tok-1".to_string(),
+                is_cname_verified: true,
+                is_ssl_provisioned: true,
+                is_custom_certificate: false,
+            }],
+            ..StatusPageRecord::default()
+        });
+
+        let sub = StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+            id: "sub-1".to_string(),
+            status_page_id: page_id.clone(),
+            project_id: proj_id.clone(),
+            subscriber_email: Some("a@example.test".to_string()),
+            unsubscribe_token: "a".repeat(64),
+            is_confirmed: true,
+            is_unsubscribed: false,
+            subscribed_resource_ids: Vec::new(),
+        });
+        assert!(store.upsert_subscriber_full(sub).await.is_ok());
+        assert!(store
+            .get_subscriber_full("sub-1")
+            .await
+            .ok()
+            .flatten()
+            .is_some());
+        assert_eq!(
+            store
+                .list_subscribers_full(&page_id)
+                .await
+                .ok()
+                .map(|v| v.len()),
+            Some(1)
+        );
+        assert!(store.soft_delete_subscriber("sub-1").await.is_ok());
+        let policy = store
+            .get_status_page_subscriber_policy(&page_id)
+            .await
+            .ok()
+            .flatten();
+        assert_eq!(
+            policy.as_ref().map(|p| p.status_page_url.as_str()),
+            Some("https://status.example.test")
+        );
+        assert!(store
+            .get_status_page_subscriber_policy("missing-page")
+            .await
+            .ok()
+            .flatten()
+            .is_none());
+
+        // atomic_unsubscribe_subscriber wins first, then returns None on replay.
+        let first = store
+            .atomic_unsubscribe_subscriber(&page_id, "sub-1", Utc::now())
+            .await
+            .ok()
+            .flatten();
+        assert!(first.is_some());
+        let second = store
+            .atomic_unsubscribe_subscriber(&page_id, "sub-1", Utc::now())
+            .await
+            .ok()
+            .flatten();
+        assert!(second.is_none());
+        let missing = store
+            .atomic_unsubscribe_subscriber(&page_id, "nope", Utc::now())
+            .await
+            .ok()
+            .flatten();
+        assert!(missing.is_none());
+
+        assert!(store
+            .get_subscriber_message_template(&page_id, "Incident", "Email")
+            .await
+            .ok()
+            .flatten()
+            .is_none());
+        assert!(store
+            .signed_in_status_page_reader(&page_id, "s", "u")
+            .await
+            .ok()
+            .flatten()
+            .is_none());
+        assert_eq!(
+            store
+                .validate_status_page_resource_ids(&page_id, &["r1".to_string()])
+                .await
+                .ok(),
+            Some(true)
+        );
+        assert!(store
+            .find_status_page_notice_recipients(&page_id, None)
+            .await
+            .ok()
+            .unwrap_or_default()
+            .is_empty());
+        assert!(store
+            .find_user_name_or_email("u1")
+            .await
+            .ok()
+            .flatten()
+            .is_none());
+        assert!(store
+            .find_status_page_name(&page_id)
+            .await
+            .ok()
+            .flatten()
+            .is_none());
+        assert!(store
+            .list_automatic_protections(&proj_id, &ou_db_pg::InteractionProps::default())
+            .await
+            .ok()
+            .flatten()
+            .is_none());
+
+        let feed = SecurityBlocklistFeedRecord {
+            id: "feed-1".to_string(),
+            project_id: proj_id.clone(),
+            name: "Edge Feed".to_string(),
+            secret_hash: None,
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: Vec::new(),
+            entries: Vec::new(),
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        };
+        let kept = store.hold_blocklist_feed_to_protections(feed).await;
+        assert!(kept.is_ok());
+
+        let secret = HashedSecret {
+            hash: "h".to_string(),
+            salt: Some("s".to_string()),
+        };
+        assert!(store
+            .update_status_page_master_password(&page_id, secret.clone())
+            .await
+            .is_ok());
+        assert!(store
+            .update_dashboard_master_password("dash-1", secret)
+            .await
+            .is_ok());
+
+        // Exercise all delegated methods on DefaultMethodsStore & InMemoryPlatformStore
+        let now = Utc::now();
+        let _ = store.get_slo(&proj_id, "s1").await;
+        let _ = store.list_slos(&proj_id).await;
+        let _ = store.add_burn_rate_rules(Vec::new()).await;
+        let _ = store.list_burn_rate_rules("s1").await;
+        let _ = store.add_policy_tiers(Vec::new()).await;
+        let _ = store.list_policy_tiers("s1").await;
+        let _ = store.find_status_page(&page_id).await;
+        let _ = store.status_page_content(&page_id).await;
+        let _ = store.find_status_page_domains(&page_id).await;
+        let _ = store
+            .has_verified_status_page_custom_domain(&page_id, "status.example.test")
+            .await;
+        let _ = store
+            .get_status_page_master_page(&page_id, true, true)
+            .await;
+        let _ = store.find_acme_challenge("tok").await;
+        let _ = store.find_status_page_badge(&page_id).await;
+        let _ = store
+            .read_content(&ContentRead {
+                selection: &crate::status_page_content::PAGE_ANNOUNCEMENT_SETTINGS,
+                filters: Vec::new(),
+                order: &[],
+                limit: Some(1),
+            })
+            .await;
+        let _ = store.get_scheduled_maintenance(&proj_id, "m1").await;
+        let _ = store.list_scheduled_maintenances(&proj_id).await;
+        let _ = store
+            .find_attachment_holder(AttachmentOwner::StatusPageAnnouncement, "a1")
+            .await;
+        let _ = store.get_file("f1").await;
+        let _ = store.find_form_by_share_key("k1").await;
+        let _ = store.find_form_by_custom_domain("forms.test").await;
+        let _ = store.get_form("f1").await;
+        let _ = store.get_follow_up("Incident", "i1").await;
+        let _ = store
+            .upsert_follow_up(FormFollowUpRecord {
+                record_type: "Incident".into(),
+                record_id: "i1".into(),
+                project_id: proj_id.clone(),
+                form_id: "f1".into(),
+                submitter_email: "a@b.test".into(),
+                answers: json!({}),
+                replies: Vec::new(),
+                followers: BTreeMap::new(),
+                stopped_emails: HashSet::new(),
+            })
+            .await;
+        let _ = store.set_follow_up_follower_token("fl1", "tok").await;
+        let _ = store.find_form_follow_up_by_id("f1", "s1").await;
+        let _ = store.find_form_follow_up_by_follower("f1", "fl1").await;
+        let _ = store.list_form_follow_ups("f1").await;
+        let _ = store.get_form_security_settings("f1").await;
+        let _ = store
+            .find_active_form_private_user_session("f1", "s1", "u1", false, now)
+            .await;
+        let _ = store.get_security_case(&proj_id, "c1").await;
+        let _ = store.list_security_cases(&proj_id).await;
+        let _ = store
+            .upsert_security_case(SecurityCaseRecord {
+                id: "c1".into(),
+                project_id: proj_id.clone(),
+                title: "Case 1".into(),
+                severity: "High".into(),
+                status: "Open".into(),
+                declared_incident_id: None,
+                ai_triage_status: "Idle".into(),
+                ai_response_status: "Idle".into(),
+                ai_response_actions: BTreeMap::new(),
+                evidence_files: BTreeMap::new(),
+                attached_events: Vec::new(),
+            })
+            .await;
+        let _ = store.get_playbook_run(&proj_id, "r1").await;
+        let run = SecurityPlaybookRunRecord {
+            id: "r1".into(),
+            project_id: proj_id.clone(),
+            security_case_id: Some("c1".into()),
+            playbook_name: "PB 1".into(),
+            status: PlaybookRunStatus::Queued,
+            triggered_by_user_id: "u1".into(),
+            current_step_index: 0,
+            step_results: Vec::new(),
+            version: 1,
+        };
+        let _ = store.upsert_playbook_run(run.clone()).await;
+        let _ = store
+            .cas_playbook_run(1, PlaybookRunStatus::Queued, run)
+            .await;
+        let _ = store.get_blocklist_feed("bf1").await;
+        let _ = store
+            .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+                id: "bf1".into(),
+                project_id: proj_id.clone(),
+                name: "Feed".into(),
+                secret_hash: None,
+                previous_secret_hash: None,
+                previous_secret_expires_at: None,
+                source_ip_allowlist: Vec::new(),
+                entries: Vec::new(),
+                protected_addresses: HashSet::new(),
+                protection_check_unavailable: false,
+                fetch_count: 0,
+                last_fetched_at: None,
+            })
+            .await;
+        let _ = store.record_blocklist_feed_fetch("bf1", now).await;
+        let _ = store.get_data_source(&proj_id, "ds1").await;
+        let _ = store.find_dashboard("d1").await;
+        let _ = store
+            .find_calendar_feed_by_token_hash(CalendarFeedKind::OnCallUser, "h1")
+            .await;
+        let _ = store
+            .find_calendar_feed_by_scope(CalendarFeedKind::OnCallUser, &proj_id, Some("u1"), None)
+            .await;
+        let feed_rec = CalendarFeedRecord {
+            id: "cf1".into(),
+            kind: CalendarFeedKind::OnCallUser,
+            project_id: proj_id.clone(),
+            user_id: Some("u1".into()),
+            schedule_id: None,
+            calendar_name: "My Shifts".into(),
+            is_enabled: true,
+            plan_enabled: true,
+            owner_is_project_member: true,
+            include_covering_shifts: true,
+            include_coverage_gaps: false,
+            minimum_gap_minutes: 60,
+            rotate_when_member_leaves: false,
+            encrypted_token: String::new(),
+            token_hash: "h1".into(),
+            token_hint: "1234".into(),
+            rotated_at: now,
+            previous_token_hash: None,
+            previous_token_expires_at: None,
+            past_days: 2,
+            future_days: 90,
+            refresh_interval: "PT1H".into(),
+            last_modified: now,
+            fetch_count: 0,
+            last_fetched_at: None,
+            last_fetched_client: None,
+            last_render_truncated: false,
+            simulate_render_error: false,
+            simulate_render_delay_ms: 0,
+        };
+        let _ = store.upsert_calendar_feed(feed_rec.clone()).await;
+        let _ = store.record_calendar_feed_fetch(&feed_rec).await;
+        let _ = store.list_member_project_ids("u1").await;
+        let _ = store
+            .list_user_shift_schedules("u1", std::slice::from_ref(&proj_id), now, now)
+            .await;
+        let _ = store
+            .read_calendar_feed_facts(&feed_rec, None, now, now)
+            .await;
+        let _ = store
+            .materialize_calendar_schedules(&proj_id, &[], now, now, now)
+            .await;
+        let _ = store.read_project_name(&proj_id).await;
+        let _ = store
+            .read_team_maintenance_calendar(&proj_id, now, now)
+            .await;
+        let _ = store.find_short_link("abc12345").await;
+        let _ = store.delete_short_link("abc12345").await;
+        let _ = store.topology_service_map(&proj_id, now, now).await;
+        let _ = store.topology_infrastructure(&proj_id, now, now).await;
+        let _ = store
+            .topology_collection_page(
+                &proj_id,
+                &TopologyCollectionRequest {
+                    range_start: now,
+                    entity_type: "s3.bucket".into(),
+                    include_inactive: true,
+                    name_terms: Vec::new(),
+                    cursor: None,
+                    limit: 10,
+                },
+                now,
+            )
+            .await;
+        let _ = store
+            .topology_collection_search(
+                &proj_id,
+                &TopologyCollectionSearchRequest {
+                    range_start: now,
+                    include_inactive: true,
+                    types: Vec::new(),
+                },
+                now,
+            )
+            .await;
+        let target = crate::topology::TopologyEntityTarget {
+            entity_key: "svc:a".into(),
+            entity_type: None,
+        };
+        let _ = store
+            .topology_entity(
+                &proj_id,
+                &TopologyEntityRequest {
+                    range_start: now,
+                    target: target.clone(),
+                },
+                now,
+            )
+            .await;
+        let page = crate::topology::TopologyConnectionsPage {
+            section: crate::topology::TopologyConnectionSection::Calls,
+            offset: 0,
+            limit: 10,
+        };
+        let _ = store
+            .topology_entity_connections(
+                &proj_id,
+                &TopologyEntityConnectionsRequest {
+                    range_start: now,
+                    target: target.clone(),
+                    page,
+                },
+                now,
+            )
+            .await;
+        let _ = store.topology_entity_all_time(&proj_id, &target, now).await;
+        let _ = store
+            .topology_entity_all_time_connections(
+                &proj_id,
+                &TopologyEntityAllTimeConnectionsRequest { target, page },
+                now,
+            )
+            .await;
+        let _ = json!({});
+    }
+}

@@ -1,7 +1,12 @@
 use super::policies::*;
+use super::queries::*;
 use super::sorting::*;
 use super::variables::*;
 use super::*;
+use ou_db_ch::ClickHouseError;
+use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlParam, SqlxPgExecutor};
+use std::sync::Arc;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -871,4 +876,495 @@ fn the_registry_names_every_resource_type_the_dashboard_reads() {
     assert_eq!(names.len(), 26);
     assert!(find_public_dashboard_resource("monitors").is_none());
     assert!(find_public_dashboard_resource("slo-list").is_some());
+}
+
+#[test]
+fn variable_parsing_validation_and_label_filters_cover_all_error_and_edge_paths() -> TestResult {
+    // read_text & read_json_text edge cases
+    assert_eq!(read_text(Some(&json!(42))), Some("42".to_string()));
+    assert_eq!(read_text(Some(&json!(true))), Some("true".to_string()));
+    assert_eq!(read_text(Some(&json!([1, 2]))), None);
+    assert_eq!(read_json_text(&json!("   ")), None);
+    assert_eq!(read_json_text(&json!("not-json")), None);
+    assert_eq!(read_json_text(&json!("[1,2]")), Some(json!([1, 2])));
+
+    // read_drawn_variables: JSON-encoded string, missing/dup IDs, array customListValues,
+    // labelOptions, selectedValues, isMultiSelect string/bool/invalid, unknown resourceScope
+    let drawn_vars = read_drawn_variables(&json!({
+        "variables": json!([
+            "not-an-object",
+            {
+                "id": "v1",
+                "name": 123,
+                "type": 999,
+                "customListValues": ["a", 2, true],
+                "labelOptions": [
+                    { "value": "11111111-1111-4111-8111-111111111111" },
+                    { "value": "22222222-2222-4222-8222-222222222222", "label": "Prod" },
+                    "skip"
+                ],
+                "selectedValues": ["x", 5],
+                "isMultiSelect": "true",
+                "resourceScope": "UnknownScope"
+            },
+            {
+                "id": "v1",
+                "name": "dup-id",
+                "type": "Telemetry Attribute",
+                "isMultiSelect": "false"
+            },
+            {
+                "id": "   ",
+                "name": "blank-id",
+                "isMultiSelect": 42
+            }
+        ]).to_string()
+    }));
+    assert_eq!(drawn_vars.len(), 3);
+    assert_eq!(drawn_vars[0]["id"], json!("v1"));
+    assert_eq!(drawn_vars[0]["customListValues"], json!("a,2,true"));
+    assert_eq!(drawn_vars[0]["isMultiSelect"], json!(true));
+    assert!(drawn_vars[0].get("type").is_none());
+    assert!(drawn_vars[0].get("resourceScope").is_none());
+    assert_ne!(drawn_vars[1]["id"], json!("v1"));
+    assert_eq!(drawn_vars[1]["isMultiSelect"], json!(false));
+    assert!(drawn_vars[2].get("isMultiSelect").is_none());
+    assert!(read_drawn_variables(&json!({})).is_empty());
+
+    // validate_requested_variable_selections error paths
+    assert!(validate_requested_variable_selections(Some(&json!("bad"))).is_err());
+    let too_many: Vec<Value> = (0..=MAX_REQUESTED_VARIABLES)
+        .map(|i| json!({ "id": format!("v{i}") }))
+        .collect();
+    assert!(validate_requested_variable_selections(Some(&Value::Array(too_many))).is_err());
+    assert!(validate_requested_variable_selections(Some(&json!(["not-obj"]))).is_err());
+    assert!(validate_requested_variable_selections(Some(&json!([{ "id": "" }]))).is_err());
+    assert!(
+        validate_requested_variable_selections(Some(&json!([{ "id": "a" }, { "id": "a" }])))
+            .is_err()
+    );
+    assert!(validate_requested_variable_selections(Some(&json!([
+        { "id": "a", "selectedValue": 123 }
+    ])))
+    .is_err());
+    assert!(validate_requested_variable_selections(Some(&json!([
+        { "id": "a", "selectedValues": "not-array" }
+    ])))
+    .is_err());
+    let too_many_vals: Vec<Value> = (0..=MAX_SELECTED_VALUES_PER_VARIABLE)
+        .map(|i| json!(format!("v{i}")))
+        .collect();
+    assert!(validate_requested_variable_selections(Some(&json!([
+        { "id": "a", "selectedValues": too_many_vals }
+    ])))
+    .is_err());
+    assert!(validate_requested_variable_selections(Some(&json!([
+        { "id": "a", "selectedValues": [123] }
+    ])))
+    .is_err());
+    // Total selected values > MAX_TOTAL_SELECTED_VALUES
+    let chunk: Vec<Value> = (0..MAX_SELECTED_VALUES_PER_VARIABLE)
+        .map(|i| json!(format!("x{i}")))
+        .collect();
+    let multi_reqs: Vec<Value> = (0..=(MAX_TOTAL_SELECTED_VALUES
+        / MAX_SELECTED_VALUES_PER_VARIABLE))
+        .map(|i| json!({ "id": format!("v{i}"), "selectedValues": chunk }))
+        .collect();
+    assert!(validate_requested_variable_selections(Some(&Value::Array(multi_reqs))).is_err());
+
+    // resolve_variable_selections malformed drawn cases
+    let bad_id = [json!({ "id": "", "type": TELEMETRY_ATTRIBUTE_VARIABLE })
+        .as_object()
+        .cloned()
+        .unwrap_or_default()];
+    assert!(resolve_variable_selections(&bad_id, None).is_err());
+    let dup_drawn = [
+        json!({ "id": "d1", "type": TELEMETRY_ATTRIBUTE_VARIABLE })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        json!({ "id": "d1", "type": PROJECT_LABEL_VARIABLE })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    ];
+    assert!(resolve_variable_selections(&dup_drawn, None).is_err());
+    let bad_multi = [
+        json!({ "id": "d2", "type": TELEMETRY_ATTRIBUTE_VARIABLE, "isMultiSelect": "yes" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    ];
+    assert!(resolve_variable_selections(&bad_multi, None).is_err());
+    let bad_default = [
+        json!({ "id": "d3", "type": TELEMETRY_ATTRIBUTE_VARIABLE, "defaultValue": 99 })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    ];
+    assert!(resolve_variable_selections(&bad_default, None).is_err());
+    let bad_attr = [
+        json!({ "id": "d4", "type": TELEMETRY_ATTRIBUTE_VARIABLE, "attributeKey": 99 })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    ];
+    assert!(resolve_variable_selections(&bad_attr, None).is_err());
+
+    // label_variable_options & check_label_groups & label_filter
+    let l1 = Uuid::new_v4().to_string();
+    let l2 = Uuid::new_v4().to_string();
+    let mut lv = ListVariable {
+        id: "lbl".to_string(),
+        name: "Labels".to_string(),
+        variable_type: PROJECT_LABEL_VARIABLE,
+        is_multi_select: true,
+        default_value: None,
+        selected_value: None,
+        selected_values: Some(vec![l1.clone()]),
+        label_options: Some(Vec::new()),
+        attribute_key: None,
+        resource_scope: None,
+    };
+    assert!(label_variable_options(&lv).is_err());
+    lv.label_options = Some(vec![json!({ "value": "not-uuid", "label": "Bad" })]);
+    assert!(label_variable_options(&lv).is_err());
+    lv.label_options = Some(vec![
+        json!({ "value": l1, "label": "One" }),
+        json!({ "value": l1, "label": "Dup" }),
+    ]);
+    assert!(label_variable_options(&lv).is_err());
+    lv.label_options = Some(vec![
+        json!({ "value": l1, "label": "One" }),
+        json!({ "value": l2, "label": "Two" }),
+    ]);
+    assert_eq!(label_variable_options(&lv)?.len(), 2);
+
+    assert!(check_label_groups(&[]).is_err());
+    assert!(check_label_groups(&vec![vec!["a".to_string()]; 33]).is_err());
+    assert!(check_label_groups(&[vec!["a".to_string(); 1001]]).is_err());
+    assert!(check_label_groups(&[vec![String::new()]]).is_err());
+    assert!(check_label_groups(&vec![vec!["a".to_string(); 500]; 21]).is_err());
+
+    assert!(label_filter(None, Some("missing".to_string()), &[lv.clone()]).is_err());
+    assert_eq!(
+        label_filter(None, Some("lbl".to_string()), &[lv.clone()])?,
+        Some(LabelFilter::AnyOf(vec![l1.clone()]))
+    );
+    assert_eq!(
+        label_filter(
+            Some(vec![l2.clone()]),
+            Some("lbl".to_string()),
+            &[lv.clone()]
+        )?,
+        Some(LabelFilter::AnyOfEachGroup(vec![
+            vec![l2.clone()],
+            vec![l1.clone()]
+        ]))
+    );
+    lv.selected_values = Some(vec![Uuid::new_v4().to_string()]);
+    assert!(label_filter(None, Some("lbl".to_string()), &[lv.clone()]).is_err());
+    lv.selected_values = None;
+    assert_eq!(
+        label_filter(Some(vec![l2.clone()]), Some("lbl".to_string()), &[lv])?,
+        Some(LabelFilter::AnyOf(vec![l2]))
+    );
+
+    // apply_variables_to_columns (All removes, Multi includes, Scalar string)
+    let mut q = Map::new();
+    q.insert("severity".to_string(), json!("old"));
+    let vars = vec![
+        ListVariable {
+            id: "t1".to_string(),
+            name: "s".to_string(),
+            variable_type: TELEMETRY_ATTRIBUTE_VARIABLE,
+            is_multi_select: false,
+            default_value: None,
+            selected_value: None,
+            selected_values: None,
+            label_options: None,
+            attribute_key: Some("sev".to_string()),
+            resource_scope: None,
+        },
+        ListVariable {
+            id: "t2".to_string(),
+            name: "m".to_string(),
+            variable_type: TELEMETRY_ATTRIBUTE_VARIABLE,
+            is_multi_select: true,
+            default_value: None,
+            selected_value: None,
+            selected_values: Some(vec!["api".to_string(), "web".to_string()]),
+            label_options: None,
+            attribute_key: Some("svc".to_string()),
+            resource_scope: None,
+        },
+        ListVariable {
+            id: "t3".to_string(),
+            name: "k".to_string(),
+            variable_type: TELEMETRY_ATTRIBUTE_VARIABLE,
+            is_multi_select: false,
+            default_value: Some("prod".to_string()),
+            selected_value: None,
+            selected_values: None,
+            label_options: None,
+            attribute_key: Some("env".to_string()),
+            resource_scope: None,
+        },
+    ];
+    apply_variables_to_columns(
+        &mut q,
+        &vars,
+        &[
+            ("sev", "severity"),
+            ("svc", "service"),
+            ("env", "environment"),
+        ],
+    );
+    assert!(!q.contains_key("severity"));
+    assert!(q.contains_key("service"));
+    assert_eq!(q["environment"], json!("prod"));
+
+    // refused_value truncation (>80 UTF-16 units) & SLO multi-select error
+    let long_text = "a".repeat(90);
+    let truncated = refused_value(&long_text);
+    assert!(truncated.ends_with('…'));
+    let multi_vars = drawn(json!([{
+        "id": "slo_multi",
+        "type": "Telemetry Attribute",
+        "attributeKey": "sloName",
+        "isMultiSelect": true
+    }]));
+    let follows_multi = widget(
+        "Slo",
+        json!({ "serviceLevelObjectiveVariableId": "slo_multi" }),
+    );
+    assert_eq!(
+        message(build_policy(
+            &follows_multi,
+            &multi_vars,
+            Some(&json!([{ "id": "slo_multi", "selectedValues": ["A", "B"] }])),
+            None,
+            None
+        )),
+        SLO_WIDGET_MULTIPLE_SELECTION
+    );
+    let one_multi = build_policy(
+        &follows_multi,
+        &multi_vars,
+        Some(&json!([{ "id": "slo_multi", "selectedValues": ["Checkout"] }])),
+        None,
+        None,
+    )?;
+    assert_eq!(one_multi.query["name"], json!("Checkout"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn query_helpers_sort_sql_error_mapping_and_live_telemetry_list() -> TestResult {
+    // Error mappings & TelemetryStore Debug (must never leak encryption_secret)
+    assert!(matches!(
+        read_error(DbError::BadData("bad id".to_string())),
+        PlatformError::BadData(_)
+    ));
+    assert!(matches!(
+        read_error(DbError::Database("pg down".to_string())),
+        PlatformError::ServiceUnavailable { .. }
+    ));
+    assert!(matches!(
+        sqlx_error(sqlx::Error::RowNotFound),
+        PlatformError::ServiceUnavailable { .. }
+    ));
+    assert!(pg_table("NoSuchTable").is_err());
+    assert!(matches!(
+        telemetry_error(ClickHouseError::BadQuery("syntax".to_string())),
+        PlatformError::BadData(_)
+    ));
+    assert!(matches!(
+        telemetry_error(ClickHouseError::Timeout("timeout".to_string())),
+        PlatformError::ServiceUnavailable { .. }
+    ));
+
+    let store_no_ch = TelemetryStore {
+        client: None,
+        pg_pool: None,
+        encryption_secret: "super-secret-value-must-not-print",
+    };
+    let dbg = format!("{store_no_ch:?}");
+    assert!(!dbg.contains("super-secret-value-must-not-print"));
+    assert!(dbg.contains("has_client: false"));
+
+    // sort_term_sql direct + many-to-one relation + error paths
+    let incident_tbl = pg_table("Incident")?;
+    let direct_sql = sort_term_sql(
+        incident_tbl,
+        &term("createdAt", SortOrder::Descending, true),
+    )?;
+    assert!(direct_sql.contains("DESC NULLS LAST"));
+    let direct_asc = sort_term_sql(
+        incident_tbl,
+        &term("createdAt", SortOrder::Ascending, false),
+    )?;
+    assert!(direct_asc.contains("ASC"));
+    let rel_sql = sort_term_sql(
+        incident_tbl,
+        &term("currentIncidentState.order", SortOrder::Descending, false),
+    )?;
+    assert!(rel_sql.contains("IncidentState"));
+    assert!(sort_term_sql(
+        incident_tbl,
+        &term("noSuchCol", SortOrder::Ascending, false)
+    )
+    .is_err());
+    assert!(sort_term_sql(
+        incident_tbl,
+        &term("noSuchRel.order", SortOrder::Ascending, false)
+    )
+    .is_err());
+
+    // keep_to_states with existing named filter (string + non-string)
+    let mut kq = Map::new();
+    kq.insert(
+        "currentIncidentStateId".to_string(),
+        json!({ "_type": "Includes", "value": ["S1", 2] }),
+    );
+    keep_to_states(
+        &mut kq,
+        "currentIncidentStateId",
+        &["s1".to_string(), "s3".to_string()],
+    );
+    assert_eq!(kq["currentIncidentStateId"]["value"], json!(["s1"]));
+
+    // read_telemetry_list error paths (no client)
+    let empty_policy = ResourceListPolicy {
+        component_type: "LogList".to_string(),
+        resource_type: "log",
+        query: Map::new(),
+        select: Map::new(),
+        sort: Vec::new(),
+        limit: 5,
+        resolved_state_filter: None,
+        slo_target: None,
+        sort_choice: None,
+    };
+    assert!(read_telemetry_list(
+        store_no_ch,
+        "LogItem",
+        &Uuid::new_v4().to_string(),
+        &[],
+        &empty_policy
+    )
+    .await
+    .is_err());
+
+    // Live PG: resolved_state_ids (unknown table + real IncidentState rows) & bind_params (all variants)
+    if let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+        let svc = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        assert!(resolved_state_ids(
+            &svc,
+            "NoSuchStateTable",
+            &Uuid::new_v4().to_string(),
+            ResolvedStateFilter::Unresolved
+        )
+        .await
+        .is_err());
+
+        // Exercise bind_params with every SqlParam variant against live PostgreSQL
+        let params = vec![
+            SqlParam::Text("hi".to_string()),
+            SqlParam::Uuid(Uuid::new_v4()),
+            SqlParam::Bool(true),
+            SqlParam::I64(7),
+            SqlParam::F64(1.5),
+            SqlParam::Json(json!({"a": 1})),
+            SqlParam::Bytes(vec![1, 2]),
+            SqlParam::Timestamp(chrono::Utc::now()),
+            SqlParam::TextArray(vec!["x".to_string()]),
+            SqlParam::UuidArray(vec![Uuid::new_v4()]),
+            SqlParam::Null,
+        ];
+        let sql = "SELECT $1::text, $2::uuid, $3::bool, $4::bigint, $5::float8, $6::jsonb, $7::bytea, $8::timestamptz, $9::text[], $10::uuid[], $11::text";
+        let bound_rows = bind_params(sqlx::query(sql), &params)
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(bound_rows.len(), 1);
+    }
+
+    // Live ClickHouse: read_telemetry_list unknown table + real LogItemV3 read
+    if let Some((_ch_db, ch_client)) =
+        ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3"]).await?
+    {
+        let ch_store = TelemetryStore {
+            client: Some(&ch_client),
+            pg_pool: None,
+            encryption_secret: "test-secret",
+        };
+        assert!(read_telemetry_list(
+            ch_store,
+            "UnknownTelemetryTable",
+            &Uuid::new_v4().to_string(),
+            &[],
+            &empty_policy
+        )
+        .await
+        .is_err());
+
+        let proj = Uuid::new_v4().to_string();
+        let svc_id = Uuid::new_v4().to_string();
+        let now_dt = chrono::Utc::now();
+        let ts_dt64 = now_dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
+        let ts_sec = now_dt.format("%Y-%m-%d %H:%M:%S").to_string();
+        let ret_sec = (now_dt + chrono::Duration::days(15))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let ndjson = format!(
+            "{}\n",
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": ts_sec,
+                "projectId": proj,
+                "primaryEntityId": svc_id,
+                "primaryEntityType": "Service",
+                "time": ts_dt64,
+                "timeUnixNano": u64::try_from(now_dt.timestamp_nanos_opt().unwrap_or(0).max(0)).unwrap_or(0),
+                "severityText": "ERROR",
+                "severityNumber": 17,
+                "body": "checkout failed",
+                "traceId": "",
+                "spanId": "",
+                "attributes": {},
+                "attributeKeys": [],
+                "retentionDate": ret_sec
+            })
+        );
+        ch_client
+            .insert_json_each_row_bytes("LogItemV3", ndjson.as_bytes())
+            .await?;
+
+        let mut select = Map::new();
+        select.insert("body".to_string(), json!(true));
+        select.insert("severityText".to_string(), json!(true));
+        let log_policy = ResourceListPolicy {
+            component_type: "LogList".to_string(),
+            resource_type: "log",
+            query: Map::new(),
+            select,
+            sort: vec![term("time", SortOrder::Descending, false)],
+            limit: 5,
+            resolved_state_filter: None,
+            slo_target: None,
+            sort_choice: None,
+        };
+        let step = ReadStep {
+            query: Map::new(),
+            sort: vec![term("time", SortOrder::Ascending, false)],
+        };
+        let logs = read_telemetry_list(ch_store, "LogItemV3", &proj, &[step], &log_policy).await?;
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0]["body"], json!("checkout failed"));
+    }
+
+    Ok(())
 }

@@ -1014,3 +1014,202 @@ pub async fn recording_rule_readers(
     );
     merged(vec![logs, traces])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    #[tokio::test]
+    async fn live_pg_monitor_slo_and_recording_rule_readers_name_visible_and_count_hidden(
+    ) -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let project_id = Uuid::new_v4();
+        let svc_id = Uuid::new_v4();
+        let ms_id = Uuid::new_v4();
+        let mon_id = Uuid::new_v4();
+        let slo_id = Uuid::new_v4();
+        let log_rule_id = Uuid::new_v4();
+        let trace_rule_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Tfr Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("tfr-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, 'Checkout', 'checkout')"#,
+        )
+        .bind(svc_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "priority")
+               VALUES ($1, 1, $2, 'Up', 'up', '#00ff00', TRUE, 1)"#,
+        )
+        .bind(ms_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        // 1. Logs Monitor reading log attribute `user.email`
+        let monitor_steps = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": {
+                        "logMonitor": {
+                            "telemetryServiceIds": [svc_id.to_string()],
+                            "bodyContains": "error",
+                            "attributes": { "user.email": "alice@acme.test" }
+                        }
+                    }
+                }]
+            }
+        });
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps")
+               VALUES ($1, 1, $2, 'Email Log Monitor', 'email-log-mon', 'Logs', $3, $4)"#,
+        )
+        .bind(mon_id)
+        .bind(project_id)
+        .bind(ms_id)
+        .bind(&monitor_steps)
+        .execute(&pool)
+        .await?;
+
+        // 2. Request Latency SLO reading span attribute `@user.email:alice*`
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjective"
+                 ("_id", "version", "projectId", "name", "slug", "sliType", "requestFilter",
+                  "targetPercentage", "windowType", "windowDays", "multiMonitorMode", "sloStatus",
+                  "isEnabled", "isArchived", "atRiskThresholdPercentage", "deploymentsAllowed")
+               VALUES ($1, 1, $2, 'Checkout Latency', 'checkout-lat', 'Request Latency',
+                       '@user.email:alice*', 99.5, 'Rolling', 30, 'AnyDown', 'Healthy',
+                       TRUE, FALSE, 25.0, TRUE)"#,
+        )
+        .bind(slo_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveService" ("serviceLevelObjectiveId", "serviceId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(slo_id)
+        .bind(svc_id)
+        .execute(&pool)
+        .await?;
+
+        // 3. Log & Trace recording rules reading `user.email`
+        sqlx::query(
+            r#"INSERT INTO "LogRecordingRule" ("_id", "version", "projectId", "name", "outputMetricName", "isEnabled", "definition")
+               VALUES ($1, 1, $2, 'Log Email Count', 'log_email_cnt', TRUE, $3)"#,
+        )
+        .bind(log_rule_id)
+        .bind(project_id)
+        .bind(json!({
+            "filter": {
+                "serviceIds": [svc_id.to_string()],
+                "attributes": [{ "key": "user.email", "value": "alice@acme.test" }]
+            },
+            "aggregationType": "Count",
+            "groupByAttributes": ["user.email"]
+        }))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TraceRecordingRule" ("_id", "version", "projectId", "name", "outputMetricName", "isEnabled", "sortOrder", "definition")
+               VALUES ($1, 1, $2, 'Trace Email Count', 'trace_email_cnt', TRUE, 1, $3)"#,
+        )
+        .bind(trace_rule_id)
+        .bind(project_id)
+        .bind(json!({
+            "sources": [{
+                "spanKind": "SPAN_KIND_SERVER",
+                "onlyErrors": true,
+                "attributes": [{ "key": "user.email", "value": "alice@acme.test" }]
+            }],
+            "groupByAttribute": "user.email"
+        }))
+        .execute(&pool)
+        .await?;
+
+        let proj_str = project_id.to_string();
+        let field_q =
+            ReaderQuestion::Field(&|r: &FieldReference| r.key.as_deref() == Some("user.email"));
+        let query_q = ReaderQuestion::Query(&|_q: &ReadQuery| true);
+        assert!(format!("{field_q:?}").contains("Field"));
+        assert!(format!("{query_q:?}").contains("Query"));
+        assert!(is_permission_refusal(&DbError::NotAuthorized("no".into())));
+        assert!(!is_permission_refusal(&DbError::Database("err".into())));
+
+        // Owner sees every reader by name
+        let mut owner =
+            InteractionProps::for_user(Uuid::new_v4().to_string(), Some(proj_str.clone()));
+        owner.current_plan = Some(PlanType::Enterprise);
+        owner.user_tenant_access_permission.insert(
+            proj_str.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        // Restricted caller with no permissions gets hidden_count instead of names!
+        let mut restricted =
+            InteractionProps::for_user(Uuid::new_v4().to_string(), Some(proj_str.clone()));
+        restricted.current_plan = Some(PlanType::Enterprise);
+        restricted.user_tenant_access_permission.insert(
+            proj_str.clone(),
+            UserTenantAccessPermission {
+                permissions: Vec::new(),
+                is_sso_sign_in_awaited: false,
+            },
+        );
+
+        let mons_owner = monitor_readers(&service, &owner, &proj_str, field_q).await;
+        assert!(mons_owner.is_checked);
+        assert_eq!(mons_owner.readers.len(), 1);
+        assert_eq!(mons_owner.hidden_count, 0);
+        let mons_hidden = monitor_readers(&service, &restricted, &proj_str, query_q).await;
+        assert!(mons_hidden.is_checked);
+        assert!(mons_hidden.readers.is_empty());
+        assert_eq!(mons_hidden.hidden_count, 1);
+
+        let slos_owner = slo_readers(&pool, &service, &owner, &proj_str, field_q).await;
+        assert!(slos_owner.is_checked);
+        assert_eq!(slos_owner.readers.len(), 1);
+        assert!(
+            !slo_readers(&pool, &service, &owner, "not-a-uuid", field_q)
+                .await
+                .is_checked
+        );
+
+        let rules_owner = recording_rule_readers(&service, &owner, &proj_str, field_q).await;
+        assert!(rules_owner.is_checked);
+        assert_eq!(rules_owner.readers.len(), 2);
+        let rules_q = recording_rule_readers(&service, &restricted, &proj_str, query_q).await;
+        assert!(rules_q.is_checked);
+        assert_eq!(rules_q.hidden_count, 2);
+
+        // Unknown table returns unchecked
+        let unk = named_or_counted(&service, &owner, &proj_str, "NoSuchTable", Vec::new()).await;
+        assert!(!unk.is_checked);
+        Ok(())
+    }
+}

@@ -577,16 +577,39 @@ pub fn to_account_name(html_url: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_import::adapters::fixture_api::{
+        context, json as ok_json, json_status, FixtureApi,
+    };
+    use crate::tool_import::catalog::ToolImportCredentials;
     use serde_json::json;
+
+    fn pd_settings() -> ReadSettings {
+        ReadSettings {
+            source: ToolImportSource::PagerDuty,
+            credentials: ToolImportCredentials {
+                api_key: "pd-secret-key".into(),
+                ..ToolImportCredentials::default()
+            },
+            region: "US".into(),
+        }
+    }
 
     #[test]
     fn weekday_restrictions_become_weekly_windows() {
-        let restriction = to_restriction(&[json!({
-            "type": "weekly_restriction",
-            "start_time_of_day": "09:00:00",
-            "duration_seconds": 8 * 3600,
-            "start_day_of_week": 1,
-        })]);
+        let restriction = to_restriction(&[
+            json!({
+                "type": "weekly_restriction",
+                "start_time_of_day": "09:00:00",
+                "duration_seconds": 8 * 3600,
+                "start_day_of_week": 1,
+            }),
+            json!({
+                "type": "weekly_restriction",
+                "start_time_of_day": "09:00:00",
+                "duration_seconds": 0,
+                "start_day_of_week": 2,
+            }),
+        ]);
         assert_eq!(
             restriction,
             Some(ImportedRestriction::Weekly {
@@ -598,9 +621,283 @@ mod tests {
                 }]
             })
         );
+        assert!(matches!(
+            to_restriction(&[json!({
+                "type": "daily_restriction",
+                "start_time_of_day": "08:00:00",
+                "duration_seconds": 4 * 3600,
+            })]),
+            Some(ImportedRestriction::Daily { .. })
+        ));
+        for (n, expected) in [
+            (0.0, Some("Sunday")),
+            (1.0, Some("Monday")),
+            (2.0, Some("Tuesday")),
+            (3.0, Some("Wednesday")),
+            (4.0, Some("Thursday")),
+            (5.0, Some("Friday")),
+            (6.0, Some("Saturday")),
+            (7.0, Some("Sunday")),
+            (8.0, None),
+            (1.5, None),
+        ] {
+            assert_eq!(iso_day(Some(n)), expected);
+        }
         assert_eq!(
             to_account_name(&json!("https://acme.eu.pagerduty.com/users/P1")),
             Some("acme".into())
         );
+        assert_eq!(to_account_name(&json!("https://api.pagerduty.com/x")), None);
+        assert_eq!(to_account_name(&json!("https://app.pagerduty.com/x")), None);
+        assert_eq!(to_account_name(&json!("https://acme.example.com/x")), None);
+        assert_eq!(to_account_name(&json!("not-a-url")), None);
+    }
+
+    #[tokio::test]
+    async fn read_parses_full_pagerduty_account_layers_v3_warning_and_policies(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now_ms = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")?.timestamp_millis();
+        let api = FixtureApi::new();
+        api.route(
+            "/users",
+            vec![ok_json(json!({
+                "users": [
+                    { "id": "", "name": "Skip" },
+                    {
+                        "id": "P1",
+                        "name": "Alice",
+                        "email": "alice@acme.test",
+                        "html_url": "https://acme.pagerduty.com/users/P1",
+                        "teams": [{ "id": "T1" }]
+                    },
+                    {
+                        "id": "P2",
+                        "name": "Bob",
+                        "email": "bob@acme.test",
+                        "teams": [{ "id": "T1" }, { "id": "" }]
+                    }
+                ],
+                "more": false
+            }))],
+        )
+        .route(
+            "/teams",
+            vec![ok_json(json!({
+                "teams": [
+                    { "id": "", "name": "Skip" },
+                    { "id": "T1", "name": "SRE", "description": "Reliability" }
+                ],
+                "more": false
+            }))],
+        )
+        .route(
+            "/schedules",
+            vec![ok_json(json!({
+                "schedules": [
+                    { "id": "", "name": "Skip" },
+                    {
+                        "id": "S1",
+                        "name": "Primary On-Call",
+                        "description": "24x7",
+                        "time_zone": "America/Chicago",
+                        "teams": [{ "id": "T1" }],
+                        "schedule_layers": [
+                            {
+                                "id": "L-ended",
+                                "name": "Ended Layer",
+                                "start": "2025-01-01T00:00:00Z",
+                                "end": "2026-01-01T00:00:00Z",
+                                "rotation_virtual_start": "2025-01-01T00:00:00Z",
+                                "rotation_turn_length_seconds": 86400,
+                                "users": [{ "user": { "id": "P1" } }]
+                            },
+                            {
+                                "id": "L-future",
+                                "name": "Future Layer",
+                                "start": "2026-06-05T12:00:00Z",
+                                "end": "2027-01-01T00:00:00Z",
+                                "rotation_virtual_start": "2026-06-01T00:00:00Z",
+                                "rotation_turn_length_seconds": 86400,
+                                "users": [
+                                    { "user": { "id": "P1" } },
+                                    { "user": { "id": "P2" } }
+                                ],
+                                "restrictions": [{
+                                    "type": "daily_restriction",
+                                    "start_time_of_day": "09:00:00",
+                                    "duration_seconds": 3600 * 8
+                                }]
+                            },
+                            {
+                                "id": "",
+                                "name": "",
+                                "start": "2026-01-01T00:00:00Z",
+                                "rotation_turn_length_seconds": 0,
+                                "users": [{ "user": { "id": "P2" } }]
+                            }
+                        ]
+                    },
+                    {
+                        "id": "S2",
+                        "name": "DetailFetched",
+                        "time_zone": ""
+                    },
+                    {
+                        "id": "S3",
+                        "name": "MissingDetail"
+                    }
+                ],
+                "more": false
+            }))],
+        )
+        .route(
+            "/schedules/S2",
+            vec![ok_json(json!({
+                "schedule": {
+                    "schedule_layers": [{
+                        "id": "L2",
+                        "name": "Fetched Layer",
+                        "start": "2026-01-01T00:00:00Z",
+                        "rotation_turn_length_seconds": 7 * 86400,
+                        "users": [{ "user": { "id": "P1" } }]
+                    }]
+                }
+            }))],
+        )
+        .route("/schedules/S3", vec![json_status(json!({}), 404)])
+        .route(
+            "/v3/schedules",
+            vec![ok_json(json!({ "schedules": [{ "id": "V3-1" }] }))],
+        )
+        .route(
+            "/escalation_policies",
+            vec![ok_json(json!({
+                "escalation_policies": [
+                    { "id": "", "name": "Skip" },
+                    {
+                        "id": "EP1",
+                        "name": "Core Esc",
+                        "description": "Pages SRE",
+                        "teams": [{ "id": "T1" }],
+                        "num_loops": 3,
+                        "escalation_rules": [
+                            {
+                                "escalation_delay_in_minutes": 15,
+                                "escalation_rule_assignment_strategy": { "type": "round_robin" },
+                                "targets": [
+                                    { "type": "user_reference", "id": "P1" },
+                                    { "type": "user_reference", "id": "GHOST" },
+                                    { "type": "schedule_reference", "id": "S1" },
+                                    { "type": "schedule_v3_reference", "id": "V3-1" },
+                                    { "type": "unknown_reference", "id": "X" }
+                                ]
+                            },
+                            {
+                                "escalation_delay_in_minutes": 0,
+                                "escalation_rule_assignment_strategy": "round_robin",
+                                "targets": [{ "type": "user_reference", "id": "P2" }]
+                            }
+                        ]
+                    }
+                ],
+                "more": false
+            }))],
+        )
+        .route(
+            "/services",
+            vec![ok_json(json!({
+                "services": [
+                    { "id": "", "name": "Skip" },
+                    { "id": "SVC1", "name": "API", "status": "active", "teams": [{ "id": "T1" }] },
+                    { "id": "SVC2", "name": "Legacy", "status": "disabled", "description": "Paused" }
+                ],
+                "more": false
+            }))],
+        );
+
+        let (ctx, _) = context(&api, now_ms);
+        let snap = read(&pd_settings(), &ctx)
+            .await
+            .map_err(|e| e.message().to_string())?;
+        assert_eq!(snap.account_name.as_deref(), Some("acme"));
+        assert_eq!(snap.people.len(), 2);
+        assert_eq!(snap.teams.len(), 1);
+        assert_eq!(snap.teams[0].member_source_ids, vec!["P1", "P2"]);
+        assert_eq!(snap.schedules.len(), 3);
+        assert_eq!(snap.schedules[0].rotations.len(), 2);
+        assert!(snap.schedules[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::RotationEnded));
+        assert!(snap.schedules[0].rotations[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::RotationNotStarted));
+        assert!(snap.schedules[0].rotations[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::RotationEnds));
+        assert!(snap.schedules[0].rotations[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::RotationApproximated));
+        assert_eq!(snap.schedules[1].timezone, "UTC");
+        assert_eq!(snap.schedules[1].rotations.len(), 1);
+        assert!(snap
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::ShiftBasedSchedulesNotRead));
+        assert_eq!(snap.policies.len(), 1);
+        assert_eq!(snap.policies[0].repeat_times, 3);
+        assert_eq!(snap.policies[0].levels.len(), 2);
+        assert!(snap.policies[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::PolicyRoundRobin));
+        assert!(snap.policies[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::PolicyUnknownTarget));
+        assert!(snap.policies[0]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::PolicyScheduleNotRead));
+        assert_eq!(snap.services.len(), 2);
+        assert_eq!(snap.services[0].is_enabled, Some(true));
+        assert_eq!(snap.services[1].is_enabled, Some(false));
+        assert!(snap.services[1]
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::TurnedOffInSource));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_fails_when_all_five_endpoints_are_forbidden_and_ignores_404_v3_schedules(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now_ms = 1_700_000_000_000;
+        let api = FixtureApi::new();
+        for path in [
+            "/users",
+            "/teams",
+            "/schedules",
+            "/v3/schedules",
+            "/escalation_policies",
+            "/services",
+        ] {
+            api.route(path, vec![json_status(json!({}), 403)]);
+        }
+        let (ctx, _) = context(&api, now_ms);
+        let err = read(&pd_settings(), &ctx)
+            .await
+            .err()
+            .ok_or("expected all-403 error")?;
+        assert!(
+            err.message()
+                .contains("could not read anything from PagerDuty"),
+            "{}",
+            err.message()
+        );
+        Ok(())
     }
 }

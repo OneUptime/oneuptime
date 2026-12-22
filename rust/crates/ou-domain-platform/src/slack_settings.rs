@@ -1132,6 +1132,13 @@ pub(crate) async fn send_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pg_store::PgPlatformStore;
+    use crate::state::PlatformConfig;
+    use axum::http::HeaderMap;
+    use axum::routing::{get, post};
+    use axum::Router;
+    use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn the_editors_map_is_kept_by_lower_cased_name_without_blank_rows() {
@@ -1235,5 +1242,269 @@ mod tests {
         assert!(!is_truthy(Some(&json!(false))));
         assert!(is_truthy(Some(&json!({}))));
         assert!(is_truthy(Some(&json!("E1"))));
+        assert_eq!(text_of(Some(&json!("  hi  "))), "hi");
+        assert_eq!(text_of(Some(&json!(42))), "");
+        assert_eq!(
+            unavailable(&sqlx::Error::RowNotFound).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let org = OrganizationConnection {
+            enterprise_id: "E1".into(),
+            enterprise_name: "Acme Org".into(),
+            workspaces: vec![OrganizationWorkspace {
+                id: "T2".into(),
+                name: "Two".into(),
+            }],
+            default_workspace_id: Some("T1".into()),
+            removed_workspaces: Vec::new(),
+            workspaces_read_at: None,
+        };
+        assert_eq!(
+            workspace_ids_to_search(&org),
+            vec!["T1".to_string(), "T2".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn live_pg_slack_settings_routes_and_test_notifications_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let token_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'Slack Test Project', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("slk-proj-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "slug", "email", "isEmailVerified", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'Slack Admin', $2, $3, true, NOW(), NOW())"#,
+        )
+        .bind(user_id)
+        .bind(format!("slk-u-{}", user_id.simple()))
+        .bind(format!("slk-u-{}@example.test", user_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Mock Slack Web API server: serves team.info, conversations.list, conversations.info,
+        // conversations.join, chat.postMessage (fail then ok)
+        let post_calls = Arc::new(AtomicUsize::new(0));
+        let post_calls_srv = Arc::clone(&post_calls);
+        let team_info_handler = || async {
+            Json(json!({ "ok": true, "team": { "id": "T100", "enterprise_id": "E100" } }))
+        };
+        let conv_list_handler = || async {
+            Json(json!({
+                "ok": true,
+                "channels": [
+                    { "id": "C01234567", "name": "alerts", "is_archived": false }
+                ],
+                "response_metadata": { "next_cursor": "" }
+            }))
+        };
+        let conv_info_handler = || async {
+            Json(json!({
+                "ok": true,
+                "channel": { "id": "C01234567", "name": "alerts", "is_member": true }
+            }))
+        };
+        let conv_members_handler = || async {
+            Json(json!({
+                "ok": true,
+                "members": ["UBOT1"],
+                "response_metadata": { "next_cursor": "" }
+            }))
+        };
+        let app = Router::new()
+            .route("/team.info", get(team_info_handler).post(team_info_handler))
+            .route(
+                "/conversations.list",
+                get(conv_list_handler).post(conv_list_handler),
+            )
+            .route(
+                "/conversations.info",
+                get(conv_info_handler).post(conv_info_handler),
+            )
+            .route(
+                "/conversations.members",
+                get(conv_members_handler).post(conv_members_handler),
+            )
+            .route(
+                "/conversations.join",
+                post(|| async { Json(json!({ "ok": true })) }),
+            )
+            .route(
+                "/chat.postMessage",
+                post(move || {
+                    let calls = Arc::clone(&post_calls_srv);
+                    async move {
+                        let n = calls.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            Json(json!({ "ok": false, "error": "channel_not_found" }))
+                        } else {
+                            Json(json!({ "ok": true, "channel": "C01234567", "ts": "1700000000.000100" }))
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let mock_origin = format!("http://{addr}/");
+
+        // Build state without PG first for no-pool branches
+        let in_mem = PlatformDomainState::in_memory();
+        let caller_hdrs = RequestHeaders::for_test(
+            HeaderMap::new(),
+            Some(crate::state::CallerPrincipal {
+                kind: crate::state::CredentialKind::HumanSession,
+                user_id: Some(user_id.to_string()),
+                user_name: Some("Slack Admin".into()),
+                project_id: Some(project_id.to_string()),
+                permissions: std::collections::HashSet::from(["ProjectOwner".to_string()]),
+                project_wide_permissions: std::collections::HashSet::from([
+                    "ProjectOwner".to_string()
+                ]),
+                blocked_permissions: std::collections::HashSet::new(),
+                label_blocked_permissions: std::collections::HashSet::new(),
+                is_master_admin: false,
+                is_project_member: true,
+                is_read_only: false,
+            }),
+            InteractionProps::root(),
+        );
+        assert_eq!(
+            send_test(&in_mem, &caller_hdrs, &json!({})).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send_test(&in_mem, &caller_hdrs, &json!({ "channelId": "bad-id!" }))
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send_test(&in_mem, &caller_hdrs, &json!({ "channelId": "C01234567" }))
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            workspaces(&in_mem, &caller_hdrs, false).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            set_default_workspace(&in_mem, &caller_hdrs, &json!({}))
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            set_default_workspace(&in_mem, &caller_hdrs, &json!({ "workspaceId": "T1" }))
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Now wire live PG state + mock Slack client + mock WorkspaceBotPosts
+        let cfg = PlatformConfig::default();
+        let enc_secret = cfg.encryption_secret.clone();
+        let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &cfg));
+        let mut state = PlatformDomainState::with_components(
+            cfg,
+            pg_store,
+            in_mem.data_source_executor.clone(),
+            in_mem.oauth_provider.clone(),
+            in_mem.health_probe.clone(),
+        );
+        state.slack_connect.api_origin = mock_origin.clone();
+        let svc = Arc::new(dashboard_pg_service(&pool, &state));
+        state = state.with_workspace_bot_posts(
+            WorkspaceBotPosts::new(pool.clone(), svc)
+                .with_slack_client(SlackClient::new(&mock_origin, false)),
+        );
+
+        // Before token seeded -> NOT_CONNECTED
+        assert_eq!(
+            send_test(&state, &caller_hdrs, &json!({ "channelId": "C01234567" }))
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Seed WorkspaceProjectAuthToken for Slack
+        let enc_token = ou_crypto::encrypt("xoxb-test-token", &enc_secret);
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceProjectAuthToken"
+                 ("_id", "version", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Slack', 'T100', $3, '{"botUserId":"UBOT1"}'::jsonb, NOW(), NOW())"#,
+        )
+        .bind(token_id)
+        .bind(project_id)
+        .bind(&enc_token)
+        .execute(&pool)
+        .await?;
+
+        // workspaces() discovers enterpriseId via team.info and stores it
+        let ws_resp = workspaces(&state, &caller_hdrs, false).await;
+        assert_eq!(ws_resp.status(), StatusCode::OK);
+
+        // set_default_workspace on single-workspace install -> 400 ONE_WORKSPACE
+        assert_eq!(
+            set_default_workspace(&state, &caller_hdrs, &json!({ "workspaceId": "T100" }))
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // replace_channel_cache + channels + channel_cache
+        assert_eq!(
+            replace_channel_cache(
+                &state,
+                &caller_hdrs,
+                &json!({ "channels": { "alerts": "C01234567" } })
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            channels(&state, &caller_hdrs).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            channel_cache(&state, &caller_hdrs).await.status(),
+            StatusCode::OK
+        );
+
+        // send_test call 1: mock Slack returns channel_not_found -> 400 + Error WorkspaceNotificationLog
+        let err_resp = send_test(&state, &caller_hdrs, &json!({ "channelId": "C01234567" })).await;
+        assert_eq!(err_resp.status(), StatusCode::BAD_REQUEST);
+
+        // send_test call 2: mock Slack returns ok -> 200 + Success WorkspaceNotificationLog
+        let ok_resp = send_test(&state, &caller_hdrs, &json!({ "channelId": "C01234567" })).await;
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+
+        let log_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "WorkspaceNotificationLog" WHERE "projectId" = $1"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(log_count >= 2);
+
+        server.abort();
+        Ok(())
     }
 }

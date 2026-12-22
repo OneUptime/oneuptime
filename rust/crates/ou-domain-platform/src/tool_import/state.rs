@@ -1026,4 +1026,352 @@ mod tests {
         }
         assert_eq!(refused(&awaiting, &rows), vec!["public"]);
     }
+
+    #[tokio::test]
+    async fn live_pg_read_state_read_access_and_imported_subscribers_cover_plans_and_limits(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let owner_id = Uuid::new_v4();
+        let members_team_id = Uuid::new_v4();
+        let admins_team_id = Uuid::new_v4();
+        let label_id = Uuid::new_v4();
+        let mon_id = Uuid::new_v4();
+        let sp_id = Uuid::new_v4();
+        let sub_id = Uuid::new_v4();
+        let state_created_id = Uuid::new_v4();
+        let state_resolved_id = Uuid::new_v4();
+        let role_primary_id = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        let now = chrono::Utc::now();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId", "activeMonitorsLimit")
+               VALUES ($1, 1, 'State Co', $2, 'plan_free_123', 10)"#,
+        )
+        .bind(project_id)
+        .bind(format!("st-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+               VALUES ($1, 1, 'Owner', 'Owner@State.Test', $2)"#,
+        )
+        .bind(owner_id)
+        .bind(format!("u-{}", owner_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+               VALUES ($1, 1, $2, 'Prod', 'prod', '#112233')"#,
+        )
+        .bind(label_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        for (tid, name, slug) in [
+            (members_team_id, "Members", "members"),
+            (admins_team_id, "Admins", "admins"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+                   VALUES ($1, 1, $2, $3, $4)"#,
+            )
+            .bind(tid)
+            .bind(project_id)
+            .bind(name)
+            .bind(slug)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(members_team_id)
+        .bind(owner_id)
+        .execute(&pool)
+        .await?;
+        let tp_members = Uuid::new_v4();
+        let tp_admins = Uuid::new_v4();
+        for (tp_id, tid, perm, scope) in [
+            (tp_members, members_team_id, "ProjectMember", "All"),
+            (tp_admins, admins_team_id, "ProjectAdmin", "All"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "scope")
+                   VALUES ($1, 1, $2, $3, $4, FALSE, $5)"#,
+            )
+            .bind(tp_id)
+            .bind(project_id)
+            .bind(tid)
+            .bind(perm)
+            .bind(scope)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ($1, $2)"#,
+        )
+        .bind(tp_admins)
+        .bind(label_id)
+        .execute(&pool)
+        .await?;
+
+        for (sid, name, slug, created, resolved, ord) in [
+            (state_created_id, "Created", "created", true, false, 1_i32),
+            (
+                state_resolved_id,
+                "Resolved",
+                "resolved",
+                false,
+                true,
+                2_i32,
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "isCreatedState", "isResolvedState", "order")
+                   VALUES ($1, 1, $2, $3, $4, '#222222', $5, $6, $7)"#,
+            )
+            .bind(sid)
+            .bind(project_id)
+            .bind(name)
+            .bind(slug)
+            .bind(created)
+            .bind(resolved)
+            .bind(ord)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "IncidentRole" ("_id", "version", "projectId", "name", "slug", "color", "isPrimaryRole", "canAssignMultipleUsers")
+               VALUES ($1, 1, $2, 'Commander', 'commander', '#123456', TRUE, FALSE)"#,
+        )
+        .bind(role_primary_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let ms_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "priority")
+               VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', TRUE, 1)"#,
+        )
+        .bind(ms_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps")
+               VALUES ($1, 1, $2, 'Site', 'site', 'Website', $3, $4)"#,
+        )
+        .bind(mon_id)
+        .bind(project_id)
+        .bind(ms_id)
+        .bind(json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": { "monitorDestination": { "_type": "URL", "value": "https://state.example.com" } }
+                }]
+            }
+        }))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, 'Main Page', 'main-page')"#,
+        )
+        .bind(sp_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageSubscriber" ("_id", "version", "projectId", "statusPageId", "subscriberEmail")
+               VALUES ($1, 1, $2, $3, 'Sub@State.Test')"#,
+        )
+        .bind(sub_id)
+        .bind(project_id)
+        .bind(sp_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ToolImportRun"
+                   ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "status", "createdByUserId", "createdByActorType")
+               VALUES ($1, $2, $2, 1, $3, 'AtlassianStatuspage', 'Completed', $4, 'System')"#,
+        )
+        .bind(run_id)
+        .bind(now)
+        .bind(project_id)
+        .bind(owner_id)
+        .execute(&pool)
+        .await?;
+        for (k, src_id, rec_id) in [
+            ("StatusPageSubscriber", "src-sub-1", sub_id),
+            ("Person", "src-person-1", owner_id),
+            ("StatusPage", "src-sp-1", sp_id),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ToolImportRecord"
+                       ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "kind",
+                        "sourceId", "recordId", "name", "isComplete", "toolImportRunId", "createdByActorType")
+                   VALUES ($1, $2, $2, 1, $3, 'AtlassianStatuspage', $4, $5, $6, 'Rec', TRUE, $7, 'System')"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(now)
+            .bind(project_id)
+            .bind(k)
+            .bind(src_id)
+            .bind(rec_id)
+            .bind(run_id)
+            .execute(&pool)
+            .await?;
+        }
+
+        let proj_str = project_id.to_string();
+        let imported_subs =
+            read_imported_subscriber_ids(&pool, &proj_str, ToolImportSource::AtlassianStatuspage)
+                .await?;
+        assert!(imported_subs.contains("src-sub-1"));
+
+        let st_sp = read_state(&pool, &proj_str, ToolImportSource::AtlassianStatuspage).await?;
+        assert_eq!(
+            st_sp
+                .member_user_ids_by_email
+                .get("owner@state.test")
+                .map(String::as_str),
+            Some(owner_id.to_string().as_str())
+        );
+        assert_eq!(st_sp.existing_monitors.len(), 1);
+        assert_eq!(
+            st_sp
+                .created_incident_state
+                .as_ref()
+                .map(|r| r.name.as_str()),
+            Some("Created")
+        );
+        assert_eq!(
+            st_sp
+                .resolved_incident_state
+                .as_ref()
+                .map(|r| r.name.as_str()),
+            Some("Resolved")
+        );
+        assert_eq!(
+            st_sp
+                .primary_incident_role
+                .as_ref()
+                .map(|r| r.name.as_str()),
+            Some("Commander")
+        );
+        assert!(st_sp
+            .subscriber_emails_by_status_page_id
+            .get(&sp_id.to_string().to_lowercase())
+            .is_some_and(|s| s.contains("sub@state.test")));
+        assert_eq!(st_sp.previous_records.len(), 3);
+        assert!(st_sp.previous_records.iter().all(|r| r.still_exists));
+
+        // Also test read_state with IncidentIo (covers Team, IncidentSeverity/State/Role/CustomField)
+        let st_inc = read_state(&pool, &proj_str, ToolImportSource::IncidentIo).await?;
+        assert!(!st_inc.existing_by_kind.is_empty());
+
+        // read_access on Free plan with billing enabled (hits free plan rooms, monitor room, column billing refusals, invite refusal)
+        let rbac_billing = RbacEngine::new().with_billing_enabled(true);
+        let settings_free = RunSettings {
+            billing_enabled: true,
+            free_plan_active_monitor_limit: 5,
+            ..RunSettings::default()
+        };
+        let mut free_owner =
+            InteractionProps::for_user(owner_id.to_string(), Some(proj_str.clone()));
+        free_owner.current_plan = Some(PlanType::Free);
+        free_owner.user_tenant_access_permission.insert(
+            proj_str.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let access_free = read_access(
+            &pool,
+            &rbac_billing,
+            &settings_free,
+            &proj_str,
+            ToolImportSource::AtlassianStatuspage,
+            &free_owner,
+        )
+        .await?;
+        assert!(access_free.is_limited_to_one_level_per_policy);
+        assert!(access_free.invite_refusal.is_some());
+        assert!(access_free
+            .plan_room_by_kind
+            .contains_key(&Kind::StatusPage));
+        assert!(access_free
+            .plan_room_by_kind
+            .contains_key(&Kind::StatusPageSubscriber));
+        assert!(access_free.plan_room_by_kind.contains_key(&Kind::Monitor));
+        assert_eq!(
+            access_free
+                .plan_room_by_kind
+                .get(&Kind::Monitor)
+                .map(|r| r.limit),
+            Some(5)
+        );
+        assert!(access_free.private_status_page_refusal.is_some());
+        assert!(access_free.subscriber_choice_refusal.is_some());
+        assert_eq!(
+            access_free
+                .invite_refusal
+                .as_ref()
+                .and_then(|n| note_value(n, "plan")),
+            Some(json!("Growth"))
+        );
+
+        // read_access on Enterprise plan (hits read_invite_teams -> default Members team first!)
+        let mut ent_owner = free_owner.clone();
+        ent_owner.current_plan = Some(PlanType::Enterprise);
+        let access_ent = read_access(
+            &pool,
+            &rbac_billing,
+            &settings_free,
+            &proj_str,
+            ToolImportSource::IncidentIo,
+            &ent_owner,
+        )
+        .await?;
+        assert!(access_ent.invite_refusal.is_none());
+        assert_eq!(
+            access_ent.default_invite_team_id.as_deref(),
+            Some(members_team_id.to_string().as_str())
+        );
+        assert_eq!(access_ent.invite_teams.len(), 2);
+        assert!(can_import_anything(
+            &rbac_billing,
+            &proj_str,
+            ToolImportSource::IncidentIo,
+            &ent_owner
+        ));
+
+        // Viewer cannot import anything
+        let mut viewer = InteractionProps::for_user(owner_id.to_string(), Some(proj_str.clone()));
+        viewer.current_plan = Some(PlanType::Enterprise);
+        viewer.user_tenant_access_permission.insert(
+            proj_str.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("Viewer")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        assert!(!can_import_anything(
+            &rbac_billing,
+            &proj_str,
+            ToolImportSource::IncidentIo,
+            &viewer
+        ));
+        Ok(())
+    }
 }

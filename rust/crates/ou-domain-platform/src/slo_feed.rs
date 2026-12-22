@@ -950,4 +950,168 @@ mod tests {
         assert_eq!(policy_tier_color(Some(&tier)), RED);
         assert_eq!(policy_tier_color(None), GREEN);
     }
+
+    #[test]
+    fn deployment_gate_and_policy_tier_variants_render_all_branches() {
+        let req_budget = SloFeedRequestBudget {
+            remaining_events: 120.0,
+            sli_type: "RequestAvailability".to_string(),
+        };
+
+        // 1. All 4 branches of deployment_gate_changed_feed_parts
+        let allowed_named = deployment_gate_changed_feed_parts(
+            &link(),
+            "Warn",
+            true,
+            45.0,
+            600.0,
+            Some(&req_budget),
+        );
+        assert!(allowed_named
+            .feed_info
+            .as_str()
+            .contains("are allowed again: its **Warn** tier"));
+        let (_, more_an) = to_slo_feed_markdown(&allowed_named);
+        assert!(more_an.contains(DEPLOYMENTS_ALLOWED_DETAIL));
+        assert!(more_an.contains("**Error budget policy tier**: Warn"));
+
+        let allowed_blank =
+            deployment_gate_changed_feed_parts(&link(), "  ", true, 100.0, 3600.0, None);
+        assert!(allowed_blank
+            .feed_info
+            .as_str()
+            .contains("in no tier that freezes deployments"));
+        let (_, more_ab) = to_slo_feed_markdown(&allowed_blank);
+        assert!(more_ab.contains("**Error budget policy tier**: none"));
+
+        let frozen_named =
+            deployment_gate_changed_feed_parts(&link(), "Critical", false, 0.0, 0.0, None);
+        assert!(frozen_named
+            .feed_info
+            .as_str()
+            .contains("are frozen: its **Critical** tier"));
+
+        let frozen_blank =
+            deployment_gate_changed_feed_parts(&link(), "", false, -2.0, -30.0, None);
+        assert!(frozen_blank.feed_info.as_str().ends_with("are frozen."));
+
+        // 2. slo_markdown_link with blank name falls back to [SLO](...)
+        let dash_url = DashboardUrl::new(true, "oneuptime.test");
+        let blank_link = slo_markdown_link(&dash_url, Uuid::nil(), Uuid::nil(), "   ");
+        assert!(blank_link.as_str().starts_with("[SLO]("));
+
+        // 3. policy_tier_changed_feed_parts: leaving tier, no previous tier, recovery, still frozen
+        let left_tier = policy_tier_changed_feed_parts(
+            &link(),
+            Some("Freeze"),
+            None,
+            false,
+            80.0,
+            1800.0,
+            None,
+            Some(SloFeedDeploymentGate {
+                is_allowed: true,
+                has_changed: true,
+            }),
+        );
+        assert!(left_tier
+            .feed_info
+            .as_str()
+            .contains("left the **Freeze** tier"));
+        assert!(left_tier
+            .feed_info
+            .as_str()
+            .ends_with("Deployments are allowed again."));
+
+        let no_tier =
+            policy_tier_changed_feed_parts(&link(), None, None, false, 90.0, 2000.0, None, None);
+        assert!(no_tier
+            .feed_info
+            .as_str()
+            .contains("is in no tier of its error budget policy."));
+
+        let warn_tier = SloFeedPolicyTier {
+            name: "Warn".to_string(),
+            threshold_percentage: Some(50.0),
+            what_we_do: None,
+        };
+        let recovered = policy_tier_changed_feed_parts(
+            &link(),
+            Some("Freeze"),
+            Some(&warn_tier),
+            false,
+            25.0,
+            500.0,
+            None,
+            Some(SloFeedDeploymentGate {
+                is_allowed: false,
+                has_changed: false,
+            }),
+        );
+        assert!(recovered
+            .feed_info
+            .as_str()
+            .contains("recovered to the **Warn** tier"));
+        assert!(recovered.feed_info.as_str().contains("(was **Freeze**)"));
+        let (_, more_rec) = to_slo_feed_markdown(&recovered);
+        assert!(more_rec.contains(DEPLOYMENTS_STILL_FROZEN_DETAIL));
+    }
+
+    #[tokio::test]
+    async fn post_slo_feed_item_persists_row_in_live_pg() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let project_id = Uuid::new_v4();
+        let slo_id = Uuid::new_v4();
+        let slug = format!("slo-feed-{}", project_id.simple());
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'SLO Feed Test', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(&slug)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjective"
+                 ("_id", "version", "projectId", "name", "slug", "targetPercentage", "windowDays", "windowType", "sliType", "sloStatus", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Checkout SLO', $3, 99.9, 30, 'Rolling', 'Monitor Uptime', 'Healthy', NOW(), NOW())"#,
+        )
+        .bind(slo_id)
+        .bind(project_id)
+        .bind(format!("checkout-slo-{}", slo_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let posted = post_slo_feed_item(
+            &service,
+            project_id,
+            slo_id,
+            "StatusChanged",
+            GREEN,
+            "SLO is healthy.".to_string(),
+            "Details here.".to_string(),
+            Utc::now(),
+        )
+        .await;
+        assert!(posted, "post_slo_feed_item should persist feed row");
+
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "ServiceLevelObjectiveFeed"
+               WHERE "projectId" = $1 AND "serviceLevelObjectiveId" = $2"#,
+        )
+        .bind(project_id)
+        .bind(slo_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(count, 1);
+        Ok(())
+    }
 }

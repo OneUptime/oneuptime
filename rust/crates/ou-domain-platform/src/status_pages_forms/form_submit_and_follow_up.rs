@@ -1389,3 +1389,723 @@ pub(super) async fn staff_follow_up_remove_person(
         json!({ "removed": removed, "followerId": follower_id }),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::caller::PlatformAuth;
+    use crate::state::{FormSecuritySettings, InMemoryPlatformStore, PlatformDomainState};
+    use async_trait::async_trait;
+    use axum::body::Body;
+    use axum::http::Request;
+    use axum::routing::get;
+    use axum::Router;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver};
+    use ou_db_pg::{AuditEmitter, DbError, PgRow, WorkflowTriggerEmitter};
+    use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+    use ou_notifications::email_log::EmailLogRow;
+    use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+    use ou_notifications::email_settings::{
+        EmailServer, SendGridConfig, ServerEmailEnvironmentReading, ServerEmailSettings,
+    };
+    use ou_notifications::email_store::EmailStore;
+    use ou_notifications::email_templates::EmailRenderSettings;
+    use ou_notifications::notification_records::NotificationRecords;
+    use ou_security::{
+        DistinctRefusal, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
+        RateLimitStore, RateLimitStoreError,
+    };
+    use parking_lot::Mutex;
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    #[derive(Debug)]
+    struct FailingRateLimitStore;
+
+    #[async_trait]
+    impl RateLimitStore for FailingRateLimitStore {
+        fn now_ms(&self) -> u64 {
+            1_700_000_000_000
+        }
+
+        async fn get_count(&self, _key: &str) -> Result<u64, RateLimitStoreError> {
+            Err(RateLimitStoreError::Unavailable("valkey down".to_string()))
+        }
+
+        async fn increment_by(
+            &self,
+            _key: &str,
+            _amount: u64,
+            _ttl_secs: u64,
+        ) -> Result<u64, RateLimitStoreError> {
+            Err(RateLimitStoreError::Unavailable("valkey down".to_string()))
+        }
+
+        async fn decrement_by(
+            &self,
+            _key: &str,
+            _amount: u64,
+            _ttl_secs: u64,
+        ) -> Result<u64, RateLimitStoreError> {
+            Err(RateLimitStoreError::Unavailable("valkey down".to_string()))
+        }
+
+        async fn check_and_add_distinct(
+            &self,
+            _address_key: &str,
+            _network_key: Option<&str>,
+            _value: Option<&str>,
+            _address_limit: u64,
+            _network_limit: u64,
+            _ttl_seconds: u64,
+        ) -> Result<DistinctRefusal, RateLimitStoreError> {
+            Err(RateLimitStoreError::Unavailable("valkey down".to_string()))
+        }
+
+        async fn claim_once(
+            &self,
+            _key: &str,
+            _value: &str,
+            _ttl_seconds: u64,
+        ) -> Result<bool, RateLimitStoreError> {
+            Err(RateLimitStoreError::Unavailable("valkey down".to_string()))
+        }
+    }
+
+    type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    async fn anonymous_request_headers(
+        state: Arc<PlatformDomainState>,
+    ) -> Result<RequestHeaders, Box<dyn std::error::Error + Send + Sync>> {
+        let captured: Arc<Mutex<Option<RequestHeaders>>> = Arc::new(Mutex::new(None));
+        let cap = Arc::clone(&captured);
+        let auth =
+            PlatformAuth::new(Arc::new(InMemoryAuthResolver::default()) as Arc<dyn AuthResolver>);
+        let router = crate::caller::with_callers(
+            Router::new().route(
+                "/capture",
+                get(move |hdrs: RequestHeaders| {
+                    let cap = Arc::clone(&cap);
+                    async move {
+                        *cap.lock() = Some(hdrs);
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            ),
+            auth,
+        )
+        .with_state(state);
+        let req = Request::builder().uri("/capture").body(Body::empty())?;
+        let _ = router.oneshot(req).await?;
+        let hdrs = captured.lock().take().ok_or("captured headers")?;
+        Ok(hdrs)
+    }
+
+    #[derive(Debug, Default)]
+    struct MockEmailStore;
+
+    #[async_trait]
+    impl NotificationRecords for MockEmailStore {
+        async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, DbError> {
+            Ok(false)
+        }
+        async fn record_send_result(
+            &self,
+            _timeline_id: &str,
+            _succeeded: bool,
+            _status_message: &str,
+        ) -> Result<bool, DbError> {
+            Ok(true)
+        }
+    }
+
+    #[async_trait]
+    impl EmailStore for MockEmailStore {
+        async fn saved_server_email_settings(
+            &self,
+        ) -> Result<Option<ServerEmailSettings>, DbError> {
+            Ok(Some(ServerEmailSettings {
+                email_server_type: Some("Custom SMTP".into()),
+                smtp_host: Some("smtp.acme.test".into()),
+                smtp_port: Some(587),
+                smtp_username: Some("u".into()),
+                smtp_password: Some("p".into()),
+                smtp_from_email: Some("noreply@acme.test".into()),
+                smtp_from_name: Some("Acme".into()),
+                is_smtp_secure: Some(false),
+                ..ServerEmailSettings::default()
+            }))
+        }
+        async fn create_email_log(&self, _row: &EmailLogRow) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn create_server_email_log(&self, _row: PgRow) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn project_smtp_config(&self, _id: &str) -> Result<Option<PgRow>, DbError> {
+            Ok(None)
+        }
+    }
+
+    #[derive(Debug)]
+    struct MockTransport {
+        fail: bool,
+        sent: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    #[async_trait]
+    impl MailTransport for MockTransport {
+        fn provider_name(&self) -> &'static str {
+            "MockSMTP"
+        }
+        async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+            if self.fail {
+                return Err(EmailError::Validation("mock smtp failure".into()));
+            }
+            self.sent
+                .lock()
+                .push((message.to.clone(), message.subject.clone()));
+            Ok(Some("id-1".into()))
+        }
+    }
+
+    #[derive(Debug)]
+    struct MockTransports {
+        fail: bool,
+        sent: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    #[async_trait]
+    impl MailTransports for MockTransports {
+        async fn transport(
+            &self,
+            _server: &EmailServer,
+            _timeout: Option<Duration>,
+        ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+            Ok(Box::new(MockTransport {
+                fail: self.fail,
+                sent: Arc::clone(&self.sent),
+            }))
+        }
+        fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+            Box::new(MockTransport {
+                fail: self.fail,
+                sent: Arc::clone(&self.sent),
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct CapturingAudit {
+        events: Mutex<Vec<AuditEvent>>,
+    }
+
+    #[async_trait]
+    impl AuditEmitter for CapturingAudit {
+        async fn emit_audit(&self, event: AuditEvent) {
+            self.events.lock().push(event);
+        }
+    }
+
+    #[derive(Default)]
+    struct CapturingWorkflow {
+        events: Mutex<Vec<WorkflowTriggerEvent>>,
+    }
+
+    #[async_trait]
+    impl WorkflowTriggerEmitter for CapturingWorkflow {
+        async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
+            self.events.lock().push(event);
+        }
+    }
+
+    type CapturedEmails = Arc<Mutex<Vec<(String, String)>>>;
+
+    fn make_mail_service(fail: bool) -> (Arc<MailService>, CapturedEmails) {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let mail = Arc::new(MailService::new(
+            Arc::new(MockEmailStore),
+            Arc::new(MockTransports {
+                fail,
+                sent: Arc::clone(&sent),
+            }),
+            ServerEmailEnvironmentReading::default(),
+            EmailRenderSettings::default(),
+            "https://ou.test/admin".into(),
+        ));
+        (mail, sent)
+    }
+
+    #[test]
+    fn message_limit_and_product_mapping_helpers_cover_all_variants() {
+        assert!(matches!(
+            platform_error_from_message_limit(MessageLimitError::Thrown {
+                error: Box::new(MessageLimitError::TooManyRequests("slow".into())),
+                retry_after_seconds: Some(42),
+            }),
+            PlatformError::TooManyRequests {
+                retry_after_secs: 42,
+                ..
+            }
+        ));
+        assert!(matches!(
+            platform_error_from_message_limit(MessageLimitError::Thrown {
+                error: Box::new(MessageLimitError::ServiceUnavailable("down".into())),
+                retry_after_seconds: None,
+            }),
+            PlatformError::ServiceUnavailable { .. }
+        ));
+        assert!(matches!(
+            platform_error_from_message_limit(MessageLimitError::TooManyRequests("x".into())),
+            PlatformError::TooManyRequests {
+                retry_after_secs: 1,
+                ..
+            }
+        ));
+        assert!(matches!(
+            platform_error_from_message_limit(MessageLimitError::BadData("bad".into())),
+            PlatformError::BadData(_)
+        ));
+        assert_eq!(
+            form_follow_up_record_products("Incident"),
+            vec![ProductKey::Forms, ProductKey::Incidents]
+        );
+        assert_eq!(
+            form_follow_up_record_products("alert"),
+            vec![ProductKey::Forms, ProductKey::Alerts]
+        );
+        assert_eq!(
+            form_follow_up_record_products("scheduled-maintenance"),
+            vec![ProductKey::Forms, ProductKey::ScheduledMaintenance]
+        );
+        assert_eq!(
+            form_follow_up_record_products("unknown"),
+            vec![ProductKey::Forms]
+        );
+        assert!(read_follow_up_access(&json!({})).is_err());
+        let ok_acc = read_follow_up_access(&json!({
+            "access": { "credential": "c1", "submissionId": "s1" }
+        }));
+        assert!(ok_acc.is_ok());
+    }
+
+    #[tokio::test]
+    async fn email_webhook_effects_and_public_follow_up_lifecycle_cover_all_branches() -> TestResult
+    {
+        // 1. Webhook SSRF / validation early returns
+        for bad_url in [
+            "not a url",
+            "ftp://example.com/hook",
+            "http://127.0.0.1:9999/hook",
+            "http://localhost/hook",
+            "http://169.254.169.254/latest",
+        ] {
+            dispatch_form_submission_webhook(bad_url, &json!({ "ok": true })).await;
+        }
+
+        // 2. Email send success + failure logging + Audit/Workflow emitters
+        let (mail_ok, sent_ok) = make_mail_service(false);
+        let (mail_fail, _) = make_mail_service(true);
+        let audit = Arc::new(CapturingAudit::default());
+        let workflow = Arc::new(CapturingWorkflow::default());
+
+        let mem_store = Arc::new(InMemoryPlatformStore::new());
+        let base_state = PlatformDomainState::in_memory();
+        let state = Arc::new(PlatformDomainState {
+            store: Arc::clone(&mem_store) as Arc<dyn crate::state::PlatformStore>,
+            mail_service: Some(mail_ok),
+            audit_emitter: Some(Arc::clone(&audit) as Arc<dyn AuditEmitter>),
+            workflow_emitter: Some(Arc::clone(&workflow) as Arc<dyn WorkflowTriggerEmitter>),
+            ..base_state
+        });
+
+        let mut fail_state = PlatformDomainState::in_memory();
+        fail_state.mail_service = Some(mail_fail);
+        send_form_follow_up_email(
+            &fail_state,
+            "proj-1",
+            "user@acme.test",
+            "Subj".into(),
+            "FormFollowUpStarted.hbs",
+            Map::new(),
+        )
+        .await;
+
+        let form = FormRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: Uuid::new_v4().to_string(),
+            share_key: "sk-1".into(),
+            title: "Support Request".into(),
+            target_type: "Incident".into(),
+            is_enabled: true,
+            require_sign_in: true,
+            enable_follow_ups: true,
+            success_message: Some("Thanks!".into()),
+            fields: vec![
+                json!({
+                    "id": "f_title",
+                    "source": "TargetField",
+                    "label": "Title",
+                    "targetField": "title",
+                    "isRequired": true
+                }),
+                json!({
+                    "id": "f_email",
+                    "source": "Submitter",
+                    "label": "Email",
+                    "submitterField": "Email",
+                    "isRequired": false
+                }),
+            ],
+            target_settings: Some(json!({
+                "webhookUrl": "http://127.0.0.1/blocked-ssrf"
+            })),
+            ..FormRecord::default()
+        };
+        mem_store.seed_form(form.clone());
+        let sec_settings = FormSecuritySettings {
+            enable_follow_ups: true,
+            allow_signed_in_visitors_to_see_all_requests: true,
+            ..FormSecuritySettings::default()
+        };
+        mem_store.seed_form_security_settings(&form.id, sec_settings);
+
+        let headers = anonymous_request_headers(Arc::clone(&state)).await?;
+        // Sign-in required rejects anonymous visitor
+        assert!(
+            submit_form_core(&state, &form, &headers, &json!({}), FormPage::Own)
+                .await
+                .is_err()
+        );
+
+        let page_alice = FormPage::StatusPage {
+            id: "sp-1",
+            reader: Some("alice@acme.test"),
+        };
+        // Bad payload / bad captchaToken / missing data envelope
+        assert!(
+            submit_form_core(&state, &form, &headers, &json!("str"), page_alice)
+                .await
+                .is_err()
+        );
+        assert!(submit_form_core(
+            &state,
+            &form,
+            &headers,
+            &json!({ "captchaToken": 123, "data": {} }),
+            page_alice
+        )
+        .await
+        .is_err());
+        assert!(submit_form_core(
+            &state,
+            &form,
+            &headers,
+            &json!({ "captchaToken": "x".repeat(FORM_CAPTCHA_TOKEN_MAX_LENGTH + 1), "data": {} }),
+            page_alice
+        )
+        .await
+        .is_err());
+        assert!(
+            submit_form_core(&state, &form, &headers, &json!({}), page_alice)
+                .await
+                .is_err()
+        );
+
+        // Valid structured submission -> emits audit + workflow + creates follow-up + emails FormFollowUpStarted!
+        let Json(sub_resp) = submit_form_core(
+            &state,
+            &form,
+            &headers,
+            &json!({ "data": { "answers": { "f_title": "Checkout 500" } } }),
+            page_alice,
+        )
+        .await?;
+        assert_eq!(sub_resp["successMessage"], json!("Thanks!"));
+        assert!(sub_resp["followUp"]["submissionId"].as_str().is_some());
+        let stored_follow_ups = state.store.list_form_follow_ups(&form.id).await?;
+        assert_eq!(stored_follow_ups.len(), 1);
+        let submission_id = stored_follow_ups[0].submission_id.clone();
+        assert_eq!(audit.events.lock().len(), 1);
+        assert_eq!(workflow.events.lock().len(), 1);
+        assert_eq!(sent_ok.lock().len(), 1);
+
+        // 3. Follow-up get / reply / add_person / stop for signed-in form!
+        let raw_headers = HeaderMap::new();
+        // Anonymous reader rejected with 401
+        assert!(handle_public_follow_up_get(
+            &state,
+            &form,
+            &raw_headers,
+            &json!({ "access": { "submissionId": submission_id } }),
+            FormPage::Own
+        )
+        .await
+        .is_err());
+        // Signed-in Alice fetches view by submissionId
+        let Json(view) = handle_public_follow_up_get(
+            &state,
+            &form,
+            &raw_headers,
+            &json!({ "access": { "submissionId": submission_id } }),
+            page_alice,
+        )
+        .await?;
+        assert_eq!(view["isFollowing"], json!(true));
+        let alice_fid = view["people"][0]["id"]
+            .as_str()
+            .ok_or("alice follower id")?
+            .to_string();
+        // Also fetch by credential's followerId prefix when require_sign_in == true!
+        let fake_cred = format!("{alice_fid}-{}", "a".repeat(64));
+        let Json(view_by_cred) = handle_public_follow_up_get(
+            &state,
+            &form,
+            &raw_headers,
+            &json!({ "access": { "credential": fake_cred } }),
+            page_alice,
+        )
+        .await?;
+        assert_eq!(view_by_cred["submissionId"], json!(submission_id));
+
+        // Signed-in Bob (not yet following, allowed via allow_signed_in_visitors_to_see_all_requests)
+        let page_bob = FormPage::StatusPage {
+            id: "sp-1",
+            reader: Some("bob@acme.test"),
+        };
+        let Json(bob_view) = handle_public_follow_up_get(
+            &state,
+            &form,
+            &raw_headers,
+            &json!({ "access": { "submissionId": submission_id } }),
+            page_bob,
+        )
+        .await?;
+        assert_eq!(bob_view["isFollowing"], json!(false));
+
+        // Empty and too-long replies rejected; valid reply auto-follows Bob AND emails Alice!
+        assert!(handle_public_follow_up_reply(
+            &state,
+            &form,
+            &raw_headers,
+            &json!({ "access": { "submissionId": submission_id }, "message": "   " }),
+            page_bob
+        )
+        .await
+        .is_err());
+        assert!(handle_public_follow_up_reply(
+            &state,
+            &form,
+            &raw_headers,
+            &json!({
+                "access": { "submissionId": submission_id },
+                "message": "m".repeat(FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH + 1)
+            }),
+            page_bob
+        )
+        .await
+        .is_err());
+        let Json(replied) = handle_public_follow_up_reply(
+            &state,
+            &form,
+            &raw_headers,
+            &json!({ "access": { "submissionId": submission_id }, "message": "Investigating now!" }),
+            page_bob,
+        )
+        .await?;
+        assert_eq!(replied["isFollowing"], json!(true));
+        assert_eq!(replied["messages"].as_array().map(Vec::len), Some(1));
+        assert_eq!(sent_ok.lock().len(), 2);
+
+        // Add person: invalid email, duplicate email (permit give-back), then Carol succeeds + emails Carol!
+        assert!(handle_public_follow_up_add_person(
+            &state,
+            &form,
+            &headers,
+            &json!({ "access": { "submissionId": submission_id }, "email": "nope" }),
+            page_alice
+        )
+        .await
+        .is_err());
+        assert!(handle_public_follow_up_add_person(
+            &state,
+            &form,
+            &headers,
+            &json!({ "access": { "submissionId": submission_id }, "email": "alice@acme.test" }),
+            page_alice
+        )
+        .await
+        .is_err());
+        let Json(added) = handle_public_follow_up_add_person(
+            &state,
+            &form,
+            &headers,
+            &json!({
+                "access": { "submissionId": submission_id },
+                "email": "carol@acme.test",
+                "name": "Carol"
+            }),
+            page_alice,
+        )
+        .await?;
+        assert_eq!(added["people"].as_array().map(Vec::len), Some(3));
+        assert_eq!(sent_ok.lock().len(), 3);
+
+        // requests_of_visitor lists submission for alice
+        let mine = requests_of_visitor(&state, &form, sec_settings, "alice@acme.test").await?;
+        assert_eq!(mine.len(), 1);
+
+        // Stop following removes Bob
+        let _ = handle_public_follow_up_stop(
+            &state,
+            &form,
+            &raw_headers,
+            &json!({ "access": { "submissionId": submission_id } }),
+            page_bob,
+        )
+        .await?;
+
+        // 4. Unstructured (legacy) form submission + anonymous link credential follow-up
+        let mut legacy_form = FormRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: form.project_id.clone(),
+            share_key: "legacy-sk".into(),
+            title: "Quick Form".into(),
+            is_enabled: true,
+            require_sign_in: false,
+            enable_follow_ups: true,
+            fields: Vec::new(),
+            ..FormRecord::default()
+        };
+        mem_store.seed_form(legacy_form.clone());
+        mem_store.seed_form_security_settings(&legacy_form.id, sec_settings);
+        let Json(legacy_resp) = submit_form_core(
+            &state,
+            &legacy_form,
+            &headers,
+            &json!({ "answers": { "note": "hi" }, "submitterEmail": "anon@acme.test" }),
+            FormPage::Own,
+        )
+        .await?;
+        let anon_cred = legacy_resp["followUp"]["credential"]
+            .as_str()
+            .ok_or("anon cred")?
+            .to_string();
+        let Json(anon_view) = handle_public_follow_up_get(
+            &state,
+            &legacy_form,
+            &raw_headers,
+            &json!({ "access": { "credential": anon_cred } }),
+            FormPage::Own,
+        )
+        .await?;
+        assert_eq!(anon_view["isFollowing"], json!(true));
+        // Wrong token rejected
+        assert!(handle_public_follow_up_get(
+            &state,
+            &legacy_form,
+            &raw_headers,
+            &json!({ "access": { "credential": "bad-token" } }),
+            FormPage::Own
+        )
+        .await
+        .is_err());
+        // Disabled follow-ups returns NotFound
+        legacy_form.enable_follow_ups = false;
+        mem_store.seed_form_security_settings(
+            &legacy_form.id,
+            FormSecuritySettings {
+                enable_follow_ups: false,
+                ..FormSecuritySettings::default()
+            },
+        );
+        assert!(handle_public_follow_up_get(
+            &state,
+            &legacy_form,
+            &raw_headers,
+            &json!({ "access": { "credential": anon_cred } }),
+            FormPage::Own
+        )
+        .await
+        .is_err());
+
+        // 5. Structured form error paths: missing/non-object data -> 400, per-form rate limit
+        //    exhausted -> 429, rate limit counter unavailable -> 503.
+        assert!(matches!(
+            submit_structured_form(
+                &state,
+                &form,
+                &headers,
+                &json!({ "data": "not-an-object" }),
+                None,
+                sec_settings,
+                Some("alice@acme.test"),
+                None,
+            )
+            .await,
+            Err(PlatformError::BadData(_))
+        ));
+
+        let tight_cfg = FormRateLimitConfig {
+            submit_per_form_limit: 1,
+            ..FormRateLimitConfig::default()
+        };
+        let rl_store: Arc<dyn RateLimitStore> = Arc::new(InMemoryRateLimitStore::new());
+        let limited_state = PlatformDomainState {
+            store: Arc::clone(&mem_store) as Arc<dyn crate::state::PlatformStore>,
+            form_rate_limit: FormRateLimit::new(Arc::clone(&rl_store), tight_cfg),
+            ..PlatformDomainState::in_memory()
+        };
+        // First submission consumes the 1/hr allowance, second hits 429 TooManyRequests.
+        let _ = submit_structured_form(
+            &limited_state,
+            &form,
+            &headers,
+            &json!({ "data": { "answers": { "f_title": "First" } } }),
+            None,
+            sec_settings,
+            Some("alice@acme.test"),
+            None,
+        )
+        .await?;
+        assert!(matches!(
+            submit_structured_form(
+                &limited_state,
+                &form,
+                &headers,
+                &json!({ "data": { "answers": { "f_title": "Second" } } }),
+                None,
+                sec_settings,
+                Some("alice@acme.test"),
+                None,
+            )
+            .await,
+            Err(PlatformError::TooManyRequests { .. })
+        ));
+
+        let unavailable_state = PlatformDomainState {
+            store: Arc::clone(&mem_store) as Arc<dyn crate::state::PlatformStore>,
+            form_rate_limit: FormRateLimit::new(
+                Arc::new(FailingRateLimitStore),
+                FormRateLimitConfig::default(),
+            ),
+            ..PlatformDomainState::in_memory()
+        };
+        assert!(matches!(
+            submit_structured_form(
+                &unavailable_state,
+                &form,
+                &headers,
+                &json!({ "data": { "answers": { "f_title": "Third" } } }),
+                None,
+                sec_settings,
+                Some("alice@acme.test"),
+                None,
+            )
+            .await,
+            Err(PlatformError::ServiceUnavailable { .. })
+        ));
+
+        Ok(())
+    }
+}

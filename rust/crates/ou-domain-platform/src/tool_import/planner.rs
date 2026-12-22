@@ -1228,7 +1228,7 @@ impl PlanBuilder<'_> {
 mod tests {
     use super::*;
     use crate::tool_import::types::{
-        ImportedIncidentSeverity, ImportedPolicyLevel, ImportedStatusPageGroup,
+        ImportedIncidentSeverity, ImportedPolicyLevel, ImportedRotation, ImportedStatusPageGroup,
         ImportedStatusPageResource, ToolImportSource,
     };
 
@@ -2184,5 +2184,73 @@ mod tests {
             found(&plan, Kind::IncidentCustomField, "odd").reason,
             Some(note(NoteCode::CustomFieldTypeNotSupported))
         );
+    }
+
+    #[test]
+    fn disabled_services_and_split_or_unknown_tz_schedules_are_planned_with_notes() {
+        let mut snap =
+            ToolImportSnapshot::empty(ToolImportSource::PagerDuty, "2026-06-01T00:00:00Z".into());
+        snap.services.push(ImportedService {
+            source_id: "svc-off".into(),
+            name: "Paused Service".into(),
+            description: None,
+            owner_team_source_ids: vec!["t1".into()],
+            is_enabled: Some(false),
+            notes: Vec::new(),
+        });
+        snap.schedules.push(ImportedSchedule {
+            source_id: "sched-split".into(),
+            name: "Split Schedule".into(),
+            description: None,
+            timezone: "Mars/Olympus".into(),
+            is_enabled: false,
+            owner_team_source_ids: vec!["t1".into()],
+            rotations: vec![
+                ImportedRotation {
+                    key: "r1".into(),
+                    name: "Primary".into(),
+                    starts_at: "2026-01-01T00:00:00Z".into(),
+                    interval_type: "Week".into(),
+                    interval_count: 1,
+                    restriction: None,
+                    participant_source_ids: vec!["p1".into()],
+                    precedence: None,
+                    notes: vec![note(NoteCode::RotationApproximated)],
+                },
+                ImportedRotation {
+                    key: "r2".into(),
+                    name: "Secondary".into(),
+                    starts_at: "2026-01-01T00:00:00Z".into(),
+                    interval_type: "Week".into(),
+                    interval_count: 1,
+                    restriction: None,
+                    participant_source_ids: vec!["p2".into()],
+                    precedence: None,
+                    notes: Vec::new(),
+                },
+            ],
+            notes: Vec::new(),
+        });
+        let plan = build_plan(&snap, &ProjectState::default(), &Access::default());
+        let svc = found(&plan, Kind::Service, "svc-off");
+        assert_eq!(svc.action, ToolImportAction::Create);
+        assert!(!svc.is_selected_by_default);
+        let sched = found(&plan, Kind::OnCallSchedule, "sched-split");
+        assert_eq!(sched.action, ToolImportAction::Create);
+        assert!(!sched.is_selected_by_default);
+        assert!(sched
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::TimezoneUnknown));
+        assert!(sched
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::ScheduleSplit));
+        assert!(sched
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::RotationApproximated));
+        assert_eq!(sched.summary.timezone.as_deref(), Some("UTC"));
+        assert!(sched.summary.schedule_count.unwrap_or(0) >= 2);
     }
 }

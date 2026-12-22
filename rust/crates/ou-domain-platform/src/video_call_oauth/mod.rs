@@ -1676,6 +1676,85 @@ mod tests {
                     .await,
                 Err(PlatformError::BadData(_))
             ));
+
+            // Additional handle_zoom_events branches: unconfigured -> 400, bad signature -> 422,
+            // endpoint.url_validation without plainToken -> 400, valid endpoint.url_validation -> 200,
+            // unknown event -> 200 `{}`.
+            assert!(matches!(
+                handle_zoom_events(
+                    &pg_arc,
+                    &unconfigured,
+                    &HeaderMap::new(),
+                    axum::body::Bytes::from_static(b"{}")
+                )
+                .await,
+                Err(PlatformError::BadData(_))
+            ));
+            assert!(matches!(
+                handle_zoom_events(
+                    &pg_arc,
+                    &live,
+                    &HeaderMap::new(),
+                    axum::body::Bytes::from_static(b"{}")
+                )
+                .await,
+                Err(PlatformError::NotAuthorized(_))
+            ));
+
+            let now_ts = pg_arc.config.now().timestamp().to_string();
+            let missing_plain =
+                json!({ "event": ZOOM_URL_VALIDATION_EVENT, "payload": {} }).to_string();
+            let mut mp_hdrs = HeaderMap::new();
+            mp_hdrs.insert(ZOOM_TIMESTAMP_HEADER, HeaderValue::from_str(&now_ts)?);
+            mp_hdrs.insert(
+                ZOOM_SIGNATURE_HEADER,
+                HeaderValue::from_str(&sign_zoom_event("z-wh", &now_ts, &missing_plain))?,
+            );
+            assert!(matches!(
+                handle_zoom_events(&pg_arc, &live, &mp_hdrs, missing_plain.into()).await,
+                Err(PlatformError::BadData(_))
+            ));
+
+            let valid_val = json!({
+                "event": ZOOM_URL_VALIDATION_EVENT,
+                "payload": { "plainToken": "plain-tok-123" }
+            })
+            .to_string();
+            let mut vv_hdrs = HeaderMap::new();
+            vv_hdrs.insert(ZOOM_TIMESTAMP_HEADER, HeaderValue::from_str(&now_ts)?);
+            vv_hdrs.insert(
+                ZOOM_SIGNATURE_HEADER,
+                HeaderValue::from_str(&sign_zoom_event("z-wh", &now_ts, &valid_val))?,
+            );
+            let vv_resp = handle_zoom_events(&pg_arc, &live, &vv_hdrs, valid_val.into()).await?;
+            assert_eq!(vv_resp.status(), StatusCode::OK);
+
+            let other_evt = json!({ "event": "meeting.started", "payload": {} }).to_string();
+            let mut oe_hdrs = HeaderMap::new();
+            oe_hdrs.insert(ZOOM_TIMESTAMP_HEADER, HeaderValue::from_str(&now_ts)?);
+            oe_hdrs.insert(
+                ZOOM_SIGNATURE_HEADER,
+                HeaderValue::from_str(&sign_zoom_event("z-wh", &now_ts, &other_evt))?,
+            );
+            let oe_resp = handle_zoom_events(&pg_arc, &live, &oe_hdrs, other_evt.into()).await?;
+            assert_eq!(oe_resp.status(), StatusCode::OK);
+
+            // Empty account IDs early return in remove_sign_in & revoke_sign_in_if_unused
+            assert_eq!(
+                remove_sign_in(&pg_arc, VideoCallOAuthProviderKind::Zoom, "   ", "reason").await?,
+                0
+            );
+            assert!(
+                !revoke_sign_in_if_unused(
+                    &pool,
+                    &live,
+                    VideoCallOAuthProviderKind::Zoom,
+                    "  ",
+                    &json!({}),
+                    now
+                )
+                .await?
+            );
         }
 
         server.abort();

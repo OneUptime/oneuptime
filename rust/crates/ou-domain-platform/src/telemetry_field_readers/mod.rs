@@ -766,3 +766,132 @@ pub fn does_drop_filter_reach_query(filter: &DropFilterReading<'_>, query: &Read
     }
     evaluate_under_query(filter.filter, query, filter.row_fields) != Truth::False
 }
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn monitor_telemetry_queries_cover_logs_traces_and_exceptions_and_drop_filter_reach() {
+        let steps = json!({
+            "monitorStepsInstanceArray": [
+                {
+                    "data": {
+                        "logMonitor": {
+                            "telemetryServiceIds": ["svc-1"],
+                            "attributes": { "env": "prod", "path": "*api*" },
+                            "severityTexts": ["ERROR"],
+                            "body": "timeout",
+                            "groupByAttributes": ["host"]
+                        }
+                    }
+                },
+                {
+                    "data": {
+                        "traceMonitor": {
+                            "telemetryServiceIds": ["svc-2"],
+                            "attributes": { "http.method": "POST" },
+                            "spanStatuses": ["ERROR"],
+                            "spanName": "checkout",
+                            "groupByAttributes": ["region"]
+                        }
+                    }
+                },
+                {
+                    "data": {
+                        "exceptionMonitor": {
+                            "telemetryServiceIds": ["svc-3"],
+                            "message": "NullPointerException"
+                        }
+                    }
+                }
+            ]
+        });
+
+        let queries = find_monitor_telemetry_queries(&steps);
+        assert!(queries.iter().any(|q| q.signal == Signal::Log));
+        assert!(queries.iter().any(|q| q.signal == Signal::Trace));
+        let trace_q = queries
+            .iter()
+            .find(|q| q.signal == Signal::Trace && q.pinned.contains_key("statusCode"));
+        assert!(trace_q.is_some());
+        if let Some(tq) = trace_q {
+            assert_eq!(
+                tq.pinned.get("statusCode"),
+                Some(&vec!["ERROR".to_string()])
+            );
+            assert!(tq.references.iter().any(|r| r.part == FieldPart::SpanName));
+            assert!(tq
+                .references
+                .iter()
+                .any(|r| r.field_use == FieldUse::GroupBy));
+        }
+
+        // Test does_drop_filter_reach_query across AlwaysTrue, AlwaysFalse, And, Or, Not, and keeps_no_record
+        let mut row_fields = BTreeSet::new();
+        row_fields.insert("severityText");
+        let mut q = ReadQuery {
+            signal: Signal::Log,
+            service_ids: Some(vec!["svc-1".into()]),
+            pinned: BTreeMap::from([("severityText".into(), vec!["ERROR".into()])]),
+            references: Vec::new(),
+        };
+        let t_filter = DropFilterReading {
+            signal: Signal::Log,
+            filter: &CompiledFilter::AlwaysTrue,
+            row_fields: &row_fields,
+        };
+        assert!(does_drop_filter_reach_query(&t_filter, &q));
+
+        let f_filter = DropFilterReading {
+            signal: Signal::Log,
+            filter: &CompiledFilter::AlwaysFalse,
+            row_fields: &row_fields,
+        };
+        assert!(!does_drop_filter_reach_query(&f_filter, &q));
+
+        let and_f = CompiledFilter::And(
+            Box::new(CompiledFilter::AlwaysTrue),
+            Box::new(CompiledFilter::AlwaysFalse),
+        );
+        assert!(!does_drop_filter_reach_query(
+            &DropFilterReading {
+                signal: Signal::Log,
+                filter: &and_f,
+                row_fields: &row_fields,
+            },
+            &q,
+        ));
+
+        let or_f = CompiledFilter::Or(
+            Box::new(CompiledFilter::AlwaysFalse),
+            Box::new(CompiledFilter::Not(Box::new(CompiledFilter::AlwaysFalse))),
+        );
+        assert!(does_drop_filter_reach_query(
+            &DropFilterReading {
+                signal: Signal::Log,
+                filter: &or_f,
+                row_fields: &row_fields,
+            },
+            &q,
+        ));
+
+        let eq_info = CompiledFilter::Comparison(FilterComparison {
+            field: "severityText".into(),
+            op: FilterOp::Eq("INFO".into()),
+        });
+        assert!(!does_drop_filter_reach_query(
+            &DropFilterReading {
+                signal: Signal::Log,
+                filter: &eq_info,
+                row_fields: &row_fields,
+            },
+            &q,
+        ));
+
+        // Signal mismatch & contradictory pins return false
+        q.pinned.insert("severityText".into(), Vec::new());
+        assert!(!does_drop_filter_reach_query(&t_filter, &q));
+    }
+}

@@ -1539,4 +1539,29 @@ mod tests {
             Ok(Vec::new())
         );
     }
+
+    #[test]
+    fn failure_and_helper_responses_cover_timeout_and_table_lookups() {
+        let headers = RequestHeaders::anonymous(axum::http::HeaderMap::new());
+        assert_eq!(
+            server_failure("boom", &headers).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let timeout_err = ClickHouseError::Timeout("exceeded".into());
+        assert_eq!(
+            clickhouse_failure(&timeout_err, &headers).status(),
+            StatusCode::GATEWAY_TIMEOUT
+        );
+        let other_err = ClickHouseError::Http("500 internal".into());
+        assert_eq!(
+            clickhouse_failure(&other_err, &headers).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(ok(json!({"ok": true})).status(), StatusCode::OK);
+        assert!(object(json!("not-object")).is_empty());
+        assert_eq!(object(json!({"a": 1})).len(), 1);
+        assert!(table("Service").is_ok());
+        assert!(table("DefinitelyUnknownTable").is_err());
+        assert_eq!(in_project("p1").get("projectId"), Some(&json!("p1")));
+    }
 }

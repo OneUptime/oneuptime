@@ -1311,3 +1311,437 @@ pub(crate) async fn incident_postmortem_attachment(
     .ok_or_else(attachment_not_found)?;
     Ok(attachment_response(&file, &headers))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pg_store::PgPlatformStore;
+    use crate::state::{PlatformConfig, PlatformDomainState};
+    use crate::RequestHeaders;
+    use axum::body::Bytes;
+    use axum::http::{HeaderMap, Method, StatusCode};
+    use serde_json::json;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    #[test]
+    fn group_paths_affected_resources_and_resource_uptime_entry_work() {
+        let g1 = Uuid::new_v4().to_string();
+        let g2 = Uuid::new_v4().to_string();
+        let g_cyc1 = Uuid::new_v4().to_string();
+        let g_cyc2 = Uuid::new_v4().to_string();
+        let paths = build_group_paths(&[
+            json!({ "_id": g1, "name": "Core" }),
+            json!({ "_id": g2, "name": "API", "parentStatusPageGroupId": g1 }),
+            json!({ "_id": g_cyc1, "name": "LoopA", "parentStatusPageGroupId": g_cyc2 }),
+            json!({ "_id": g_cyc2, "name": "LoopB", "parentStatusPageGroupId": g_cyc1 }),
+        ]);
+        assert_eq!(paths.get(&g1).map(String::as_str), Some("Core"));
+        assert_eq!(paths.get(&g2).map(String::as_str), Some("Core / API"));
+        assert!(paths.contains_key(&g_cyc1));
+
+        let m1 = Uuid::new_v4().to_string();
+        let m2 = Uuid::new_v4().to_string();
+        let mg1 = Uuid::new_v4().to_string();
+        let r1 = json!({ "_id": "res-1", "monitorId": m1, "displayName": "Web" });
+        let r2 = json!({ "_id": "res-2", "monitorGroupId": mg1, "displayName": "Backend Group" });
+        let r3 = json!({ "_id": "res-3" }); // no monitor/group -> ignored
+        let mut mig = HashMap::new();
+        mig.insert(mg1.clone(), vec![m2.clone()]);
+        let affected = affected_resource_ids_for_monitors(
+            &HashSet::from([m1.clone(), m2.clone()]),
+            &[&r1, &r2, &r3],
+            &mig,
+        );
+        assert_eq!(affected, vec!["res-1", "res-2"]);
+
+        // build_resource_uptime_entry
+        let st_id = Uuid::new_v4().to_string();
+        let st_val = json!({ "_id": st_id, "name": "Operational", "color": "#00ff00", "isOperationalState": true });
+        let mut status_by_id = HashMap::new();
+        status_by_id.insert(st_id.clone(), &st_val);
+        let mut mon_pct = HashMap::new();
+        mon_pct.insert(m1.clone(), 99.95);
+        let mut grp_pct = HashMap::new();
+        grp_pct.insert(mg1.clone(), 98.5);
+        let mut grp_status = HashMap::new();
+        grp_status.insert(mg1.clone(), st_id.clone());
+
+        let r1_full = json!({
+            "_id": "res-1",
+            "monitorId": m1,
+            "displayName": "Web",
+            "showUptimePercent": true,
+            "uptimePercentPrecision": "99.99%",
+            "monitor": { "_id": m1, "currentMonitorStatusId": st_id }
+        });
+        let e1 = build_resource_uptime_entry(
+            &r1_full,
+            &HashSet::new(),
+            &grp_status,
+            &status_by_id,
+            &mon_pct,
+            &grp_pct,
+        );
+        assert!(e1.is_some());
+        if let Some(val) = e1 {
+            assert_eq!(val["uptimePercent"], json!(99.95));
+        }
+
+        let e2 = build_resource_uptime_entry(
+            &r2,
+            &HashSet::new(),
+            &grp_status,
+            &status_by_id,
+            &mon_pct,
+            &grp_pct,
+        );
+        assert!(e2.is_some());
+        assert!(build_resource_uptime_entry(
+            &r3,
+            &HashSet::new(),
+            &grp_status,
+            &status_by_id,
+            &mon_pct,
+            &grp_pct,
+        )
+        .is_none());
+    }
+
+    #[tokio::test]
+    async fn status_page_overview_and_uptime_summary_work_against_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let page_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        let status_op_id = Uuid::new_v4();
+        let status_off_id = Uuid::new_v4();
+        let monitor_id = Uuid::new_v4();
+        let monitor_group_id = Uuid::new_v4();
+        let resource_id = Uuid::new_v4();
+        let mg_resource_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'SP Content Test', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("sp-content-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState", "createdAt", "updatedAt")
+               VALUES
+                 ($1, 1, $2, 'Operational', $3, '#00ff00', 1, true, false, NOW(), NOW()),
+                 ($4, 1, $2, 'Offline', $5, '#ff0000', 5, false, true, NOW(), NOW())"#,
+        )
+        .bind(status_op_id)
+        .bind(project_id)
+        .bind(format!("op-{}", status_op_id.simple()))
+        .bind(status_off_id)
+        .bind(format!("off-{}", status_off_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Public API', $3, 'Website', $4, NOW(), NOW())"#,
+        )
+        .bind(monitor_id)
+        .bind(project_id)
+        .bind(format!("api-{}", monitor_id.simple()))
+        .bind(status_op_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatusTimeline"
+                 ("_id", "version", "projectId", "monitorId", "monitorStatusId", "startsAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, NOW() - INTERVAL '2 days', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(monitor_id)
+        .bind(status_op_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "StatusPage"
+                 ("_id", "version", "projectId", "name", "slug", "pageTitle", "isPublicStatusPage", "showUptimeHistoryInDays", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Content Status', $3, 'Content Status Page', true, 14, NOW(), NOW())"#,
+        )
+        .bind(page_id)
+        .bind(project_id)
+        .bind(format!("spc-{}", page_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "StatusPageGroup"
+                 ("_id", "version", "projectId", "statusPageId", "name", "slug", "order", "showUptimePercent", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'Core Services', $4, 1, true, NOW(), NOW())"#,
+        )
+        .bind(group_id)
+        .bind(project_id)
+        .bind(page_id)
+        .bind(format!("grp-{}", group_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "MonitorGroup" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Edge Fleet', $3, NOW(), NOW())"#,
+        )
+        .bind(monitor_group_id)
+        .bind(project_id)
+        .bind(format!("mg-{}", monitor_group_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "MonitorGroupResource" ("_id", "version", "projectId", "monitorGroupId", "monitorId", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(monitor_group_id)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "StatusPageResource"
+                 ("_id", "version", "projectId", "statusPageId", "statusPageGroupId", "monitorId", "displayName", "order", "showUptimePercent", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, 'Public API', 1, true, NOW(), NOW())"#,
+        )
+        .bind(resource_id)
+        .bind(project_id)
+        .bind(page_id)
+        .bind(group_id)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "StatusPageResource"
+                 ("_id", "version", "projectId", "statusPageId", "monitorGroupId", "displayName", "order", "showUptimePercent", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, 'Edge Fleet', 2, true, NOW(), NOW())"#,
+        )
+        .bind(mg_resource_id)
+        .bind(project_id)
+        .bind(page_id)
+        .bind(monitor_group_id)
+        .execute(&pool)
+        .await?;
+
+        let in_mem = PlatformDomainState::in_memory();
+        let cfg = PlatformConfig::default();
+        let store = Arc::new(PgPlatformStore::new(pool.clone(), &cfg));
+        let state = PlatformDomainState::with_components(
+            cfg,
+            store,
+            in_mem.data_source_executor.clone(),
+            in_mem.oauth_provider.clone(),
+            in_mem.health_probe.clone(),
+        );
+
+        let ov = overview(
+            &state,
+            &Method::GET,
+            &RequestHeaders::anonymous(HeaderMap::new()),
+            &page_id.to_string(),
+            &OverviewQuery::default(),
+            &Bytes::new(),
+        )
+        .await?;
+        assert_eq!(ov.status(), StatusCode::OK);
+
+        let end = chrono::Utc::now();
+        let start = end - chrono::Duration::days(7);
+        let up = uptime(
+            &state,
+            &RequestHeaders::anonymous(HeaderMap::new()),
+            &page_id.to_string(),
+            start,
+            end,
+        )
+        .await?;
+        assert!(up["groupUptimes"].is_array());
+        assert_eq!(up["groupUptimes"].as_array().map(Vec::len), Some(1));
+
+        // Cleanup
+        let _ = sqlx::query(r#"DELETE FROM "StatusPageResource" WHERE "_id" = $1"#)
+            .bind(resource_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "StatusPageGroup" WHERE "_id" = $1"#)
+            .bind(group_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "StatusPage" WHERE "_id" = $1"#)
+            .bind(page_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "MonitorStatusTimeline" WHERE "monitorId" = $1"#)
+            .bind(monitor_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(monitor_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "MonitorStatus" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await;
+        Ok(())
+    }
+
+    #[test]
+    fn build_status_page_summary_from_overview_covers_resources_groups_maintenance_incidents_and_episodes(
+    ) {
+        let overview = json!({
+            "monitorStatuses": [
+                { "_id": "st-op", "name": "Operational", "color": "#2ab57d", "isOperationalState": true },
+                { "_id": "st-down", "name": "Offline", "color": "#ff0000", "isOperationalState": false }
+            ],
+            "notMonitoredResourceIds": ["res-unmon"],
+            "monitorGroupCurrentStatuses": { "mg-1": "st-down" },
+            "monitorsInGroup": { "mg-1": ["mon-g1"] },
+            "resourceGroups": [
+                { "_id": "grp-root", "name": "Core" },
+                { "_id": "grp-child", "name": "Edge", "parentStatusPageGroupId": "grp-root" }
+            ],
+            "statusPageResources": [
+                {
+                    "_id": "res-1",
+                    "displayName": "Checkout API",
+                    "monitorId": "mon-1",
+                    "monitor": { "_id": "mon-1", "name": "Fallback Name", "currentMonitorStatusId": "st-down" },
+                    "statusPageGroupId": "grp-child",
+                    "showCurrentStatus": true
+                },
+                {
+                    "_id": "res-grp",
+                    "displayName": "Edge Fleet",
+                    "monitorGroupId": "mg-1",
+                    "showCurrentStatus": true
+                },
+                {
+                    "_id": "res-unmon",
+                    "monitor": { "_id": "mon-u", "name": "Legacy Worker" },
+                    "monitorId": "mon-u",
+                    "showCurrentStatus": true
+                },
+                {
+                    "_id": "res-hidden",
+                    "displayName": "Hidden Status",
+                    "monitorId": "mon-h",
+                    "showCurrentStatus": false
+                }
+            ],
+            "scheduledMaintenanceStates": [
+                { "_id": "ms-ongoing", "name": "Ongoing", "isOngoingState": true },
+                { "_id": "ms-sched", "name": "Scheduled", "isScheduledState": true },
+                { "_id": "ms-ended", "name": "Ended", "isEndedState": true }
+            ],
+            "scheduledMaintenanceEvents": [
+                {
+                    "_id": "ev-ongoing",
+                    "title": "DB Upgrade",
+                    "currentScheduledMaintenanceStateId": "ms-ongoing",
+                    "startsAt": "2026-12-20T00:00:00Z",
+                    "endsAt": "2026-12-20T02:00:00Z",
+                    "monitors": [{ "_id": "mon-1" }]
+                },
+                {
+                    "_id": "ev-upcoming",
+                    "title": "Router Swap",
+                    "currentScheduledMaintenanceState": { "_id": "ms-sched", "name": "Scheduled" },
+                    "startsAt": "2026-12-25T00:00:00Z",
+                    "endsAt": "2026-12-25T02:00:00Z",
+                    "monitors": ["mon-g1"]
+                },
+                {
+                    "_id": "ev-ended",
+                    "title": "Old Maint",
+                    "currentScheduledMaintenanceStateId": "ms-ended",
+                    "monitors": ["mon-1"]
+                }
+            ],
+            "incidentListMode": "incidents",
+            "activeIncidents": [
+                {
+                    "_id": "inc-1",
+                    "title": "Checkout Outage",
+                    "declaredAt": "2026-12-20T01:00:00Z",
+                    "currentIncidentState": { "name": "Investigating", "isResolvedState": false },
+                    "incidentSeverity": { "name": "Critical" },
+                    "monitors": [{ "_id": "mon-1" }]
+                },
+                {
+                    "_id": "inc-resolved",
+                    "title": "Resolved Issue",
+                    "currentIncidentState": { "name": "Resolved", "isResolvedState": true },
+                    "monitors": []
+                }
+            ],
+            "overallStatus": { "name": "Offline", "color": "#ff0000", "isOperationalState": false }
+        });
+
+        let summary = build_status_page_summary_from_overview(&overview);
+        assert_eq!(summary["resources"].as_array().map(Vec::len), Some(4));
+        assert_eq!(summary["resources"][0]["isUnderMaintenance"], json!(true));
+        assert_eq!(
+            summary["resources"][1]["currentStatus"]["name"],
+            json!("Offline")
+        );
+        assert!(summary["resources"][2]["currentStatus"].is_null());
+        assert!(summary["resources"][3]["currentStatus"].is_null());
+        assert_eq!(
+            summary["ongoingScheduledMaintenance"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            summary["upcomingScheduledMaintenance"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(summary["activeIncidents"].as_array().map(Vec::len), Some(1));
+
+        // Episodes mode reads `activeEpisodes` instead of `activeIncidents`.
+        let mut ep_overview = overview;
+        ep_overview["incidentListMode"] = json!("episodes");
+        ep_overview["activeEpisodes"] = json!([
+            {
+                "_id": "ep-1",
+                "title": "Multi-region Incident Episode",
+                "createdAt": "2026-12-20T01:30:00Z",
+                "currentIncidentState": { "name": "Monitoring", "isResolvedState": false },
+                "incidentSeverity": { "name": "Major" },
+                "monitors": ["mon-g1"]
+            }
+        ]);
+        let ep_summary = build_status_page_summary_from_overview(&ep_overview);
+        assert_eq!(
+            ep_summary["activeIncidents"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            ep_summary["activeIncidents"][0]["title"],
+            json!("Multi-region Incident Episode")
+        );
+    }
+}
