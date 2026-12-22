@@ -182,6 +182,17 @@ pub(super) async fn monitor_group_switch_monitoring(
     if !to_switch.is_empty() {
         check_model_permissions(&MONITOR, &props, update)?;
     }
+    let switched_by = if !to_switch.is_empty() {
+        super::global_probe_follow_up::switched_by_markdown(
+            &state,
+            props.user_id.as_deref(),
+            &project_id,
+        )
+        .await
+    } else {
+        ou_markdown::MarkdownText::default()
+    };
+    let switch_root_cause = monitoring_switch_root_cause_for(turn_off, switched_by.as_str());
     for mut m in to_switch
         .into_iter()
         .filter(|m| may_reach_record(&MONITOR, &props, update, &m.label_ids))
@@ -211,9 +222,7 @@ pub(super) async fn monitor_group_switch_monitoring(
                     is_monitoring_off: turn_off,
                     starts_at_ms: now_ms,
                     state_change_log: None,
-                    // TODO(#14019): Node names the person who turned the
-                    // switch (`FeedPersonName`), in its MonitorService hooks.
-                    root_cause: Some(monitoring_switch_root_cause(turn_off)),
+                    root_cause: Some(switch_root_cause.clone()),
                     // The status did not change: nobody is told it did.
                     is_owner_notified: true,
                 },
@@ -237,10 +246,30 @@ pub(super) async fn monitor_group_switch_monitoring(
 /// Why a status event marks monitoring turned off or back on, when no person
 /// is named (Node's `getMonitoringSwitchRootCause`).
 pub fn monitoring_switch_root_cause(is_monitoring_off: bool) -> String {
-    if is_monitoring_off {
-        "Monitoring is off. Nothing checks the monitor until it is turned back on, so its status stays at the last one recorded, and uptime, status pages and SLOs leave this time out.".to_string()
+    monitoring_switch_root_cause_for(is_monitoring_off, "")
+}
+
+/// Why a status event marks monitoring turned off or back on, attributing
+/// `switched_by` (Markdown link or plain text from `FeedPersonName`) when a
+/// person turned the switch (Node's `getMonitoringSwitchRootCause`).
+pub fn monitoring_switch_root_cause_for(is_monitoring_off: bool, switched_by: &str) -> String {
+    let (nobody, somebody, then) = if is_monitoring_off {
+        (
+            "Monitoring is off.",
+            " turned off monitoring.",
+            "Nothing checks the monitor until it is turned back on, so its status stays at the last one recorded, and uptime, status pages and SLOs leave this time out.",
+        )
     } else {
-        "Monitoring was turned back on. Uptime, status pages and SLOs count the monitor's time again from here.".to_string()
+        (
+            "Monitoring was turned back on.",
+            " turned monitoring back on.",
+            "Uptime, status pages and SLOs count the monitor's time again from here.",
+        )
+    };
+    if switched_by.is_empty() {
+        format!("{nobody} {then}")
+    } else {
+        format!("{switched_by}{somebody} {then}")
     }
 }
 
@@ -977,11 +1006,12 @@ pub(super) async fn probe_move_monitors(
         props.user_id.as_deref().unwrap_or("unknown"),
     );
     tracing::info!("{moved_line}");
-    // TODO(#14019): Node's `GlobalProbeMonitorMove.followUp` - the probe moved
-    // to is told its monitors are due (`MonitorProbeService.markProbesPending`),
-    // the moved monitors' probe flags are worked out again
-    // (`MonitorService.refreshProbeStatus`) and their network devices too
-    // (`MonitorTieOnProbeChange`).
+    super::global_probe_follow_up::follow_up_global_probe_monitors(
+        &state,
+        &to_probe_id,
+        &moved.moved_monitor_ids,
+    )
+    .await;
     Ok(Json(json!({
         "movedMonitorCount": moved.moved_monitor_ids.len(),
         "alreadyOnTargetMonitorCount": moved.already_on_target,
@@ -1024,10 +1054,10 @@ pub(super) async fn probe_add_to_existing_monitors(
         require_global_probe(&state, &probe_id, ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE).await?;
     // Batch after batch, until one comes back short of full.
     let full_batch = usize::try_from(ADD_PROBE_BATCH_SIZE).unwrap_or(usize::MAX);
-    let mut added = 0usize;
+    let mut added_monitor_ids: Vec<String> = Vec::new();
     let mut last_batch = full_batch;
     while last_batch == full_batch {
-        last_batch = state
+        let batch = state
             .store
             .add_probe_to_monitors(
                 &probe_id,
@@ -1036,21 +1066,23 @@ pub(super) async fn probe_add_to_existing_monitors(
                 state.now_ms(),
                 props.user_id.as_deref(),
             )
-            .await?
-            .len();
-        added += last_batch;
+            .await?;
+        last_batch = batch.len();
+        added_monitor_ids.extend(batch);
     }
+    let added = added_monitor_ids.len();
     let added_line = format!(
         "Add to Existing Monitors: global probe {} ({probe_id}) added to {added} monitor(s). Asked by master admin {}.",
         probe.name,
         props.user_id.as_deref().unwrap_or("unknown"),
     );
     tracing::info!("{added_line}");
-    // TODO(#14019): Node's `GlobalProbeAddToMonitors.followUp` - the probe is
-    // told its monitors are due (`MonitorProbeService.markProbesPending`), the
-    // probe flags of its monitors are worked out again
-    // (`MonitorService.refreshProbeStatus`) and their network devices too
-    // (`MonitorTieOnProbeChange`).
+    super::global_probe_follow_up::follow_up_global_probe_monitors(
+        &state,
+        &probe_id,
+        &added_monitor_ids,
+    )
+    .await;
     Ok(Json(json!({ "addedMonitorCount": added })))
 }
 

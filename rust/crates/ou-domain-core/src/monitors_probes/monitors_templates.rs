@@ -573,6 +573,7 @@ pub(super) async fn resolve_criteria_replaced_records(
         if !templates.incidents.is_empty() {
             resolved_incidents += resolve_open_incidents_for_templates(
                 pool,
+                state.records.as_deref(),
                 project_uuid,
                 monitor_uuid,
                 &monitor.name,
@@ -586,6 +587,7 @@ pub(super) async fn resolve_criteria_replaced_records(
         if !templates.alerts.is_empty() {
             resolved_alerts += resolve_open_alerts_for_templates(
                 pool,
+                state.records.as_deref(),
                 project_uuid,
                 monitor_uuid,
                 &monitor.name,
@@ -604,6 +606,7 @@ pub(super) async fn resolve_criteria_replaced_records(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_open_incidents_for_templates(
     pool: &sqlx::PgPool,
+    records: Option<&PgService>,
     project_id: Uuid,
     monitor_id: Uuid,
     monitor_name: &str,
@@ -620,7 +623,18 @@ pub(super) async fn resolve_open_incidents_for_templates(
            WHERE im."monitorId" = $1
              AND i."projectId" = $2
              AND i."deletedAt" IS NULL
-             AND COALESCE(s."isResolvedState", FALSE) = FALSE"#,
+             AND COALESCE(s."isResolvedState", FALSE) = FALSE
+             AND NOT COALESCE(
+               s."order" >= (
+                 SELECT MIN(r."order")
+                 FROM "IncidentState" r
+                 WHERE r."projectId" = $2
+                   AND r."deletedAt" IS NULL
+                   AND r."isResolvedState" = TRUE
+                   AND r."order" IS NOT NULL
+               ),
+               FALSE
+             )"#,
     )
     .bind(monitor_id)
     .bind(project_id)
@@ -678,15 +692,61 @@ pub(super) async fn resolve_open_incidents_for_templates(
         criteria_replaced_root_cause(true, because, monitor_name, template_name, is_criteria_kept);
     let mut resolved_count = 0usize;
 
+    if let (Some(service), Some(tl_table)) = (records, find_table("IncidentStateTimeline")) {
+        for incident_id in matching_ids {
+            let mut data = Map::new();
+            data.insert("projectId".to_string(), json!(project_id));
+            data.insert("incidentId".to_string(), json!(incident_id));
+            data.insert("incidentStateId".to_string(), json!(resolved_state_id));
+            data.insert("rootCause".to_string(), json!(&root_cause));
+            data.insert(
+                "shouldStatusPageSubscribersBeNotified".to_string(),
+                json!(false),
+            );
+            match service
+                .create_with(tl_table, CreateBy::new(data, InteractionProps::root()))
+                .await
+            {
+                Ok(_) => resolved_count += 1,
+                Err(DbError::BadData(ref msg))
+                    if msg == "Incident state cannot be same as previous state." => {}
+                Err(err) => {
+                    tracing::warn!(
+                        monitor_id = %monitor_id,
+                        incident_id = %incident_id,
+                        error = %err,
+                        "MonitorCriteriaReplaced: failed to resolve incident via IncidentStateTimeline"
+                    );
+                }
+            }
+        }
+        return resolved_count;
+    }
+
     for incident_id in matching_ids {
         let updated = sqlx::query(
-            r#"UPDATE "Incident"
+            r#"UPDATE "Incident" i
                SET "currentIncidentStateId" = $2,
                    "updatedAt" = NOW()
-               WHERE "_id" = $1
-                 AND "projectId" = $3
-                 AND "deletedAt" IS NULL
-                 AND "currentIncidentStateId" IS DISTINCT FROM $2"#,
+               FROM "IncidentState" s
+               WHERE i."_id" = $1
+                 AND i."projectId" = $3
+                 AND i."deletedAt" IS NULL
+                 AND s."_id" = i."currentIncidentStateId"
+                 AND s."deletedAt" IS NULL
+                 AND i."currentIncidentStateId" IS DISTINCT FROM $2
+                 AND COALESCE(s."isResolvedState", FALSE) = FALSE
+                 AND NOT COALESCE(
+                   s."order" >= (
+                     SELECT MIN(r."order")
+                     FROM "IncidentState" r
+                     WHERE r."projectId" = $3
+                       AND r."deletedAt" IS NULL
+                       AND r."isResolvedState" = TRUE
+                       AND r."order" IS NOT NULL
+                   ),
+                   FALSE
+                 )"#,
         )
         .bind(incident_id)
         .bind(resolved_state_id)
@@ -702,7 +762,7 @@ pub(super) async fn resolve_open_incidents_for_templates(
         }
 
         let timeline_id = Uuid::new_v4();
-        let _ = sqlx::query(
+        if let Err(err) = sqlx::query(
             r#"UPDATE "IncidentStateTimeline"
                SET "endsAt" = NOW(), "updatedAt" = NOW()
                WHERE "incidentId" = $1
@@ -711,9 +771,17 @@ pub(super) async fn resolve_open_incidents_for_templates(
         )
         .bind(incident_id)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                incident_id = %incident_id,
+                error = %err,
+                "MonitorCriteriaReplaced: failed to close prior IncidentStateTimeline row"
+            );
+        }
 
-        let _ = sqlx::query(
+        if let Err(err) = sqlx::query(
             r#"INSERT INTO "IncidentStateTimeline" (
                    "_id", "projectId", "incidentId", "incidentStateId",
                    "rootCause", "startsAt", "isOwnerNotified",
@@ -727,7 +795,15 @@ pub(super) async fn resolve_open_incidents_for_templates(
         .bind(resolved_state_id)
         .bind(&root_cause)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                incident_id = %incident_id,
+                error = %err,
+                "MonitorCriteriaReplaced: failed to insert IncidentStateTimeline row"
+            );
+        }
 
         resolved_count += 1;
     }
@@ -738,6 +814,7 @@ pub(super) async fn resolve_open_incidents_for_templates(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_open_alerts_for_templates(
     pool: &sqlx::PgPool,
+    records: Option<&PgService>,
     project_id: Uuid,
     monitor_id: Uuid,
     monitor_name: &str,
@@ -753,7 +830,18 @@ pub(super) async fn resolve_open_alerts_for_templates(
            WHERE a."monitorId" = $1
              AND a."projectId" = $2
              AND a."deletedAt" IS NULL
-             AND COALESCE(s."isResolvedState", FALSE) = FALSE"#,
+             AND COALESCE(s."isResolvedState", FALSE) = FALSE
+             AND NOT COALESCE(
+               s."order" >= (
+                 SELECT MIN(r."order")
+                 FROM "AlertState" r
+                 WHERE r."projectId" = $2
+                   AND r."deletedAt" IS NULL
+                   AND r."isResolvedState" = TRUE
+                   AND r."order" IS NOT NULL
+               ),
+               FALSE
+             )"#,
     )
     .bind(monitor_id)
     .bind(project_id)
@@ -814,15 +902,57 @@ pub(super) async fn resolve_open_alerts_for_templates(
     );
     let mut resolved_count = 0usize;
 
+    if let (Some(service), Some(tl_table)) = (records, find_table("AlertStateTimeline")) {
+        for alert_id in matching_ids {
+            let mut data = Map::new();
+            data.insert("projectId".to_string(), json!(project_id));
+            data.insert("alertId".to_string(), json!(alert_id));
+            data.insert("alertStateId".to_string(), json!(resolved_state_id));
+            data.insert("rootCause".to_string(), json!(&root_cause));
+            match service
+                .create_with(tl_table, CreateBy::new(data, InteractionProps::root()))
+                .await
+            {
+                Ok(_) => resolved_count += 1,
+                Err(DbError::BadData(ref msg))
+                    if msg == "Alert state cannot be same as previous state." => {}
+                Err(err) => {
+                    tracing::warn!(
+                        monitor_id = %monitor_id,
+                        alert_id = %alert_id,
+                        error = %err,
+                        "MonitorCriteriaReplaced: failed to resolve alert via AlertStateTimeline"
+                    );
+                }
+            }
+        }
+        return resolved_count;
+    }
+
     for alert_id in matching_ids {
         let updated = sqlx::query(
-            r#"UPDATE "Alert"
+            r#"UPDATE "Alert" a
                SET "currentAlertStateId" = $2,
                    "updatedAt" = NOW()
-               WHERE "_id" = $1
-                 AND "projectId" = $3
-                 AND "deletedAt" IS NULL
-                 AND "currentAlertStateId" IS DISTINCT FROM $2"#,
+               FROM "AlertState" s
+               WHERE a."_id" = $1
+                 AND a."projectId" = $3
+                 AND a."deletedAt" IS NULL
+                 AND s."_id" = a."currentAlertStateId"
+                 AND s."deletedAt" IS NULL
+                 AND a."currentAlertStateId" IS DISTINCT FROM $2
+                 AND COALESCE(s."isResolvedState", FALSE) = FALSE
+                 AND NOT COALESCE(
+                   s."order" >= (
+                     SELECT MIN(r."order")
+                     FROM "AlertState" r
+                     WHERE r."projectId" = $3
+                       AND r."deletedAt" IS NULL
+                       AND r."isResolvedState" = TRUE
+                       AND r."order" IS NOT NULL
+                   ),
+                   FALSE
+                 )"#,
         )
         .bind(alert_id)
         .bind(resolved_state_id)
@@ -838,7 +968,7 @@ pub(super) async fn resolve_open_alerts_for_templates(
         }
 
         let timeline_id = Uuid::new_v4();
-        let _ = sqlx::query(
+        if let Err(err) = sqlx::query(
             r#"UPDATE "AlertStateTimeline"
                SET "endsAt" = NOW(), "updatedAt" = NOW()
                WHERE "alertId" = $1
@@ -847,9 +977,17 @@ pub(super) async fn resolve_open_alerts_for_templates(
         )
         .bind(alert_id)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                alert_id = %alert_id,
+                error = %err,
+                "MonitorCriteriaReplaced: failed to close prior AlertStateTimeline row"
+            );
+        }
 
-        let _ = sqlx::query(
+        if let Err(err) = sqlx::query(
             r#"INSERT INTO "AlertStateTimeline" (
                    "_id", "projectId", "alertId", "alertStateId",
                    "rootCause", "startsAt", "isOwnerNotified",
@@ -862,7 +1000,15 @@ pub(super) async fn resolve_open_alerts_for_templates(
         .bind(resolved_state_id)
         .bind(&root_cause)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                alert_id = %alert_id,
+                error = %err,
+                "MonitorCriteriaReplaced: failed to insert AlertStateTimeline row"
+            );
+        }
 
         resolved_count += 1;
     }

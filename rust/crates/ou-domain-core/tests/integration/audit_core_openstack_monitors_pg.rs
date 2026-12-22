@@ -10,6 +10,7 @@
 //!   `network_import::auto_import` (`AutoImporter::process_scan` + `run_rule`),
 //!   `infra_hooks::vmware_overrides` (`VMwareHealthRuleOverrideHooks` create/update/validation)
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
@@ -17,16 +18,17 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_billing::SubscriptionPlans;
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend as _, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret_value;
 use ou_db_ch::testing::fresh_clickhouse;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    AccessChangeRelay, CreateBy, DeleteBy, HookContext, InteractionProps, ModelHooks,
-    PermissionRefreshRelay, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
-    UpdateBy, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    AccessChangeRelay, CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks,
+    OnCreate, PermissionRefreshRelay, PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_domain_core::hooks::{register_model_hooks_with_billing, ProjectBillingConfig};
 use ou_domain_core::infra_hooks::vmware_overrides::VMwareHealthRuleOverrideHooks;
@@ -89,6 +91,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -2768,6 +2771,701 @@ async fn monitors_templates_and_criteria_replaced_cover_pg_sync_link_unlink_and_
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "unlink-monitor: {unlink_res}");
+
+    Ok(())
+}
+
+/// Regression test for `#16384` (`R2-T2-07`):
+/// 1. Custom post-resolved states (e.g. "Closed" with `order > Resolved.order` and
+///    `isResolvedState = false`) must NOT be re-resolved backwards into `Resolved`.
+/// 2. Open incidents and alerts must transition via `PgService::create_with` on
+///    `IncidentStateTimeline` / `AlertStateTimeline` so registered timeline hooks fire.
+#[tokio::test]
+async fn criteria_replaced_skips_custom_post_resolved_states_and_routes_through_timeline_hooks(
+) -> TestResult {
+    struct TimelineSpyHook {
+        created: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ModelHooks for TimelineSpyHook {
+        async fn on_create_success(
+            &self,
+            _ctx: HookContext<'_>,
+            _on_create: &mut OnCreate,
+            created: PgRow,
+        ) -> Result<PgRow, DbError> {
+            self.created.fetch_add(1, Ordering::SeqCst);
+            Ok(created)
+        }
+    }
+
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let pool = &pool;
+
+    let user_id = insert_user(pool, "tpl-closed@acme.test", "Tpl Closed").await?;
+    let project_id = insert_project(pool, "Post-Resolved States Proj").await?;
+    let pid_str = project_id.to_string();
+
+    let mon_status = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+           VALUES ($1, 1, $2, 'Operational', 'op-closed', '#00ff00', 1, true)"#,
+    )
+    .bind(mon_status)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    // States: Investigating (order=1) -> Resolved (order=2, isResolvedState=true) -> Closed (order=3, isResolvedState=false)
+    let inc_open = Uuid::new_v4();
+    let inc_resolved = Uuid::new_v4();
+    let inc_closed = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $4, 'Investigating', 'inv-c', '#ff0000', 1, true, false),
+                  ($2, 1, $4, 'Resolved', 'res-c', '#00ff00', 2, false, true),
+                  ($3, 1, $4, 'Closed', 'closed-c', '#888888', 3, false, false)"#,
+    )
+    .bind(inc_open)
+    .bind(inc_resolved)
+    .bind(inc_closed)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    let al_open = Uuid::new_v4();
+    let al_resolved = Uuid::new_v4();
+    let al_closed = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $4, 'Triggered', '#ff0000', 1, true, false),
+                  ($2, 1, $4, 'Resolved', '#00ff00', 2, false, true),
+                  ($3, 1, $4, 'Closed', '#888888', 3, false, false)"#,
+    )
+    .bind(al_open)
+    .bind(al_resolved)
+    .bind(al_closed)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    let old_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorDestination": "https://api.acme.test/health",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "crit-old",
+                                    "incidents": [{ "id": "inc-tpl-1", "autoResolveIncident": true }],
+                                    "alerts": [{ "id": "al-tpl-1", "autoResolveAlert": true }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+    let new_tpl_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorDestination": "https://template.acme.test/health",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "crit-new",
+                                    "incidents": [],
+                                    "alerts": []
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+
+    let tpl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType", "monitorSteps", "monitoringInterval")
+           VALUES ($1, 1, $2, 'Replacement Tpl', $3, 'API', $4, '* * * * *')"#,
+    )
+    .bind(tpl_id)
+    .bind(project_id)
+    .bind(format!("tpl-{}", tpl_id.simple()))
+    .bind(&new_tpl_steps)
+    .execute(pool)
+    .await?;
+
+    let mon_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps", "monitoringInterval")
+           VALUES ($1, 1, $2, 'API Closed Guard', $3, 'API', $4, $5, '* * * * *')"#,
+    )
+    .bind(mon_id)
+    .bind(project_id)
+    .bind(format!("mon-{}", mon_id.simple()))
+    .bind(mon_status)
+    .bind(&old_steps)
+    .execute(pool)
+    .await?;
+
+    let inc_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1-c', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let al_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'al-sev1-c', '#ff0000', 1)"#,
+    )
+    .bind(al_sev)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    // One OPEN incident + one already-CLOSED (order=3 > Resolved.order=2) incident
+    let open_inc_id = Uuid::new_v4();
+    let closed_inc_id = Uuid::new_v4();
+    for (id, state_id, num, slug) in [
+        (open_inc_id, inc_open, 1, "inc-open-c"),
+        (closed_inc_id, inc_closed, 2, "inc-closed-c"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix", "createdCriteriaId", "createdIncidentTemplateId")
+               VALUES ($1, 1, $2, 'API Down', $3, $4, $5, $6, $7, 'crit-old', 'inc-tpl-1')"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(slug)
+        .bind(state_id)
+        .bind(inc_sev)
+        .bind(num)
+        .bind(format!("INC-{num}"))
+        .execute(pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+            .bind(id)
+            .bind(mon_id)
+            .execute(pool)
+            .await?;
+    }
+
+    // One OPEN alert + one already-CLOSED (order=3 > Resolved.order=2) alert
+    let open_al_id = Uuid::new_v4();
+    let closed_al_id = Uuid::new_v4();
+    for (id, state_id, num) in [(open_al_id, al_open, 1), (closed_al_id, al_closed, 2)] {
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId", "monitorId", "alertNumber", "alertNumberWithPrefix", "createdCriteriaId")
+               VALUES ($1, 1, $2, 'API Alert', $3, $4, $5, $6, $7, 'crit-old')"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(state_id)
+        .bind(al_sev)
+        .bind(mon_id)
+        .bind(num)
+        .bind(format!("ALT-{num}"))
+        .execute(pool)
+        .await?;
+    }
+
+    // Wire `state.records` with spy hooks on IncidentStateTimeline & AlertStateTimeline!
+    let inc_hook_count = Arc::new(AtomicUsize::new(0));
+    let al_hook_count = Arc::new(AtomicUsize::new(0));
+    let mut hooks = PgHookRegistry::new();
+    hooks.register(
+        "IncidentStateTimeline",
+        Arc::new(TimelineSpyHook {
+            created: Arc::clone(&inc_hook_count),
+        }),
+    )?;
+    hooks.register(
+        "AlertStateTimeline",
+        Arc::new(TimelineSpyHook {
+            created: Arc::clone(&al_hook_count),
+        }),
+    )?;
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+
+    let (auth, tok) = setup_auth(user_id, project_id)?;
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENC_SECRET.to_string(),
+            ..CoreDomainConfig::default()
+        },
+        auth,
+        store,
+    );
+    state.records = Some(pg_service);
+    let app = build_router(Arc::new(state));
+
+    let (st, link_res) = req_json(
+        &app,
+        Method::POST,
+        &format!("/monitor-template/{tpl_id}/link-monitor/{mon_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "applyTemplateSettings": true })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "link-monitor: {link_res}");
+
+    // Hooks must have fired EXACTLY ONCE each (for the open incident & open alert ONLY).
+    assert_eq!(inc_hook_count.load(Ordering::SeqCst), 1);
+    assert_eq!(al_hook_count.load(Ordering::SeqCst), 1);
+
+    // Timeline rows exist for open incident/alert and NONE were created for the already-Closed ones!
+    let open_inc_tl: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentStateTimeline" WHERE "incidentId" = $1 AND "incidentStateId" = $2"#,
+    )
+    .bind(open_inc_id)
+    .bind(inc_resolved)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(open_inc_tl, 1);
+
+    let closed_inc_tl: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentStateTimeline" WHERE "incidentId" = $1"#,
+    )
+    .bind(closed_inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        closed_inc_tl, 0,
+        "already-Closed incident must not be re-resolved backwards into Resolved"
+    );
+
+    let closed_inc_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(closed_inc_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(closed_inc_state, inc_closed);
+
+    let open_al_tl: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AlertStateTimeline" WHERE "alertId" = $1 AND "alertStateId" = $2"#,
+    )
+    .bind(open_al_id)
+    .bind(al_resolved)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(open_al_tl, 1);
+
+    let closed_al_tl: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AlertStateTimeline" WHERE "alertId" = $1"#)
+            .bind(closed_al_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(
+        closed_al_tl, 0,
+        "already-Closed alert must not be re-resolved backwards into Resolved"
+    );
+
+    let closed_al_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(closed_al_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(closed_al_state, al_closed);
+
+    Ok(())
+}
+
+/// Regression test for `#16383` (`R2-T2-06`):
+/// Verifies all 3 implemented `TODO(#14019)` hooks end-to-end on live Postgres + Cache:
+/// 1. `POST /probe/:id/move-monitors` marks the target probe pending (`probe_pending_work`),
+///    recomputes `Monitor.isNoProbeEnabledOnThisMonitor` & `isAllProbesDisconnectedFromThisMonitor`
+///    (`refreshProbeStatus`), and re-evaluates automatic `Monitor.networkDeviceId` ties
+///    (`MonitorTieOnProbeChange`, preserving `Person` ties and logging `MonitorFeed`).
+/// 2. `POST /probe/:id/add-to-existing-monitors` performs the same 3 follow-up actions across
+///    all monitors added to the global probe.
+/// 3. `POST /monitor-group/turn-monitoring-off/:id` attributes the acting user (`FeedPersonName`)
+///    in `MonitorStatusTimeline.rootCause`.
+#[tokio::test]
+async fn global_probe_move_add_follow_ups_and_group_switch_actor_attribution_pg() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let pool = &pool;
+
+    let user_id = insert_user(pool, "probe-admin@acme.test", "Ada Admin").await?;
+    let project_id = insert_project(pool, "Global Probe FollowUp Proj").await?;
+    let pid_str = project_id.to_string();
+
+    let op_status = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+           VALUES ($1, 1, $2, 'Operational', 'gp-op', '#00ff00', 1, true)"#,
+    )
+    .bind(op_status)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    // Two global probes: `from_probe` (Disconnected) and `to_probe` (Connected), plus `add_probe` (Connected).
+    let from_probe = Uuid::new_v4();
+    let to_probe = Uuid::new_v4();
+    let add_probe = Uuid::new_v4();
+    for (id, name, slug, status) in [
+        (from_probe, "Dead Global", "dead-global", "Disconnected"),
+        (to_probe, "Live Global", "live-global", "Connected"),
+        (add_probe, "Fresh Global", "fresh-global", "Connected"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "version", "name", "slug", "key", "probeVersion", "isGlobalProbe", "connectionStatus")
+               VALUES ($1, 1, $2, $3, $4, '1.0.0', true, $5)"#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(slug)
+        .bind(format!("key-{}", id.simple()))
+        .bind(status)
+        .execute(pool)
+        .await?;
+    }
+
+    // Two sites sharing the same private IP 10.99.0.5:
+    // Site A's device is polled by `from_probe`; Site B's device is polled by `to_probe`.
+    let site_a = Uuid::new_v4();
+    let site_b = Uuid::new_v4();
+    for (id, name, slug, probe_id) in [
+        (site_a, "Site A", "site-a", from_probe),
+        (site_b, "Site B", "site-b", to_probe),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "probeId")
+               VALUES ($1, 1, $2, $3, $4, $5)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .bind(probe_id)
+        .execute(pool)
+        .await?;
+    }
+
+    let dev_a = Uuid::new_v4();
+    let dev_b = Uuid::new_v4();
+    let dev_unplaced = Uuid::new_v4();
+    for (id, name, slug, host, site_opt, probe_opt) in [
+        (
+            dev_a,
+            "Switch A",
+            "sw-a",
+            "10.99.0.5",
+            Some(site_a),
+            Some(from_probe),
+        ),
+        (
+            dev_b,
+            "Switch B",
+            "sw-b",
+            "10.99.0.5",
+            Some(site_b),
+            Some(to_probe),
+        ),
+        (
+            dev_unplaced,
+            "Edge Router",
+            "edge-rtr",
+            "10.88.0.1",
+            None,
+            Some(add_probe),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname", "siteId", "probeId")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .bind(host)
+        .bind(site_opt)
+        .bind(probe_opt)
+        .execute(pool)
+        .await?;
+    }
+
+    let ping_steps = |host: &str| {
+        json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": { "id": "s1", "monitorDestination": host }
+                }]
+            }
+        })
+    };
+
+    // Monitor 1: Automatic tie to dev_a, on `from_probe` (disconnected) -> must retie to dev_b AND clear disconnected flag!
+    let mon_auto = Uuid::new_v4();
+    // Monitor 2: Person tie to dev_a, on `from_probe` -> must KEEP dev_a (Person tie preserved) AND clear disconnected flag!
+    let mon_person = Uuid::new_v4();
+    // Monitor 3: No probes enabled (`isNoProbeEnabledOnThisMonitor = true`), untied checking 10.88.0.1 -> `add_probe` adds it, clears no-probe flag, and ties to dev_unplaced!
+    let mon_no_probe = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (
+               "_id", "version", "projectId", "name", "slug", "monitorType",
+               "currentMonitorStatusId", "monitorSteps", "monitoringInterval",
+               "networkDeviceId", "networkDeviceTieSource",
+               "isNoProbeEnabledOnThisMonitor", "isAllProbesDisconnectedFromThisMonitor"
+           ) VALUES
+           ($1, 1, $4, 'Auto Ping', 'auto-ping', 'Ping', $5, $6, '* * * * *', $7, 'Automatic', false, true),
+           ($2, 1, $4, 'Person Ping', 'person-ping', 'Ping', $5, $6, '* * * * *', $7, 'Person', false, true),
+           ($3, 1, $4, 'Unprobed Ping', 'unprobed-ping', 'Ping', $5, $8, '* * * * *', NULL, NULL, true, true)"#,
+    )
+    .bind(mon_auto)
+    .bind(mon_person)
+    .bind(mon_no_probe)
+    .bind(project_id)
+    .bind(op_status)
+    .bind(ping_steps("10.99.0.5"))
+    .bind(dev_a)
+    .bind(ping_steps("10.88.0.1"))
+    .execute(pool)
+    .await?;
+
+    for mon_id in [mon_auto, mon_person] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorProbe" ("_id", "version", "projectId", "monitorId", "probeId", "isEnabled")
+               VALUES ($1, 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(mon_id)
+        .bind(from_probe)
+        .execute(pool)
+        .await?;
+    }
+
+    let (auth, tok) = setup_auth(user_id, project_id)?;
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let cache = Arc::new(LocalCacheBackend::new(1024));
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENC_SECRET.to_string(),
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        auth,
+        store,
+    );
+    state.cache = Some(Arc::clone(&cache) as Arc<dyn ou_cache::CacheBackend>);
+    let state = Arc::new(state);
+    let app = build_router(Arc::clone(&state));
+
+    // 1. Move monitors from `from_probe` (Disconnected) -> `to_probe` (Connected)
+    let (st, move_res) = req_json(
+        &app,
+        Method::POST,
+        &format!("/probe/{from_probe}/move-monitors"),
+        &tok,
+        None,
+        Some(json!({ "toProbeId": to_probe.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "move-monitors: {move_res}");
+    assert_eq!(move_res["movedMonitorCount"], 2);
+
+    // 1a. Target probe is marked pending for `monitors` in cache!
+    let pending_key = ou_domain_core::probe_pending_work::key_for(&to_probe.to_string());
+    let pending_raw = cache
+        .get(&pending_key)
+        .await?
+        .ok_or("expected pending work hint for to_probe")?;
+    assert!(
+        pending_raw.contains("\"monitors\":true"),
+        "expected monitors pending hint, got {pending_raw}"
+    );
+
+    // 1b. Both moved monitors cleared `isAllProbesDisconnectedFromThisMonitor`!
+    let (auto_no_probe, auto_all_disc, auto_dev, auto_src): (
+        bool,
+        bool,
+        Option<Uuid>,
+        Option<String>,
+    ) = sqlx::query_as(
+        r#"SELECT "isNoProbeEnabledOnThisMonitor", "isAllProbesDisconnectedFromThisMonitor",
+                      "networkDeviceId", "networkDeviceTieSource"
+               FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(mon_auto)
+    .fetch_one(pool)
+    .await?;
+    assert!(!auto_no_probe);
+    assert!(
+        !auto_all_disc,
+        "refreshProbeStatus must clear isAllProbesDisconnectedFromThisMonitor"
+    );
+    // 1c. Automatic tie moved from dev_a -> dev_b, and wrote a MonitorFeed item!
+    assert_eq!(auto_dev, Some(dev_b), "Automatic tie must move to dev_b");
+    assert_eq!(auto_src.as_deref(), Some("Automatic"));
+    let feed_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "MonitorFeed" WHERE "monitorId" = $1 AND "feedInfoInMarkdown" LIKE '%Switch B%'"#,
+    )
+    .bind(mon_auto)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        feed_count, 1,
+        "MonitorFeed should record tie move to Switch B"
+    );
+
+    // 1d. Person tie was NOT overwritten, while disconnected flag WAS cleared!
+    let (person_all_disc, person_dev, person_src): (bool, Option<Uuid>, Option<String>) =
+        sqlx::query_as(
+            r#"SELECT "isAllProbesDisconnectedFromThisMonitor", "networkDeviceId", "networkDeviceTieSource"
+               FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(mon_person)
+        .fetch_one(pool)
+        .await?;
+    assert!(!person_all_disc);
+    assert_eq!(person_dev, Some(dev_a), "Person tie must be preserved");
+    assert_eq!(person_src.as_deref(), Some("Person"));
+
+    // 2. Add `add_probe` to existing monitors -> clears `isNoProbeEnabledOnThisMonitor` & ties mon_no_probe -> dev_unplaced!
+    let (st, add_res) = req_json(
+        &app,
+        Method::POST,
+        &format!("/probe/{add_probe}/add-to-existing-monitors"),
+        &tok,
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "add-to-existing-monitors: {add_res}");
+    assert_eq!(add_res["addedMonitorCount"], 3);
+
+    let add_pending_key = ou_domain_core::probe_pending_work::key_for(&add_probe.to_string());
+    let add_pending_raw = cache
+        .get(&add_pending_key)
+        .await?
+        .ok_or("expected pending work hint for add_probe")?;
+    assert!(
+        add_pending_raw.contains("\"monitors\":true"),
+        "expected monitors pending hint, got {add_pending_raw}"
+    );
+
+    let (unprobed_no_probe, unprobed_all_disc, unprobed_dev, unprobed_src): (
+        bool,
+        bool,
+        Option<Uuid>,
+        Option<String>,
+    ) = sqlx::query_as(
+        r#"SELECT "isNoProbeEnabledOnThisMonitor", "isAllProbesDisconnectedFromThisMonitor",
+                  "networkDeviceId", "networkDeviceTieSource"
+           FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(mon_no_probe)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        !unprobed_no_probe,
+        "refreshProbeStatus must clear isNoProbeEnabledOnThisMonitor"
+    );
+    assert!(
+        !unprobed_all_disc,
+        "refreshProbeStatus must clear isAllProbesDisconnectedFromThisMonitor"
+    );
+    assert_eq!(
+        unprobed_dev,
+        Some(dev_unplaced),
+        "Untied monitor must tie to Edge Router"
+    );
+    assert_eq!(unprobed_src.as_deref(), Some("Automatic"));
+
+    // 3. MonitorGroup turn-monitoring-off attributes Ada Admin in MonitorStatusTimeline.rootCause!
+    let group_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroup" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Core Network', 'core-net')"#,
+    )
+    .bind(group_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroupResource" ("_id", "version", "projectId", "monitorGroupId", "monitorId")
+           VALUES ($1, 1, $2, $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(group_id)
+    .bind(mon_auto)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatusTimeline" ("_id", "version", "projectId", "monitorId", "monitorStatusId", "startsAt", "isOwnerNotified")
+           VALUES ($1, 1, $2, $3, $4, NOW() - INTERVAL '5 minutes', true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(mon_auto)
+    .bind(op_status)
+    .execute(pool)
+    .await?;
+
+    let (st, off_res) = req_json(
+        &app,
+        Method::POST,
+        &format!("/monitor-group/turn-monitoring-off/{group_id}"),
+        &tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "turn-monitoring-off: {off_res}");
+    assert_eq!(off_res["changedCount"], 1);
+
+    let root_cause: Option<String> = sqlx::query_scalar(
+        r#"SELECT "rootCause" FROM "MonitorStatusTimeline"
+           WHERE "monitorId" = $1 AND "endsAt" IS NULL
+           ORDER BY "startsAt" DESC LIMIT 1"#,
+    )
+    .bind(mon_auto)
+    .fetch_one(pool)
+    .await?;
+    let expected_actor =
+        format!("[Ada Admin](http://localhost/dashboard/{project_id}/users/{user_id})");
+    assert!(
+        root_cause
+            .as_deref()
+            .is_some_and(|rc| rc.starts_with(&format!("{expected_actor} turned off monitoring."))),
+        "expected Ada Admin actor attribution, got {root_cause:?}"
+    );
 
     Ok(())
 }

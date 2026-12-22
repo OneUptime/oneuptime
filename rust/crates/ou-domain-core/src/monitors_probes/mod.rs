@@ -1,6 +1,7 @@
 //! Wave 2 (`#13740`) — `MonitorAPI`, `MonitorTemplateAPI`, `MonitorTemplateChangeAPI`,
 //! `MonitorStatusTimelineEngine`, `MonitorGroupAPI`, `ProbeAPI`, and `PacketCaptureAPI`.
 
+mod global_probe_follow_up;
 mod groups_probes_captures;
 mod monitors_templates;
 mod service_and_k8s_queries;
@@ -47,13 +48,16 @@ pub(super) use base64::engine::general_purpose::STANDARD;
 pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_cache::{RenewableLockGuard, RenewableLockOptions};
+pub(super) use ou_db_pg::metadata::find_table;
 pub(super) use ou_db_pg::server_products::ProductKey;
 pub(super) use ou_db_pg::table_permission::{
     assert_can_operate_on_table, check_model_permissions, check_table_level_permissions,
     may_reach_record, ModelPermissions, ALERT, CLOUD_RESOURCE, INCIDENT, MONITOR, MONITOR_GROUP,
     MONITOR_PROBE, MONITOR_STATUS_TIMELINE, MONITOR_TEMPLATE,
 };
-pub(super) use ou_db_pg::{DatabaseRequestType, InteractionProps, PlanType};
+pub(super) use ou_db_pg::{
+    CreateBy, DatabaseRequestType, DbError, InteractionProps, PgService, PlanType,
+};
 pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
 pub(super) use ou_workers::executors::monitor_status_follow_up;
 pub(super) use ou_workers::queues::QueueName;

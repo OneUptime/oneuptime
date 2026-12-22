@@ -2406,6 +2406,9 @@ async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> Tes
         reply.json,
         json!({ "monitorCount": 2, "monitoringOffCount": 2, "changedCount": 1 })
     );
+    let member_turned_off = format!(
+        "[Milo Member](http://localhost/dashboard/{PROJECT}/users/{MEMBER}) turned off monitoring. Nothing checks the monitor until it is turned back on, so its status stays at the last one recorded, and uptime, status pages and SLOs leave this time out."
+    );
     assert_eq!(
         without_ids(timeline(&fx, MONITOR).await?)?,
         json!([
@@ -2419,7 +2422,7 @@ async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> Tes
                 "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OPERATIONAL,
                 "isOperational": true, "isMonitoringOff": true,
                 "startsAtMs": t0 + MINUTE, "endsAtMs": null, "stateChangeLog": null,
-                "rootCause": TURNED_OFF, "isOwnerNotified": true,
+                "rootCause": member_turned_off, "isOwnerNotified": true,
             },
         ])
     );
@@ -2429,6 +2432,32 @@ async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> Tes
     let reply = fx.post(&uri).with_api_key().send().await?;
     assert_eq!(reply.json["changedCount"], 0);
     assert_eq!(timeline(&fx, MONITOR).await?.len(), 2);
+
+    // Turning monitoring back on via an API key (no acting user) records the unattributed root cause.
+    fx.advance_ms(MINUTE as u64);
+    let reply = fx
+        .post(&format!("/api/monitor-group/turn-monitoring-on/{GROUP}"))
+        .with_api_key()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        timeline(&fx, MONITOR)
+            .await?
+            .last()
+            .and_then(|r| r.root_cause.as_deref()),
+        Some(TURNED_ON)
+    );
+    // Turning it off via an API key records the unattributed turned-off root cause.
+    fx.advance_ms(MINUTE as u64);
+    fx.post(&uri).with_api_key().send().await?.assert_ok();
+    assert_eq!(
+        timeline(&fx, MONITOR)
+            .await?
+            .last()
+            .and_then(|r| r.root_cause.as_deref()),
+        Some(TURNED_OFF)
+    );
 
     assert_names_a_group_of_the_project(&fx, Verb::Post, "turn-monitoring-off").await?;
     assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await?;
@@ -2499,12 +2528,28 @@ async fn switching_a_groups_monitoring_carries_each_monitors_latest_status_on() 
             "rootCause": why, "isOwnerNotified": why.is_some(),
         })
     };
+    let member_turned_off = format!(
+        "[Milo Member](http://localhost/dashboard/{PROJECT}/users/{MEMBER}) turned off monitoring. Nothing checks the monitor until it is turned back on, so its status stays at the last one recorded, and uptime, status pages and SLOs leave this time out."
+    );
+    let member_turned_on = format!(
+        "[Milo Member](http://localhost/dashboard/{PROJECT}/users/{MEMBER}) turned monitoring back on. Uptime, status pages and SLOs count the monitor's time again from here."
+    );
     assert_eq!(
         without_ids(timeline(&fx, MONITOR).await?)?,
         json!([
             offline(false, t0, Some(t0 + MINUTE), None),
-            offline(true, t0 + MINUTE, Some(t0 + 2 * MINUTE), Some(TURNED_OFF)),
-            offline(false, t0 + 2 * MINUTE, None, Some(TURNED_ON)),
+            offline(
+                true,
+                t0 + MINUTE,
+                Some(t0 + 2 * MINUTE),
+                Some(member_turned_off.as_str())
+            ),
+            offline(
+                false,
+                t0 + 2 * MINUTE,
+                None,
+                Some(member_turned_on.as_str())
+            ),
         ])
     );
     let monitor_now = stored_monitor(&fx, MONITOR).await?;
