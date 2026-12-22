@@ -46,15 +46,18 @@ pub use events::{
 };
 pub use postmortem::{
     adds_content, adds_content_beyond, empty_note_document, is_known_to_document,
-    is_same_document_state, read_known_document_state, ClosedPostmortemEditingSession,
+    is_same_document_state, pick_color_for_name, read_awareness_update, read_known_document_state,
+    with_awareness_person, write_awareness_left, write_awareness_update, AwarenessEntry,
+    AwarenessOwnershipTracker, AwarenessPerson, ClosedPostmortemEditingSession,
     PgPostmortemDocumentStore, PostmortemDocumentKnownState, PostmortemDocumentLimits,
-    PostmortemDocumentOpening, PostmortemDocumentStore, PostmortemMentionDispatch,
-    PostmortemMentionNotifier, PostmortemSettleResult, PostmortemWriteBack,
-    COLLABORATIVE_DOCUMENT_FIELD, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
-    MAX_POSTMORTEM_DOCUMENT_BYTES, POSTMORTEM_EDITING_SESSION_IDLE_MS,
-    POSTMORTEM_EDIT_LOG_FOLD_BYTES, POSTMORTEM_EDIT_LOG_FOLD_EDITS,
-    POSTMORTEM_SESSION_CLOSE_GRACE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
-    POSTMORTEM_WRITE_BACK_QUIET_MS,
+    PostmortemDocumentOpening, PostmortemDocumentStore, PostmortemFeedCreated,
+    PostmortemFeedNotifier, PostmortemMentionDispatch, PostmortemMentionNotifier,
+    PostmortemSettleResult, PostmortemWriteBack, ReleasedRoomAwareness,
+    COLLABORATIVE_DOCUMENT_FIELD, DISTINCT_COLORS, MAX_AWARENESS_CLIENTS_PER_UPDATE,
+    MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN, MAX_POSTMORTEM_DOCUMENT_BYTES,
+    POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_EDIT_LOG_FOLD_BYTES,
+    POSTMORTEM_EDIT_LOG_FOLD_EDITS, POSTMORTEM_SESSION_CLOSE_GRACE_MS,
+    POSTMORTEM_WRITE_BACK_MAX_WAIT_MS, POSTMORTEM_WRITE_BACK_QUIET_MS,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use postmortem::{

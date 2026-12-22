@@ -817,7 +817,7 @@ async fn raw_loopback_http(
     if !body.is_empty() {
         stream.write_all(body).await?;
     }
-    stream.shutdown().await?;
+    stream.flush().await?;
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await?;
     let raw = String::from_utf8_lossy(&response).into_owned();

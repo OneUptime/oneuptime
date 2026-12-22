@@ -871,3 +871,203 @@ async fn server_write_back_settle_due_and_note_written_elsewhere_pg_paths() -> T
     let _ = store.compact(incident_id).await?;
     Ok(())
 }
+
+/// Regression test for #16554 (`R3-T2-12`):
+/// - `handle_postmortem_awareness` stamps server-side authenticated identity (preventing cursor
+///   name/id spoofing) and enforces per-room awareness client-ID ownership.
+/// - Leaving a postmortem room or disconnecting a WebSocket emits `write_awareness_left`
+///   (`state: null`, `clock + 1`) to remaining collaborators.
+/// - Settling an editing session emits BOTH `IncidentPostmortemVersion` Create AND `IncidentFeed`
+///   Create realtime model events.
+#[tokio::test]
+async fn postmortem_awareness_prevents_impersonation_emits_left_and_settle_emits_incident_feed(
+) -> TestResult {
+    let store = Arc::new(InMemoryPostmortemDocumentStore::default());
+    let incident = Uuid::new_v4().to_string();
+    store.set_incident(&incident, Some("## Initial"));
+
+    let server = RealtimeServerBuilder::new(
+        Arc::new(TokenAuthProvider),
+        store.clone(),
+        RealtimeBus::in_memory(),
+    )
+    .postmortem_timings(PostmortemWriteBackTimings {
+        quiet_delay: Duration::from_secs(60),
+        max_wait: Duration::from_secs(120),
+        session_idle: Duration::from_millis(20),
+        session_grace: Duration::from_secs(60),
+        settle_sweep_interval: None,
+    })
+    .start()
+    .await?;
+    let (port, handle) = spawn_server(server.clone()).await?;
+
+    let mut alice_ws = connect_and_handshake(port, ALICE).await?;
+    let mut bob_ws = connect_and_handshake(port, BOB).await?;
+
+    let (alice_doc, _) = join_postmortem(&mut alice_ws, 1, TENANT, &incident, &[]).await?;
+    let _ = join_postmortem(&mut bob_ws, 1, TENANT, &incident, &[]).await?;
+
+    // 1. Alice sends awareness attempting to impersonate "Fake Admin".
+    let mut spoof_state = Map::new();
+    spoof_state.insert(
+        "user".to_string(),
+        json!({ "id": "00000000-0000-0000-0000-000000000000", "name": "Fake Admin", "color": "#000000" }),
+    );
+    spoof_state.insert("cursor".to_string(), json!({ "pos": 4 }));
+    let alice_update = write_awareness_update(&[AwarenessEntry {
+        client_id: 101,
+        clock: 5,
+        state: Some(spoof_state),
+    }]);
+    send_event(
+        &mut alice_ws,
+        None,
+        client_events::POSTMORTEM_DOCUMENT_AWARENESS,
+        json!({
+            "tenantId": TENANT,
+            "incidentId": incident,
+            "update": STANDARD.encode(&alice_update),
+        }),
+    )
+    .await?;
+
+    // Bob receives awareness stamped with Alice's real authenticated identity & color!
+    let pkt = recv_socket_packet(&mut bob_ws).await?;
+    let SocketPacket::Event { args, .. } = pkt else {
+        return Err(format!("expected awareness event, got {pkt:?}").into());
+    };
+    let evt: PostmortemDocumentEvent = serde_json::from_value(args[0].clone())?;
+    assert_eq!(evt.kind, PostmortemDocumentEventKind::Awareness);
+    let entries =
+        read_awareness_update(&STANDARD.decode(&evt.update)?).ok_or("decoded awareness entries")?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].client_id, 101);
+    assert_eq!(entries[0].clock, 5);
+    let user = entries[0]
+        .state
+        .as_ref()
+        .and_then(|s| s.get("user"))
+        .ok_or("stamped user")?;
+    assert_eq!(user["id"], json!(ALICE));
+    assert_eq!(user["color"], json!(pick_color_for_name(ALICE)));
+    assert_ne!(user["name"], json!("Fake Admin"));
+
+    // 2. Bob tries to hijack/delete Alice's awareness client 101 -> dropped!
+    let hijack = write_awareness_update(&[AwarenessEntry {
+        client_id: 101,
+        clock: 6,
+        state: None,
+    }]);
+    send_event(
+        &mut bob_ws,
+        None,
+        client_events::POSTMORTEM_DOCUMENT_AWARENESS,
+        json!({
+            "tenantId": TENANT,
+            "incidentId": incident,
+            "update": STANDARD.encode(&hijack),
+        }),
+    )
+    .await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), alice_ws.next())
+            .await
+            .is_err(),
+        "Bob must not be allowed to hijack or delete Alice's awareness client"
+    );
+
+    // 3. Alice explicitly leaves the postmortem room -> Bob receives write_awareness_left (clock 6, null)!
+    send_event(
+        &mut alice_ws,
+        None,
+        client_events::LEAVE_POSTMORTEM_DOCUMENT,
+        json!({
+            "tenantId": TENANT,
+            "incidentId": incident,
+        }),
+    )
+    .await?;
+    let left_pkt = recv_socket_packet(&mut bob_ws).await?;
+    let SocketPacket::Event { args, .. } = left_pkt else {
+        return Err(format!("expected awareness-left event on leave, got {left_pkt:?}").into());
+    };
+    let left_evt: PostmortemDocumentEvent = serde_json::from_value(args[0].clone())?;
+    let left_entries = read_awareness_update(&STANDARD.decode(&left_evt.update)?)
+        .ok_or("decoded awareness-left")?;
+    assert_eq!(left_entries.len(), 1);
+    assert_eq!(left_entries[0].client_id, 101);
+    assert_eq!(left_entries[0].clock, 6);
+    assert!(left_entries[0].state.is_none());
+
+    // 4. Alice rejoins, claims client 202, and disconnects WebSocket -> Bob receives write_awareness_left!
+    let _ = join_postmortem(&mut alice_ws, 2, TENANT, &incident, &[]).await?;
+    let claim_202 = write_awareness_update(&[AwarenessEntry {
+        client_id: 202,
+        clock: 9,
+        state: Some(Map::new()),
+    }]);
+    send_event(
+        &mut alice_ws,
+        None,
+        client_events::POSTMORTEM_DOCUMENT_AWARENESS,
+        json!({
+            "tenantId": TENANT,
+            "incidentId": incident,
+            "update": STANDARD.encode(&claim_202),
+        }),
+    )
+    .await?;
+    let _ = recv_socket_packet(&mut bob_ws).await?;
+    // Alice edits and then drops her WebSocket connection.
+    let before = alice_doc.transact().state_vector();
+    apply_markdown_to_ydoc(&alice_doc, "## Initial\n\nUpdated for settle.");
+    let diff = alice_doc.transact().encode_state_as_update_v1(&before);
+    let _ = send_update(&mut alice_ws, 3, TENANT, &incident, &diff).await?;
+    let _ = recv_socket_packet(&mut bob_ws).await?; // Update broadcast to Bob
+    let _ = alice_ws.close(None).await;
+    drop(alice_ws);
+
+    let disc_pkt = recv_socket_packet(&mut bob_ws).await?;
+    let SocketPacket::Event { args, .. } = disc_pkt else {
+        return Err(format!("expected awareness-left on disconnect, got {disc_pkt:?}").into());
+    };
+    let disc_evt: PostmortemDocumentEvent = serde_json::from_value(args[0].clone())?;
+    let disc_entries = read_awareness_update(&STANDARD.decode(&disc_evt.update)?)
+        .ok_or("decoded disconnect awareness-left")?;
+    assert_eq!(disc_entries.len(), 1);
+    assert_eq!(disc_entries[0].client_id, 202);
+    assert_eq!(disc_entries[0].clock, 10);
+    assert!(disc_entries[0].state.is_none());
+
+    // 5. Subscribe Bob to IncidentFeed Create & settle postmortem -> Bob receives IncidentFeed Create!
+    send_event(
+        &mut bob_ws,
+        Some(10),
+        client_events::LISTEN_TO_MODEL_EVENT,
+        json!({
+            "modelName": "IncidentFeed",
+            "modelType": "Database",
+            "eventType": "Create",
+            "tenantId": TENANT,
+        }),
+    )
+    .await?;
+    let _ = recv_socket_packet(&mut bob_ws).await?; // join ack
+
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    let settled = server.settle_postmortem(&incident).await?;
+    let expected_feed_id = settled.feed_id.ok_or("expected settled feed_id")?;
+    let feed_pkt = recv_socket_packet(&mut bob_ws).await?;
+    let SocketPacket::Event { event, args, .. } = feed_pkt else {
+        return Err(format!("expected IncidentFeed Create event, got {feed_pkt:?}").into());
+    };
+    assert_eq!(
+        event,
+        model_room_id(TENANT, "IncidentFeed", ModelEventType::Create)
+    );
+    assert_eq!(args[0]["modelId"], json!(expected_feed_id));
+
+    handle.abort();
+    Ok(())
+}

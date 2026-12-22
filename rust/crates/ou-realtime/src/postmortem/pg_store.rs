@@ -142,6 +142,7 @@ pub struct PgPostmortemDocumentStore {
     pub(super) pool: PgPool,
     pub(super) limits: PostmortemDocumentLimits,
     pub(super) mention_notifier: Option<Arc<dyn PostmortemMentionNotifier>>,
+    pub(super) feed_notifier: Option<Arc<dyn PostmortemFeedNotifier>>,
     pub(super) dashboard_url: Option<String>,
 }
 
@@ -201,6 +202,7 @@ impl PgPostmortemDocumentStore {
             pool,
             limits: PostmortemDocumentLimits::default(),
             mention_notifier: None,
+            feed_notifier: None,
             dashboard_url: None,
         }
     }
@@ -216,6 +218,13 @@ impl PgPostmortemDocumentStore {
     #[must_use]
     pub fn with_mention_notifier(mut self, notifier: Arc<dyn PostmortemMentionNotifier>) -> Self {
         self.mention_notifier = Some(notifier);
+        self
+    }
+
+    /// Configures a post-create hook invoked after settling records a postmortem `IncidentFeed` row.
+    #[must_use]
+    pub fn with_feed_notifier(mut self, notifier: Arc<dyn PostmortemFeedNotifier>) -> Self {
+        self.feed_notifier = Some(notifier);
         self
     }
 
@@ -832,7 +841,7 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
                 let fid: Uuid = sqlx::query_scalar(INSERT_INCIDENT_FEED)
                     .bind(project_uuid)
                     .bind(incident_uuid)
-                    .bind(feed_md)
+                    .bind(&feed_md)
                     .bind(POSTMORTEM_FEED_EVENT_TYPE)
                     .bind(POSTMORTEM_FEED_COLOR)
                     .bind(last_editor)
@@ -841,7 +850,19 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
                     .map_err(failed)?;
                 tx.commit().await.map_err(failed)?;
                 version_id = Some(vid.to_string());
-                feed_id = Some(fid.to_string());
+                let feed_id_str = fid.to_string();
+                feed_id = Some(feed_id_str.clone());
+                if let Some(ref notifier) = self.feed_notifier {
+                    let event = PostmortemFeedCreated {
+                        feed_id: feed_id_str,
+                        project_id: session.project_id.clone(),
+                        incident_id: session.incident_id.clone(),
+                        feed_markdown: feed_md,
+                        user_id: session.last_edited_by_user_id.clone(),
+                    };
+                    // Feed notification failures never roll back the committed version/feed rows.
+                    let _ = notifier.on_feed_created(&event).await;
+                }
             }
         }
 

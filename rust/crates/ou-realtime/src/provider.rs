@@ -28,7 +28,7 @@ use ou_auth::crypto_tokens::{
     DecodeOptions, JsonWebToken, JsonWebTokenPurpose, TokenSigningKey, UserSessionClaims,
 };
 use ou_auth::store::IdentityStore;
-use ou_base_api::{AuthResolver, SsoCheckStatus};
+use ou_base_api::{AuthResolver, ProjectAuthState, SsoCheckStatus};
 use ou_db_pg::{
     compile_capped_count, find_table, CountExecRequest, DatabaseRequestType, HeldPermissions,
     InteractionProps, PgExecutor, PgService, UserTenantAccessPermission,
@@ -367,12 +367,20 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
             return Ok(HandshakeAuthResult::SsoRequired);
         }
 
+        let is_enterprise_edition = resolver.is_enterprise_edition().await;
         let can_read_model = match model_name {
             None => true,
             Some(model_name) => {
                 session.is_master_admin
                     || tenant_permission.as_ref().is_some_and(|permission| {
-                        self.holds_model_read(&session.user_id, tenant_id, permission, model_name)
+                        self.holds_model_read(
+                            &session.user_id,
+                            tenant_id,
+                            &project,
+                            is_enterprise_edition,
+                            permission,
+                            model_name,
+                        )
                     })
             }
         };
@@ -412,9 +420,11 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
             return Ok(Some(reader.with_props(props)));
         }
 
-        // A project a master admin blocked: refused to everyone else, so nothing to hear.
-        let project = resolver.get_project(&project_id).await.map_err(failed)?;
-        if project.is_some_and(|project| project.is_blocked) {
+        // A project that is gone or blocked by a master admin: refused to everyone else.
+        let Some(project) = resolver.get_project(&project_id).await.map_err(failed)? else {
+            return Ok(None);
+        };
+        if project.is_blocked {
             return Ok(None);
         }
         let (global, tenant, team_ids) = tokio::try_join!(
@@ -434,6 +444,8 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
             .user_tenant_access_permission
             .insert(project_id.clone(), tenant);
         props.user_team_ids.clone_from(&team_ids);
+        props.current_plan = project.current_plan;
+        props.is_subscription_unpaid = project.is_subscription_unpaid;
         props.is_enterprise_edition = is_enterprise_edition;
         let reader = RealtimeReader::new(key, identity.clone(), project_id, false, team_ids);
         Ok(Some(reader.with_props(props)))
@@ -579,6 +591,26 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
         })
     }
 
+    async fn describe_person(&self, user_id: &str) -> crate::postmortem::AwarenessPerson {
+        let display_name = self
+            .sources
+            .identities
+            .find_user_by_id(user_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|user| {
+                let name = user.name.trim();
+                if !name.is_empty() {
+                    Some(name.to_string())
+                } else {
+                    let email = user.email.trim();
+                    (!email.is_empty()).then(|| email.to_string())
+                }
+            });
+        crate::postmortem::AwarenessPerson::from_user_id(user_id, display_name.as_deref())
+    }
+
     async fn session_lengths(&self) -> Result<Option<SessionLengths>, AuthProviderError> {
         match &self.session_lengths {
             Some(source) => source.session_lengths().await,
@@ -602,18 +634,27 @@ impl PgRealtimeAuthProvider {
         &self,
         user_id: &str,
         tenant_id: &str,
+        project: &ProjectAuthState,
+        is_enterprise_edition: bool,
         permission: &UserTenantAccessPermission,
         model_name: &str,
     ) -> bool {
         let held = HeldPermissions::from_rows(&permission.permissions, &[]);
         if let Some(table) = find_table(model_name) {
-            let props = InteractionProps::for_user(user_id, Some(tenant_id));
-            return self
-                .sources
-                .service
-                .rbac()
-                .check_table_permission(table, &props, DatabaseRequestType::Read, &held)
-                .is_ok();
+            let mut props = InteractionProps::for_user(user_id, Some(tenant_id));
+            props.current_plan = project.current_plan;
+            props.is_subscription_unpaid = project.is_subscription_unpaid;
+            props.is_enterprise_edition = is_enterprise_edition;
+            let rbac = self.sources.service.rbac();
+            return rbac
+                .check_edition_permissions(table, &props, DatabaseRequestType::Read, None)
+                .is_ok()
+                && rbac
+                    .check_billing_permissions(table, &props, DatabaseRequestType::Read, None)
+                    .is_ok()
+                && rbac
+                    .check_table_permission(table, &props, DatabaseRequestType::Read, &held)
+                    .is_ok();
         }
         find_ch_table(model_name).is_some_and(|table| {
             let accepted = table.read_permissions();

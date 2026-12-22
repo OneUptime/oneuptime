@@ -14,10 +14,12 @@ pub(super) use crate::bus::{
 #[cfg(any(test, feature = "testkit"))]
 use crate::postmortem::InMemoryPostmortemDocumentStore;
 pub(super) use crate::postmortem::{
-    PostmortemDocumentKnownState, PostmortemDocumentStore, PostmortemSettleResult,
-    PostmortemWriteBack, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
-    POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_SESSION_CLOSE_GRACE_MS,
-    POSTMORTEM_WRITE_BACK_MAX_WAIT_MS, POSTMORTEM_WRITE_BACK_QUIET_MS,
+    read_awareness_update, with_awareness_person, write_awareness_left, write_awareness_update,
+    AwarenessOwnershipTracker, PostmortemDocumentKnownState, PostmortemDocumentStore,
+    PostmortemSettleResult, PostmortemWriteBack, ReleasedRoomAwareness,
+    MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN, POSTMORTEM_EDITING_SESSION_IDLE_MS,
+    POSTMORTEM_SESSION_CLOSE_GRACE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
+    POSTMORTEM_WRITE_BACK_QUIET_MS,
 };
 pub(super) use crate::protocol::{
     EngineOpenPayload, EnginePacket, SocketPacket, DEFAULT_MAX_PAYLOAD_BYTES,
@@ -41,6 +43,8 @@ pub(super) use axum::http::{header, HeaderMap, StatusCode};
 pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::routing::get;
 pub(super) use axum::Router;
+pub(super) use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+pub(super) use base64::Engine as _;
 pub(super) use chrono::{Duration as ChronoDuration, Utc};
 pub(super) use futures::StreamExt as _;
 pub(super) use ou_admin::realtime_connections::{
@@ -448,6 +452,9 @@ pub struct RealtimeServer {
     readers_before: Mutex<HashMap<String, ReadersBefore>>,
     /// Per-(socket_id, room_id) known server state from join time, cleared after first edit (#14117).
     postmortem_known: Mutex<HashMap<(String, String), PostmortemDocumentKnownState>>,
+    /// Per-room Yjs awareness client-ID ownership tracker preventing cursor spoofing and enabling
+    /// `write_awareness_left` broadcasts on room leave, eviction, or socket disconnect (#12071, #12109).
+    postmortem_awareness: Mutex<AwarenessOwnershipTracker>,
     /// Debounced write-back timers keyed by lowercased `incident_id` (#14118).
     write_back_timers: Mutex<HashMap<String, ScheduledWriteBack>>,
     /// Idle editing-session settle timers keyed by lowercased `incident_id` (#14118).
@@ -659,6 +666,7 @@ impl RealtimeServer {
             session_cache,
             readers_before: Mutex::new(HashMap::new()),
             postmortem_known: Mutex::new(HashMap::new()),
+            postmortem_awareness: Mutex::new(AwarenessOwnershipTracker::default()),
             write_back_timers: Mutex::new(HashMap::new()),
             session_timers: Mutex::new(HashMap::new()),
             timer_generation: AtomicU64::new(0),
@@ -911,6 +919,98 @@ impl RealtimeServer {
         }
     }
 
+    pub(super) async fn broadcast_postmortem_awareness(
+        &self,
+        tenant_id: &str,
+        incident_id: &str,
+        update: String,
+        exclude_socket_id: Option<&str>,
+    ) {
+        let evt = PostmortemDocumentEvent {
+            kind: PostmortemDocumentEventKind::Awareness,
+            update,
+        };
+        self.deliver_postmortem_event_locally(tenant_id, incident_id, &evt, exclude_socket_id)
+            .await;
+        let _ = self
+            .bus
+            .publish_cluster(&ClusterMessage::PostmortemEvent {
+                origin: self.bus.node_id().to_string(),
+                tenant_id: tenant_id.to_string(),
+                incident_id: incident_id.to_string(),
+                event: evt,
+                exclude_socket_id: exclude_socket_id.map(str::to_string),
+            })
+            .await;
+    }
+
+    /// Broadcasts `write_awareness_left` updates for released awareness client IDs from async paths.
+    pub(super) async fn broadcast_released_awareness(
+        &self,
+        socket_id: &str,
+        released: Vec<ReleasedRoomAwareness>,
+    ) {
+        for item in released {
+            if item.clients.is_empty() {
+                continue;
+            }
+            let update = BASE64_STANDARD.encode(write_awareness_left(&item.clients));
+            self.broadcast_postmortem_awareness(
+                &item.tenant_id,
+                &item.incident_id,
+                update,
+                Some(socket_id),
+            )
+            .await;
+        }
+    }
+
+    /// Broadcasts `write_awareness_left` updates for released awareness client IDs from sync paths
+    /// (`disconnect_socket` / `evict_socket_session`): delivers immediately to other active sockets
+    /// currently in each room and publishes to sibling cluster replicas on the Tokio runtime.
+    pub(super) fn broadcast_released_awareness_sync(
+        &self,
+        socket_id: &str,
+        released: Vec<ReleasedRoomAwareness>,
+    ) {
+        for item in released {
+            if item.clients.is_empty() {
+                continue;
+            }
+            let update = BASE64_STANDARD.encode(write_awareness_left(&item.clients));
+            let evt = PostmortemDocumentEvent {
+                kind: PostmortemDocumentEventKind::Awareness,
+                update,
+            };
+            let room = postmortem_document_room_id(&item.tenant_id, &item.incident_id);
+            let payload = json!(&evt);
+            for other_sid in self.rooms.sockets_in_room(&room) {
+                if other_sid == socket_id {
+                    continue;
+                }
+                if self.sessions.get_active_session(&other_sid).is_none() {
+                    continue;
+                }
+                if let Some(sock) = self.get_socket(&other_sid) {
+                    sock.emit_event(&room, payload.clone());
+                }
+            }
+            let bus = self.bus.clone();
+            let cluster_msg = ClusterMessage::PostmortemEvent {
+                origin: bus.node_id().to_string(),
+                tenant_id: item.tenant_id,
+                incident_id: item.incident_id,
+                event: evt,
+                exclude_socket_id: Some(socket_id.to_string()),
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = bus.publish_cluster(&cluster_msg).await;
+                });
+            }
+        }
+    }
+
     async fn broadcast_settle_effects(&self, incident_id: &str, result: &PostmortemSettleResult) {
         self.broadcast_write_back_effects(incident_id, &result.write_back)
             .await;
@@ -922,6 +1022,15 @@ impl RealtimeServer {
                 "IncidentPostmortemVersion",
                 ModelEventType::Create,
                 version_id,
+            )
+            .await;
+        }
+        if let (Some(ref feed_id), Some(ref closed)) = (&result.feed_id, &result.closed_session) {
+            self.emit_model_event(
+                &closed.project_id,
+                "IncidentFeed",
+                ModelEventType::Create,
+                feed_id,
             )
             .await;
         }

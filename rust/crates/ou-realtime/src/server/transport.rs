@@ -144,7 +144,14 @@ impl RealtimeServer {
                 .await
             {
                 self.rooms.leave(&sid, &room);
-                self.postmortem_known.lock().remove(&(sid, room));
+                self.postmortem_known
+                    .lock()
+                    .remove(&(sid.clone(), room.clone()));
+                let released = self.postmortem_awareness.lock().release_room(&sid, &room);
+                if let Some(released) = released {
+                    self.broadcast_released_awareness(&sid, vec![released])
+                        .await;
+                }
             }
         }
     }
@@ -171,6 +178,8 @@ impl RealtimeServer {
                     Ok(HandshakeAuthResult::SsoRequired) => {
                         self.rooms.leave_project_rooms(&sid, &pid);
                         self.forget_postmortem_known_for_project(&sid, &pid);
+                        let released = self.postmortem_awareness.lock().release_project(&sid, &pid);
+                        self.broadcast_released_awareness(&sid, released).await;
                         sock.emit_event(
                             server_events::PROJECT_ROOMS_LEFT,
                             json!(ProjectTenantPayload {
@@ -189,6 +198,8 @@ impl RealtimeServer {
                     Ok(HandshakeAuthResult::NotAuthorized) => {
                         self.rooms.leave_project_rooms(&sid, &pid);
                         self.forget_postmortem_known_for_project(&sid, &pid);
+                        let released = self.postmortem_awareness.lock().release_project(&sid, &pid);
+                        self.broadcast_released_awareness(&sid, released).await;
                         sock.emit_event(
                             server_events::PROJECT_ROOMS_LEFT,
                             json!(ProjectTenantPayload { tenant_id: pid }),
@@ -461,6 +472,8 @@ impl RealtimeServer {
     pub(super) fn evict_socket_session(&self, socket_id: &str, newly_ended: bool) {
         self.rooms.leave_all(socket_id);
         self.forget_postmortem_known_for_socket(socket_id);
+        let released = self.postmortem_awareness.lock().release_socket(socket_id);
+        self.broadcast_released_awareness_sync(socket_id, released);
         if let (true, Some(sock)) = (newly_ended, self.get_socket(socket_id)) {
             sock.emit_event(server_events::AUTHENTICATION_REQUIRED, json!({}));
         }
@@ -558,6 +571,8 @@ impl RealtimeServer {
         }
         self.rooms.leave_all(socket_id);
         self.forget_postmortem_known_for_socket(socket_id);
+        let released = self.postmortem_awareness.lock().release_socket(socket_id);
+        self.broadcast_released_awareness_sync(socket_id, released);
         self.sessions.forget_socket(socket_id);
     }
 
@@ -782,7 +797,15 @@ impl RealtimeServer {
                         self.rooms.leave(&sock.socket_id, &room);
                         self.postmortem_known
                             .lock()
-                            .remove(&(sock.socket_id.clone(), room));
+                            .remove(&(sock.socket_id.clone(), room.clone()));
+                        let released = self
+                            .postmortem_awareness
+                            .lock()
+                            .release_room(&sock.socket_id, &room);
+                        if let Some(released) = released {
+                            self.broadcast_released_awareness(&sock.socket_id, vec![released])
+                                .await;
+                        }
                     }
                 }
             }
@@ -971,44 +994,67 @@ impl RealtimeServer {
         let Ok(req) = serde_json::from_value::<PostmortemDocumentAwarenessRequest>(payload) else {
             return;
         };
-        let Ok((tenant_id, incident_id, _)) = req.validate() else {
+        let Ok((tenant_id, incident_id, raw_bytes)) = req.validate() else {
             return;
         };
         let room = postmortem_document_room_id(&tenant_id, &incident_id);
         if !self.rooms.is_in_room(&sock.socket_id, &room) {
             return;
         }
-        if !self
-            .may_read_postmortem(&sock.socket_id, &tenant_id, &incident_id)
-            .await
-        {
+        let active_user = self
+            .sessions
+            .get_active_session(&sock.socket_id)
+            .map(|session| session.user_id);
+        let may_read = match active_user.as_deref() {
+            Some(_) => {
+                self.may_read_postmortem(&sock.socket_id, &tenant_id, &incident_id)
+                    .await
+            }
+            None => false,
+        };
+        let Some(user_id) = active_user.filter(|_| may_read) else {
             self.rooms.leave(&sock.socket_id, &room);
             self.postmortem_known
                 .lock()
-                .remove(&(sock.socket_id.clone(), room));
+                .remove(&(sock.socket_id.clone(), room.clone()));
+            let released = self
+                .postmortem_awareness
+                .lock()
+                .release_room(&sock.socket_id, &room);
+            if let Some(released) = released {
+                self.broadcast_released_awareness(&sock.socket_id, vec![released])
+                    .await;
+            }
+            return;
+        };
+        let Some(decoded) = read_awareness_update(&raw_bytes) else {
+            return;
+        };
+        if decoded.is_empty() {
             return;
         }
-        let evt = PostmortemDocumentEvent {
-            kind: PostmortemDocumentEventKind::Awareness,
-            update: req.update,
-        };
-        self.deliver_postmortem_event_locally(
+        // Only the awareness client IDs this socket owns: drop any client ID claimed by another page.
+        let kept = self.postmortem_awareness.lock().claim(
+            &room,
             &tenant_id,
             &incident_id,
-            &evt,
+            &sock.socket_id,
+            &decoded,
+        );
+        if kept.is_empty() {
+            return;
+        }
+        // Stamp the authenticated person server-side so no client can spoof another user's cursor.
+        let person = self.provider.describe_person(&user_id).await;
+        let stamped = with_awareness_person(&kept, &person);
+        let encoded = BASE64_STANDARD.encode(write_awareness_update(&stamped));
+        self.broadcast_postmortem_awareness(
+            &tenant_id,
+            &incident_id,
+            encoded,
             Some(&sock.socket_id),
         )
         .await;
-        let _ = self
-            .bus
-            .publish_cluster(&ClusterMessage::PostmortemEvent {
-                origin: self.bus.node_id().to_string(),
-                tenant_id,
-                incident_id,
-                event: evt,
-                exclude_socket_id: Some(sock.socket_id.clone()),
-            })
-            .await;
     }
 }
 

@@ -45,8 +45,10 @@ pub(super) use yrs::{
 /// The field of the Yjs document the dashboard's editor writes (`COLLABORATIVE_DOCUMENT_FIELD`).
 pub use crate::collaborative_document::COLLABORATIVE_DOCUMENT_FIELD;
 
+mod awareness;
 mod pg_store;
 
+pub use awareness::*;
 pub use pg_store::*;
 
 /// The largest a postmortem's document may grow to, all its history merged
@@ -288,6 +290,29 @@ pub struct PostmortemSettleResult {
 pub trait PostmortemMentionNotifier: Send + Sync + std::fmt::Debug {
     /// Delivers mention notifications for one author-attributed mention group.
     async fn notify(&self, dispatch: &PostmortemMentionDispatch) -> Result<(), String>;
+}
+
+/// Payload emitted when settling an idle postmortem editing session records an `IncidentFeed` row,
+/// allowing callers (e.g., workspace notification bridges) to mirror `IncidentFeedService.onCreateSuccess`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostmortemFeedCreated {
+    /// Created `IncidentFeed._id`.
+    pub feed_id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Incident UUID.
+    pub incident_id: String,
+    /// Markdown body written into `IncidentFeed.feedInfoInMarkdown`.
+    pub feed_markdown: String,
+    /// Last editor user UUID, if known.
+    pub user_id: Option<String>,
+}
+
+/// Hook invoked after an idle postmortem editing session records its `IncidentFeed` item.
+#[async_trait]
+pub trait PostmortemFeedNotifier: Send + Sync + std::fmt::Debug {
+    /// Handles post-create side effects (such as workspace notifications) for a postmortem feed item.
+    async fn on_feed_created(&self, event: &PostmortemFeedCreated) -> Result<(), String>;
 }
 
 /// Where collaborative postmortem documents are kept.

@@ -3,6 +3,8 @@
 //! - Forged polling `sid` rejected fast with zero 55s hold and zero Valkey pub/sub fan-out
 
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use futures::{SinkExt as _, StreamExt as _};
 use http::{HeaderValue, StatusCode};
 use ou_cache::ValkeyCacheBackend;
@@ -242,17 +244,26 @@ async fn revoked_and_expired_sockets_are_evicted_and_cannot_broadcast_postmortem
     assert!(srv.rooms().is_in_room(&alice_sid, &room));
     assert!(srv.rooms().is_in_room(&bob_sid, &room));
 
-    // Baseline: Bob's awareness reaches Alice.
-    send_awareness(&mut bob_ws, &tenant, &incident, "AQID").await?;
+    // Baseline: Bob's valid Yjs awareness reaches Alice with Bob's server-stamped identity.
+    let bob_awareness = STANDARD.encode(write_awareness_update(&[AwarenessEntry {
+        client_id: 77,
+        clock: 1,
+        state: Some(serde_json::Map::new()),
+    }]));
+    send_awareness(&mut bob_ws, &tenant, &incident, &bob_awareness).await?;
     let heard = recv_text(&mut alice_ws)
         .await?
         .ok_or("baseline awareness")?;
     assert!(
-        heard.contains("AQID"),
+        heard.contains(r#""kind":"Awareness""#),
         "expected awareness update, got {heard}"
     );
+    assert!(
+        !heard.contains(&bob_awareness),
+        "server must re-encode awareness with server-verified user identity"
+    );
 
-    // 1. Revoke Bob's permission and dispatch PermissionsChanged -> immediate eviction.
+    // 1. Revoke Bob's permission and dispatch PermissionsChanged -> immediate eviction + cursor-left!
     provider.denied_users.lock().insert(bob.clone());
     srv.apply_access_change(AccessChange::PermissionsChanged {
         user_id: Some(bob.clone()),
@@ -267,9 +278,24 @@ async fn revoked_and_expired_sockets_are_evicted_and_cannot_broadcast_postmortem
         srv.rooms().is_in_room(&alice_sid, &room),
         "unaffected collaborator must remain in postmortem room"
     );
+    // Alice receives write_awareness_left for Bob's client 77 when Bob is evicted.
+    let left_raw = recv_text(&mut alice_ws)
+        .await?
+        .ok_or("expected awareness-left on eviction")?;
+    let left_pkt = SocketPacket::decode(left_raw.strip_prefix('4').unwrap_or(&left_raw))?;
+    let SocketPacket::Event { args, .. } = left_pkt else {
+        return Err(format!("expected awareness-left event, got {left_pkt:?}").into());
+    };
+    let left_evt: PostmortemDocumentEvent = serde_json::from_value(args[0].clone())?;
+    let left_entries = read_awareness_update(&STANDARD.decode(&left_evt.update)?)
+        .ok_or("valid awareness-left payload")?;
+    assert_eq!(left_entries.len(), 1);
+    assert_eq!(left_entries[0].client_id, 77);
+    assert_eq!(left_entries[0].clock, 2);
+    assert!(left_entries[0].state.is_none());
 
     // Bob attempts to broadcast awareness after revocation -> dropped, Alice hears nothing.
-    send_awareness(&mut bob_ws, &tenant, &incident, "BAUG").await?;
+    send_awareness(&mut bob_ws, &tenant, &incident, &bob_awareness).await?;
     recv_nothing(&mut alice_ws, 200).await?;
 
     // 2. Restore Bob, rejoin, then revoke without PermissionsChanged and advance past reader TTL:
@@ -289,7 +315,7 @@ async fn revoked_and_expired_sockets_are_evicted_and_cannot_broadcast_postmortem
         !srv.rooms().is_in_room(&bob_sid, &room),
         "AccountChanged blocking a user must evict them from postmortem room"
     );
-    send_awareness(&mut bob_ws, &tenant, &incident, "BwgJ").await?;
+    send_awareness(&mut bob_ws, &tenant, &incident, &bob_awareness).await?;
     recv_nothing(&mut alice_ws, 200).await?;
 
     // 3. Session TTL expires between tick_sessions runs -> awareness broadcast must evict
@@ -305,7 +331,12 @@ async fn revoked_and_expired_sockets_are_evicted_and_cannot_broadcast_postmortem
     assert!(srv.rooms().is_in_room(&charlie_sid, &room));
     // Advance another 40s: Alice's 60s session is now expired (70s elapsed), Charlie's still live (40s).
     clock.advance_ms(40_000);
-    send_awareness(&mut alice_ws, &tenant, &incident, "CgsM").await?;
+    let alice_awareness = STANDARD.encode(write_awareness_update(&[AwarenessEntry {
+        client_id: 88,
+        clock: 1,
+        state: Some(serde_json::Map::new()),
+    }]));
+    send_awareness(&mut alice_ws, &tenant, &incident, &alice_awareness).await?;
     recv_nothing(&mut charlie_ws, 200).await?;
     assert!(
         !srv.rooms().is_in_room(&alice_sid, &room),
