@@ -2387,3 +2387,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "workflow_error_tests.rs"]
+mod workflow_error_tests;

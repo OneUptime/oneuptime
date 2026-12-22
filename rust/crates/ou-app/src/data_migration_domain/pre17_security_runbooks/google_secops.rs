@@ -590,3 +590,7 @@ pub(super) async fn move_google_secops_connections_to_security_event_connections
     );
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "google_secops_tests.rs"]
+mod google_secops_tests;

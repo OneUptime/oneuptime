@@ -49,6 +49,8 @@ parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -57,6 +59,7 @@ subtle.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
@@ -69,4 +72,5 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-model-hooks.workspace = true
 ou-testkit.workspace = true
+rcgen.workspace = true
 tower.workspace = true

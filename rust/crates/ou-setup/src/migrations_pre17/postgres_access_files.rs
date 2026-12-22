@@ -992,34 +992,20 @@ pub(super) async fn remove_chat_account_links_not_made_by_sign_in(
     let mut removed: usize = 0;
 
     loop {
-        let rows = match after_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "projectId", "userId", "workspaceType"
-                   FROM "WorkspaceUserAuthToken"
-                   WHERE "deletedAt" IS NULL
-                     AND ("miscData" ->> 'linkedBySignIn') IS DISTINCT FROM 'true'
-                     AND "_id" > $2
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "projectId", "userId", "workspaceType"
-                   FROM "WorkspaceUserAuthToken"
-                   WHERE "deletedAt" IS NULL
-                     AND ("miscData" ->> 'linkedBySignIn') IS DISTINCT FROM 'true'
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "userId", "workspaceType"
+               FROM "WorkspaceUserAuthToken"
+               WHERE "deletedAt" IS NULL
+                 AND ("miscData" ->> 'linkedBySignIn') IS DISTINCT FROM 'true'
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC
+               LIMIT $1"#,
+        )
+        .bind(PAGE_SIZE)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let page_len = rows.len();
         let mut last_id = None;

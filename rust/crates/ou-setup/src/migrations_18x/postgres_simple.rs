@@ -266,23 +266,16 @@ pub(crate) async fn record_what_paused_monitors_on_status_timelines(
     let mut failed: usize = 0;
 
     loop {
-        let ids: Vec<Uuid> = match last_id {
-            Some(cursor) => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "Monitor" WHERE "_id" > $2 ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(PAUSED_PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => {
-                sqlx::query_scalar(r#"SELECT "_id" FROM "Monitor" ORDER BY "_id" ASC LIMIT $1"#)
-                    .bind(PAUSED_PAGE_SIZE)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(error_text)?
-            }
-        };
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "Monitor"
+               WHERE ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(PAUSED_PAGE_SIZE)
+        .bind(last_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         if ids.is_empty() {
             break;
@@ -527,36 +520,21 @@ pub(crate) async fn migrate_metric_scrub_rules_for_patterns(
     let mut metric_failed: usize = 0;
 
     loop {
-        let rows = match last_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "addAttributeKey", "filters"
-                   FROM "MetricPipelineRule"
-                   WHERE "ruleType" = 'RedactAttribute'
-                     AND "filters" IS NOT NULL
-                     AND "filters"::text LIKE '%Matches Regex%'
-                     AND "_id" > $2
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(METRIC_SCRUB_PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "addAttributeKey", "filters"
-                   FROM "MetricPipelineRule"
-                   WHERE "ruleType" = 'RedactAttribute'
-                     AND "filters" IS NOT NULL
-                     AND "filters"::text LIKE '%Matches Regex%'
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(METRIC_SCRUB_PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "addAttributeKey", "filters"
+               FROM "MetricPipelineRule"
+               WHERE "ruleType" = 'RedactAttribute'
+                 AND "filters" IS NOT NULL
+                 AND "filters"::text LIKE '%Matches Regex%'
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC
+               LIMIT $1"#,
+        )
+        .bind(METRIC_SCRUB_PAGE_SIZE)
+        .bind(last_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let page_len = rows.len();
         let mut page_last: Option<Uuid> = None;
@@ -714,31 +692,20 @@ pub(crate) async fn add_icons_to_network_device_roles(pool: &PgPool) -> Result<(
     let mut updated: u64 = 0;
 
     loop {
-        let rows = match cursor {
-            Some(after) => sqlx::query(
-                r#"SELECT "_id", "key", "name"
-                   FROM "NetworkDeviceRole"
-                   WHERE "deletedAt" IS NULL AND "topologyIcon" IS NULL AND "_id" > $2
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(DEVICE_ROLE_PAGE_SIZE)
-            .bind(after)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "key", "name"
-                   FROM "NetworkDeviceRole"
-                   WHERE "deletedAt" IS NULL AND "topologyIcon" IS NULL
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(DEVICE_ROLE_PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "key", "name"
+               FROM "NetworkDeviceRole"
+               WHERE "deletedAt" IS NULL
+                 AND "topologyIcon" IS NULL
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC
+               LIMIT $1"#,
+        )
+        .bind(DEVICE_ROLE_PAGE_SIZE)
+        .bind(cursor)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let page_len = rows.len();
         let mut last_id: Option<Uuid> = None;
@@ -823,32 +790,22 @@ async fn backfill_domain_certificate_expiry(
     let mut failed: usize = 0;
 
     loop {
-        let sql = match cursor {
-            Some(_) => format!(
-                r#"SELECT "_id", "customCertificate"
-                   FROM "{table}"
-                   WHERE "deletedAt" IS NULL
-                     AND "customCertificate" IS NOT NULL
-                     AND "customCertificateExpiresAt" IS NULL
-                     AND "_id" > $2
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#
-            ),
-            None => format!(
-                r#"SELECT "_id", "customCertificate"
-                   FROM "{table}"
-                   WHERE "deletedAt" IS NULL
-                     AND "customCertificate" IS NOT NULL
-                     AND "customCertificateExpiresAt" IS NULL
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#
-            ),
-        };
-        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(CERT_DOMAIN_PAGE_SIZE);
-        if let Some(after) = cursor {
-            q = q.bind(after);
-        }
-        let rows = q.fetch_all(pool).await.map_err(error_text)?;
+        let sql = format!(
+            r#"SELECT "_id", "customCertificate"
+               FROM "{table}"
+               WHERE "deletedAt" IS NULL
+                 AND "customCertificate" IS NOT NULL
+                 AND "customCertificateExpiresAt" IS NULL
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC
+               LIMIT $1"#
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(CERT_DOMAIN_PAGE_SIZE)
+            .bind(cursor)
+            .fetch_all(pool)
+            .await
+            .map_err(error_text)?;
         if rows.is_empty() {
             break;
         }

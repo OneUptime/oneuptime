@@ -14,7 +14,7 @@ use serde_json::json;
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::support::{logged, Services, TestResult, LIMIT};
+use crate::support::{allow_table_op, logged, refuse_table_op, Services, TestResult, LIMIT};
 
 const SECRET: &str = "test-domain-migration-encryption-secret";
 const SENSITIVE_FILE_SERVED_RULE_ID: &str = "fe1afb71-1434-444c-8091-baa8f5b83d1f";
@@ -843,5 +843,88 @@ async fn pre17_monitors_and_network_migrations_transform_rows_in_postgres() -> T
     );
 
     let _ = Arc::new(EnvSource::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn migrations_17x_refusal_and_error_paths_log_and_continue() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let (runner, ds) = runner_for(&services, &[], false).await?;
+    let pool = &ds.postgres;
+
+    let proj = seed_project(pool, "Refusal 17x").await?;
+    let status_op = seed_monitor_status(pool, proj, "Operational", 1, true, false).await?;
+
+    // 1. Seed a copy matching UpgradeLibraryRuleCopies + refuse DetectionRule UPDATE.
+    let prev_yaml = "title: OpenStack failed logins burst\nid: 6e7a4f92-2d3b-4b31-9a55-1f0c8e7d4a10\ndescription: Many failed Keystone sign-ins from one address in a short time.\nlevel: medium\ntags:\n  - attack.credential_access\n  - attack.t1110\ndetection:\n  selection:\n    openstack.audit.event_type: identity.authenticate\n    openstack.audit.outcome: failure\n  condition: selection\n";
+    let prev_desc = "Ten or more failed sign-ins to Keystone from one address within five minutes: someone guessing passwords, or something using a password that has changed.";
+    sqlx::query(
+        r#"INSERT INTO "DetectionRule" ("_id", "version", "projectId", "name", "description", "sigmaRuleYaml", "groupByField", "isEnabled")
+           VALUES ($1, 1, $2, 'OpenStack failed logins burst', $3, $4, 'openstack.audit.initiator_address', true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj)
+    .bind(prev_desc)
+    .bind(prev_yaml)
+    .execute(pool)
+    .await?;
+
+    refuse_table_op(pool, "DetectionRule", "UPDATE", "P0001").await?;
+    runner
+        .run_domain_migration("UpgradeLibraryRuleCopies")
+        .await?;
+    allow_table_op(pool, "DetectionRule", "UPDATE").await?;
+
+    // 2. Seed all other recommended rules + refuse DetectionRule INSERT -> failed += 1 & logs error.
+    let proj_rec = seed_project(pool, "Refusal Rec").await?;
+    for entry in recommended_library_rules()
+        .into_iter()
+        .filter(|e| e.id != SENSITIVE_FILE_SERVED_RULE_ID)
+    {
+        sqlx::query(
+            r#"INSERT INTO "DetectionRule" ("_id", "version", "projectId", "name", "sigmaRuleYaml", "isEnabled")
+               VALUES ($1, 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(proj_rec)
+        .bind(&entry.title)
+        .bind(&entry.sigma_rule_yaml)
+        .execute(pool)
+        .await?;
+    }
+    refuse_table_op(pool, "DetectionRule", "INSERT", "P0001").await?;
+    runner
+        .run_domain_migration("AddSensitiveFileServedToRecommendedRules")
+        .await?;
+    allow_table_op(pool, "DetectionRule", "INSERT").await?;
+
+    // 3. Seed paused monitors + refuse Monitor UPDATE to exercise WorkOutMonitorsPausedByIncidents
+    //    and LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime error-logging branches.
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+            "disableActiveMonitoring", "disableActiveMonitoringBecauseOfManualIncident", "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent")
+           VALUES
+             ($1, 1, $3, 'RefIncMon', 'ref-inc-mon', 'Website', $4, false, true, false),
+             ($2, 1, $3, 'RefMntMon', 'ref-mnt-mon', 'Website', $4, false, false, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(proj)
+    .bind(status_op)
+    .execute(pool)
+    .await?;
+
+    refuse_table_op(pool, "Monitor", "UPDATE", "P0001").await?;
+    runner
+        .run_domain_migration("WorkOutMonitorsPausedByIncidents")
+        .await?;
+    runner
+        .run_domain_migration("LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime")
+        .await?;
+    allow_table_op(pool, "Monitor", "UPDATE").await?;
+
     Ok(())
 }

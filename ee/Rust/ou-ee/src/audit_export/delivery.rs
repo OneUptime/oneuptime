@@ -7,17 +7,24 @@ use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use ou_http_kit::{send_pinned_request_direct, RetryConfig, SsrfPolicy};
+use ou_http_kit::tls::is_certificate_pem;
+use ou_http_kit::{
+    node_tls_config, node_tls_config_trusting, send_pinned_request_direct, CertificateCheck,
+    RetryConfig, SsrfPolicy,
+};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use reqwest::Method;
+use rustls_pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
+use tokio_rustls::TlsConnector;
 use url::Url;
 use uuid::Uuid;
 
@@ -312,6 +319,13 @@ pub fn validate_export_destination(
                 return Err(AuditExportDeliveryError::permanent(
                     "Syslog protocol must be `tls`, `tcp`, or `udp`.",
                 ));
+            }
+            if let Some(ca) = cfg_str(config, "caCertificate") {
+                if !is_certificate_pem(ca) {
+                    return Err(AuditExportDeliveryError::permanent(
+                        "Syslog `caCertificate` must be a valid PEM certificate.",
+                    ));
+                }
             }
             Ok(())
         }
@@ -1336,6 +1350,77 @@ pub(super) fn fit_syslog_udp_message(
     truncate_utf8_bytes(&best, max_bytes).to_string()
 }
 
+fn strip_host_brackets(host: &str) -> &str {
+    let trimmed = host.trim();
+    trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed)
+}
+
+/// Parses the bare syslog host (DNS name or IP literal) into a rustls TLS [`ServerName`] for SNI
+/// and certificate verification.
+pub(super) fn syslog_server_name(
+    host: &str,
+) -> Result<ServerName<'static>, AuditExportDeliveryError> {
+    let bare = strip_host_brackets(host);
+    ServerName::try_from(bare.to_string()).map_err(|_| {
+        AuditExportDeliveryError::permanent(format!(
+            "Syslog host `{bare}` is not a valid TLS server name."
+        ))
+    })
+}
+
+fn build_syslog_tls_connector(
+    ca_certificate: Option<&str>,
+) -> Result<TlsConnector, AuditExportDeliveryError> {
+    let tls_cfg = match ca_certificate {
+        Some(ca) => node_tls_config_trusting(CertificateCheck::Required, ca),
+        None => node_tls_config(CertificateCheck::Required),
+    }
+    .map_err(AuditExportDeliveryError::permanent)?;
+    Ok(TlsConnector::from(Arc::new(tls_cfg)))
+}
+
+fn classify_syslog_tls_error(err: std::io::Error) -> AuditExportDeliveryError {
+    let is_cert_error = err
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(|tls_err| {
+            matches!(
+                tls_err,
+                rustls::Error::InvalidCertificate(_)
+                    | rustls::Error::NoApplicationProtocol
+                    | rustls::Error::InappropriateHandshakeMessage { .. }
+            )
+        });
+    if is_cert_error {
+        return AuditExportDeliveryError::permanent(format!(
+            "Syslog TLS certificate verification failed: {err}"
+        ));
+    }
+    transient_err(err)
+}
+
+async fn write_syslog_frames<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    records: &[Value],
+    framing: &str,
+    now: DateTime<Utc>,
+) -> Result<(), AuditExportDeliveryError> {
+    for rec in records {
+        let msg = format_rfc5424_syslog_message("oneuptime", rec, now);
+        let framed = frame_syslog_message(&msg, framing);
+        stream
+            .write_all(framed.as_bytes())
+            .await
+            .map_err(transient_err)?;
+    }
+    stream.flush().await.map_err(transient_err)?;
+    stream.shutdown().await.map_err(transient_err)?;
+    Ok(())
+}
+
 /// Validates the syslog host against `policy`, resolves any hostname via DNS, validates every
 /// resolved IP against `policy`, and returns pinned `SocketAddr`s so dialing never re-resolves.
 pub(super) async fn resolve_syslog_addrs(
@@ -1343,11 +1428,7 @@ pub(super) async fn resolve_syslog_addrs(
     host: &str,
     port: u16,
 ) -> Result<Vec<SocketAddr>, AuditExportDeliveryError> {
-    let bare_host = host
-        .trim()
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host.trim());
+    let bare_host = strip_host_brackets(host);
     policy
         .validate_hostname(bare_host)
         .map_err(|e| AuditExportDeliveryError::permanent(e.to_string()))?;
@@ -1406,12 +1487,6 @@ async fn deliver_syslog_batch(
 
     let pinned_addrs = resolve_syslog_addrs(ssrf_policy, host, port).await?;
 
-    if protocol == "tls" {
-        return Err(AuditExportDeliveryError::permanent(
-            "Syslog over TLS is not yet configured in this runtime; use Webhook over HTTPS or Syslog over TCP/UDP on a private network.",
-        ));
-    }
-
     if protocol == "udp" {
         let max_size = config
             .get("maxMessageSize")
@@ -1435,7 +1510,7 @@ async fn deliver_syslog_batch(
         });
     }
 
-    let mut stream = tokio::time::timeout(
+    let mut tcp_stream = tokio::time::timeout(
         Duration::from_secs(15),
         TcpStream::connect(pinned_addrs.as_slice()),
     )
@@ -1443,15 +1518,27 @@ async fn deliver_syslog_batch(
     .map_err(transient_err)?
     .map_err(transient_err)?;
 
-    for rec in records {
-        let msg = format_rfc5424_syslog_message("oneuptime", rec, now);
-        let framed = frame_syslog_message(&msg, framing);
-        stream
-            .write_all(framed.as_bytes())
-            .await
-            .map_err(transient_err)?;
+    if protocol == "tls" {
+        let connector = build_syslog_tls_connector(cfg_str(config, "caCertificate"))?;
+        let server_name = syslog_server_name(host)?;
+        let mut tls_stream = tokio::time::timeout(
+            Duration::from_secs(15),
+            connector.connect(server_name, tcp_stream),
+        )
+        .await
+        .map_err(transient_err)?
+        .map_err(classify_syslog_tls_error)?;
+        write_syslog_frames(&mut tls_stream, records, framing, now).await?;
+        return Ok(AuditExportDeliveryReceipt {
+            location: format!("syslog+tls://{addr}"),
+            message: format!(
+                "Sent {} syslog message(s) to syslog+tls://{addr}.",
+                records.len()
+            ),
+        });
     }
-    stream.shutdown().await.map_err(transient_err)?;
+
+    write_syslog_frames(&mut tcp_stream, records, framing, now).await?;
 
     Ok(AuditExportDeliveryReceipt {
         location: format!("tcp://{addr}"),

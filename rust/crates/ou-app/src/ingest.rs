@@ -1611,6 +1611,7 @@ mod tests {
 
     #[tokio::test]
     async fn google_jwks_verifier_validates_rs256_rotates_caches_and_fails_closed() {
+        crate::test_logged();
         let now_cell = Arc::new(Mutex::new(ts(FIXTURE_NOW)));
         let clock_ref = Arc::clone(&now_cell);
         let fetcher = MockJwksFetcher::ok_keys(vec![jwk1()], Some("public, max-age=600"));
@@ -2039,3 +2040,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "ingest_error_tests.rs"]
+mod ingest_error_tests;

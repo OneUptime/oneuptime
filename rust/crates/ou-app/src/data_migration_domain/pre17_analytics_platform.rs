@@ -1320,6 +1320,8 @@ mod tests {
         );
         assert!(pred_grouped.contains(&short_app.to_string()));
         assert!(pred_grouped.contains(&short_app_2.to_string()));
+        let pred_empty = build_pa_keep_predicate(now, &[]);
+        assert!(pred_empty.contains("NOT (startTime < toDateTime64("));
     }
 
     #[tokio::test]
@@ -1381,27 +1383,63 @@ mod tests {
                 let q = body.trim();
                 let current_mode = mode_srv.lock().map(|g| *g).unwrap_or("ok");
                 if q.starts_with("EXISTS TABLE") {
-                    if current_mode == "missing_table" {
-                        return "0\n".to_string();
+                    if current_mode == "exists_err" {
+                        return (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            "exists fail".to_string(),
+                        );
                     }
-                    return "1\n".to_string();
+                    if current_mode == "missing_table" {
+                        return (axum::http::StatusCode::OK, "0\n".to_string());
+                    }
+                    return (axum::http::StatusCode::OK, "1\n".to_string());
                 }
                 if q.contains("system.parts") {
-                    return match current_mode {
+                    if current_mode == "parts_err" {
+                        return (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            "parts fail".to_string(),
+                        );
+                    }
+                    let body = match current_mode {
                         "missing_field" => "{\"other\":1}\n".to_string(),
                         "bad_part" => "{\"paPartition\":\"bad\"}\n".to_string(),
                         _ => "{\"paPartition\":\"20260115\"}\n{\"paPartition\":\"20260114\"}\n"
                             .to_string(),
                     };
+                    return (axum::http::StatusCode::OK, body);
                 }
                 if q.contains("system.mutations") {
-                    return "{\"paPending\":0,\"paMutation\":\"\",\"paFailure\":\"\"}\n"
-                        .to_string();
+                    if current_mode == "mutations_err" {
+                        return (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            "mut fail".to_string(),
+                        );
+                    }
+                    return (
+                        axum::http::StatusCode::OK,
+                        "{\"paPending\":0,\"paMutation\":\"\",\"paFailure\":\"\"}\n".to_string(),
+                    );
                 }
                 if q.starts_with("INSERT INTO") {
+                    if current_mode == "insert_user_fail" && q.contains("RumProductAnalyticsUserV1")
+                    {
+                        return (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            "user insert fail".to_string(),
+                        );
+                    }
+                    if current_mode == "insert_sess_fail"
+                        && q.contains("RumProductAnalyticsSessionV1")
+                    {
+                        return (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            "sess insert fail".to_string(),
+                        );
+                    }
                     inserts_srv.fetch_add(1, Ordering::Relaxed);
                 }
-                String::new()
+                (axum::http::StatusCode::OK, String::new())
             }
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1471,6 +1509,26 @@ mod tests {
             .await
             .err()
             .is_some_and(|e| e.contains("unexpected partition name")));
+
+        // 4b. ClickHouse HTTP error branches (exists, parts, mutations, user insert, session insert)
+        for err_mode in [
+            "exists_err",
+            "parts_err",
+            "mutations_err",
+            "insert_user_fail",
+            "insert_sess_fail",
+        ] {
+            let _ = cache.delete(PA_BACKFILL_DONE_THROUGH_KEY).await;
+            if let Ok(mut g) = mode.lock() {
+                *g = err_mode;
+            }
+            assert!(
+                backfill_product_analytics_from_kept_sessions(&deps, &locks)
+                    .await
+                    .is_err(),
+                "expected error for {err_mode}"
+            );
+        }
 
         // 5. No ClickHouse configured errors
         deps.clickhouse = None;

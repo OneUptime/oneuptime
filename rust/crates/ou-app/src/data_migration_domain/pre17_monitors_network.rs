@@ -1196,6 +1196,10 @@ async fn backfill_network_device_manufacturer_with_page_size(
 }
 
 #[cfg(test)]
+#[path = "pre17_monitors_network_tests.rs"]
+mod pre17_monitors_network_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ou_cache::LocalCacheBackend;

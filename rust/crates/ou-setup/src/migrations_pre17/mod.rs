@@ -12,7 +12,17 @@
 //! - 10 platform, runbook, milestone, and list-order migrations ([`postgres_platform`])
 //! - 30 domain-engine-backed migrations dispatched via [`DomainDataMigrationRunner`]
 
+#[cfg(test)]
+mod ch_tests;
 mod clickhouse;
+#[cfg(test)]
+mod pg_access_keys_tests;
+#[cfg(test)]
+mod pg_early_tests;
+#[cfg(test)]
+mod pg_monitors_network_tests;
+#[cfg(test)]
+mod pg_platform_tests;
 mod postgres_access_files;
 mod postgres_early;
 mod postgres_keys_and_links;

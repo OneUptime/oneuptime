@@ -841,8 +841,14 @@ mod tests {
     use bytes::Bytes;
     use ou_db_pg::session_audit::{SessionAuditAction, SessionOwner};
     use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+    use rcgen::{
+        BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose,
+        IsCa, KeyPair, KeyUsagePurpose,
+    };
     use reqwest::header::CONTENT_TYPE;
     use reqwest::Method;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::ServerConfig;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -850,6 +856,7 @@ mod tests {
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
     use tokio::net::UdpSocket;
+    use tokio_rustls::TlsAcceptor;
     use url::Url;
 
     fn loopback_policy() -> SsrfPolicy {
@@ -2139,6 +2146,235 @@ mod tests {
             let received = std::str::from_utf8(&buf[..n])?;
             assert!(received.starts_with("<110>1 "));
         }
+        Ok(())
+    }
+
+    fn issue_syslog_test_tls_cert(
+        names: &[&str],
+    ) -> Result<(String, TlsAcceptor), Box<dyn std::error::Error>> {
+        let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "OneUptime Syslog Test CA");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let ca = CertifiedIssuer::self_signed(ca_params, KeyPair::generate()?)?;
+        let ca_pem = ca.pem();
+
+        let leaf_key = KeyPair::generate()?;
+        let mut leaf_params =
+            CertificateParams::new(names.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+        leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let leaf_cert = leaf_params.signed_by(&leaf_key, &ca)?;
+        let cert_chain = vec![CertificateDer::from(leaf_cert.der().to_vec())];
+        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server_cfg = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(cert_chain, key_der)?;
+        Ok((ca_pem, TlsAcceptor::from(Arc::new(server_cfg))))
+    }
+
+    #[tokio::test]
+    async fn syslog_over_tls_rfc5425_delivers_framed_messages_and_enforces_ca_and_sni(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let rec = build_test_export_record(Some(Uuid::nil()), 3, now);
+
+        // Invalid ServerName helper and invalid caCertificate PEM are permanently refused.
+        assert!(syslog_server_name("").is_err());
+        let bad_ca_cfg: Map<String, Value> = serde_json::from_value(json!({
+            "host": "localhost",
+            "protocol": "tls",
+            "caCertificate": "not-a-pem-cert",
+        }))
+        .unwrap_or_default();
+        assert!(validate_export_destination("syslog", &bad_ca_cfg, &Map::new()).is_err());
+
+        // Start a real loopback TLS syslog receiver for ["localhost", "127.0.0.1"].
+        let (ca_pem, acceptor) = issue_syslog_test_tls_cert(&["localhost", "127.0.0.1"])?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let server_task = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            for _ in 0..3 {
+                let (tcp, _) = listener.accept().await?;
+                match acceptor.accept(tcp).await {
+                    Ok(mut tls) => {
+                        let sni = tls.get_ref().1.server_name().map(str::to_string);
+                        let mut buf = Vec::new();
+                        let _ = tls.read_to_end(&mut buf).await;
+                        captured.push((sni, String::from_utf8_lossy(&buf).into_owned()));
+                    }
+                    Err(_) => {
+                        // Rejected client handshake (e.g. untrusted root test).
+                    }
+                }
+            }
+            Ok::<_, std::io::Error>(captured)
+        });
+
+        let policy = SsrfPolicy {
+            allowlist: [
+                AllowlistEntry::parse("localhost"),
+                AllowlistEntry::parse("127.0.0.1"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            ..SsrfPolicy::default()
+        };
+
+        // 1. Default protocol ("tls") + default octet-counting framing over SNI "localhost".
+        let tls_octet_cfg: Map<String, Value> = serde_json::from_value(json!({
+            "host": "localhost",
+            "port": port,
+            "caCertificate": ca_pem,
+        }))
+        .unwrap_or_default();
+        let receipt = deliver_audit_export_batch(
+            "syslog",
+            &tls_octet_cfg,
+            &Map::new(),
+            "sys-tls-octet",
+            std::slice::from_ref(&rec),
+            &policy,
+            false,
+            now,
+        )
+        .await
+        .ok()
+        .ok_or("expected TLS octet-counting syslog delivery to succeed")?;
+        assert_eq!(receipt.location, format!("syslog+tls://localhost:{port}"));
+
+        // 2. Explicit newline framing over TLS to pinned IP 127.0.0.1.
+        let tls_nl_cfg: Map<String, Value> = serde_json::from_value(json!({
+            "host": "127.0.0.1",
+            "port": port,
+            "protocol": "tls",
+            "framing": "newline",
+            "caCertificate": ca_pem,
+        }))
+        .unwrap_or_default();
+        let nl_receipt = deliver_audit_export_batch(
+            "syslog",
+            &tls_nl_cfg,
+            &Map::new(),
+            "sys-tls-nl",
+            std::slice::from_ref(&rec),
+            &policy,
+            false,
+            now,
+        )
+        .await
+        .ok()
+        .ok_or("expected TLS newline syslog delivery to succeed")?;
+        assert_eq!(
+            nl_receipt.location,
+            format!("syslog+tls://127.0.0.1:{port}")
+        );
+
+        // 3. Omitting caCertificate uses process roots -> rejects self-signed cert permanently!
+        let tls_default_roots_cfg: Map<String, Value> = serde_json::from_value(json!({
+            "host": "localhost",
+            "port": port,
+            "protocol": "tls",
+        }))
+        .unwrap_or_default();
+        let untrusted_err = deliver_audit_export_batch(
+            "syslog",
+            &tls_default_roots_cfg,
+            &Map::new(),
+            "sys-tls-untrusted",
+            std::slice::from_ref(&rec),
+            &policy,
+            false,
+            now,
+        )
+        .await
+        .err()
+        .ok_or("expected untrusted cert failure")?;
+        assert!(
+            !untrusted_err.retryable,
+            "certificate failure must be permanent: {}",
+            untrusted_err.message
+        );
+
+        let captured = server_task.await??;
+        assert_eq!(captured.len(), 2);
+        assert_eq!(captured[0].0.as_deref(), Some("localhost"));
+        let (len_prefix, msg_body) = captured[0]
+            .1
+            .split_once(' ')
+            .ok_or("expected RFC 5425 octet-counting prefix")?;
+        assert_eq!(len_prefix.parse::<usize>()?, msg_body.len());
+        assert!(msg_body.starts_with("<110>1 "));
+        assert!(captured[1].1.ends_with('\n'));
+        assert!(captured[1].1.starts_with("<110>1 "));
+
+        // 4. Hostname/SNI mismatch against a cert issued by the trusted CA is permanently rejected.
+        let (mismatch_ca, mismatch_acceptor) = issue_syslog_test_tls_cert(&["other.example.com"])?;
+        let mismatch_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let mismatch_port = mismatch_listener.local_addr()?.port();
+        let mismatch_srv = tokio::spawn(async move {
+            let (tcp, _) = mismatch_listener.accept().await?;
+            let _ = mismatch_acceptor.accept(tcp).await;
+            Ok::<_, std::io::Error>(())
+        });
+        let mismatch_cfg: Map<String, Value> = serde_json::from_value(json!({
+            "host": "localhost",
+            "port": mismatch_port,
+            "protocol": "tls",
+            "caCertificate": mismatch_ca,
+        }))
+        .unwrap_or_default();
+        let mismatch_err = deliver_audit_export_batch(
+            "syslog",
+            &mismatch_cfg,
+            &Map::new(),
+            "sys-tls-mismatch",
+            std::slice::from_ref(&rec),
+            &policy,
+            false,
+            now,
+        )
+        .await
+        .err()
+        .ok_or("expected SNI mismatch failure")?;
+        assert!(!mismatch_err.retryable);
+        mismatch_srv.await??;
+
+        // 5. Non-TLS TCP drop during handshake is classified as transient (retryable).
+        let drop_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let drop_port = drop_listener.local_addr()?.port();
+        let drop_srv = tokio::spawn(async move {
+            let (tcp, _) = drop_listener.accept().await?;
+            drop(tcp);
+            Ok::<_, std::io::Error>(())
+        });
+        let drop_cfg: Map<String, Value> = serde_json::from_value(json!({
+            "host": "127.0.0.1",
+            "port": drop_port,
+            "protocol": "tls",
+            "caCertificate": ca_pem,
+        }))
+        .unwrap_or_default();
+        let drop_err = deliver_audit_export_batch(
+            "syslog",
+            &drop_cfg,
+            &Map::new(),
+            "sys-tls-drop",
+            std::slice::from_ref(&rec),
+            &policy,
+            false,
+            now,
+        )
+        .await
+        .err()
+        .ok_or("expected transient TLS handshake EOF error")?;
+        assert!(drop_err.retryable);
+        drop_srv.await??;
         Ok(())
     }
 }

@@ -1127,3 +1127,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "ai_executors_error_tests.rs"]
+mod ai_executors_error_tests;

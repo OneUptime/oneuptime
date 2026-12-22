@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::support::{logged, Services, TestResult, LIMIT};
+use crate::support::{allow_table_op, logged, refuse_table_op, Services, TestResult, LIMIT};
 
 const SECRET: &str = "test-access-analytics-migration-secret";
 
@@ -1227,5 +1227,394 @@ async fn pre17_analytics_and_platform_migrations_backfill_postgres_and_clickhous
         .execute_with_settings(&format!("DROP DATABASE IF EXISTS {temp_db}"), &[])
         .await;
     run_ch_test?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pre17_access_billing_and_analytics_refusal_conflict_and_retry_paths() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[("BILLING_ENABLED", "false")]);
+    let ds = Datastores::connect(&env, LIMIT).await?;
+    let pool = &ds.postgres;
+    let runner = AppDomainDataMigrationRunner::new(
+        pool.clone(),
+        Some(ds.clickhouse.clone()),
+        None,
+        &env,
+        SECRET.to_string(),
+        None,
+    );
+
+    let proj = seed_project(pool, "Refusal Acc", None).await?;
+    let proj_no_states = seed_project(pool, "No Open States", None).await?;
+    let user_id = seed_user(pool, "ref@acc.test", Some("America/New_York")).await?;
+    let team_edit = seed_team(pool, proj, "EditTeam", true).await?;
+    let team_conflict = seed_team(pool, proj, "ConflictTeam", true).await?;
+    let team_pending = seed_team(pool, proj, "PendingTeam", true).await?;
+    let lbl = seed_label(pool, proj, "ref-lbl").await?;
+
+    // TeamMember pending invitation + accepted membership -> refuse UPDATE on TeamMember.
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $5, true), ($4, 1, $2, $6, $5, false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj)
+    .bind(team_edit)
+    .bind(Uuid::new_v4())
+    .bind(user_id)
+    .bind(team_pending)
+    .execute(pool)
+    .await?;
+
+    // TeamPermission & ApiKeyPermission for template-owner copy + telemetry metrics copy/update/conflict!
+    let api_key = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "apiKey", "expiresAt")
+           VALUES ($1, 1, $2, 'RefKey', 'ref-key', $3, now() + interval '30 days')"#,
+    )
+    .bind(api_key)
+    .bind(proj)
+    .bind(Uuid::new_v4())
+    .execute(pool)
+    .await?;
+    let tp_trace_upd = Uuid::new_v4();
+    let akp_trace_upd = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "scope")
+           VALUES
+             ($1, 1, $2, $3, 'CreateScheduledMaintenanceOwnerTeam', false, 'All'),
+             ($4, 1, $2, $3, 'CreateScheduledMaintenanceOwnerUser', false, 'All'),
+             ($5, 1, $2, $3, 'ReadTelemetryServiceTraces', false, 'All'),
+             ($6, 1, $2, $7, 'ReadTelemetryServiceTraces', false, 'All'),
+             ($8, 1, $2, $7, 'ReadTelemetryServiceMetrics', true, 'All'),
+             ($9, 1, $2, $10, 'ReadTelemetryServiceTraces', false, 'All'),
+             ($11, 1, $2, $10, 'ReadTelemetryServiceMetrics', false, 'Owned')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj)
+    .bind(team_edit)
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(team_conflict)
+    .bind(Uuid::new_v4())
+    .bind(tp_trace_upd)
+    .bind(team_pending)
+    .bind(Uuid::new_v4())
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ApiKeyPermission" ("_id", "version", "projectId", "apiKeyId", "permission", "isBlockPermission")
+           VALUES
+             ($1, 1, $2, $3, 'CreateScheduledMaintenanceOwnerTeam', false),
+             ($4, 1, $2, $3, 'CreateScheduledMaintenanceOwnerUser', false),
+             ($5, 1, $2, $3, 'ReadTelemetryServiceTraces', false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj)
+    .bind(api_key)
+    .bind(Uuid::new_v4())
+    .bind(akp_trace_upd)
+    .execute(pool)
+    .await?;
+
+    refuse_table_op(pool, "TeamPermission", "INSERT", "P0001").await?;
+    refuse_table_op(pool, "TeamPermission", "UPDATE", "P0001").await?;
+    refuse_table_op(pool, "ApiKeyPermission", "INSERT", "P0001").await?;
+    refuse_table_op(pool, "TeamMember", "UPDATE", "P0001").await?;
+    runner
+        .run_domain_migration("AddScheduledMaintenanceTemplateOwnerPermissions")
+        .await?;
+    runner
+        .run_domain_migration("AcceptPendingTeamInvitationsOfProjectMembers")
+        .await?;
+    runner
+        .run_domain_migration("AddTelemetryServiceMetricsPermissions")
+        .await?;
+    allow_table_op(pool, "TeamPermission", "INSERT").await?;
+    allow_table_op(pool, "TeamPermission", "UPDATE").await?;
+    allow_table_op(pool, "ApiKeyPermission", "INSERT").await?;
+    allow_table_op(pool, "TeamMember", "UPDATE").await?;
+
+    // Also test ApiKeyPermission UPDATE refusal for AddTelemetryServiceMetricsPermissions!
+    sqlx::query(
+        r#"INSERT INTO "ApiKeyPermission" ("_id", "version", "projectId", "apiKeyId", "permission", "isBlockPermission")
+           VALUES ($1, 1, $2, $3, 'ReadTelemetryServiceMetrics', false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj)
+    .bind(api_key)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ApiKeyPermissionLabel" ("apiKeyPermissionId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(akp_trace_upd)
+    .bind(lbl)
+    .execute(pool)
+    .await?;
+    refuse_table_op(pool, "ApiKeyPermission", "UPDATE", "P0001").await?;
+    runner
+        .run_domain_migration("AddTelemetryServiceMetricsPermissions")
+        .await?;
+    allow_table_op(pool, "ApiKeyPermission", "UPDATE").await?;
+
+    // RedactLatestIncomingRequests: Monitor UPDATE refusal.
+    let ms_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+           VALUES ($1, 1, $2, 'Up', 'ref-up', '#22c55e', 1)"#,
+    )
+    .bind(ms_id)
+    .bind(proj)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "incomingMonitorRequest")
+           VALUES ($1, 1, $2, 'IncReq', 'inc-req', 'Incoming Request', $3, '{"requestHeaders":{"authorization":"Bearer tok"}}'::jsonb)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj)
+    .bind(ms_id)
+    .execute(pool)
+    .await?;
+    refuse_table_op(pool, "Monitor", "UPDATE", "P0001").await?;
+    runner
+        .run_domain_migration("RedactLatestIncomingRequests")
+        .await?;
+    allow_table_op(pool, "Monitor", "UPDATE").await?;
+
+    // pre17_analytics_platform refusal & edge paths:
+    // 1. ScheduleRemindersMissedByReminderRuleLookup: project with NO open states + project with ONLY open state (resolved_order=None -> `_ => true`) + Incident UPDATE refusal.
+    let inc_open = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $2, 'OpenOnly', 'oo-1', '#ef4444', 1, true, false)"#,
+    )
+    .bind(inc_open)
+    .bind(proj)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev', 'ref-sev', '#ef4444', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(proj)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+           VALUES ($1, 1, $2, 'RefInc', 'ref-inc-a', $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj)
+    .bind(inc_open)
+    .bind(inc_sev)
+    .execute(pool)
+    .await?;
+    for pid in [proj, proj_no_states] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentReminderRule" ("_id", "version", "projectId", "name", "reminderIntervalInMinutes", "isEnabled")
+               VALUES ($1, 1, $2, 'R', 15, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .execute(pool)
+        .await?;
+    }
+    refuse_table_op(pool, "Incident", "UPDATE", "P0001").await?;
+    runner
+        .run_domain_migration("ScheduleRemindersMissedByReminderRuleLookup")
+        .await?;
+    allow_table_op(pool, "Incident", "UPDATE").await?;
+
+    // 2. SetWorkspaceSummaryTimezones & BackfillLabelNameSortKeys UPDATE refusals.
+    sqlx::query(
+        r##"INSERT INTO "WorkspaceNotificationSummary"
+           ("_id", "version", "projectId", "name", "workspaceType", "channelNames", "summaryType", "summaryItems", "recurringInterval", "createdByUserId", "timezone")
+           VALUES ($1, 1, $2, 'RefSum', 'Slack', '["#ops"]'::jsonb, 'Incident', '[]'::jsonb, '{"_type":"Recurring","value":{"intervalType":"Day","intervalCount":{"_type":"PositiveNumber","value":1}}}'::jsonb, $3, NULL)"##,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Label" SET "nameSortKey" = NULL WHERE "_id" = $1"#)
+        .bind(lbl)
+        .execute(pool)
+        .await?;
+    refuse_table_op(pool, "WorkspaceNotificationSummary", "UPDATE", "P0001").await?;
+    refuse_table_op(pool, "Label", "UPDATE", "P0001").await?;
+    runner
+        .run_domain_migration("SetWorkspaceSummaryTimezones")
+        .await?;
+    runner
+        .run_domain_migration("BackfillLabelNameSortKeys")
+        .await?;
+    allow_table_op(pool, "WorkspaceNotificationSummary", "UPDATE").await?;
+    allow_table_op(pool, "Label", "UPDATE").await?;
+
+    // 3. BackfillDataObservabilityAttentionColumns: retry & error paths on DataPipeline & DataCheck!
+    let store_id = Uuid::new_v4();
+    let asset_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "kind", "storeKey")
+           VALUES ($1, 1, $2, 'WH', 'Postgres', 'wh-ref')"#,
+    )
+    .bind(store_id)
+    .bind(proj)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "name", "assetKey", "assetKind", "lastChangedAt", "updateIntervalInSeconds")
+           VALUES ($1, 1, $2, $3, 'tbl', 'public.tbl', 'Table', now() - interval '2 hours', 3600)"#,
+    )
+    .bind(asset_id)
+    .bind(proj)
+    .bind(store_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataPipeline" ("_id", "version", "projectId", "pipelineKey", "jobNamespace", "jobName", "lastRunStartedAt", "expectedRunIntervalInSeconds")
+           VALUES ($1, 1, $2, 'p-ref', 'etl', 'job', now() - interval '2 hours', 3600)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataCheck" ("_id", "version", "projectId", "dataAssetId", "name", "checkType", "isEnabled", "lastRunAt", "lastRunStatus")
+           VALUES ($1, 1, $2, $3, 'Chk', 'Volume', true, now(), 'Failed')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj)
+    .bind(asset_id)
+    .execute(pool)
+    .await?;
+
+    refuse_table_op(pool, "DataPipeline", "UPDATE", "P0001").await?;
+    let pipe_err = runner
+        .run_domain_migration("BackfillDataObservabilityAttentionColumns")
+        .await;
+    allow_table_op(pool, "DataPipeline", "UPDATE").await?;
+    assert!(pipe_err.is_err());
+
+    refuse_table_op(pool, "DataCheck", "UPDATE", "P0001").await?;
+    runner
+        .run_domain_migration("BackfillDataObservabilityAttentionColumns")
+        .await?;
+    allow_table_op(pool, "DataCheck", "UPDATE").await?;
+
+    // Temporarily rename DataCheck so the DataCheck page SELECT exercises its 3-attempt retry & Err return!
+    sqlx::query(r#"ALTER TABLE "DataCheck" RENAME TO "DataCheck_tmp_missing""#)
+        .execute(pool)
+        .await?;
+    let check_err = runner
+        .run_domain_migration("BackfillDataObservabilityAttentionColumns")
+        .await;
+    sqlx::query(r#"ALTER TABLE "DataCheck_tmp_missing" RENAME TO "DataCheck""#)
+        .execute(pool)
+        .await?;
+    assert!(check_err.is_err());
+
+    // 4. NotifyOwnersOfStoppedApiKeysAndScim edge branches:
+    //    - NULL plan, unknown plan, Growth with API key only (scim_count==0), Free with API key only + no owners,
+    //    - Free with API key only + owner (Project UPDATE refused -> already claimed -> unclaimed API-key-only subject).
+    let proj_null_plan = seed_project(pool, "Null Plan", None).await?;
+    let proj_unknown_plan = seed_project(pool, "Unknown Plan", Some("price_bogus")).await?;
+    let proj_growth_key_only =
+        seed_project(pool, "Growth Key Only", Some("price_growth_m")).await?;
+    let proj_free_no_owner = seed_project(pool, "Free No Owner", Some("price_free_m")).await?;
+    let proj_free_key_only = seed_project(pool, "Free Key Only", Some("price_free_m")).await?;
+    let proj_free_claimed = seed_project(pool, "Free Claimed", Some("price_free_m")).await?;
+    sqlx::query(r#"UPDATE "Project" SET "planCutoffNoticeSentAt" = now() WHERE "_id" = $1"#)
+        .bind(proj_free_claimed)
+        .execute(pool)
+        .await?;
+
+    for (idx, pid) in [
+        proj_null_plan,
+        proj_unknown_plan,
+        proj_growth_key_only,
+        proj_free_no_owner,
+        proj_free_key_only,
+        proj_free_claimed,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(
+            r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "apiKey", "expiresAt")
+               VALUES ($1, 1, $2, $3, $4, $5, now() + interval '30 days')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(format!("Key{idx}"))
+        .bind(format!("key-edge-{idx}"))
+        .bind(Uuid::new_v4())
+        .execute(pool)
+        .await?;
+    }
+    for pid in [proj_free_key_only, proj_free_claimed] {
+        let own_team = seed_team(pool, pid, "Owners", true).await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(own_team)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission")
+               VALUES ($1, 1, $2, $3, 'ProjectOwner', false)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(own_team)
+        .execute(pool)
+        .await?;
+    }
+
+    let env_billing = services.env(&[
+        ("BILLING_ENABLED", "true"),
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,price_free_m,price_free_y,1,0,0",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth_m,price_growth_y,2,20,200",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_SCALE",
+            "Scale,price_scale_m,price_scale_y,3,50,500",
+        ),
+    ]);
+    let runner_billing = AppDomainDataMigrationRunner::new(
+        pool.clone(),
+        Some(ds.clickhouse.clone()),
+        None,
+        &env_billing,
+        SECRET.to_string(),
+        None,
+    );
+    refuse_table_op(pool, "Project", "UPDATE", "P0001").await?;
+    runner_billing
+        .run_domain_migration("NotifyOwnersOfStoppedApiKeysAndScim")
+        .await?;
+    allow_table_op(pool, "Project", "UPDATE").await?;
+    runner_billing
+        .run_domain_migration("NotifyOwnersOfStoppedApiKeysAndScim")
+        .await?;
+
     Ok(())
 }

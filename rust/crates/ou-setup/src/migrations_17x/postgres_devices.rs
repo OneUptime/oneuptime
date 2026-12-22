@@ -437,29 +437,19 @@ pub(super) async fn link_monitors_to_their_network_devices(pool: &PgPool) -> Res
     let mut devices_by_project: BTreeMap<Uuid, Vec<DeviceRowTuple>> = BTreeMap::new();
     let mut after_device: Option<Uuid> = None;
     loop {
-        let rows = match after_device {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "projectId", "hostname", "siteId", "probeId"
-                   FROM "NetworkDevice"
-                   WHERE "deletedAt" IS NULL AND "projectId" IS NOT NULL AND "_id" > $2
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(DEVICE_PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "projectId", "hostname", "siteId", "probeId"
-                   FROM "NetworkDevice"
-                   WHERE "deletedAt" IS NULL AND "projectId" IS NOT NULL
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(DEVICE_PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "hostname", "siteId", "probeId"
+               FROM "NetworkDevice"
+               WHERE "deletedAt" IS NULL
+                 AND "projectId" IS NOT NULL
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(DEVICE_PAGE_SIZE)
+        .bind(after_device)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
         let page_len = rows.len();
         let mut last_id = None;
         for row in rows {
@@ -492,31 +482,20 @@ pub(super) async fn link_monitors_to_their_network_devices(pool: &PgPool) -> Res
     let mut sites_by_project: HashMap<Uuid, Vec<SiteForReach>> = HashMap::new();
     let mut after_site: Option<Uuid> = None;
     loop {
-        let rows = match after_site {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "projectId", "probeId", "parentSiteId"
-                   FROM "NetworkSite"
-                   WHERE "deletedAt" IS NULL AND "projectId" = ANY($2::uuid[]) AND "_id" > $3
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(DEVICE_PAGE_SIZE)
-            .bind(&project_ids)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "projectId", "probeId", "parentSiteId"
-                   FROM "NetworkSite"
-                   WHERE "deletedAt" IS NULL AND "projectId" = ANY($2::uuid[])
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(DEVICE_PAGE_SIZE)
-            .bind(&project_ids)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "probeId", "parentSiteId"
+               FROM "NetworkSite"
+               WHERE "deletedAt" IS NULL
+                 AND "projectId" = ANY($2::uuid[])
+                 AND ($3::uuid IS NULL OR "_id" > $3::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(DEVICE_PAGE_SIZE)
+        .bind(&project_ids)
+        .bind(after_site)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
         let page_len = rows.len();
         let mut last_id = None;
         for row in rows {
@@ -580,44 +559,25 @@ async fn tie_monitors_of_project(
     let mut tied: u64 = 0;
 
     loop {
-        let rows = match after_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "monitorType", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "projectId" = $2
-                     AND "deletedAt" IS NULL
-                     AND "monitorType" = ANY($3::text[])
-                     AND "networkDeviceId" IS NULL
-                     AND "autoProvisionedNetworkDeviceId" IS NULL
-                     AND ("networkDeviceTieSource" IS NULL OR "networkDeviceTieSource" <> 'Person')
-                     AND "_id" > $4
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(MONITOR_PAGE_SIZE)
-            .bind(project_id)
-            .bind(DEVICE_TARGET_MONITOR_TYPES)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "monitorType", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "projectId" = $2
-                     AND "deletedAt" IS NULL
-                     AND "monitorType" = ANY($3::text[])
-                     AND "networkDeviceId" IS NULL
-                     AND "autoProvisionedNetworkDeviceId" IS NULL
-                     AND ("networkDeviceTieSource" IS NULL OR "networkDeviceTieSource" <> 'Person')
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(MONITOR_PAGE_SIZE)
-            .bind(project_id)
-            .bind(DEVICE_TARGET_MONITOR_TYPES)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "monitorType", "monitorSteps"
+               FROM "Monitor"
+               WHERE "projectId" = $2
+                 AND "deletedAt" IS NULL
+                 AND "monitorType" = ANY($3::text[])
+                 AND "networkDeviceId" IS NULL
+                 AND "autoProvisionedNetworkDeviceId" IS NULL
+                 AND ("networkDeviceTieSource" IS NULL OR "networkDeviceTieSource" <> 'Person')
+                 AND ($4::uuid IS NULL OR "_id" > $4::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(MONITOR_PAGE_SIZE)
+        .bind(project_id)
+        .bind(DEVICE_TARGET_MONITOR_TYPES)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let page_len = rows.len();
         if page_len == 0 {

@@ -21,7 +21,7 @@ use ou_workers::execution::JobDeadline;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::support::{composition, logged, Services, TestResult};
+use crate::support::{composition, logged, unreachable_pool, Services, TestResult};
 
 /// Code as the jobs ask in it, over the composition's database.
 fn code_tasks(composition: &ou_app::features::Composition) -> Arc<CodeTaskApiState> {
@@ -290,5 +290,52 @@ async fn the_job_an_approval_queues_runs_the_commands_of_its_fix() -> TestResult
         .fetch_one(&pool)
         .await?;
     assert_eq!(handed_out, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn remediation_jobs_surface_handler_errors_on_unreachable_database() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let composition = composition(&services, &[]).await?;
+    let dead_pool = unreachable_pool()?;
+    let dead_service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(dead_pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let mut deps = workers::executor_deps(&composition, false);
+    deps.pool = dead_pool.clone();
+    deps.service = Arc::clone(&dead_service);
+    let products = ServerProducts::new(dead_service, "", false);
+    let mut executors = DomainExecutorRegistry::ported_only();
+    let external_mcp = ou_app::features::external_mcp_access(
+        &composition.env,
+        &composition.datastores,
+        &composition.database,
+    );
+    remediation_jobs::register_executors(
+        &mut executors,
+        &deps,
+        products,
+        "http://localhost/dashboard".to_string(),
+        external_mcp,
+        code_tasks(&composition),
+    );
+
+    let deadline = JobDeadline::new(Some(Utc::now() + Duration::minutes(10)));
+    for job_name in [
+        ou_ai::auto_remediation::stranded::JOB_NAME,
+        ou_ai::auto_remediation::verifier::JOB_NAME,
+        ou_ai::adaptive_autonomy::JOB_NAME,
+    ] {
+        let spec = find_job_spec(job_name, false).ok_or("remediation job spec missing")?;
+        let exec = executors.resolve(spec);
+        assert!(!format!("{exec:?}").is_empty());
+        let ctx = WorkerJobContext::new(job_name, spec.queue, json!({}), deadline.clone());
+        let err = exec.execute(spec, &ctx).await;
+        assert!(err.is_err(), "{job_name} should error on unreachable DB");
+    }
     Ok(())
 }

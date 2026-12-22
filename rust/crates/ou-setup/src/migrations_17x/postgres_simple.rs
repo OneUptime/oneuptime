@@ -44,27 +44,18 @@ pub(crate) async fn backfill_security_case_next_step_check_at(pool: &PgPool) -> 
     let mut failed: usize = 0;
 
     loop {
-        let ids: Vec<Uuid> = match last_id {
-            Some(cursor) => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "SecurityCase"
-                   WHERE "closedAt" IS NULL AND "deletedAt" IS NULL AND "_id" > $2
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "SecurityCase"
-                   WHERE "closedAt" IS NULL AND "deletedAt" IS NULL
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "SecurityCase"
+               WHERE "closedAt" IS NULL
+                 AND "deletedAt" IS NULL
+                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(PAGE_SIZE)
+        .bind(last_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         if ids.is_empty() {
             break;
@@ -188,46 +179,26 @@ pub(crate) async fn redact_data_security_issue_explanation_logs(
     let mut written: u64 = 0;
 
     loop {
-        let ids: Vec<Uuid> = match after_id {
-            Some(cursor) => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "LlmLog"
-                   WHERE "feature" = $1
-                     AND (
-                         ("requestPrompt" IS NOT NULL AND "requestPrompt" <> $2)
-                         OR ("responsePreview" IS NOT NULL AND "responsePreview" <> $2)
-                         OR ("status" = $3 AND "statusMessage" IS DISTINCT FROM $4)
-                     )
-                     AND "_id" > $5
-                   ORDER BY "_id" ASC
-                   LIMIT 500"#,
-            )
-            .bind(LLM_FEATURE_DATA_SECURITY_EXPLANATION)
-            .bind(LLM_PREVIEW_NOT_KEPT)
-            .bind(LLM_ERROR_STATUS)
-            .bind(LLM_ERROR_WITHOUT_DETAILS)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "LlmLog"
-                   WHERE "feature" = $1
-                     AND (
-                         ("requestPrompt" IS NOT NULL AND "requestPrompt" <> $2)
-                         OR ("responsePreview" IS NOT NULL AND "responsePreview" <> $2)
-                         OR ("status" = $3 AND "statusMessage" IS DISTINCT FROM $4)
-                     )
-                   ORDER BY "_id" ASC
-                   LIMIT 500"#,
-            )
-            .bind(LLM_FEATURE_DATA_SECURITY_EXPLANATION)
-            .bind(LLM_PREVIEW_NOT_KEPT)
-            .bind(LLM_ERROR_STATUS)
-            .bind(LLM_ERROR_WITHOUT_DETAILS)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "LlmLog"
+               WHERE "feature" = $1
+                 AND (
+                     ("requestPrompt" IS NOT NULL AND "requestPrompt" <> $2)
+                     OR ("responsePreview" IS NOT NULL AND "responsePreview" <> $2)
+                     OR ("status" = $3 AND "statusMessage" IS DISTINCT FROM $4)
+                 )
+                 AND ($5::uuid IS NULL OR "_id" > $5::uuid)
+               ORDER BY "_id" ASC
+               LIMIT 500"#,
+        )
+        .bind(LLM_FEATURE_DATA_SECURITY_EXPLANATION)
+        .bind(LLM_PREVIEW_NOT_KEPT)
+        .bind(LLM_ERROR_STATUS)
+        .bind(LLM_ERROR_WITHOUT_DETAILS)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         if !ids.is_empty() {
             let done = sqlx::query(
@@ -523,36 +494,21 @@ pub(crate) async fn keep_managed_device_check_in_monitors_on_android(
     let mut failed: usize = 0;
 
     loop {
-        let rows = match last_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "projectId", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "monitorSteps" IS NOT NULL
-                     AND "monitorType" = 'Metrics'
-                     AND "monitorSteps"::text LIKE $2
-                     AND "_id" > $3
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(NAMES_CHECK_IN_METRIC_LIKE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "projectId", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "monitorSteps" IS NOT NULL
-                     AND "monitorType" = 'Metrics'
-                     AND "monitorSteps"::text LIKE $2
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(NAMES_CHECK_IN_METRIC_LIKE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "monitorSteps"
+               FROM "Monitor"
+               WHERE "monitorSteps" IS NOT NULL
+                 AND "monitorType" = 'Metrics'
+                 AND "monitorSteps"::text LIKE $2
+                 AND ($3::uuid IS NULL OR "_id" > $3::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(PAGE_SIZE)
+        .bind(NAMES_CHECK_IN_METRIC_LIKE)
+        .bind(last_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let page_len = rows.len();
         let mut page_last = None;
@@ -898,36 +854,21 @@ pub(crate) async fn restore_container_app_request_monitor_totals(
     let mut failed: usize = 0;
 
     loop {
-        let rows = match last_id {
-            Some(cursor) => sqlx::query(
-                r#"SELECT "_id", "projectId", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "monitorSteps" IS NOT NULL
-                     AND "monitorType" = 'Metrics'
-                     AND "monitorSteps"::text LIKE $2
-                     AND "_id" > $3
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(NAMES_AZURE_RESOURCE_LIKE)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-            None => sqlx::query(
-                r#"SELECT "_id", "projectId", "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "monitorSteps" IS NOT NULL
-                     AND "monitorType" = 'Metrics'
-                     AND "monitorSteps"::text LIKE $2
-                   ORDER BY "_id" ASC LIMIT $1"#,
-            )
-            .bind(PAGE_SIZE)
-            .bind(NAMES_AZURE_RESOURCE_LIKE)
-            .fetch_all(pool)
-            .await
-            .map_err(error_text)?,
-        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "monitorSteps"
+               FROM "Monitor"
+               WHERE "monitorSteps" IS NOT NULL
+                 AND "monitorType" = 'Metrics'
+                 AND "monitorSteps"::text LIKE $2
+                 AND ($3::uuid IS NULL OR "_id" > $3::uuid)
+               ORDER BY "_id" ASC LIMIT $1"#,
+        )
+        .bind(PAGE_SIZE)
+        .bind(NAMES_AZURE_RESOURCE_LIKE)
+        .bind(last_id)
+        .fetch_all(pool)
+        .await
+        .map_err(error_text)?;
 
         let page_len = rows.len();
         let mut page_last = None;
