@@ -7,6 +7,7 @@
 //! For an inbound call it dials the on-call responder and bridges the audio.
 
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -488,7 +489,12 @@ impl SipClient {
         }
     }
 
-    fn validate_sip_header_fields(&self, call_id: Option<&str>) -> Result<(), GatewayError> {
+    fn validate_sip_header_fields(
+        &self,
+        call_id: Option<&str>,
+        to: Option<&str>,
+        from: Option<&str>,
+    ) -> Result<(), GatewayError> {
         let domain = self.endpoint.domain_or_host();
         if contains_sip_ctl(&self.endpoint.pbx_host)
             || contains_sip_ctl(domain)
@@ -497,10 +503,21 @@ impl SipClient {
                 .username
                 .as_deref()
                 .is_some_and(contains_sip_ctl)
+            || self
+                .endpoint
+                .from_number
+                .as_deref()
+                .is_some_and(contains_sip_ctl)
+            || self.endpoint.local_ip.as_deref().is_some_and(|ip| {
+                contains_sip_ctl(ip) || (!ip.is_empty() && ip.parse::<IpAddr>().is_err())
+            })
             || call_id.is_some_and(contains_sip_ctl)
+            || to.is_some_and(contains_sip_ctl)
+            || from.is_some_and(contains_sip_ctl)
         {
             return Err(GatewayError::Message(
-                "Invalid SIP parameter: control characters (CR/LF/NUL) are not allowed.".to_owned(),
+                "Invalid SIP parameter: control characters (CR/LF/NUL) or invalid local IP are not allowed."
+                    .to_owned(),
             ));
         }
         Ok(())
@@ -509,7 +526,7 @@ impl SipClient {
     /// Asks the PBX `OPTIONS` (`pingOptions`): any answer from 200 to 499 is
     /// a PBX that is there.
     pub async fn ping_options(&self, timeout_ms: u64) -> Result<PingResult, GatewayError> {
-        self.validate_sip_header_fields(None)?;
+        self.validate_sip_header_fields(None, None, None)?;
         let transport = open_sip_transport(&self.endpoint, timeout_ms).await?;
         let domain = self.endpoint.domain_or_host();
         let call_id = format!("{}@{}", Uuid::new_v4(), transport.local_address);
@@ -595,7 +612,11 @@ impl SipClient {
     /// An error only when the transport to the PBX cannot be opened; how
     /// anything after that went is the result.
     pub async fn place_call(&self, input: SipCallInput) -> Result<SipCallResult, GatewayError> {
-        self.validate_sip_header_fields(input.call_id.as_deref())?;
+        self.validate_sip_header_fields(
+            input.call_id.as_deref(),
+            Some(&input.to),
+            input.from.as_deref(),
+        )?;
         let started_at = Instant::now();
         let ring_timeout = Duration::from_millis(js::timer_delay_ms(
             input.ring_timeout_ms.unwrap_or(30_000.0),
@@ -922,6 +943,17 @@ impl SipClient {
                 sip_status_code: 487,
                 duration_seconds: 0,
                 caller_hung_up: true,
+            };
+        }
+        if self
+            .validate_sip_header_fields(None, Some(&input.to), input.from.as_deref())
+            .is_err()
+        {
+            return SipBridgeLegResult {
+                status: BridgeStatus::Failed,
+                sip_status_code: 400,
+                duration_seconds: 0,
+                caller_hung_up: false,
             };
         }
 
@@ -1254,5 +1286,46 @@ mod tests {
         assert_eq!(outcome_of(404), CallOutcome::NoAnswer);
         assert_eq!(outcome_of(408), CallOutcome::NoAnswer);
         assert_eq!(outcome_of(503), CallOutcome::Failed);
+    }
+
+    #[test]
+    fn negotiate_outbound_srtp_matches_by_suite_when_tag_differs_and_handles_optional_none(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let local_offers = generate_default_sdes_offers();
+        let first_offer = local_offers.first().ok_or("no local offers")?;
+        let mut answer_same_suite_diff_tag = ParsedSdpAnswer {
+            remote_ip: "127.0.0.1".to_owned(),
+            remote_rtp_port: 10000,
+            codec: crate::sdp::NegotiatedCodec::Pcmu,
+            codec_payload_type: 0,
+            telephone_event_payload_type: Some(101),
+            media_protocol: "RTP/SAVP".to_owned(),
+            is_srtp: true,
+            crypto_attributes: vec![SdpCryptoAttribute {
+                tag: 99,
+                suite: first_offer.suite,
+                inline_key_material: String::new(),
+                master_key: [0x55_u8; 16],
+                master_salt: [0x66_u8; 14],
+            }],
+        };
+        assert!(
+            negotiate_outbound_srtp(
+                SipSrtpMode::Required,
+                &local_offers,
+                &answer_same_suite_diff_tag
+            )?
+            .is_some(),
+            "suite-level fallback must negotiate SRTP when remote tag differs"
+        );
+        // Optional mode with no crypto attributes returns Ok(None).
+        answer_same_suite_diff_tag.crypto_attributes.clear();
+        assert!(negotiate_outbound_srtp(
+            SipSrtpMode::Optional,
+            &local_offers,
+            &answer_same_suite_diff_tag
+        )?
+        .is_none());
+        Ok(())
     }
 }

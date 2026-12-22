@@ -15,7 +15,9 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use ou_sip_gateway::client::{BridgeStatus, SipBridgeLegInput, SipCallInput, SipClient};
+use ou_sip_gateway::client::{
+    BridgeStatus, CallOutcome, SipBridgeLegInput, SipCallInput, SipClient,
+};
 use ou_sip_gateway::inbound::{SipInboundServer, SipInboundServerConfig, SipInboundTransportMode};
 use ou_sip_gateway::registrar::{SipRegistrar, SipRegistrarConfig};
 use ou_sip_gateway::rtp::RtpSession;
@@ -820,5 +822,580 @@ async fn registrar_accessors_start_idempotency_and_inbound_options_and_unknown_b
     assert_eq!(parse_sip_message(&buf[..n])?.status_code, Some(200));
 
     server.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_api_and_client_reject_local_ip_crlf_and_non_ip_values() -> TestResult {
+    let server = SipVoiceGatewayServer::new(GatewayServerConfig {
+        port: 0,
+        host: Some("127.0.0.1".to_owned()),
+        tts_engine: TtsPreference::Only(TtsBackendKind::Synthetic),
+        ..GatewayServerConfig::default()
+    });
+    let port = server.start().await?;
+    let base = format!("http://127.0.0.1:{port}");
+    let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+        .no_proxy()
+        .build()?;
+
+    // 1. `/call` rejects CRLF SDP injection in `sip.localIp`, non-IP `sip.localIp`,
+    //    and control characters in `sip.fromNumber`, `to`, and `from`.
+    for payload in [
+        json!({
+            "to": "+14155550100",
+            "message": "Alert",
+            "sip": { "pbxHost": "127.0.0.1", "pbxPort": 5060, "localIp": "10.0.0.1\r\na=evil:1" }
+        }),
+        json!({
+            "to": "+14155550100",
+            "message": "Alert",
+            "sip": { "pbxHost": "127.0.0.1", "pbxPort": 5060, "localIp": "not-an-ip-address" }
+        }),
+        json!({
+            "to": "+14155550100",
+            "message": "Alert",
+            "sip": { "pbxHost": "127.0.0.1", "pbxPort": 5060, "fromNumber": "+1555\r\nX-Evil: 1" }
+        }),
+        json!({
+            "to": "+14155550100\r\nX-Evil: 1",
+            "message": "Alert",
+            "sip": { "pbxHost": "127.0.0.1", "pbxPort": 5060 }
+        }),
+        json!({
+            "to": "+14155550100",
+            "from": "+1555000\nX-Evil: 1",
+            "message": "Alert",
+            "sip": { "pbxHost": "127.0.0.1", "pbxPort": 5060 }
+        }),
+    ] {
+        let resp = http
+            .post(format!("{base}/call"))
+            .json(&payload)
+            .send()
+            .await?;
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "expected 400 for payload {payload}"
+        );
+    }
+
+    // 2. `/test` rejects CRLF / invalid `sip.localIp`.
+    let test_resp = http
+        .post(format!("{base}/test"))
+        .json(&json!({
+            "sip": { "pbxHost": "127.0.0.1", "pbxPort": 5060, "localIp": "10.0.0.1\r\nc=IN IP4 1.2.3.4" }
+        }))
+        .send()
+        .await?;
+    assert_eq!(test_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 3. `SipClient` itself rejects CRLF / non-IP `local_ip` across `ping_options`,
+    //    `place_call`, and `dial_bridge_leg`.
+    let bad_client = SipClient::new(
+        SipEndpointConfig {
+            pbx_host: "127.0.0.1".to_owned(),
+            pbx_port: 5060.0,
+            local_ip: Some("10.0.0.1\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:bad".to_owned()),
+            ..SipEndpointConfig::default()
+        },
+        synthetic_tts(),
+    );
+    assert!(bad_client.ping_options(500).await.is_err());
+    assert!(bad_client
+        .place_call(SipCallInput {
+            to: "+14155550100".to_owned(),
+            message: "Alert".to_owned(),
+            ..SipCallInput::default()
+        })
+        .await
+        .is_err());
+    let caller_rtp = RtpSession::new();
+    let bridge_res = bad_client
+        .dial_bridge_leg(SipBridgeLegInput {
+            to: "+14155550100".to_owned(),
+            from: None,
+            timeout_seconds: 1.0,
+            caller_rtp: &caller_rtp,
+            abort: None,
+        })
+        .await;
+    assert_eq!(bridge_res.status, BridgeStatus::Failed);
+    assert_eq!(bridge_res.sip_status_code, 400);
+
+    server.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn inbound_invite_returns_503_when_rtp_port_range_is_exhausted() -> TestResult {
+    // Occupy a single even UDP port and configure the inbound server to allow only that port.
+    let mut occupied = None;
+    for candidate in (44_000_u16..45_000_u16).step_by(2) {
+        if let Ok(sock) = UdpSocket::bind(("127.0.0.1", candidate)).await {
+            occupied = Some((candidate, sock));
+            break;
+        }
+    }
+    let (busy_even, _occupied_guard) = occupied.ok_or("could not find an even port to occupy")?;
+
+    let webhook_hits = Arc::new(AtomicUsize::new(0));
+    let webhook_hits_srv = Arc::clone(&webhook_hits);
+    let wh_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let wh_addr = wh_listener.local_addr()?;
+    let wh_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = wh_listener.accept().await {
+            let hits = Arc::clone(&webhook_hits_srv);
+            tokio::spawn(async move {
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(
+                        TokioIo::new(stream),
+                        service_fn(move |_req: Request<Incoming>| {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            async {
+                                Ok::<_, std::convert::Infallible>(Response::new(Full::new(
+                                    Bytes::from(r#"[{"action":"hangup"}]"#),
+                                )))
+                            }
+                        }),
+                    )
+                    .await;
+            });
+        }
+    });
+
+    let mut cfg = inbound_config(
+        SipInboundTransportMode::Udp,
+        vec!["127.0.0.1".to_owned()],
+        format!("http://{wh_addr}/inbound"),
+    );
+    cfg.rtp_port_min = Some(f64::from(busy_even));
+    cfg.rtp_port_max = Some(f64::from(busy_even));
+    let server = SipInboundServer::new(cfg);
+    let (udp_port, _) = server.start().await?;
+
+    let caller = UdpSocket::bind("127.0.0.1:0").await?;
+    let caller_port = caller.local_addr()?.port();
+    let sdp = format!(
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {caller_port} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+    );
+    let invite = serialize_sip_request(
+        "INVITE",
+        &format!("sip:oncall@127.0.0.1:{udp_port}"),
+        &[
+            (
+                "Via",
+                &format!("SIP/2.0/UDP 127.0.0.1:{caller_port};branch=z9hG4bK503rtp"),
+            ),
+            ("Max-Forwards", "70"),
+            ("From", "<sip:caller@127.0.0.1>;tag=from503"),
+            ("To", "<sip:oncall@127.0.0.1>"),
+            ("Call-ID", "rtp-exhausted-503@127.0.0.1"),
+            ("CSeq", "1 INVITE"),
+            ("Contact", &format!("<sip:caller@127.0.0.1:{caller_port}>")),
+            ("Content-Type", "application/sdp"),
+        ],
+        Some(&sdp),
+    );
+    caller.send_to(&invite, ("127.0.0.1", udp_port)).await?;
+
+    let mut buf = [0_u8; 4096];
+    let (n1, _) =
+        tokio::time::timeout(Duration::from_secs(2), caller.recv_from(&mut buf)).await??;
+    let first = parse_sip_message(&buf[..n1])?;
+    assert_eq!(first.status_code, Some(100), "must first answer 100 Trying");
+
+    let (n2, _) =
+        tokio::time::timeout(Duration::from_secs(2), caller.recv_from(&mut buf)).await??;
+    let second = parse_sip_message(&buf[..n2])?;
+    assert_eq!(
+        second.status_code,
+        Some(503),
+        "must answer 503 Service Unavailable when RTP port allocation fails"
+    );
+    assert!(
+        second.header("to").unwrap_or_default().contains(";tag="),
+        "503 final response must include a To tag"
+    );
+    assert_eq!(
+        webhook_hits.load(Ordering::SeqCst),
+        0,
+        "failed RTP allocation must not invoke inbound webhook"
+    );
+
+    wh_task.abort();
+    server.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn inbound_webhook_errors_oversized_body_and_dial_without_outbound_sip_send_bye() -> TestResult
+{
+    let status_hits = Arc::new(AtomicUsize::new(0));
+    let status_hits_srv = Arc::clone(&status_hits);
+    let wh_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let wh_addr = wh_listener.local_addr()?;
+    let wh_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = wh_listener.accept().await {
+            let status_hits = Arc::clone(&status_hits_srv);
+            tokio::spawn(async move {
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(
+                        TokioIo::new(stream),
+                        service_fn(move |req: Request<Incoming>| {
+                            let status_hits = Arc::clone(&status_hits);
+                            async move {
+                                let path = req.uri().path().to_owned();
+                                let resp = match path.as_str() {
+                                    "/err500" => Response::builder()
+                                        .status(500)
+                                        .body(Full::new(Bytes::from("boom")))
+                                        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()))),
+                                    "/oversized" => {
+                                        let huge = vec![b' '; 1024 * 1024 + 64];
+                                        Response::new(Full::new(Bytes::from(huge)))
+                                    }
+                                    "/dial-cb" => {
+                                        let body = format!(
+                                            r#"[{{"action":"dial","to":"+15550199","statusCallbackUrl":"http://{wh_addr}/dial-status"}}]"#
+                                        );
+                                        Response::new(Full::new(Bytes::from(body)))
+                                    }
+                                    "/dial-status" => {
+                                        status_hits.fetch_add(1, Ordering::SeqCst);
+                                        Response::new(Full::new(Bytes::from(
+                                            r#"[{"action":"hangup"}]"#,
+                                        )))
+                                    }
+                                    "/dial-no-cb" => Response::new(Full::new(Bytes::from(
+                                        r#"[{"action":"dial","to":"+15550199"}]"#,
+                                    ))),
+                                    _ => Response::new(Full::new(Bytes::from(
+                                        r#"[{"action":"hangup"}]"#,
+                                    ))),
+                                };
+                                Ok::<_, std::convert::Infallible>(resp)
+                            }
+                        }),
+                    )
+                    .await;
+            });
+        }
+    });
+
+    // Helper: start an inbound server pointing at `webhook_url`, send INVITE, assert 100 -> 200 -> BYE.
+    let dead_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let dead_port = dead_listener.local_addr()?.port();
+    drop(dead_listener);
+
+    for (tag, url) in [
+        ("err500", format!("http://{wh_addr}/err500")),
+        ("oversized", format!("http://{wh_addr}/oversized")),
+        ("unreachable", format!("http://127.0.0.1:{dead_port}/dead")),
+        ("dial-cb", format!("http://{wh_addr}/dial-cb")),
+        ("dial-no-cb", format!("http://{wh_addr}/dial-no-cb")),
+    ] {
+        let server = SipInboundServer::new(inbound_config(
+            SipInboundTransportMode::Udp,
+            vec!["127.0.0.1".to_owned()],
+            url,
+        ));
+        let (udp_port, _) = server.start().await?;
+        let caller = UdpSocket::bind("127.0.0.1:0").await?;
+        let caller_port = caller.local_addr()?.port();
+        let sdp = format!(
+            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {caller_port} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+        );
+        let invite = serialize_sip_request(
+            "INVITE",
+            &format!("sip:oncall@127.0.0.1:{udp_port}"),
+            &[
+                (
+                    "Via",
+                    &format!("SIP/2.0/UDP 127.0.0.1:{caller_port};branch=z9hG4bK{tag}"),
+                ),
+                ("Max-Forwards", "70"),
+                ("From", &format!("<sip:caller@127.0.0.1>;tag=f{tag}")),
+                ("To", "<sip:oncall@127.0.0.1>"),
+                ("Call-ID", &format!("inbound-{tag}@127.0.0.1")),
+                ("CSeq", "1 INVITE"),
+                ("Contact", &format!("<sip:caller@127.0.0.1:{caller_port}>")),
+                ("Content-Type", "application/sdp"),
+            ],
+            Some(&sdp),
+        );
+        caller.send_to(&invite, ("127.0.0.1", udp_port)).await?;
+
+        let mut buf = [0_u8; 4096];
+        let mut saw_200 = false;
+        let mut saw_bye = false;
+        for _ in 0..8 {
+            let Ok(Ok((n, _))) =
+                tokio::time::timeout(Duration::from_secs(3), caller.recv_from(&mut buf)).await
+            else {
+                break;
+            };
+            let msg = parse_sip_message(&buf[..n])?;
+            if msg.status_code == Some(200) {
+                saw_200 = true;
+            }
+            if msg.method.as_deref() == Some("BYE") {
+                saw_bye = true;
+                break;
+            }
+        }
+        assert!(saw_200, "{tag}: expected 200 OK");
+        assert!(saw_bye, "{tag}: expected gateway to send BYE");
+        server.stop().await;
+    }
+
+    assert_eq!(
+        status_hits.load(Ordering::SeqCst),
+        1,
+        "dial without outbound_sip must report failure to statusCallbackUrl"
+    );
+    wh_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn outbound_call_and_bridge_cover_missing_auth_srtp_488_pre_abort_and_callee_bye(
+) -> TestResult {
+    // 1. Outbound `place_call` hitting 401 without credentials or without WWW-Authenticate -> Failed(401).
+    let auth_pbx = UdpSocket::bind("127.0.0.1:0").await?;
+    let auth_port = auth_pbx.local_addr()?.port();
+    let auth_task = tokio::spawn(async move {
+        let mut buf = [0_u8; 4096];
+        while let Ok((len, peer)) = auth_pbx.recv_from(&mut buf).await {
+            if let Ok(msg) = parse_sip_message(&buf[..len]) {
+                if msg.method.as_deref() == Some("INVITE") {
+                    let resp = serialize_sip_response(
+                        401,
+                        "Unauthorized",
+                        &[
+                            ("Via", msg.header("via").unwrap_or_default()),
+                            ("From", msg.header("from").unwrap_or_default()),
+                            (
+                                "To",
+                                &format!("{};tag=u401", msg.header("to").unwrap_or_default()),
+                            ),
+                            ("Call-ID", msg.header("call-id").unwrap_or_default()),
+                            ("CSeq", msg.header("cseq").unwrap_or_default()),
+                        ],
+                        None,
+                    );
+                    let _ = auth_pbx.send_to(&resp, peer).await;
+                }
+            }
+        }
+    });
+    let no_hdr_client = SipClient::new(
+        SipEndpointConfig {
+            pbx_host: "127.0.0.1".to_owned(),
+            pbx_port: f64::from(auth_port),
+            transport: SipTransportKind::Udp,
+            username: Some("u".to_owned()),
+            password: Some("p".to_owned()),
+            ..SipEndpointConfig::default()
+        },
+        synthetic_tts(),
+    );
+    let r_401 = no_hdr_client
+        .place_call(SipCallInput {
+            to: "+15550001".to_owned(),
+            message: "Alert".to_owned(),
+            ring_timeout_ms: Some(2000.0),
+            ..SipCallInput::default()
+        })
+        .await?;
+    assert_eq!(r_401.outcome, CallOutcome::Failed);
+    assert_eq!(r_401.sip_status_code, 401);
+    auth_task.abort();
+
+    // 2. Outbound `place_call` with SRTP Required receiving plain RTP/AVP 200 OK -> ACK + BYE + 488.
+    let srtp_pbx = UdpSocket::bind("127.0.0.1:0").await?;
+    let srtp_port = srtp_pbx.local_addr()?.port();
+    let srtp_rtp = UdpSocket::bind("127.0.0.1:0").await?;
+    let srtp_rtp_port = srtp_rtp.local_addr()?.port();
+    let saw_bye = Arc::new(AtomicUsize::new(0));
+    let saw_bye_c = Arc::clone(&saw_bye);
+    let srtp_task = tokio::spawn(async move {
+        let mut buf = [0_u8; 4096];
+        while let Ok((len, peer)) = srtp_pbx.recv_from(&mut buf).await {
+            if let Ok(msg) = parse_sip_message(&buf[..len]) {
+                match msg.method.as_deref() {
+                    Some("INVITE") => {
+                        let sdp = format!(
+                            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {srtp_rtp_port} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+                        );
+                        let resp = serialize_sip_response(
+                            200,
+                            "OK",
+                            &[
+                                ("Via", msg.header("via").unwrap_or_default()),
+                                ("From", msg.header("from").unwrap_or_default()),
+                                (
+                                    "To",
+                                    &format!("{};tag=s200", msg.header("to").unwrap_or_default()),
+                                ),
+                                ("Call-ID", msg.header("call-id").unwrap_or_default()),
+                                ("CSeq", msg.header("cseq").unwrap_or_default()),
+                                ("Content-Type", "application/sdp"),
+                            ],
+                            Some(&sdp),
+                        );
+                        let _ = srtp_pbx.send_to(&resp, peer).await;
+                    }
+                    Some("BYE") => {
+                        saw_bye_c.fetch_add(1, Ordering::SeqCst);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    let srtp_client = SipClient::new(
+        SipEndpointConfig {
+            pbx_host: "127.0.0.1".to_owned(),
+            pbx_port: f64::from(srtp_port),
+            transport: SipTransportKind::Udp,
+            srtp_mode: Some(SipSrtpMode::Required),
+            ..SipEndpointConfig::default()
+        },
+        synthetic_tts(),
+    );
+    let r_488 = srtp_client
+        .place_call(SipCallInput {
+            to: "+15550002".to_owned(),
+            message: "Alert".to_owned(),
+            ring_timeout_ms: Some(2000.0),
+            ..SipCallInput::default()
+        })
+        .await?;
+    assert_eq!(r_488.outcome, CallOutcome::Failed);
+    assert_eq!(r_488.sip_status_code, 488);
+    for _ in 0..20 {
+        if saw_bye.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(saw_bye.load(Ordering::SeqCst), 1);
+    srtp_task.abort();
+
+    // 3. `dial_bridge_leg` with pre-cancelled abort token returns Canceled(487) immediately.
+    let caller_rtp = RtpSession::new();
+    let _ = caller_rtp.open("127.0.0.1", None, None).await?;
+    let pre_cancel = CancellationToken::new();
+    pre_cancel.cancel();
+    let pre_res = srtp_client
+        .dial_bridge_leg(SipBridgeLegInput {
+            to: "+15550003".to_owned(),
+            from: None,
+            timeout_seconds: 2.0,
+            caller_rtp: &caller_rtp,
+            abort: Some(pre_cancel),
+        })
+        .await;
+    assert_eq!(pre_res.status, BridgeStatus::Canceled);
+    assert_eq!(pre_res.sip_status_code, 487);
+    assert!(pre_res.caller_hung_up);
+
+    // 4. `dial_bridge_leg` active bridge where callee sends BYE -> Completed(200), caller_hung_up=false.
+    let callee_pbx = UdpSocket::bind("127.0.0.1:0").await?;
+    let callee_port = callee_pbx.local_addr()?.port();
+    let callee_rtp_sock = UdpSocket::bind("127.0.0.1:0").await?;
+    let callee_rtp_port = callee_rtp_sock.local_addr()?.port();
+    let saw_bye_ok = Arc::new(AtomicUsize::new(0));
+    let saw_bye_ok_c = Arc::clone(&saw_bye_ok);
+    let callee_task = tokio::spawn(async move {
+        let mut buf = [0_u8; 4096];
+        let mut dialog_headers: Option<(String, String, String, String)> = None;
+        while let Ok((len, peer)) = callee_pbx.recv_from(&mut buf).await {
+            if let Ok(msg) = parse_sip_message(&buf[..len]) {
+                if msg.method.as_deref() == Some("INVITE") {
+                    let from = msg.header("from").unwrap_or_default().to_owned();
+                    let to_tagged = format!("{};tag=callee1", msg.header("to").unwrap_or_default());
+                    let call_id = msg.header("call-id").unwrap_or_default().to_owned();
+                    let contact = msg.header("contact").unwrap_or_default().to_owned();
+                    dialog_headers =
+                        Some((from.clone(), to_tagged.clone(), call_id.clone(), contact));
+                    let sdp = format!(
+                        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {callee_rtp_port} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+                    );
+                    let resp = serialize_sip_response(
+                        200,
+                        "OK",
+                        &[
+                            ("Via", msg.header("via").unwrap_or_default()),
+                            ("From", &from),
+                            ("To", &to_tagged),
+                            ("Call-ID", &call_id),
+                            ("CSeq", msg.header("cseq").unwrap_or_default()),
+                            ("Content-Type", "application/sdp"),
+                        ],
+                        Some(&sdp),
+                    );
+                    let _ = callee_pbx.send_to(&resp, peer).await;
+                } else if msg.method.as_deref() == Some("ACK") {
+                    if let Some((orig_from, orig_to, call_id, _)) = dialog_headers.as_ref() {
+                        let bye = serialize_sip_request(
+                            "BYE",
+                            &format!("sip:caller@{peer}"),
+                            &[
+                                (
+                                    "Via",
+                                    &format!(
+                                        "SIP/2.0/UDP 127.0.0.1:{callee_port};branch=z9hG4bKbye1"
+                                    ),
+                                ),
+                                ("Max-Forwards", "70"),
+                                ("From", orig_to),
+                                ("To", orig_from),
+                                ("Call-ID", call_id),
+                                ("CSeq", "2 BYE"),
+                            ],
+                            None,
+                        );
+                        let _ = callee_pbx.send_to(&bye, peer).await;
+                    }
+                } else if msg.status_code == Some(200) {
+                    saw_bye_ok_c.fetch_add(1, Ordering::SeqCst);
+                    break;
+                }
+            }
+        }
+    });
+    let callee_client = SipClient::new(
+        SipEndpointConfig {
+            pbx_host: "127.0.0.1".to_owned(),
+            pbx_port: f64::from(callee_port),
+            transport: SipTransportKind::Udp,
+            ..SipEndpointConfig::default()
+        },
+        synthetic_tts(),
+    );
+    let bridge_ok = callee_client
+        .dial_bridge_leg(SipBridgeLegInput {
+            to: "+15550004".to_owned(),
+            from: None,
+            timeout_seconds: 3.0,
+            caller_rtp: &caller_rtp,
+            abort: None,
+        })
+        .await;
+    assert_eq!(bridge_ok.status, BridgeStatus::Completed);
+    assert_eq!(bridge_ok.sip_status_code, 200);
+    assert!(!bridge_ok.caller_hung_up);
+    for _ in 0..20 {
+        if saw_bye_ok.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(saw_bye_ok.load(Ordering::SeqCst), 1);
+    callee_task.abort();
+    caller_rtp.close();
     Ok(())
 }

@@ -108,3 +108,109 @@ pub(crate) async fn read_bounded_response_text(
     }
     Some(String::from_utf8_lossy(&out).into_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::{Request, Response};
+    use http_body_util::Full;
+    use hyper::body::{Bytes, Incoming};
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn validates_callback_url_schemes_and_signatures() {
+        assert!(is_valid_callback_url("http://127.0.0.1:8080/hook"));
+        assert!(is_valid_callback_url(
+            "https://oneuptime.example.com/callback"
+        ));
+        assert!(!is_valid_callback_url("ftp://example.com/hook"));
+        assert!(!is_valid_callback_url("file:///etc/passwd"));
+        assert!(!is_valid_callback_url("javascript:alert(1)"));
+        assert!(!is_valid_callback_url("not-a-url"));
+        assert!(!is_valid_callback_url("http://"));
+
+        // Empty or missing secret accepts any body.
+        assert!(verify_gateway_signature("{}", None, None));
+        assert!(verify_gateway_signature("{}", None, Some("")));
+
+        // Non-empty secret requires `sha256=<valid hex>`.
+        let body = r#"{"ok":true}"#;
+        let sig = sign_gateway_body(body, "top-secret");
+        assert!(verify_gateway_signature(
+            body,
+            Some(&sig),
+            Some("top-secret")
+        ));
+        assert!(!verify_gateway_signature(
+            body,
+            Some("bad-prefix"),
+            Some("top-secret")
+        ));
+        assert!(!verify_gateway_signature(
+            body,
+            Some(&sig),
+            Some("wrong-secret")
+        ));
+        assert!(!verify_gateway_signature(body, None, Some("top-secret")));
+    }
+
+    #[tokio::test]
+    async fn post_signed_rejects_invalid_scheme_and_read_bounded_enforces_cap() -> TestResult {
+        assert!(
+            post_signed("ftp://127.0.0.1/hook", "{}".to_owned(), Some("s"))
+                .await
+                .is_none()
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(
+                            TokioIo::new(stream),
+                            service_fn(|req: Request<Incoming>| async move {
+                                let body = if req.uri().path() == "/large" {
+                                    "X".repeat(256)
+                                } else {
+                                    "small-ok".to_owned()
+                                };
+                                Ok::<_, std::convert::Infallible>(Response::new(Full::new(
+                                    Bytes::from(body),
+                                )))
+                            }),
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let ok_resp = post_signed(
+            &format!("http://{addr}/small"),
+            "{}".to_owned(),
+            Some("sec"),
+        )
+        .await
+        .ok_or("expected response from /small")?;
+        assert_eq!(
+            read_bounded_response_text(ok_resp, 64).await.as_deref(),
+            Some("small-ok")
+        );
+
+        let large_resp = post_signed(&format!("http://{addr}/large"), "{}".to_owned(), None)
+            .await
+            .ok_or("expected response from /large")?;
+        assert!(
+            read_bounded_response_text(large_resp, 64).await.is_none(),
+            "response exceeding max_bytes must return None"
+        );
+
+        server.abort();
+        Ok(())
+    }
+}

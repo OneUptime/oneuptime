@@ -391,8 +391,9 @@ impl RtpSession {
     }
 
     /// Binds the session's UDP socket (`open`): a random even port of
-    /// `port_min..=port_max`, trying the next even ones while they are taken,
-    /// else any free port.
+    /// `port_min..=port_max` when a valid port range is configured (returning
+    /// an error if every even port in the range is exhausted), or any free
+    /// ephemeral port when no range is configured.
     pub async fn open(
         &self,
         bind_ip: &str,
@@ -401,8 +402,10 @@ impl RtpSession {
     ) -> Result<u16, GatewayError> {
         let min = port_min.unwrap_or(0.0);
         let max = port_max.unwrap_or(0.0);
+        let has_explicit_range =
+            min.is_finite() && max.is_finite() && min >= 1.0 && max >= min && max <= 65_535.0;
         let mut bound = None;
-        if min.is_finite() && max.is_finite() && min >= 1.0 && max >= min && max <= 65_535.0 {
+        if has_explicit_range {
             let min_u16 = min.ceil() as u16;
             let max_u16 = max.floor() as u16;
             // Align lower bound up to an even port (RTP uses even ports; RTCP uses port + 1).
@@ -422,6 +425,11 @@ impl RtpSession {
                         break;
                     }
                 }
+            }
+            if bound.is_none() {
+                return Err(GatewayError::Message(format!(
+                    "No available even RTP port in configured range {min_u16}..={max_u16}."
+                )));
             }
         }
         let socket = match bound {
@@ -771,6 +779,7 @@ pub fn bridge_rtp_sessions(leg_a: &RtpSession, leg_b: &RtpSession) -> RtpBridge 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::srtp::SrtpCryptoSuite;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -922,6 +931,122 @@ mod tests {
         // Direct send_payload & unbridge.
         leg_a.send_payload(&[0xff; 160], None, true, None);
         bridge.unbridge();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rtp_srtp_roundtrip_drops_tampered_packets_and_exhausted_range_errors() -> TestResult {
+        // 1. Exhausted explicit RTP port range returns Err instead of escaping to ephemeral port 0.
+        let mut occupied = None;
+        for candidate in (42_000_u16..43_000_u16).step_by(2) {
+            if let Ok(sock) = UdpSocket::bind(("127.0.0.1", candidate)).await {
+                occupied = Some((candidate, sock));
+                break;
+            }
+        }
+        let (busy_even, _guard) = occupied.ok_or("could not find an even port to occupy")?;
+        let exhausted = RtpSession::new();
+        assert!(
+            exhausted
+                .open(
+                    "127.0.0.1",
+                    Some(f64::from(busy_even)),
+                    Some(f64::from(busy_even)),
+                )
+                .await
+                .is_err(),
+            "exhausted configured RTP port range must return an error"
+        );
+        // Single odd port has no even port in range -> error as well.
+        assert!(exhausted
+            .open(
+                "127.0.0.1",
+                Some(f64::from(busy_even + 1)),
+                Some(f64::from(busy_even + 1)),
+            )
+            .await
+            .is_err());
+
+        // 2. Unresolvable remote hostname returns None from resolve_ipv4 and streams cleanly as no-op.
+        assert!(resolve_ipv4("nonexistent.invalid", 12345).await.is_none());
+        let unresolvable = RtpSession::new();
+        let _ = unresolvable.open("127.0.0.1", None, None).await?;
+        unresolvable
+            .configure_remote(
+                "nonexistent.invalid",
+                12345,
+                NegotiatedCodec::Pcmu,
+                0,
+                Some(101),
+            )
+            .await;
+        unresolvable
+            .stream_pcm16_audio(&[100_i16; 160], Some(1.0))
+            .await?;
+        unresolvable.close();
+
+        // 3. SRTP encrypt/decrypt roundtrip and auth-tag mismatch drop.
+        let key_a = [0x11_u8; 16];
+        let salt_a = [0x22_u8; 14];
+        let key_b = [0x33_u8; 16];
+        let salt_b = [0x44_u8; 14];
+
+        let sender = RtpSession::new();
+        let receiver = RtpSession::new();
+        let _sender_port = sender.open("127.0.0.1", None, None).await?;
+        let receiver_port = receiver.open("127.0.0.1", None, None).await?;
+
+        sender.configure_srtp(
+            SrtpContext::new(SrtpCryptoSuite::AesCm128HmacSha1_80, &key_a, &salt_a, None)?,
+            SrtpContext::new(SrtpCryptoSuite::AesCm128HmacSha1_80, &key_b, &salt_b, None)?,
+        );
+        receiver.configure_srtp(
+            SrtpContext::new(SrtpCryptoSuite::AesCm128HmacSha1_80, &key_b, &salt_b, None)?,
+            SrtpContext::new(SrtpCryptoSuite::AesCm128HmacSha1_80, &key_a, &salt_a, None)?,
+        );
+        assert!(sender.is_srtp_active());
+        assert!(receiver.is_srtp_active());
+
+        sender
+            .configure_remote(
+                "127.0.0.1",
+                u64::from(receiver_port),
+                NegotiatedCodec::Pcmu,
+                0,
+                Some(101),
+            )
+            .await;
+
+        let valid_frames = Arc::new(AtomicUsize::new(0));
+        let valid_frames_c = Arc::clone(&valid_frames);
+        let _id = receiver.on_raw_frame(move |_| {
+            valid_frames_c.fetch_add(1, Ordering::SeqCst);
+        });
+
+        // Valid SRTP packet decrypts and reaches the raw frame listener.
+        sender.send_payload(&[0x7f; 160], Some(0), true, Some(160));
+        for _ in 0..40 {
+            if valid_frames.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(valid_frames.load(Ordering::SeqCst), 1);
+
+        // Tampered SRTP packet (wrong auth tag) is dropped silently without firing listener.
+        let rogue = UdpSocket::bind("127.0.0.1:0").await?;
+        let mut forged = vec![0x80, 0x00, 0, 99, 0, 0, 1, 64, 0, 0, 0, 9];
+        forged.extend_from_slice(&[0xaa; 170]);
+        rogue.send_to(&forged, ("127.0.0.1", receiver_port)).await?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(
+            valid_frames.load(Ordering::SeqCst),
+            1,
+            "tampered SRTP packet with invalid auth tag must be dropped"
+        );
+
+        sender.close();
+        receiver.close();
         Ok(())
     }
 }

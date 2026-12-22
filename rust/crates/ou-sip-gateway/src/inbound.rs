@@ -843,6 +843,15 @@ impl InboundInner {
             Ok(port) => port,
             Err(error) => {
                 tracing::warn!("Inbound call {call_id}: no RTP port could be opened: {error}");
+                sender
+                    .send(&respond(
+                        503,
+                        "Service Unavailable",
+                        tagged_to(),
+                        Vec::new(),
+                        None,
+                    ))
+                    .await;
                 return;
             }
         };
@@ -1121,6 +1130,18 @@ mod tests {
         assert_eq!(extract_sip_contact_uri("<mailto:a@b> sips:z@q"), "sips:z@q");
         assert_eq!(extract_sip_contact_uri("nothing"), "");
         assert_eq!(normalize_ip("::ffff:10.0.0.1"), "10.0.0.1");
+        assert_eq!(
+            SipInboundTransportMode::parse_lenient("udp"),
+            SipInboundTransportMode::Udp
+        );
+        assert_eq!(
+            SipInboundTransportMode::parse_lenient("tcp"),
+            SipInboundTransportMode::Tcp
+        );
+        assert_eq!(
+            SipInboundTransportMode::parse_lenient("both"),
+            SipInboundTransportMode::Both
+        );
     }
 
     #[test]
