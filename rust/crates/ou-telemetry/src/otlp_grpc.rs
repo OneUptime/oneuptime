@@ -26,7 +26,7 @@ use crate::decode_budget::{
     DEFAULT_DECODE_BUDGET_TIMEOUT,
 };
 use crate::decompress::{
-    decompress_payload_with_limit, parse_single_encoding, ContentEncoding, MAX_ZSTD_WINDOW_BYTES,
+    decompress_payload_with_limit, parse_single_encoding, MAX_ZSTD_WINDOW_BYTES,
 };
 use crate::ingest_refusals::count_budget_refusal;
 use crate::key_refusals::RefusedKey;
@@ -451,8 +451,6 @@ async fn answer_grpc_export(
             }
         }
     } else {
-        // Guard against unsupported grpc-encoding even when uncompressed if caller asks for unknown
-        let _ = ContentEncoding::Identity;
         msg_slice.to_vec()
     };
     decode_lease.adjust(estimate_actual_decode_bytes(

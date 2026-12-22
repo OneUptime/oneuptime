@@ -504,7 +504,7 @@ pub async fn sync_inventory_entities(
                     let del_proj_ids: Vec<Uuid> = to_delete_keys.iter().map(|(p, _)| *p).collect();
                     let del_keys: Vec<String> =
                         to_delete_keys.iter().map(|(_, k)| k.clone()).collect();
-                    let _ = sqlx::query(
+                    if let Err(err) = sqlx::query(
                         r#"DELETE FROM "InventoryItemRelationship" AS r
                            USING UNNEST($1::uuid[], $2::text[]) AS u(project_id, entity_key)
                            WHERE r."projectId" = u.project_id
@@ -513,7 +513,15 @@ pub async fn sync_inventory_entities(
                     .bind(&del_proj_ids)
                     .bind(&del_keys)
                     .execute(&deps.pool)
-                    .await;
+                    .await
+                    {
+                        tracing::warn!(
+                            entity_type = spec.entity_type,
+                            count = del_keys.len(),
+                            error = %err,
+                            "SyncInventoryEntities failed deleting orphaned InventoryItemRelationship rows"
+                        );
+                    }
 
                     let res =
                         sqlx::query(r#"DELETE FROM "InventoryItem" WHERE "_id" = ANY($1::uuid[])"#)
