@@ -2865,3 +2865,288 @@ async fn promql_mutable_metrics_and_loki_pipelines_cover_all_branches(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn loki_pipeline_stages_all_metric_fns_and_error_branches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. LogQL parser error branches (invalid aggs, functions, ranges, pipeline operators, trailing input).
+    for bad in [
+        r#"{service="api"} trailing"#,
+        r#"sum {service="api"}"#,
+        r#"topk(notnum, rate({service="api"}[5m]))"#,
+        r#"topk(5 rate({service="api"}[5m]))"#,
+        r#"sum(rate({service="api"}[5m])"#,
+        r#"sum(rate({service="api"}[5m])) trailing"#,
+        r#"unknown_fn({service="api"}[5m])"#,
+        r#"rate {service="api"}[5m])"#,
+        r#"rate({service="api"})"#,
+        r#"rate({service="api"}[5m)"#,
+        r#"rate({service="api"}[5m]"#,
+        r#"rate({service="api"}[5m]) trailing"#,
+        r#"{service="api"} | env badop "prod""#,
+    ] {
+        assert!(parse_logql(bad).is_err(), "expected LogQL error for {bad}");
+    }
+
+    // 2. MockClickHouse router exercising slow-path pipeline metric evaluation across all 8 LogMetricFn
+    //    variants, line_format, regex label filters, topk/bottomk, timeouts (504), and 400/500 errors.
+    let log_rows = ndjson(&[
+        json!({
+            "time": "2023-11-14T22:13:20.000Z",
+            "body": r#"{"latency": 12.5, "route": "/checkout", "ok": true, "nested": {}}"#,
+            "severityText": "ERROR",
+            "primaryEntityId": "svc-1",
+            "attributes": { "env": "prod" }
+        }),
+        json!({
+            "time": "2023-11-14T22:13:25.000Z",
+            "body": r#"{"latency": 37.5, "route": "/checkout", "ok": false}"#,
+            "severityText": "ERROR",
+            "primaryEntityId": "svc-1",
+            "attributes": { "env": "prod" }
+        }),
+    ]);
+    let rows_clone = log_rows.clone();
+    let mock = MockClickHouse::start(move |_| (200, rows_clone.clone())).await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let pct = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len());
+        for b in s.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                out.push(char::from(b));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    };
+
+    // Slow-path pipeline metric queries (all 8 LogMetricFn variants + outer topk + label filter ops + line_format)
+    for query in [
+        r#"count_over_time({env="prod"} | json | route=~"/check.*" | line_format "{{.route}}" [5m])"#,
+        r#"rate({env="prod"} | json | route!~"/health.*" [5m])"#,
+        r#"bytes_over_time({env="prod"} | json | route!="/ping" [5m])"#,
+        r#"bytes_rate({env="prod"} | json | ok="true" [5m])"#,
+        r#"sum_over_time({env="prod"} | json | unwrap latency [5m])"#,
+        r#"avg_over_time({env="prod"} | json | unwrap latency [5m])"#,
+        r#"min_over_time({env="prod"} | json | unwrap latency [5m])"#,
+        r#"max_over_time({env="prod"} | json | unwrap latency [5m])"#,
+        r#"topk(2, sum_over_time({env="prod"} | json | unwrap latency [5m]))"#,
+    ] {
+        let (st_q, body_q) = send_json(
+            &router,
+            Method::GET,
+            &format!(
+                "/loki/loki/api/v1/query?query={}&time=1700000010",
+                pct(query)
+            ),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st_q, StatusCode::OK, "query={query}: {body_q}");
+
+        let (st_r, body_r) = send_json(
+            &router,
+            Method::GET,
+            &format!(
+                "/loki/loki/api/v1/query_range?query={}&start=1699999980&end=1700000040&step=30s",
+                pct(query)
+            ),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st_r, StatusCode::OK, "range query={query}: {body_r}");
+    }
+
+    // Labels, label values, and series bad-timestamp / end<start / bad-match[] validation errors
+    for uri in [
+        "/loki/loki/api/v1/labels?start=not-a-time",
+        "/loki/loki/api/v1/labels?end=not-a-time",
+        "/loki/loki/api/v1/labels?start=1700000100&end=1700000000",
+        "/loki/loki/api/v1/label/env/values?start=not-a-time",
+        "/loki/loki/api/v1/label/env/values?end=not-a-time",
+        "/loki/loki/api/v1/label/env/values?start=1700000100&end=1700000000",
+        "/loki/loki/api/v1/series?start=not-a-time",
+        "/loki/loki/api/v1/series?end=not-a-time",
+        "/loki/loki/api/v1/series?start=1700000100&end=1700000000",
+    ] {
+        let (st, body) = send_json(&router, Method::GET, uri, &hdrs, None).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{uri}: {body}");
+    }
+
+    // Series with invalid match[] & form-encoded POST
+    let (st_bad_match, _) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/loki/loki/api/v1/series?match[]={}&start=1699999700&end=1700000060",
+            pct("rate({env=\"prod\"}[5m])")
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_bad_match, StatusCode::BAD_REQUEST);
+
+    // ClickHouse timeout -> 504 on slow-path metric query, and 500 on non-timeout CH failure
+    mock.set_responder(|_| (500, TIMED_OUT.to_string()));
+    let (st_to, _) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/loki/loki/api/v1/query?query={}&time=1700000010",
+            pct(r#"sum_over_time({env="prod"} | json | unwrap latency [5m])"#)
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_to, StatusCode::GATEWAY_TIMEOUT);
+
+    mock.set_responder(|_| (500, "boom".to_string()));
+    for uri in [
+        format!(
+            "/loki/loki/api/v1/query?query={}&time=1700000010",
+            pct(r#"sum_over_time({env="prod"} | json | unwrap latency [5m])"#)
+        ),
+        "/loki/loki/api/v1/labels?start=1699999700&end=1700000060".to_string(),
+        "/loki/loki/api/v1/label/detected_level/values?start=1699999700&end=1700000060".to_string(),
+        "/loki/loki/api/v1/label/env/values?start=1699999700&end=1700000060".to_string(),
+    ] {
+        let (st, _) = send_json(&router, Method::GET, &uri, &hdrs, None).await?;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn prom_http_multi_params_label_values_and_error_branches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|raw| {
+        if raw.contains("arrayJoin(attributeKeys)") {
+            return (
+                200,
+                ndjson(&[
+                    json!({ "label": "scope.attributes" }),
+                    json!({ "label": "scope.droppedAttributesCount" }),
+                    json!({ "label": "resource.service.name" }),
+                    json!({ "label": "resource.service.instance.id" }),
+                    json!({ "label": "resource.host.name" }),
+                    json!({ "label": "http.status_code" }),
+                ]),
+            );
+        }
+        if raw.contains("any(metricPointType) AS pt") {
+            return (
+                200,
+                ndjson(&[
+                    json!({ "val": "http.duration", "pt": "Histogram" }),
+                    json!({ "val": "rpc.duration", "pt": "ExponentialHistogram" }),
+                    json!({ "val": "db.latency", "pt": "Summary" }),
+                    json!({ "val": "cpu.usage", "pt": "Gauge" }),
+                ]),
+            );
+        }
+        (200, ndjson(&[json!({ "val": "api" })]))
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+
+    // POST /prometheus/api/v1/labels with JSON array match[] & string match[] & form-encoded body
+    let (st_j1, body_j1) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/labels",
+        &hdrs,
+        Some(json!({
+            "match[]": ["up{job=\"api\"}", "http_requests"],
+            "start": 1700000000,
+            "end": 1700000100,
+            "extra": true
+        })),
+    )
+    .await?;
+    assert_eq!(st_j1, StatusCode::OK, "{body_j1}");
+    let labels_val: Value = serde_json::from_str(&body_j1)?;
+    let arr = labels_val["data"].as_array().ok_or("data array")?;
+    assert!(arr.iter().any(|v| v == "job"));
+    assert!(arr.iter().any(|v| v == "instance"));
+    assert!(!arr.iter().any(|v| v == "scope_attributes"));
+
+    let (st_j2, _) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/labels",
+        &hdrs,
+        Some(json!({ "match": "up" })),
+    )
+    .await?;
+    assert_eq!(st_j2, StatusCode::OK);
+
+    let mut form_hdrs = hdrs.to_vec();
+    form_hdrs.push(("content-type", "application/x-www-form-urlencoded"));
+    let (st_form, _) = send_raw(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/labels?match[]=up",
+        &form_hdrs,
+        "match[]=down&start=1700000000&end=1700000100&flag",
+    )
+    .await?;
+    assert_eq!(st_form, StatusCode::OK);
+
+    // GET /prometheus/api/v1/label/{name}/values for __name__ (all metricPointTypes), job, instance, dotted, plain
+    let (st_n, body_n) = send_json(
+        &router,
+        Method::GET,
+        "/prometheus/api/v1/label/__name__/values?start=1700000000&end=1700000100",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_n, StatusCode::OK, "{body_n}");
+    assert!(body_n.contains("http_duration_bucket"));
+    assert!(body_n.contains("rpc_duration_count"));
+    assert!(body_n.contains("db_latency_sum"));
+    assert!(body_n.contains("cpu_usage"));
+
+    for label in ["job", "instance", "http_status_code", "env"] {
+        let (st, body) = send_json(
+            &router,
+            Method::GET,
+            &format!("/prometheus/api/v1/label/{label}/values?start=1700000000&end=1700000100"),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "label={label}: {body}");
+    }
+
+    // Bad match[], bad start/end, end < start -> 400
+    for uri in [
+        "/prometheus/api/v1/label/env/values?match[]=1%2B1",
+        "/prometheus/api/v1/label/env/values?start=bad",
+        "/prometheus/api/v1/label/env/values?end=bad",
+        "/prometheus/api/v1/label/env/values?start=1700000200&end=1700000100",
+    ] {
+        let (st, _) = send_json(&router, Method::GET, uri, &hdrs, None).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{uri}");
+    }
+
+    // ClickHouse 500 -> 500 on labels & label values
+    mock.set_responder(|_| (500, "ch failed".to_string()));
+    for uri in [
+        "/prometheus/api/v1/labels",
+        "/prometheus/api/v1/label/env/values",
+    ] {
+        let (st, _) = send_json(&router, Method::GET, uri, &hdrs, None).await?;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+    }
+
+    Ok(())
+}

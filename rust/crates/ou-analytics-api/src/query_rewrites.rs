@@ -1363,5 +1363,119 @@ mod tests {
             format_missing_watchlists_message(&["A".to_string(), "B".to_string()])
                 .contains("Watchlists")
         );
+
+        // indicator_types_for_entity_type + build_loaded_watchlist across all entity types
+        for (entity_type, expected_len) in [
+            ("IP Address", 2),
+            ("File Hash", 3),
+            ("Domain", 1),
+            ("URL", 1),
+            ("Email", 1),
+            ("Other", 0),
+        ] {
+            assert_eq!(
+                indicator_types_for_entity_type(entity_type).len(),
+                expected_len
+            );
+            let feed_wl = build_loaded_watchlist(
+                entity_type,
+                "Threat Intel Feed",
+                Some(Uuid::new_v4()),
+                pid,
+                None,
+            );
+            assert!(feed_wl.threat_intel_feed.is_some());
+        }
+        let manual_wl = build_loaded_watchlist(
+            "IP Address",
+            "Values",
+            None,
+            pid,
+            Some(&[
+                "10.0.0.0/8".to_string(),
+                "192.168.*".to_string(),
+                "1.2.3.4".to_string(),
+                "   ".to_string(),
+            ]),
+        );
+        assert_eq!(manual_wl.ranges, vec!["10.0.0.0/8"]);
+        assert_eq!(manual_wl.patterns, vec!["192.168.*"]);
+        assert_eq!(manual_wl.exact_values, vec!["1.2.3.4"]);
+
+        // append_resource_scopes_to_statement: included, excluded, entityIds, entityKeys, attributes, empty skip
+        let mut stmt = Statement::from_sql("SELECT 1 FROM LogItemV3 WHERE TRUE");
+        append_resource_scopes_to_statement(
+            &mut stmt,
+            &[
+                json!("not-an-object"),
+                json!({}),
+                json!({
+                    "entityIds": ["e1"],
+                    "entityKeys": ["0123456789abcdef"],
+                    "attributeKey": "host.name",
+                    "attributeValues": ["web-01"]
+                }),
+                json!({
+                    "isExcluded": true,
+                    "entityIds": ["e2"]
+                }),
+            ],
+        );
+        let sql = &stmt.sql;
+        assert!(sql.contains("primaryEntityId IN"));
+        assert!(sql.contains("hasAny(entityKeys,"));
+        assert!(sql.contains("attributes["));
+        assert!(sql.contains("AND NOT ("));
+    }
+
+    #[tokio::test]
+    async fn bind_security_watchlists_and_resource_entity_filters_error_branches() {
+        // rewrite_resource_entity_filters strips client resourceEntityScopes and handles included/excluded without PG.
+        let mut q = Map::new();
+        q.insert(
+            RESOURCE_ENTITY_SCOPES_KEY.to_string(),
+            json!([{"entityIds": ["spoof"]}]),
+        );
+        q.insert(
+            RESOURCE_FILTERS_KEY.to_string(),
+            json!({ "hostId": ["h1"] }),
+        );
+        q.insert(
+            EXCLUDED_RESOURCE_FILTERS_KEY.to_string(),
+            json!({ "serviceId": ["s1"] }),
+        );
+        rewrite_resource_entity_filters(&mut q, None, None).await;
+        assert!(q.contains_key(RESOURCE_ENTITY_SCOPES_KEY));
+
+        // bind_security_watchlists error branches: multi-tenant, missing projectId, missing PG, invalid UUID.
+        let mut wl_query = Map::new();
+        wl_query.insert(
+            "src".to_string(),
+            json!({ "_type": "OnWatchlist", "value": "BadIPs" }),
+        );
+
+        let mut mt_caller = CallerContext::root("");
+        mt_caller.is_multi_tenant_query = true;
+        assert!(bind_security_watchlists(&mut wl_query, &mt_caller, None)
+            .await
+            .is_err());
+
+        let mut no_proj_caller = CallerContext::root("");
+        no_proj_caller.tenant_id = None;
+        assert!(
+            bind_security_watchlists(&mut wl_query, &no_proj_caller, None)
+                .await
+                .is_err()
+        );
+
+        let with_proj = CallerContext::root(Uuid::new_v4().to_string());
+        assert!(bind_security_watchlists(&mut wl_query, &with_proj, None)
+            .await
+            .is_err());
+
+        let bad_proj = CallerContext::root("not-a-uuid");
+        assert!(bind_security_watchlists(&mut wl_query, &bad_proj, None)
+            .await
+            .is_err());
     }
 }

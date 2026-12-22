@@ -98,7 +98,7 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
     );
     runtime.also_work(QueueName::RecordCreatedFollowUp);
 
-    // 4. AIInvestigation (shares shutdown_begun watch for graceful hand-back)
+    // 4. AIInvestigation (fail-closed placeholder unless overridden by `ou-app`/`ou-ai`, #16420)
     let ai_timeout = lock_timeout_ms(QueueName::AIInvestigation);
     let ai_consumer: Arc<dyn WorkerJobHandler> = Arc::new(AiInvestigationConsumer::new(
         deps.clone(),

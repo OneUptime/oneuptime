@@ -29,7 +29,8 @@ use ou_telemetry::otlp_codec::{
 };
 use ou_testkit::{TestClickHouseDatabase, VALKEY_URL_VAR};
 use ou_workers::consumers::ai_investigation::{
-    hand_back_ai_run, is_hand_back_allowed, RUN_AI_INVESTIGATION_JOB_NAME,
+    hand_back_ai_run, has_active_subject_lane_run, is_hand_back_allowed,
+    AI_INVESTIGATION_NOT_REGISTERED_MESSAGE, RUN_AI_INVESTIGATION_JOB_NAME,
 };
 use ou_workers::consumers::audit_log_write::AUDIT_LOG_WRITE_JOB_NAME;
 use ou_workers::consumers::marketing_event::sign_marketing_webhook_body;
@@ -43,9 +44,8 @@ use ou_workers::execution::{
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
 use ou_workers::{
-    register_queue_consumers, DriverSettings, ExecutorDeps, JobProcessOutcome, NamedJobRequest,
-    PgQueueBackend, RecordOnCallPolicyStarter, WorkerConfig, WorkerRuntime,
-    TELEMETRY_INSERT_BACKPRESSURE_KEY,
+    register_queue_consumers, ExecutorDeps, JobProcessOutcome, NamedJobRequest, PgQueueBackend,
+    RecordOnCallPolicyStarter, WorkerConfig, WorkerRuntime, TELEMETRY_INSERT_BACKPRESSURE_KEY,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -54,7 +54,6 @@ use sqlx::{PgPool, Row};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -849,7 +848,9 @@ async fn ai_investigation_consumer_claims_enforces_subject_lane_and_hands_back_o
     .execute(&pool)
     .await?;
 
-    // 1. Atomic claim Queued -> Running -> Completed + AIRunEvent written.
+    // 1. Default `AiInvestigationConsumer` fails closed when `ou-ai` is not wired:
+    //    rejects the job with `AI_INVESTIGATION_NOT_REGISTERED_MESSAGE` and NEVER
+    //    falsely marks the `AIRun` row `Completed` or writes `RunStarted` (#16420).
     let run1_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AIRun"
@@ -873,30 +874,43 @@ async fn ai_investigation_consumer_claims_enforces_subject_lane_and_hands_back_o
         .process_next_job(QueueName::AIInvestigation)
         .await?
         .ok_or("expected AIInvestigation run 1")?;
-    assert!(matches!(
-        res1,
-        JobProcessOutcome::OneOff {
-            succeeded: true,
-            ..
-        }
-    ));
+    assert!(
+        matches!(
+            res1,
+            JobProcessOutcome::OneOff {
+                succeeded: false,
+                ..
+            }
+        ),
+        "default AiInvestigationConsumer must fail closed, got {res1:?}"
+    );
+    let last_err: Option<String> = sqlx::query_scalar(
+        r#"SELECT "last_error" FROM "ou_jobs" WHERE "queue" = 'AIInvestigation' ORDER BY "id" DESC LIMIT 1"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        last_err
+            .as_deref()
+            .is_some_and(|e| e.contains(AI_INVESTIGATION_NOT_REGISTERED_MESSAGE)),
+        "unexpected error: {last_err:?}"
+    );
 
     let r1 = sqlx::query(r#"SELECT "status", "attemptCount" FROM "AIRun" WHERE "_id" = $1"#)
         .bind(run1_id)
         .fetch_one(&pool)
         .await?;
-    assert_eq!(r1.try_get::<String, _>("status")?, "Completed");
-    assert_eq!(r1.try_get::<i32, _>("attemptCount")?, 1);
+    assert_eq!(r1.try_get::<String, _>("status")?, "Queued");
+    assert_eq!(r1.try_get::<i32, _>("attemptCount")?, 0);
 
-    let event_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AIRunEvent" WHERE "aiRunId" = $1 AND "eventType" = 'RunStarted'"#,
-    )
-    .bind(run1_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(event_count, 1);
+    let event_count: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIRunEvent" WHERE "aiRunId" = $1"#)
+            .bind(run1_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(event_count, 0);
 
-    // 2. Subject-lane active run check: when one run is Running for `incident_id`, another stays Queued.
+    // 2. Public subject-lane exclusion helper (`has_active_subject_lane_run`).
     let active_run_id = Uuid::new_v4();
     let blocked_run_id = Uuid::new_v4();
     sqlx::query(
@@ -912,34 +926,15 @@ async fn ai_investigation_consumer_claims_enforces_subject_lane_and_hands_back_o
     .execute(&pool)
     .await?;
 
-    runtime
-        .queue_backend()
-        .enqueue(&EnqueueJob::new(
-            QueueName::AIInvestigation.as_str(),
-            json!({ "runId": blocked_run_id.to_string() }),
-        ))
-        .await?;
-    let res2 = runtime
-        .process_next_job(QueueName::AIInvestigation)
-        .await?
-        .ok_or("expected blocked AIInvestigation job")?;
-    assert!(matches!(
-        res2,
-        JobProcessOutcome::OneOff {
-            succeeded: true,
-            ..
-        }
-    ));
-
-    let blocked_status: String =
-        sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
-            .bind(blocked_run_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(
-        blocked_status, "Queued",
-        "subject-lane exclusion must leave second run Queued while another is Running"
+    assert!(
+        has_active_subject_lane_run(&pool, blocked_run_id, Some(incident_id), None, None, None)
+            .await?
     );
+    assert!(
+        !has_active_subject_lane_run(&pool, active_run_id, Some(incident_id), None, None, None)
+            .await?
+    );
+    assert!(!has_active_subject_lane_run(&pool, blocked_run_id, None, None, None, None).await?);
 
     // 3. RemediationExecution and SecurityCaseResponse are NEVER handed back.
     assert!(!is_hand_back_allowed("RemediationExecution"));
@@ -963,64 +958,18 @@ async fn ai_investigation_consumer_claims_enforces_subject_lane_and_hands_back_o
         .await?;
     assert_eq!(rem_status, "Running");
 
-    // 4. End-to-end graceful shutdown hand-back through `WorkerRuntime::run`!
+    // 4. `hand_back_ai_run` hands a Running `Investigation` back to `Queued` with incremented `handedBackCount`.
     let handback_run_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AIRun"
            ("_id", "version", "projectId", "runType", "status", "attemptCount", "handedBackCount")
-           VALUES ($1, 1, $2, 'Investigation', 'Queued', 0, 0)"#,
+           VALUES ($1, 1, $2, 'Investigation', 'Running', 1, 0)"#,
     )
     .bind(handback_run_id)
     .bind(project_id)
     .execute(&pool)
     .await?;
-
-    runtime
-        .queue_backend()
-        .enqueue(&EnqueueJob::new(
-            QueueName::AIInvestigation.as_str(),
-            json!({
-                "runId": handback_run_id.to_string(),
-                "holdUntilShutdown": true
-            }),
-        ))
-        .await?;
-
-    let (stop_tx, stop_rx) = oneshot::channel::<()>();
-    let driver_rt = Arc::clone(&runtime);
-    let driver_task = tokio::spawn(async move {
-        driver_rt
-            .run(
-                DriverSettings {
-                    drain: Duration::from_secs(5),
-                    ..DriverSettings::default()
-                },
-                async move {
-                    let _ = stop_rx.await;
-                },
-            )
-            .await
-    });
-
-    // Wait until the driver claims the run and moves it to Running.
-    let mut became_running = false;
-    for _ in 0..100 {
-        let status: String = sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
-            .bind(handback_run_id)
-            .fetch_one(&pool)
-            .await?;
-        if status == "Running" {
-            became_running = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(became_running, "AIRun did not transition to Running");
-
-    // Trigger graceful shutdown; consumer must hand the run back to Queued.
-    let _ = stop_tx.send(());
-    let run_report = driver_task.await??;
-    assert!(run_report.unfinished.is_empty());
+    assert!(hand_back_ai_run(&pool, handback_run_id, 1, "Investigation").await?);
 
     let handed = sqlx::query(
         r#"SELECT "status", "handedBackCount", "attemptCount" FROM "AIRun" WHERE "_id" = $1"#,
