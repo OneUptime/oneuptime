@@ -590,12 +590,13 @@ pub(crate) async fn change_plan(
         ));
     }
 
-    let end_trial_at = parse_optional_end_trial_at(data)?;
+    // Node's `PUT /project/:id/change-plan` never accepts a client-supplied `endTrialAt`
+    // (trial extensions are strictly master-admin-only via `extend-trial` / `admin-change-plan`).
     perform_change_plan(
         &state,
         &project_id,
         payment_provider_plan_id,
-        end_trial_at,
+        None,
         !is_master_admin,
     )
     .await?;

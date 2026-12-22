@@ -432,6 +432,19 @@ impl PgCoreStore {
                 .execute(&self.pool)
                 .await
                 .map_err(failed)?;
+        } else if record.backup_codes_total_count <= record.backup_code_hashes.len() {
+            // Fresh generation or regeneration (Node's `hardDeleteBy({ userId })`):
+            // remove ALL prior backup code rows including spent (`usedAt IS NOT NULL`) ones
+            // so total/unused counts reset cleanly to the new batch size.
+            sqlx::query(
+                r#"DELETE FROM "UserTwoFactorBackupCode" WHERE "userId" = $1
+                   AND ("usedAt" IS NOT NULL OR NOT ("codeHash" = ANY($2)))"#,
+            )
+            .bind(user)
+            .bind(&record.backup_code_hashes)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
         } else {
             sqlx::query(
                 r#"DELETE FROM "UserTwoFactorBackupCode" WHERE "userId" = $1 AND "usedAt" IS NULL

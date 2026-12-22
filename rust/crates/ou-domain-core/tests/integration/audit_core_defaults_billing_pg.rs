@@ -1457,13 +1457,13 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hooks.marketplace_changes.lock().len(), 1);
 
-    // 3c. Card change_plan fallback path (BillingError::NotEnabled from change_plan_full) + bad endTrialAt
+    // 3c. Card change_plan fallback path (BillingError::NotEnabled from change_plan_full) + bad endTrialAt on admin-change-plan
     let (st, _) = req_json(
         &app,
         Method::PUT,
-        &format!("/project/{project_id}/change-plan"),
-        &owner_tok,
-        Some(&project_id.to_string()),
+        &format!("/project/{project_id}/admin-change-plan"),
+        &master_tok,
+        None,
         Some(json!({ "data": { "paymentProviderPlanId": "plan_scale_m", "endTrialAt": "not-a-date" } })),
     )
     .await?;
