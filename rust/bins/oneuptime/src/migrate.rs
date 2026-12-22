@@ -2876,21 +2876,19 @@ mod tests {
         .map_err(|e| format!("{e:?}"))?;
         assert_eq!(ready_out, "database schema is current");
 
-        // Missing a baseline data migration hits PgError::DataMigrationsBehind branch
-        if let Some(first_dm) = baseline.data_migrations().first() {
-            sqlx::query(r#"UPDATE "DataMigrations" SET "executed" = false WHERE "name" = $1"#)
-                .bind(first_dm)
-                .execute(&ready_pool)
-                .await?;
-            assert!(matches!(
-                check_schema_readiness_once(&ready_pool, baseline, &[]).await,
-                Err(SchemaPending::Other(ref msg)) if msg.contains("baseline data migration(s) pending")
-            ));
-            sqlx::query(r#"UPDATE "DataMigrations" SET "executed" = true WHERE "name" = $1"#)
-                .bind(first_dm)
-                .execute(&ready_pool)
-                .await?;
-        }
+        // Missing an unported baseline data migration hits PgError::DataMigrationsBehind branch.
+        // All embedded 18.7.6 data migrations are now run by this release (#16309), so build a
+        // synthetic baseline carrying an unported data migration name to exercise the branch.
+        let unported_baseline = ou_db_pg::Baseline::parse(
+            "SELECT 1;",
+            "1717605043663\tInitialMigration1717605043663\n",
+            "CustomUnportedBaselineMigration\n",
+            r#"{"_id": "00000000-0000-0000-0000-000000000000", "version": 1}"#,
+        )?;
+        assert!(matches!(
+            check_schema_readiness_once(&ready_pool, &unported_baseline, &[]).await,
+            Err(SchemaPending::Other(ref msg)) if msg.contains("baseline data migration(s) pending")
+        ));
 
         // plan_with_bridge validation errors (duplicate migration name & online DDL violation)
         let (_bridge_db, bridge_pool) =
