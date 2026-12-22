@@ -592,9 +592,14 @@ pub async fn run_pre17_data_migration(
 mod tests {
     use super::*;
     use crate::global_config::UPDATE_GLOBAL_CONFIG_FROM_ENV;
-    use crate::migrations_17x::MIGRATIONS_17X;
+    use crate::migrations_17x::{DomainMigrationFuture, MIGRATIONS_17X};
+    use crate::migrations_18x::migrations_18x_tests::mock_ch::MockClickHouse;
     use crate::migrations_18x::MIGRATIONS_18X;
+    use crate::test_support::{migrated, TestResult};
+    use ou_db_ch::{ClickHouseBaseline, ClusterTarget};
     use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
 
     #[test]
     fn pre17_17x_and_18x_cover_every_embedded_baseline_data_migration_in_exact_order(
@@ -661,53 +666,90 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn every_pre17_migration_has_a_concrete_dispatch_branch() {
-        let mod_src = include_str!("mod.rs");
-        let early_src = include_str!("postgres_early.rs");
-        let ch_src = include_str!("clickhouse.rs");
-        let dispatch_section = mod_src
-            .split("pub async fn run_pre17_data_migration")
-            .nth(1)
-            .unwrap_or_default();
-        let ch_dispatch_section = ch_src
-            .split("async fn run_pre17_clickhouse_migration")
-            .nth(1)
-            .unwrap_or_default();
+    #[derive(Debug, Default)]
+    struct RecordingDomainRunner {
+        dispatched: Arc<Mutex<Vec<String>>>,
+    }
 
-        for name in MIGRATIONS_PRE17 {
-            if NOOP_OR_BASELINE_MIGRATIONS_PRE17.contains(name)
-                || DOMAIN_DATA_MIGRATIONS_PRE17.contains(name)
-            {
-                continue;
-            }
-            let quoted = format!("\"{name}\"");
-            let in_mod = dispatch_section.contains(&quoted);
-            let in_early = early_src.contains(&quoted);
-            assert!(
-                in_mod || in_early,
-                "pre-17 migration {name} has no dispatch arm in mod.rs or postgres_early.rs"
-            );
-            if in_mod && dispatch_section.contains(&format!("{quoted}\n"))
-                || ch_dispatch_section.contains(&quoted)
-            {
-                // ClickHouse migrations routed from mod.rs must also be matched in clickhouse.rs.
-                if mod_src
-                    .split("// ClickHouse & PG+CH pre-17 (17)")
-                    .nth(1)
-                    .is_some_and(|s| {
-                        s.split("match ch")
-                            .next()
-                            .unwrap_or_default()
-                            .contains(&quoted)
-                    })
-                {
-                    assert!(
-                        ch_dispatch_section.contains(&quoted),
-                        "ClickHouse pre-17 migration {name} missing arm in clickhouse.rs"
-                    );
-                }
-            }
+    impl DomainDataMigrationRunner for RecordingDomainRunner {
+        fn run_domain_migration<'a>(&'a self, name: &'a str) -> DomainMigrationFuture<'a> {
+            let dispatched = Arc::clone(&self.dispatched);
+            let name = name.to_string();
+            Box::pin(async move {
+                dispatched.lock().await.push(name);
+                Ok(())
+            })
         }
+    }
+
+    #[tokio::test]
+    async fn every_pre17_migration_dispatches_at_runtime() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let baseline = ClickHouseBaseline::embedded()?;
+        let target = ClusterTarget::new("oneuptime", "oneuptime", None)?;
+        let mock_ch = MockClickHouse::start(|_path, sql| {
+            if sql.contains("FROM system.tables") {
+                return (200, "{\"found\":0}\n".to_string());
+            }
+            (200, String::new())
+        })
+        .await?;
+        let ctx = ClickHouseMigrationContext {
+            client: &mock_ch.client,
+            baseline,
+            target: &target,
+        };
+        let runner = RecordingDomainRunner::default();
+
+        // Execute every single one of the 199 pre-17 data migrations through
+        // the real runtime dispatcher against a migrated PostgreSQL database,
+        // mock ClickHouse server, and recording domain runner.
+        for &name in MIGRATIONS_PRE17 {
+            let outcome = run_pre17_data_migration(
+                name,
+                &pool,
+                "dispatch-test-secret",
+                Some(ctx),
+                Some(&runner),
+            )
+            .await;
+            let result = outcome.ok_or_else(|| {
+                format!("pre-17 migration {name} returned None from run_pre17_data_migration")
+            })?;
+            result.map_err(|err| {
+                format!("pre-17 migration {name} failed during runtime dispatch: {err}")
+            })?;
+        }
+
+        // Verify all 30 domain-backed migrations were actually routed to the
+        // domain runner, and fail explicitly when no runner is provided.
+        let dispatched: BTreeSet<String> = runner.dispatched.lock().await.iter().cloned().collect();
+        let expected_domain: BTreeSet<String> = DOMAIN_DATA_MIGRATIONS_PRE17
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        assert_eq!(dispatched, expected_domain);
+        for &name in DOMAIN_DATA_MIGRATIONS_PRE17 {
+            let missing_runner =
+                run_pre17_data_migration(name, &pool, "dispatch-test-secret", Some(ctx), None)
+                    .await
+                    .ok_or("expected Some for domain migration")?;
+            assert!(
+                missing_runner.is_err(),
+                "domain migration {name} must fail when no domain runner is provided"
+            );
+        }
+
+        // Unknown migration names must return None (never silently succeed).
+        assert!(run_pre17_data_migration(
+            "NoSuchPre17Migration",
+            &pool,
+            "dispatch-test-secret",
+            Some(ctx),
+            Some(&runner),
+        )
+        .await
+        .is_none());
+        Ok(())
     }
 }

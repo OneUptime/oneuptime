@@ -229,13 +229,14 @@ impl ScimBearerTokenHooks {
         Self { encryption_secret }
     }
 
-    fn current_secret(&self) -> String {
+    fn current_secret(&self) -> Result<String, DbError> {
         let guard = self.encryption_secret.read();
-        if guard.is_empty() {
-            "secret".to_string()
-        } else {
-            guard.clone()
+        if guard.trim().is_empty() {
+            return Err(DbError::BadData(
+                "Encryption secret is not configured; cannot hash SCIM bearer token.".to_string(),
+            ));
         }
+        Ok(guard.clone())
     }
 }
 
@@ -258,7 +259,7 @@ impl ModelHooks for ScimBearerTokenHooks {
                 .insert("bearerToken".to_string(), Value::String(raw));
             return Ok(OnCreate::new(create_by));
         }
-        let secret = self.current_secret();
+        let secret = self.current_secret()?;
         let hashed = hash_scim_bearer_token(&raw, &secret);
         create_by
             .data
@@ -292,7 +293,7 @@ impl ModelHooks for ScimBearerTokenHooks {
             .and_then(extract_bearer_token_input)
             .filter(|s| !s.is_empty() && !is_stored_bearer_hash(s))
         {
-            let secret = self.current_secret();
+            let secret = self.current_secret()?;
             let hashed = hash_scim_bearer_token(&raw, &secret);
             update_by
                 .data

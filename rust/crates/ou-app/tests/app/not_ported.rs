@@ -1,38 +1,28 @@
-//! What this server does less of than Node did (`ou_app::not_ported`,
-//! #14403): every refusal a route answers is in the register with its
-//! routes and issue, every table whose Node service had hooks has hooks of
-//! its own here or an entry that says what is not done, and the register
-//! says nothing that is no longer so.
+//! Parity guards for the Rust port (#14403): no route in the composed server
+//! answers that it is not served yet, and every table whose Node service had
+//! model hooks has hooks of its own here (or is documented as handled outside
+//! the per-table hook registry).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ou_app::database::{register_model_hooks, workflow_hook_deps};
-use ou_app::not_ported::{NOT_PORTED_HOOKS, NOT_PORTED_ROUTES};
 use ou_config::EnvSource;
 use ou_db_pg::PgHookRegistry;
 use ou_model_hooks::ModelHookDeps;
 use ou_workers::catalog::core_job_catalog;
-use ou_workers::not_ported::{is_not_run, Gap};
+use ou_workers::not_ported::is_not_run;
 
 use crate::support::{unreachable_pool, TestResult};
 
 /// How a route says that what it was asked is not served.
 const REFUSAL: &str = "not served by this OneUptime server yet.";
 
-/// The first issue of the Rust port's epic: a register entry names one at
-/// least as recent.
-const EPIC: u32 = 14_394;
-
 /// The refusals in the source that no route answers, and why: each is the
 /// answer of a provider the production composition replaces with a live one,
 /// of a store without its PostgreSQL pool, which production always gives, or
 /// a constant nothing reads.
 const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
-    (
-        "{singular_name} is not served by this OneUptime server yet.",
-        "the answer for the tables not_served::NOT_SERVED names, and it names none",
-    ),
     (
         "Adding a Meraki organization's devices is not served by this OneUptime server yet.",
         "a constant nothing reads: the route adds the devices",
@@ -114,11 +104,6 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "production takes them with LiveVideoCallOAuthProvider",
     ),
 ];
-
-/// The refusals only the enterprise module (`ee/Rust/ou-ee`) answers, whose
-/// source this test, of the Community Edition, does not read: the module's own
-/// tests check it answers each as the register says. None today.
-const ANSWERED_IN_THE_ENTERPRISE_MODULE: &[&str] = &[];
 
 /// The tables whose Node hooks the enterprise module ports
 /// (`ee/Rust/ou-ee`), which this test, of the Community Edition, does not
@@ -301,40 +286,19 @@ pub fn not_run_core_jobs() -> BTreeSet<String> {
 }
 
 #[test]
-fn every_refusal_in_the_source_is_in_the_register_or_answered_by_no_route() -> TestResult {
+fn every_refusal_in_the_source_is_answered_by_no_route() -> TestResult {
     let found = refusals_in_the_source()?;
-    let registered: BTreeSet<&str> = NOT_PORTED_ROUTES.iter().map(|entry| entry.answer).collect();
     let unanswered: BTreeSet<&str> = ANSWERED_BY_NO_ROUTE
         .iter()
         .map(|(answer, _)| *answer)
         .collect();
     let unlisted: Vec<&String> = found
         .iter()
-        .filter(|answer| {
-            !registered.contains(answer.as_str()) && !unanswered.contains(answer.as_str())
-        })
+        .filter(|answer| !unanswered.contains(answer.as_str()))
         .collect();
     assert!(
         unlisted.is_empty(),
-        "refusals in the source that ou_app::not_ported::NOT_PORTED_ROUTES does not name: add each, with the routes that answer it and the issue that tracks them: {unlisted:#?}"
-    );
-    let gone: Vec<&&str> = registered
-        .iter()
-        .filter(|answer| {
-            !found.contains(**answer) && !ANSWERED_IN_THE_ENTERPRISE_MODULE.contains(*answer)
-        })
-        .collect();
-    let unregistered: Vec<&&str> = ANSWERED_IN_THE_ENTERPRISE_MODULE
-        .iter()
-        .filter(|answer| !registered.contains(**answer))
-        .collect();
-    assert!(
-        unregistered.is_empty(),
-        "ANSWERED_IN_THE_ENTERPRISE_MODULE names refusals NOT_PORTED_ROUTES does not: {unregistered:#?}"
-    );
-    assert!(
-        gone.is_empty(),
-        "NOT_PORTED_ROUTES names refusals no longer in the source: remove them: {gone:#?}"
+        "unexpected route refusals in the source (every Node route is ported): {unlisted:#?}"
     );
     let stale: Vec<&&str> = unanswered
         .iter()
@@ -344,89 +308,13 @@ fn every_refusal_in_the_source_is_in_the_register_or_answered_by_no_route() -> T
         stale.is_empty(),
         "ANSWERED_BY_NO_ROUTE names refusals no longer in the source: remove them: {stale:#?}"
     );
-    let both: Vec<&&str> = registered.intersection(&unanswered).collect();
-    assert!(
-        both.is_empty(),
-        "refusals both in the register and answered by no route: {both:#?}"
-    );
     Ok(())
-}
-
-#[test]
-fn the_registers_are_in_order_and_name_their_issues() {
-    let methods = ["GET", "POST", "PUT", "PATCH", "DELETE"];
-    assert!(
-        NOT_PORTED_ROUTES.is_empty(),
-        "every route from Node is now ported (#14403)"
-    );
-    assert!(
-        NOT_PORTED_HOOKS.is_empty(),
-        "every model hook from Node is now ported (#14403)"
-    );
-    for pair in NOT_PORTED_ROUTES.windows(2) {
-        if let [before, after] = pair {
-            assert!(
-                before.answer < after.answer,
-                "the routes' register is sorted by answer, once each: {:?} then {:?}",
-                before.answer,
-                after.answer
-            );
-        }
-    }
-    for entry in NOT_PORTED_ROUTES {
-        assert!(entry.answer.ends_with(REFUSAL), "{entry:?}");
-        assert!(entry.issue >= EPIC, "{entry:?}");
-        assert!(!entry.routes.is_empty(), "{entry:?}");
-        assert!(
-            entry.routes.windows(2).all(|pair| pair[0] < pair[1]),
-            "{entry:?}: its routes are sorted, once each"
-        );
-        for route in entry.routes {
-            // Under /api, or where an agent's ingest routes are served.
-            let (verbs, path) = route.split_once(" /").unwrap_or(("", ""));
-            assert!(
-                !path.is_empty() && verbs.split(", ").all(|verb| methods.contains(&verb)),
-                "{route:?}: a route is its methods, then its path as served"
-            );
-        }
-    }
-    for pair in NOT_PORTED_HOOKS.windows(2) {
-        if let [before, after] = pair {
-            assert!(
-                before.table < after.table,
-                "the hooks' register is sorted by table, once each: {} then {}",
-                before.table,
-                after.table
-            );
-        }
-    }
-    for entry in NOT_PORTED_HOOKS {
-        assert!(entry.issue >= EPIC, "{entry:?}");
-        assert!(!entry.when.is_empty(), "{entry:?}");
-        assert!(
-            entry.missing.ends_with('.') && entry.missing.len() > 20,
-            "{entry:?}: say in a sentence what Node's hooks did that is not done"
-        );
-    }
 }
 
 #[tokio::test]
 async fn every_table_with_node_hooks_has_its_own_here_or_says_why_not() -> TestResult {
     let registry = server_hooks()?;
     let own: BTreeSet<&str> = registry.tables_with_own_hooks().into_iter().collect();
-    // A table whose entry says none of Node's hooks' work is done has no hook
-    // of its own here; one whose entry says Partial may.
-    for entry in NOT_PORTED_HOOKS
-        .iter()
-        .filter(|entry| entry.gap == Gap::NotRun)
-    {
-        assert!(
-            !own.contains(entry.table),
-            "the server registers hooks of its own for {}: make its entry Partial and say what is still missing, or remove it",
-            entry.table
-        );
-    }
-    let registered: BTreeSet<&str> = NOT_PORTED_HOOKS.iter().map(|entry| entry.table).collect();
     let elsewhere: BTreeSet<&str> = PORTED_OUTSIDE_THE_HOOKS
         .iter()
         .map(|(table, _)| *table)
@@ -437,22 +325,20 @@ async fn every_table_with_node_hooks_has_its_own_here_or_says_why_not() -> TestR
     let unaccounted: Vec<&str> = node
         .iter()
         .copied()
-        .filter(|table| {
-            !own.contains(table) && !registered.contains(table) && !elsewhere.contains(table)
-        })
+        .filter(|table| !own.contains(table) && !elsewhere.contains(table))
         .collect();
     assert!(
         unaccounted.is_empty(),
-        "tables whose Node service had hooks, with none here and no entry in ou_app::not_ported::NOT_PORTED_HOOKS: port their hooks or add an entry saying what is not done: {unaccounted:#?}"
+        "tables whose Node service had hooks, with none here and not accounted for in PORTED_OUTSIDE_THE_HOOKS / PORTED_IN_THE_ENTERPRISE_MODULE: {unaccounted:#?}"
     );
     let redundant: Vec<&str> = elsewhere
         .iter()
         .copied()
-        .filter(|table| own.contains(table) || registered.contains(table))
+        .filter(|table| own.contains(table))
         .collect();
     assert!(
         redundant.is_empty(),
-        "tables listed as ported elsewhere that have hooks here or a register entry: {redundant:#?}"
+        "tables listed as ported elsewhere that have hooks here: {redundant:#?}"
     );
     Ok(())
 }

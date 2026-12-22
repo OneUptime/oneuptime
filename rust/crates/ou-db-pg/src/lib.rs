@@ -58,6 +58,7 @@ pub mod server_products;
 pub mod service;
 pub mod session;
 pub mod session_audit;
+pub mod sql_guard;
 pub mod sql_script;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
@@ -69,8 +70,8 @@ pub mod workspace_messaging;
 
 pub use access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
 pub use baseline::{
-    Baseline, BaselineStep, DatabaseState, TypeOrmMigration, DATA_MIGRATIONS_NOT_YET_PORTED,
-    DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, DEFAULT_CHUNK_STATEMENTS,
+    Baseline, BaselineStep, DatabaseState, TypeOrmMigration, DATA_MIGRATIONS_RUN_BY_THIS_RELEASE,
+    DEFAULT_CHUNK_STATEMENTS,
 };
 pub use bridge_18x::{all_bridge_migrations, BridgeMigration, BridgeStep};
 pub use bridge_custom::{backfill_incident_custom_field_variable_keys_on_pool, BridgeSqlParam};

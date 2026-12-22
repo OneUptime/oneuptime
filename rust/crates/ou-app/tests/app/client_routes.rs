@@ -32,7 +32,6 @@ use axum::Router;
 use futures::stream::{self, StreamExt};
 use http_body_util::BodyExt;
 use ou_app::keys::token_signing_key;
-use ou_app::not_ported::NOT_PORTED_ROUTES;
 use ou_app::BootStep;
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
 use ou_auth::store::{IdentityStore, UserRecord};
@@ -292,31 +291,6 @@ fn not_served_yet(answer: &Answer) -> Option<String> {
     Some(message)
 }
 
-/// The refusal `ou_app::not_ported`'s register says `method uri` answers,
-/// if it names the route: `:name` in its paths takes any one segment.
-fn registered_refusal(method: &Method, uri: &str) -> Option<&'static str> {
-    let path = uri.split(['?', '#']).next().unwrap_or(uri);
-    let asked: Vec<&str> = path.split('/').collect();
-    NOT_PORTED_ROUTES.iter().find_map(|entry| {
-        entry
-            .routes
-            .iter()
-            .any(|route| {
-                let Some((verb, pattern)) = route.split_once(' ') else {
-                    return false;
-                };
-                let segments: Vec<&str> = pattern.split('/').collect();
-                verb == method.as_str()
-                    && segments.len() == asked.len()
-                    && segments
-                        .iter()
-                        .zip(&asked)
-                        .all(|(want, got)| want.starts_with(':') || want == got)
-            })
-            .then_some(entry.answer)
-    })
-}
-
 /// The requests that go with a route: as no one, and as the owner of a project.
 struct Callers<'a> {
     anonymous: &'a [(&'a str, &'a str)],
@@ -337,12 +311,6 @@ async fn verdict(
     let ask_as_owner = !uri.starts_with("/api/identity/");
     let mut said: Option<String> = None;
     for method in methods_of(&route.method)? {
-        // The register's word for it, which holds when the handler refuses
-        // what it is sent here first (an empty body, an id no record has).
-        if let Some(refusal) = registered_refusal(&method, &uri) {
-            said = Some(refusal.to_string());
-            continue;
-        }
         let Some(first) = answer(router, &method, &uri, callers.anonymous).await? else {
             return Ok(Verdict::Served);
         };

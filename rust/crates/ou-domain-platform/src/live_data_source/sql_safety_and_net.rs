@@ -9,6 +9,9 @@ use chrono::{DateTime, TimeZone, Utc};
 use ou_database_agent::statements::{
     has_balanced_parens, strip_sql_comments_and_literals_for_dialect, SqlReadOnlyDialect,
 };
+use ou_db_pg::sql_guard::{
+    strip_postgres_comments_and_string_literals, strip_postgres_literals_and_comments,
+};
 use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -148,6 +151,48 @@ pub fn validate_read_only_sql_for_dialect(
         }
     }
 
+    // For PostgreSQL (and conservative Generic mode), also verify with the shared
+    // PostgreSQL lexical scanner in `ou_db_pg::sql_guard`:
+    // 1. Re-check single-statement integrity under PostgreSQL `E'...'` backslash
+    //    escape-string semantics so `E'\''` / `E'\\'` cannot desynchronize scanners.
+    // 2. Scan with string literals blanked and quoted identifiers preserved so
+    //    quoted server-side function calls like `"pg_read_file"('/etc/passwd')`
+    //    or `pg_catalog."dblink"(...)` cannot evade the denylist.
+    if matches!(
+        dialect,
+        SqlReadOnlyDialect::Postgres | SqlReadOnlyDialect::Generic
+    ) {
+        let pg_stripped = strip_postgres_literals_and_comments(sql)?;
+        let pg_trimmed = pg_stripped.trim_end();
+        let pg_trimmed = pg_trimmed.strip_suffix(';').unwrap_or(pg_trimmed);
+        if pg_trimmed.contains(';') {
+            return Err("Only a single SQL statement is allowed per query.".to_string());
+        }
+        let pg_without_strings = strip_postgres_comments_and_string_literals(sql)?;
+        for &(_, end, word) in &extract_sql_words_with_spans(&pg_without_strings) {
+            if !is_followed_by_optional_quote_and_open_paren(&pg_without_strings, end) {
+                continue;
+            }
+            let lower = word.to_ascii_lowercase();
+            if lower.starts_with("xp_") || lower.starts_with("sp_") {
+                return Err(
+                    "Query contains system stored procedures (sp_*/xp_*), which is not allowed in read-only data source queries."
+                        .to_string(),
+                );
+            }
+            if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str()) {
+                return Err(format!(
+                    "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."
+                ));
+            }
+            if FORBIDDEN_SQL_CALL_FUNCTIONS.contains(&lower.as_str()) {
+                return Err(format!(
+                    "Query contains an external or filesystem function call that is not allowed in read-only data source queries: {lower}()."
+                ));
+            }
+        }
+    }
+
     Ok(first)
 }
 
@@ -156,6 +201,12 @@ fn is_followed_by_open_paren(stripped: &str, after_word: usize) -> bool {
         .bytes()
         .find(|b| !b.is_ascii_whitespace())
         == Some(b'(')
+}
+
+fn is_followed_by_optional_quote_and_open_paren(stripped: &str, after_word: usize) -> bool {
+    let rest = stripped[after_word..].trim_start();
+    let rest = rest.strip_prefix('"').unwrap_or(rest).trim_start();
+    rest.starts_with('(')
 }
 
 fn extract_sql_words_with_spans(stripped: &str) -> Vec<(usize, usize, &str)> {

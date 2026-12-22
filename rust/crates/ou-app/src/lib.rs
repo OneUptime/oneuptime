@@ -57,7 +57,6 @@ pub mod mail;
 pub mod mcp_docs;
 pub mod milestones;
 pub mod not_ported;
-pub mod not_served;
 pub mod own_telemetry;
 pub mod platform;
 pub mod probes;

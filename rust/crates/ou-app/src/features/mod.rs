@@ -1068,10 +1068,8 @@ fn feature_set_name(feature_set: Option<FeatureSet>) -> &'static str {
 }
 
 impl FeatureMounts {
-    /// Says in the log what was mounted, and what was not and why, and what
-    /// the server does less of than Node did ([`crate::not_ported::log`]).
+    /// Says in the log what was mounted, and what was not and why.
     pub fn log(&self) {
-        crate::not_ported::log();
         for mounted in &self.mounted {
             let (feature_set, router) = (feature_set_name(mounted.feature_set), mounted.router);
             tracing::info!(feature_set, router, "mounted");
