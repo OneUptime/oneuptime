@@ -355,9 +355,7 @@ pub(super) async fn handle_call_status_callback_per_log(
     if log.status.as_deref() == Some("Voicemail") {
         crate::delivery_reports::count_twilio_call_report("Voicemail", message, lasted);
     }
-    if alt_callbacks::is_call_status_before_outcome(log.status.as_deref())
-        || log.status.as_deref() == Some("Success")
-    {
+    if alt_callbacks::is_call_status_before_outcome(log.status.as_deref()) {
         if let Err(err) = store
             .update_call_log_status(&log.id, next_status, None, error_code)
             .await
@@ -488,8 +486,7 @@ pub(super) async fn handle_call_amd_callback(
         }
     }
 
-    let can_mark_voicemail = alt_callbacks::is_call_status_before_outcome(log.status.as_deref())
-        || log.status.as_deref() == Some("Success");
+    let can_mark_voicemail = alt_callbacks::is_call_status_before_outcome(log.status.as_deref());
     if can_mark_voicemail {
         let msg = format!("Call was answered by an answering machine ({answered_by}).");
         if let Err(err) = store
@@ -926,9 +923,7 @@ pub(super) async fn handle_gateway_status_callback_per_log(
         return json_error(StatusCode::FORBIDDEN, "invalid gateway callback");
     }
     if let Some(next_status) = map_gateway_call_status(raw_status) {
-        if alt_callbacks::is_call_status_before_outcome(log.status.as_deref())
-            || log.status.as_deref() == Some("Success")
-        {
+        if alt_callbacks::is_call_status_before_outcome(log.status.as_deref()) {
             let default_msg = format!("Gateway reported call status: {next_status}.");
             let msg = status_message.unwrap_or(&default_msg);
             if let Err(err) = store

@@ -1085,7 +1085,19 @@ pub async fn handle_azure_acs_call_events(
                 map_azure_dtmf_tone(tone),
                 log.user_on_call_log_timeline_id.as_deref(),
             ) {
-                let _ = store.apply_on_call_keypad_digit(tid, digit).await;
+                if let Err(err) = store.apply_on_call_keypad_digit(tid, digit).await {
+                    tracing::error!(
+                        error = %err,
+                        timeline_id = tid,
+                        digit,
+                        call_log_id = %log.id,
+                        "Failed to apply Azure ACS DTMF keypad digit on on-call timeline"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "failed to apply keypad action",
+                    );
+                }
             }
             continue;
         }
@@ -1240,12 +1252,38 @@ pub async fn handle_sinch_voice_callback(
             .and_then(Value::as_str)
             .unwrap_or("");
         if let Some(store) = &state.data_store {
-            if let Ok(Some(log)) = store.find_call_log_by_provider_call_id(call_id).await {
-                if !may_report_on(&signed_by, log.project_id.as_deref()) {
-                    return refused();
+            match store.find_call_log_by_provider_call_id(call_id).await {
+                Ok(Some(log)) => {
+                    if !may_report_on(&signed_by, log.project_id.as_deref()) {
+                        return refused();
+                    }
+                    if let Some(tid) = log.user_on_call_log_timeline_id.as_deref() {
+                        if let Err(err) = store.apply_on_call_keypad_digit(tid, digit).await {
+                            tracing::error!(
+                                error = %err,
+                                timeline_id = tid,
+                                digit,
+                                call_log_id = %log.id,
+                                "Failed to apply Sinch DTMF keypad digit on on-call timeline"
+                            );
+                            return json_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "failed to apply keypad action",
+                            );
+                        }
+                    }
                 }
-                if let Some(tid) = log.user_on_call_log_timeline_id.as_deref() {
-                    let _ = store.apply_on_call_keypad_digit(tid, digit).await;
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::error!(
+                        error = %err,
+                        provider_call_id = call_id,
+                        "Failed to look up CallLog for Sinch PIE callback"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "failed to look up call log",
+                    );
                 }
             }
         }
@@ -1385,7 +1423,19 @@ pub async fn handle_sip_voice_gateway_status_callback(
 
     if let (Some(digit), Some(tid)) = (dtmf_digit, log.user_on_call_log_timeline_id.as_deref()) {
         if matches!(digit, "1" | "2" | "3") {
-            let _ = store.apply_on_call_keypad_digit(tid, digit).await;
+            if let Err(err) = store.apply_on_call_keypad_digit(tid, digit).await {
+                tracing::error!(
+                    error = %err,
+                    timeline_id = tid,
+                    digit,
+                    call_log_id = %log.id,
+                    "Failed to apply SIP Voice Gateway DTMF keypad digit on on-call timeline"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "failed to apply keypad action",
+                );
+            }
         }
     }
 

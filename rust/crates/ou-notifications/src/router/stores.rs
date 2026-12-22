@@ -544,6 +544,15 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         Ok(())
     }
 
+    /// Whether the project has Twilio answering-machine / voicemail detection enabled
+    /// (`Project.detectVoicemailOnCalls`, defaulting to `true` when unset).
+    async fn is_project_voicemail_detection_enabled(
+        &self,
+        _project_id: &str,
+    ) -> Result<bool, DbError> {
+        Ok(true)
+    }
+
     /// Records what an SMS that went out on the server's account cost its project
     /// (`SmsLog.smsCostInUSDCents`).
     async fn set_sms_log_cost(
