@@ -282,7 +282,8 @@ pub fn parse_openbsd_top_memory(total_bytes: u64, content: &str) -> Option<Memor
 }
 
 /// Parses FreeBSD (`"{ sec = 1700000000, usec = 12345 } ..."`) or OpenBSD (`"1700000000"`)
-/// `sysctl -n kern.boottime` into `(boot_time_secs, uptime_seconds)`.
+/// or macOS (`"{ sec = 1700000000, usec = 12345 } ..."`) `sysctl -n kern.boottime` into
+/// `(boot_time_secs, uptime_seconds)`.
 pub fn parse_bsd_boottime(content: &str, now_secs: u64) -> Option<(u64, u64)> {
     let trimmed = content.trim();
     let boot = if let Some(idx) = trimmed.find("sec =") {
@@ -297,6 +298,35 @@ pub fn parse_bsd_boottime(content: &str, now_secs: u64) -> Option<(u64, u64)> {
             .and_then(|s| s.parse::<u64>().ok())?
     };
     Some((boot, now_secs.saturating_sub(boot)))
+}
+
+/// Normalizes a raw host identifier (e.g. FreeBSD `/etc/hostid`, `sysctl -n kern.hostuuid`,
+/// OpenBSD `sysctl -n hw.uuid`, or Windows `MachineGuid`), returning `None` for empty strings
+/// or placeholder all-zero UUIDs.
+pub fn parse_host_id_text(content: &str) -> Option<String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() || trimmed == "00000000-0000-0000-0000-000000000000" {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Parses macOS `ioreg -rd1 -c IOPlatformExpertDevice` output and extracts the
+/// `IOPlatformUUID` value (stable hardware host identifier matching `gopsutil` on Darwin).
+pub fn parse_macos_platform_uuid(content: &str) -> Option<String> {
+    for line in content.lines() {
+        if !line.contains("IOPlatformUUID") {
+            continue;
+        }
+        let Some((_, raw_val)) = line.split_once('=') else {
+            continue;
+        };
+        let cleaned = raw_val.trim().trim_matches('"').trim();
+        if let Some(id) = parse_host_id_text(cleaned) {
+            return Some(id);
+        }
+    }
+    None
 }
 
 /// Parses POSIX `df -kP` output into [`BasicDiskMetrics`] (used on macOS and BSDs).
@@ -574,8 +604,12 @@ pub fn parse_windows_cim_snapshot(
             .get("uptimeSeconds")
             .and_then(|v| v.as_u64())
             .unwrap_or(0),
-        boot_time: 0,
-        host_id: String::new(),
+        boot_time: val.get("bootTime").and_then(|v| v.as_u64()).unwrap_or(0),
+        host_id: val
+            .get("hostId")
+            .and_then(|v| v.as_str())
+            .and_then(parse_host_id_text)
+            .unwrap_or_default(),
         virtualization_system: String::new(),
         virtualization_role: String::new(),
         num_processes: processes.len() as u64,
