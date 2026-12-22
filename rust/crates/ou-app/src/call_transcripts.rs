@@ -66,7 +66,7 @@ impl ConnectionTokens for VideoCallSignIns {
     async fn token(&self, connection_id: Uuid) -> Result<ConnectionToken, TokenError> {
         let token = self
             .store
-            .get_access_token(&self.pool, connection_id, Utc::now())
+            .get_access_token(&self.pool, connection_id, None, Utc::now())
             .await
             .map_err(|error| token_error(&error))?;
         Ok(ConnectionToken {
