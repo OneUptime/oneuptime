@@ -519,18 +519,21 @@ fn parse_rfc3339_utc(val: Option<&Value>) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
-#[allow(clippy::too_many_arguments)]
+struct WorkflowVersionRow<'a> {
+    workflow_id: &'a str,
+    project_id: &'a str,
+    version_number: i64,
+    version_type: &'a str,
+    restored_from_version_number: Option<i64>,
+    graph: &'a Value,
+    changes: &'a [String],
+    change_count: i64,
+    user_id: Option<&'a str>,
+}
+
 async fn write_workflow_version(
     service: &PgService,
-    workflow_id: &str,
-    project_id: &str,
-    version_number: i64,
-    version_type: &str,
-    restored_from_version_number: Option<i64>,
-    graph: &Value,
-    changes: &[String],
-    change_count: i64,
-    user_id: Option<&str>,
+    entry: &WorkflowVersionRow<'_>,
 ) -> Result<(), DbError> {
     let Some(table) = find_table("WorkflowVersion") else {
         return Ok(());
@@ -538,34 +541,37 @@ async fn write_workflow_version(
     let mut row = Map::new();
     row.insert(
         "projectId".to_string(),
-        Value::String(project_id.to_string()),
+        Value::String(entry.project_id.to_string()),
     );
     row.insert(
         "workflowId".to_string(),
-        Value::String(workflow_id.to_string()),
+        Value::String(entry.workflow_id.to_string()),
     );
-    row.insert("versionNumber".to_string(), Value::from(version_number));
+    row.insert(
+        "versionNumber".to_string(),
+        Value::from(entry.version_number),
+    );
     row.insert(
         "versionType".to_string(),
-        Value::String(version_type.to_string()),
+        Value::String(entry.version_type.to_string()),
     );
-    row.insert("graph".to_string(), graph.clone());
+    row.insert("graph".to_string(), entry.graph.clone());
     row.insert(
         "graphFingerprint".to_string(),
-        Value::String(graph_fingerprint(graph)),
+        Value::String(graph_fingerprint(entry.graph)),
     );
     row.insert(
         "changes".to_string(),
-        Value::Array(changes.iter().cloned().map(Value::String).collect()),
+        Value::Array(entry.changes.iter().cloned().map(Value::String).collect()),
     );
-    row.insert("changeCount".to_string(), Value::from(change_count));
-    if let Some(restored) = restored_from_version_number {
+    row.insert("changeCount".to_string(), Value::from(entry.change_count));
+    if let Some(restored) = entry.restored_from_version_number {
         row.insert(
             "restoredFromVersionNumber".to_string(),
             Value::from(restored),
         );
     }
-    if let Some(uid) = user_id.filter(|s| !s.is_empty()) {
+    if let Some(uid) = entry.user_id.filter(|s| !s.is_empty()) {
         row.insert(
             "createdByUserId".to_string(),
             Value::String(uid.to_string()),
@@ -589,15 +595,17 @@ async fn record_workflow_created_version(
     let (changes, change_count) = describe_graph_changes(&empty, &graph, false);
     write_workflow_version(
         service,
-        workflow_id,
-        project_id,
-        1,
-        "Created",
-        None,
-        &graph,
-        &changes,
-        change_count,
-        user_id,
+        &WorkflowVersionRow {
+            workflow_id,
+            project_id,
+            version_number: 1,
+            version_type: "Created",
+            restored_from_version_number: None,
+            graph: &graph,
+            changes: &changes,
+            change_count,
+            user_id,
+        },
     )
     .await
 }
@@ -700,15 +708,17 @@ async fn record_workflow_graph_save(
             let earlier_graph = to_saved_workflow_graph(&snapshot.previous_graph);
             write_workflow_version(
                 service,
-                &workflow_id,
-                &snapshot.project_id,
-                1,
-                "Earlier",
-                None,
-                &earlier_graph,
-                &[],
-                0,
-                None,
+                &WorkflowVersionRow {
+                    workflow_id: &workflow_id,
+                    project_id: &snapshot.project_id,
+                    version_number: 1,
+                    version_type: "Earlier",
+                    restored_from_version_number: None,
+                    graph: &earlier_graph,
+                    changes: &[],
+                    change_count: 0,
+                    user_id: None,
+                },
             )
             .await?;
             match find_newest_version(service, &workflow_id).await? {
@@ -831,15 +841,17 @@ async fn record_workflow_graph_save(
             let (changes, change_count) = describe_graph_changes(&newest_graph, &saved_graph, true);
             write_workflow_version(
                 service,
-                &workflow_id,
-                &snapshot.project_id,
-                version_number,
-                version_type,
-                restored_from_version_number,
-                &saved_graph,
-                &changes,
-                change_count,
-                user_id,
+                &WorkflowVersionRow {
+                    workflow_id: &workflow_id,
+                    project_id: &snapshot.project_id,
+                    version_number,
+                    version_type,
+                    restored_from_version_number,
+                    graph: &saved_graph,
+                    changes: &changes,
+                    change_count,
+                    user_id,
+                },
             )
             .await?;
 

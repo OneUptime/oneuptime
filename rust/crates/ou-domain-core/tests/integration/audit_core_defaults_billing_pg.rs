@@ -1188,14 +1188,16 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
         recharge_if_balance_is_low(
             provider.as_ref(),
             Some(&cache),
-            &pid_str,
-            Some("cus_1"),
-            100,
-            0,
-            10,
-            "SMS",
-            SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-            false
+            &ou_domain_core::billing_projects::AutoRechargeRequest {
+                project_id: &pid_str,
+                customer_id: Some("cus_1"),
+                current_balance_cents: 100,
+                recharge_by_usd: 0,
+                when_falls_below_usd: 10,
+                item_text: "SMS",
+                failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+                ignore_recent_failure: false,
+            },
         )
         .await?,
         None
@@ -1204,14 +1206,16 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
         recharge_if_balance_is_low(
             provider.as_ref(),
             Some(&cache),
-            &pid_str,
-            Some("cus_1"),
-            5000,
-            20,
-            10,
-            "SMS",
-            SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-            false
+            &ou_domain_core::billing_projects::AutoRechargeRequest {
+                project_id: &pid_str,
+                customer_id: Some("cus_1"),
+                current_balance_cents: 5000,
+                recharge_by_usd: 20,
+                when_falls_below_usd: 10,
+                item_text: "SMS",
+                failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+                ignore_recent_failure: false,
+            },
         )
         .await?,
         None
@@ -1219,14 +1223,16 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
     assert!(recharge_if_balance_is_low(
         provider.as_ref(),
         Some(&cache),
-        &pid_str,
-        None,
-        100,
-        20,
-        10,
-        "SMS",
-        SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-        false
+        &ou_domain_core::billing_projects::AutoRechargeRequest {
+            project_id: &pid_str,
+            customer_id: None,
+            current_balance_cents: 100,
+            recharge_by_usd: 20,
+            when_falls_below_usd: 10,
+            item_text: "SMS",
+            failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+            ignore_recent_failure: false,
+        },
     )
     .await
     .is_err());
@@ -1237,14 +1243,16 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
     assert!(recharge_if_balance_is_low(
         provider.as_ref(),
         Some(&cache),
-        &pid_str,
-        Some("cus_1"),
-        100,
-        20,
-        10,
-        "SMS",
-        SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-        false
+        &ou_domain_core::billing_projects::AutoRechargeRequest {
+            project_id: &pid_str,
+            customer_id: Some("cus_1"),
+            current_balance_cents: 100,
+            recharge_by_usd: 20,
+            when_falls_below_usd: 10,
+            item_text: "SMS",
+            failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+            ignore_recent_failure: false,
+        },
     )
     .await
     .is_err());
@@ -1252,14 +1260,16 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
         recharge_if_balance_is_low(
             provider.as_ref(),
             Some(&cache),
-            &pid_str,
-            Some("cus_1"),
-            100,
-            20,
-            10,
-            "SMS",
-            SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-            false
+            &ou_domain_core::billing_projects::AutoRechargeRequest {
+                project_id: &pid_str,
+                customer_id: Some("cus_1"),
+                current_balance_cents: 100,
+                recharge_by_usd: 20,
+                when_falls_below_usd: 10,
+                item_text: "SMS",
+                failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+                ignore_recent_failure: false,
+            },
         )
         .await?,
         None
@@ -1269,14 +1279,16 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
         recharge_if_balance_is_low(
             provider.as_ref(),
             Some(&cache),
-            &pid_str,
-            Some("cus_1"),
-            100,
-            25,
-            10,
-            "SMS",
-            SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-            true
+            &ou_domain_core::billing_projects::AutoRechargeRequest {
+                project_id: &pid_str,
+                customer_id: Some("cus_1"),
+                current_balance_cents: 100,
+                recharge_by_usd: 25,
+                when_falls_below_usd: 10,
+                item_text: "SMS",
+                failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+                ignore_recent_failure: true,
+            },
         )
         .await?,
         Some(2500)

@@ -26,14 +26,17 @@ impl AwsLiveRead<'_> {
         let cluster = self.part("cluster").to_string();
         let name = self.part("name").to_string();
         let not_found = not_found_in(format!("ECS cluster {cluster} in {region}"));
+        let target = format!("{ECS_TARGET_PREFIX}.DescribeServices");
         let answer = self
             .json(
-                "ecs",
-                region,
-                &format!("{ECS_TARGET_PREFIX}.DescribeServices"),
-                "1.1",
+                &AwsJsonOp {
+                    service: "ecs",
+                    region,
+                    target: &target,
+                    json_version: "1.1",
+                    permission: "ecs:DescribeServices",
+                },
                 &json!({ "cluster": cluster, "services": [name] }),
-                "ecs:DescribeServices",
                 Some(&not_found),
             )
             .await?;

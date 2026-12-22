@@ -729,194 +729,14 @@ impl ModelHooks for ProjectHooks {
             .and_then(ou_db_pg::relation_id::read);
 
         if self.billing_enabled {
-            let billing_marketplace = read_text_field(&created, "billingMarketplace");
-            let plan_id = read_text_field(&created, "paymentProviderPlanId");
-            let plan = plan_id
-                .as_deref()
-                .and_then(|id| self.subscription_plans.by_id(id));
-
-            if let (None, Some(project_id_str), Some(provider), Some(plan_id_str), Some(plan)) = (
-                billing_marketplace.as_deref(),
+            self.provision_billing_on_create(
+                ctx,
+                &on_create.create_by.props,
                 project_id.as_deref(),
-                self.billing_provider.as_ref(),
-                plan_id.as_deref(),
-                plan,
-            ) {
-                let mut owner_email = read_text_field(&created, "createdOwnerEmail");
-                let mut owner_name = read_text_field(&created, "createdOwnerName");
-                let owner_user_id =
-                    creator_id
-                        .as_deref()
-                        .or(on_create.create_by.props.user_id.as_deref());
-
-                if let (true, Some(uid), Some(user_table)) = (
-                    owner_email.is_none() || owner_name.is_none(),
-                    owner_user_id,
-                    find_table("User"),
-                ) {
-                    if let Ok(user_uuid) = Uuid::parse_str(uid) {
-                        let mut uselect = Map::new();
-                        uselect.insert("email".to_string(), Value::Bool(true));
-                        uselect.insert("name".to_string(), Value::Bool(true));
-                        if let Some(user_row) = ctx
-                            .service
-                            .find_one_by_id(
-                                user_table,
-                                user_uuid,
-                                Some(&uselect),
-                                &InteractionProps::root_no_hooks(),
-                            )
-                            .await?
-                        {
-                            if owner_email.is_none() {
-                                owner_email = read_text_field(&user_row, "email");
-                            }
-                            if owner_name.is_none() {
-                                owner_name = read_text_field(&user_row, "name");
-                            }
-                        }
-                    }
-                }
-
-                let project_name = read_text_field(&created, "name").unwrap_or_default();
-                let customer_id = provider
-                    .create_customer(NewCustomer {
-                        name: &project_name,
-                        id: project_id_str,
-                        email: owner_email.as_deref().unwrap_or_default(),
-                    })
-                    .await
-                    .map_err(billing_error_to_db_error)?;
-
-                let mut customer_update = Map::new();
-                customer_update.insert(
-                    "paymentProviderCustomerId".to_string(),
-                    Value::String(customer_id.clone()),
-                );
-                customer_update.insert(
-                    "planName".to_string(),
-                    Value::String(plan.name().to_string()),
-                );
-                if let Some(ref email) = owner_email {
-                    customer_update.insert(
-                        "createdOwnerEmail".to_string(),
-                        Value::String(email.clone()),
-                    );
-                }
-                if let Some(ref name) = owner_name {
-                    customer_update
-                        .insert("createdOwnerName".to_string(), Value::String(name.clone()));
-                }
-                let mut q1 = Map::new();
-                q1.insert("_id".to_string(), Value::String(project_id_str.to_string()));
-                let mut u1 = UpdateBy::new(q1, customer_update, InteractionProps::root_no_hooks());
-                u1.limit = 1;
-                ctx.service.update_by(ctx.table, u1).await?;
-
-                let billing_service =
-                    BillingService::new(self.billing_settings.clone(), Some(Arc::clone(provider)));
-                let metered_plans: Vec<Arc<dyn ServerMeteredPlan>> = ProductType::ALL
-                    .into_iter()
-                    .map(|pt| {
-                        Arc::new(InitialMeteredPlan {
-                            price: billing_service.metered_plan(pt),
-                        }) as Arc<dyn ServerMeteredPlan>
-                    })
-                    .collect();
-
-                let promo_code = read_text_field(&created, "paymentProviderPromoCode");
-                let is_yearly = plan.yearly_plan_id() == Some(plan_id_str);
-                let subscription = provider
-                    .subscribe_to_plan(SubscribeToPlan {
-                        project_id: project_id_str,
-                        customer_id: &customer_id,
-                        server_metered_plans: &metered_plans,
-                        plan,
-                        quantity: 1,
-                        is_yearly,
-                        trial: Trial::PlansTrial,
-                        default_payment_method_id: None,
-                        promo_code: promo_code.as_deref(),
-                    })
-                    .await
-                    .map_err(billing_error_to_db_error)?;
-
-                let trial_ends_at_value = subscription
-                    .trial_ends_at
-                    .map(|dt| Value::String(dt.to_rfc3339()))
-                    .unwrap_or(Value::Null);
-
-                let mut sub_update = Map::new();
-                sub_update.insert(
-                    "paymentProviderCustomerId".to_string(),
-                    Value::String(customer_id.clone()),
-                );
-                sub_update.insert(
-                    "paymentProviderSubscriptionId".to_string(),
-                    Value::String(subscription.subscription_id.clone()),
-                );
-                sub_update.insert(
-                    "paymentProviderMeteredSubscriptionId".to_string(),
-                    Value::String(subscription.metered_subscription_id.clone()),
-                );
-                sub_update.insert("paymentProviderSubscriptionSeats".to_string(), json!(1));
-                sub_update.insert("trialEndsAt".to_string(), trial_ends_at_value.clone());
-                sub_update.insert(
-                    "planName".to_string(),
-                    Value::String(plan.name().to_string()),
-                );
-                let mut q2 = Map::new();
-                q2.insert("_id".to_string(), Value::String(project_id_str.to_string()));
-                let mut u2 = UpdateBy::new(q2, sub_update, InteractionProps::root_no_hooks());
-                u2.limit = 1;
-                ctx.service.update_by(ctx.table, u2).await?;
-
-                created.insert(
-                    "paymentProviderCustomerId".to_string(),
-                    Value::String(customer_id),
-                );
-                created.insert(
-                    "paymentProviderSubscriptionId".to_string(),
-                    Value::String(subscription.subscription_id),
-                );
-                created.insert(
-                    "paymentProviderMeteredSubscriptionId".to_string(),
-                    Value::String(subscription.metered_subscription_id),
-                );
-                created.insert("paymentProviderSubscriptionSeats".to_string(), json!(1));
-                created.insert("trialEndsAt".to_string(), trial_ends_at_value);
-                created.insert(
-                    "planName".to_string(),
-                    Value::String(plan.name().to_string()),
-                );
-                if let Some(email) = owner_email.clone() {
-                    created.insert("createdOwnerEmail".to_string(), Value::String(email));
-                }
-                if let Some(name) = owner_name {
-                    created.insert("createdOwnerName".to_string(), Value::String(name));
-                }
-
-                if let Some(email) = owner_email.as_deref() {
-                    let created_at = read_text_field(&created, "createdAt")
-                        .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
-                        .map(|dt| dt.with_timezone(&Utc))
-                        .unwrap_or_else(Utc::now);
-                    let attribution = AttributionRow::from_pg_row(&created);
-                    self.saas_analytics.on_subscription_started(
-                        self.pool.as_ref().or(ctx.service.primary_pool()),
-                        SubscriptionStartedInput {
-                            project_id: project_id_str,
-                            owner_email: email,
-                            plan,
-                            plan_id: plan_id_str,
-                            seats: 1,
-                            trial_ends_at: subscription.trial_ends_at,
-                            created_at,
-                            attribution: &attribution,
-                        },
-                    );
-                }
-            }
+                creator_id.as_deref(),
+                &mut created,
+            )
+            .await?;
         }
 
         if let Some(ref project_id) = project_id {
@@ -971,53 +791,14 @@ impl ModelHooks for ProjectHooks {
             );
         }
         if self.operator_slack.on_created_project.is_some() {
-            let mut owner_name = read_text_field(&created, "createdOwnerName");
-            let mut owner_email = read_text_field(&created, "createdOwnerEmail");
-            let owner_user_id =
-                creator_id
-                    .as_deref()
-                    .or(on_create.create_by.props.user_id.as_deref());
-            if let (true, Some(uid), Some(user_table)) = (
-                owner_name.is_none() || owner_email.is_none(),
-                owner_user_id,
-                find_table("User"),
-            ) {
-                if let Ok(user_uuid) = Uuid::parse_str(uid) {
-                    let mut uselect = Map::new();
-                    uselect.insert("email".to_string(), Value::Bool(true));
-                    uselect.insert("name".to_string(), Value::Bool(true));
-                    if let Ok(Some(user_row)) = ctx
-                        .service
-                        .find_one_by_id(
-                            user_table,
-                            user_uuid,
-                            Some(&uselect),
-                            &InteractionProps::root_no_hooks(),
-                        )
-                        .await
-                    {
-                        if owner_name.is_none() {
-                            owner_name = read_text_field(&user_row, "name");
-                        }
-                        if owner_email.is_none() {
-                            owner_email = read_text_field(&user_row, "email");
-                        }
-                    }
-                }
-            }
-            self.operator_slack
-                .notify_project_created(&ProjectCreatedNotice {
-                    project_id: project_id.clone(),
-                    project_name: read_text_field(&created, "name"),
-                    created_owner_name: owner_name,
-                    created_owner_email: owner_email,
-                    plan_name: read_text_field(&created, "planName"),
-                    subscription_status: read_text_field(
-                        &created,
-                        "paymentProviderSubscriptionStatus",
-                    ),
-                    is_billing_enabled: self.billing_enabled,
-                });
+            self.notify_operator_slack_on_create(
+                ctx,
+                &on_create.create_by.props,
+                project_id,
+                creator_id.as_deref(),
+                &created,
+            )
+            .await;
         }
         Ok(created)
     }
@@ -1241,6 +1022,15 @@ async fn validate_sso_requirement_on_update(
     Ok(())
 }
 
+struct SingleAutoRecharge<'a> {
+    provider: &'a dyn BillingProvider,
+    project_id: &'a str,
+    customer_id: Option<&'a str>,
+    row: &'a PgRow,
+    patch: &'a Map<String, Value>,
+    cols: &'a AutoRechargeColumns,
+}
+
 struct AutoRechargeColumns {
     balance_col: &'static str,
     recharge_by_col: &'static str,
@@ -1319,24 +1109,28 @@ impl ProjectHooks {
             if enable_sms {
                 self.apply_single_auto_recharge(
                     ctx,
-                    provider.as_ref(),
-                    project_id,
-                    customer_id,
-                    row,
-                    &update_by.data,
-                    &SMS_CALL_RECHARGE_COLS,
+                    &SingleAutoRecharge {
+                        provider: provider.as_ref(),
+                        project_id,
+                        customer_id,
+                        row,
+                        patch: &update_by.data,
+                        cols: &SMS_CALL_RECHARGE_COLS,
+                    },
                 )
                 .await?;
             }
             if enable_ai {
                 self.apply_single_auto_recharge(
                     ctx,
-                    provider.as_ref(),
-                    project_id,
-                    customer_id,
-                    row,
-                    &update_by.data,
-                    &AI_RECHARGE_COLS,
+                    &SingleAutoRecharge {
+                        provider: provider.as_ref(),
+                        project_id,
+                        customer_id,
+                        row,
+                        patch: &update_by.data,
+                        cols: &AI_RECHARGE_COLS,
+                    },
                 )
                 .await?;
             }
@@ -1344,17 +1138,257 @@ impl ProjectHooks {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    async fn lookup_owner_contact(
+        ctx: HookContext<'_>,
+        owner_user_id: Option<&str>,
+        mut owner_email: Option<String>,
+        mut owner_name: Option<String>,
+    ) -> Result<(Option<String>, Option<String>), DbError> {
+        if let (true, Some(uid), Some(user_table)) = (
+            owner_email.is_none() || owner_name.is_none(),
+            owner_user_id,
+            find_table("User"),
+        ) {
+            if let Ok(user_uuid) = Uuid::parse_str(uid) {
+                let uselect = crate::cloud_shared::select_of(&["email", "name"]);
+                if let Some(user_row) = ctx
+                    .service
+                    .find_one_by_id(
+                        user_table,
+                        user_uuid,
+                        Some(&uselect),
+                        &InteractionProps::root_no_hooks(),
+                    )
+                    .await?
+                {
+                    if owner_email.is_none() {
+                        owner_email = read_text_field(&user_row, "email");
+                    }
+                    if owner_name.is_none() {
+                        owner_name = read_text_field(&user_row, "name");
+                    }
+                }
+            }
+        }
+        Ok((owner_email, owner_name))
+    }
+
+    async fn provision_billing_on_create(
+        &self,
+        ctx: HookContext<'_>,
+        props: &InteractionProps,
+        project_id: Option<&str>,
+        creator_id: Option<&str>,
+        created: &mut PgRow,
+    ) -> Result<(), DbError> {
+        let billing_marketplace = read_text_field(created, "billingMarketplace");
+        let plan_id = read_text_field(created, "paymentProviderPlanId");
+        let plan = plan_id
+            .as_deref()
+            .and_then(|id| self.subscription_plans.by_id(id));
+
+        let (None, Some(project_id_str), Some(provider), Some(plan_id_str), Some(plan)) = (
+            billing_marketplace.as_deref(),
+            project_id,
+            self.billing_provider.as_ref(),
+            plan_id.as_deref(),
+            plan,
+        ) else {
+            return Ok(());
+        };
+
+        let (owner_email, owner_name) = Self::lookup_owner_contact(
+            ctx,
+            creator_id.or(props.user_id.as_deref()),
+            read_text_field(created, "createdOwnerEmail"),
+            read_text_field(created, "createdOwnerName"),
+        )
+        .await?;
+
+        let project_name = read_text_field(created, "name").unwrap_or_default();
+        let customer_id = provider
+            .create_customer(NewCustomer {
+                name: &project_name,
+                id: project_id_str,
+                email: owner_email.as_deref().unwrap_or_default(),
+            })
+            .await
+            .map_err(billing_error_to_db_error)?;
+
+        let mut customer_update = Map::new();
+        customer_update.insert(
+            "paymentProviderCustomerId".to_string(),
+            Value::String(customer_id.clone()),
+        );
+        customer_update.insert(
+            "planName".to_string(),
+            Value::String(plan.name().to_string()),
+        );
+        if let Some(ref email) = owner_email {
+            customer_update.insert(
+                "createdOwnerEmail".to_string(),
+                Value::String(email.clone()),
+            );
+        }
+        if let Some(ref name) = owner_name {
+            customer_update.insert("createdOwnerName".to_string(), Value::String(name.clone()));
+        }
+        let mut q1 = Map::new();
+        q1.insert("_id".to_string(), Value::String(project_id_str.to_string()));
+        let mut u1 = UpdateBy::new(q1, customer_update, InteractionProps::root_no_hooks());
+        u1.limit = 1;
+        ctx.service.update_by(ctx.table, u1).await?;
+
+        let billing_service =
+            BillingService::new(self.billing_settings.clone(), Some(Arc::clone(provider)));
+        let metered_plans: Vec<Arc<dyn ServerMeteredPlan>> = ProductType::ALL
+            .into_iter()
+            .map(|pt| {
+                Arc::new(InitialMeteredPlan {
+                    price: billing_service.metered_plan(pt),
+                }) as Arc<dyn ServerMeteredPlan>
+            })
+            .collect();
+
+        let promo_code = read_text_field(created, "paymentProviderPromoCode");
+        let is_yearly = plan.yearly_plan_id() == Some(plan_id_str);
+        let subscription = provider
+            .subscribe_to_plan(SubscribeToPlan {
+                project_id: project_id_str,
+                customer_id: &customer_id,
+                server_metered_plans: &metered_plans,
+                plan,
+                quantity: 1,
+                is_yearly,
+                trial: Trial::PlansTrial,
+                default_payment_method_id: None,
+                promo_code: promo_code.as_deref(),
+            })
+            .await
+            .map_err(billing_error_to_db_error)?;
+
+        let trial_ends_at_value = subscription
+            .trial_ends_at
+            .map(|dt| Value::String(dt.to_rfc3339()))
+            .unwrap_or(Value::Null);
+
+        let mut sub_update = Map::new();
+        sub_update.insert(
+            "paymentProviderCustomerId".to_string(),
+            Value::String(customer_id.clone()),
+        );
+        sub_update.insert(
+            "paymentProviderSubscriptionId".to_string(),
+            Value::String(subscription.subscription_id.clone()),
+        );
+        sub_update.insert(
+            "paymentProviderMeteredSubscriptionId".to_string(),
+            Value::String(subscription.metered_subscription_id.clone()),
+        );
+        sub_update.insert("paymentProviderSubscriptionSeats".to_string(), json!(1));
+        sub_update.insert("trialEndsAt".to_string(), trial_ends_at_value.clone());
+        sub_update.insert(
+            "planName".to_string(),
+            Value::String(plan.name().to_string()),
+        );
+        let mut q2 = Map::new();
+        q2.insert("_id".to_string(), Value::String(project_id_str.to_string()));
+        let mut u2 = UpdateBy::new(q2, sub_update, InteractionProps::root_no_hooks());
+        u2.limit = 1;
+        ctx.service.update_by(ctx.table, u2).await?;
+
+        created.insert(
+            "paymentProviderCustomerId".to_string(),
+            Value::String(customer_id),
+        );
+        created.insert(
+            "paymentProviderSubscriptionId".to_string(),
+            Value::String(subscription.subscription_id),
+        );
+        created.insert(
+            "paymentProviderMeteredSubscriptionId".to_string(),
+            Value::String(subscription.metered_subscription_id),
+        );
+        created.insert("paymentProviderSubscriptionSeats".to_string(), json!(1));
+        created.insert("trialEndsAt".to_string(), trial_ends_at_value);
+        created.insert(
+            "planName".to_string(),
+            Value::String(plan.name().to_string()),
+        );
+        if let Some(email) = owner_email.clone() {
+            created.insert("createdOwnerEmail".to_string(), Value::String(email));
+        }
+        if let Some(name) = owner_name {
+            created.insert("createdOwnerName".to_string(), Value::String(name));
+        }
+
+        if let Some(email) = owner_email.as_deref() {
+            let created_at = read_text_field(created, "createdAt")
+                .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(Utc::now);
+            let attribution = AttributionRow::from_pg_row(created);
+            self.saas_analytics.on_subscription_started(
+                self.pool.as_ref().or(ctx.service.primary_pool()),
+                SubscriptionStartedInput {
+                    project_id: project_id_str,
+                    owner_email: email,
+                    plan,
+                    plan_id: plan_id_str,
+                    seats: 1,
+                    trial_ends_at: subscription.trial_ends_at,
+                    created_at,
+                    attribution: &attribution,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    async fn notify_operator_slack_on_create(
+        &self,
+        ctx: HookContext<'_>,
+        props: &InteractionProps,
+        project_id: Option<String>,
+        creator_id: Option<&str>,
+        created: &PgRow,
+    ) {
+        let initial_email = read_text_field(created, "createdOwnerEmail");
+        let initial_name = read_text_field(created, "createdOwnerName");
+        let (owner_email, owner_name) = Self::lookup_owner_contact(
+            ctx,
+            creator_id.or(props.user_id.as_deref()),
+            initial_email.clone(),
+            initial_name.clone(),
+        )
+        .await
+        .unwrap_or((initial_email, initial_name));
+
+        self.operator_slack
+            .notify_project_created(&ProjectCreatedNotice {
+                project_id,
+                project_name: read_text_field(created, "name"),
+                created_owner_name: owner_name,
+                created_owner_email: owner_email,
+                plan_name: read_text_field(created, "planName"),
+                subscription_status: read_text_field(created, "paymentProviderSubscriptionStatus"),
+                is_billing_enabled: self.billing_enabled,
+            });
+    }
+
     async fn apply_single_auto_recharge(
         &self,
         ctx: HookContext<'_>,
-        provider: &dyn BillingProvider,
-        project_id: &str,
-        customer_id: Option<&str>,
-        row: &PgRow,
-        patch: &Map<String, Value>,
-        cols: &AutoRechargeColumns,
+        req: &SingleAutoRecharge<'_>,
     ) -> Result<(), DbError> {
+        let SingleAutoRecharge {
+            provider,
+            project_id,
+            customer_id,
+            row,
+            patch,
+            cols,
+        } = *req;
         let current = read_i64_field(row, cols.balance_col).unwrap_or(0);
         let recharge_by = read_i64_field(patch, cols.recharge_by_col)
             .or_else(|| read_i64_field(row, cols.recharge_by_col))
@@ -1366,14 +1400,16 @@ impl ProjectHooks {
         let Some(added) = recharge_if_balance_is_low(
             provider,
             self.cache.as_ref(),
-            project_id,
-            customer_id,
-            current,
-            recharge_by,
-            threshold,
-            cols.description,
-            cols.error_prefix,
-            true,
+            &crate::billing_projects::AutoRechargeRequest {
+                project_id,
+                customer_id,
+                current_balance_cents: current,
+                recharge_by_usd: recharge_by,
+                when_falls_below_usd: threshold,
+                item_text: cols.description,
+                failure_prefix: cols.error_prefix,
+                ignore_recent_failure: true,
+            },
         )
         .await
         .map_err(|err| DbError::BadData(err.to_string()))?

@@ -458,14 +458,16 @@ impl SettingsStore for PgCoreStore {
         billing_enabled: bool,
     ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
         shown_image_access::read_custom_field_record_for_caller(
-            self.pool(),
-            self.encryption_secret.as_deref().unwrap_or_default(),
-            self.previous_encryption_secret.as_deref(),
-            billing_enabled,
-            project_id,
-            record_kind,
-            record_id,
-            props,
+            &shown_image_access::CustomFieldRecordRequest {
+                pool: self.pool(),
+                encryption_secret: self.encryption_secret.as_deref().unwrap_or_default(),
+                previous_encryption_secret: self.previous_encryption_secret.as_deref(),
+                billing_enabled,
+                project_id,
+                record_kind,
+                record_id,
+                props,
+            },
         )
         .await
     }

@@ -506,71 +506,84 @@ impl AwsLiveRead<'_> {
         let text = called(&format!("{service}:{action}"), not_found, result)?;
         read_xml_answer(&text, action)
     }
+}
 
+/// Operation metadata for an AWS JSON protocol call.
+pub(super) struct AwsJsonOp<'a> {
+    pub(super) service: &'a str,
+    pub(super) region: &'a str,
+    pub(super) target: &'a str,
+    pub(super) json_version: &'a str,
+    pub(super) permission: &'a str,
+}
+
+/// Operation metadata for an AWS REST GET call.
+pub(super) struct AwsRestOp<'a> {
+    pub(super) service: &'a str,
+    pub(super) region: &'a str,
+    pub(super) path: &'a str,
+    pub(super) permission: &'a str,
+    pub(super) step: &'a str,
+}
+
+impl<'a> AwsLiveRead<'a> {
     /// A JSON protocol call (ECS, SQS, CloudTrail, Service Quotas, CloudWatch Logs).
-    #[allow(clippy::too_many_arguments)]
-    async fn json(
+    pub(super) async fn json(
         &self,
-        service: &str,
-        region: &str,
-        target: &str,
-        json_version: &str,
+        op: &AwsJsonOp<'_>,
         body: &Value,
-        permission: &str,
         not_found: NotFoundRecogniser<'_>,
     ) -> Result<Value, LiveReadFailure> {
-        let action = target
+        let action = op
+            .target
             .rsplit('.')
             .next()
             .filter(|action| !action.is_empty())
-            .unwrap_or(target);
-        let step = format!("{action} request in {region}");
+            .unwrap_or(op.target);
+        let step = format!("{action} request in {}", op.region);
         let result = send_json(
             self.clouds,
             self.keys,
             JsonCall {
-                service,
-                region,
-                target,
+                service: op.service,
+                region: op.region,
+                target: op.target,
                 step: &step,
-                json_version,
+                json_version: op.json_version,
                 provider_title: PROVIDER_TITLE,
             },
             body,
             self.budget,
         )
         .await;
-        called(permission, not_found, result)
+        called(op.permission, not_found, result)
     }
 
     /// A REST call (Lambda): a GET, signed with the same Signature Version 4 signer, the query in
     /// the signature, asked again when throttled.
-    #[allow(clippy::too_many_arguments)]
-    async fn rest_get(
+    pub(super) async fn rest_get(
         &self,
-        service: &str,
-        region: &str,
-        path: &str,
+        op: &AwsRestOp<'_>,
         query: &[(&str, String)],
-        permission: &str,
-        step: &str,
         not_found: NotFoundRecogniser<'_>,
     ) -> Result<Value, LiveReadFailure> {
         let result = read_rest(
             self.clouds,
             self.keys,
-            service,
-            region,
-            path,
+            op.service,
+            op.region,
+            op.path,
             query,
-            step,
+            op.step,
             PROVIDER_TITLE,
             self.budget,
         )
         .await;
-        called(permission, not_found, result)
+        called(op.permission, not_found, result)
     }
+}
 
+impl<'a> AwsLiveRead<'a> {
     fn header(&self, calls: &[&str], subject: &str) -> LiveReadText {
         LiveReadText::new(live_header("AWS", &self.at, calls, subject))
     }
