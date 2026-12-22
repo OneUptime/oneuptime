@@ -35,6 +35,11 @@ const SHARED_READ_TTL_MS: i64 = 1_000;
 pub(crate) const GENERATION_TTL_MS: i64 = 24 * 60 * 60_000;
 /// `API_KEY_PERMISSIONS_GENERATION_NAMESPACE`.
 pub(crate) const GENERATION_NAMESPACE: &str = "api-key-permissions-generation";
+/// `API_KEY_CACHE_GENERATION_NAMESPACE`: bumped by `ApiKeyHooks` on any `ApiKey` update/delete
+/// so rotated, disabled, shortened, or deleted keys stop authenticating immediately.
+const API_KEY_GENERATION_NAMESPACE: &str = "api-key-cache-generation";
+/// Key under `last_seen_generations` remembering the last observed API key cache generation.
+const API_KEY_LAST_SEEN_KEY: &str = "__api_key_cache_all__";
 /// `MARKED_FOR_MS`: how long a credential presented is not taken off the rehash list again.
 const MARKED_FOR_MS: i64 = 10 * 60_000;
 /// `MASTER_API_KEY_CACHE_TTL_MS`.
@@ -147,11 +152,56 @@ impl PgAuthResolver {
         }))
     }
 
+    /// Clears the in-process API key lookup cache (`ApiKeyService.apiKeyCache.clear()`).
+    pub fn clear_api_key_cache(&self) {
+        self.api_keys.lock().clear();
+    }
+
+    /// Reads the shared API key cache generation (`api-key-cache-generation-all`) directly from
+    /// Valkey when configured so any key reset, disable, expiry change, or delete invalidates
+    /// cached entries across all replicas immediately (0s stale window).
+    async fn api_key_generation(&self) -> String {
+        let Some(cache) = &self.shared_cache else {
+            return "0".to_string();
+        };
+        let now_ms = self.now_ms();
+        match cache
+            .get(&format!("{API_KEY_GENERATION_NAMESPACE}-all"))
+            .await
+        {
+            Ok(value) => {
+                let shared = value
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| "0".to_string());
+                self.last_seen_generations.lock().set(
+                    API_KEY_LAST_SEEN_KEY,
+                    shared.clone(),
+                    GENERATION_TTL_MS,
+                    now_ms,
+                );
+                shared
+            }
+            Err(error) => {
+                tracing::debug!(%error, "Generations of API keys: Valkey did not answer.");
+                let last_seen = self
+                    .last_seen_generations
+                    .lock()
+                    .get(API_KEY_LAST_SEEN_KEY, now_ms);
+                last_seen.map_or_else(
+                    || "unreachable".to_string(),
+                    |seen| format!("unreachable:{seen}"),
+                )
+            }
+        }
+    }
+
     /// `ApiKeyService.findApiKey`.
     async fn find_api_key(&self, presented: &str) -> Result<Option<FoundApiKey>, DbError> {
         let hash = legacy_hash_bare(presented, &self.encryption_secret);
+        let generation = self.api_key_generation().await;
+        let cache_key = format!("{hash}|{generation}");
         let now_ms = self.now_ms();
-        let cached = self.api_keys.lock().get(&hash, now_ms);
+        let cached = self.api_keys.lock().get(&cache_key, now_ms);
         match cached {
             Some(found)
                 if found
@@ -160,7 +210,7 @@ impl PgAuthResolver {
             {
                 return Ok(found);
             }
-            Some(_) => self.api_keys.lock().delete(&hash),
+            Some(_) => self.api_keys.lock().delete(&cache_key),
             None => {}
         }
         let mut found = self.live_key_stored_as(&hash).await?;
@@ -183,7 +233,9 @@ impl PgAuthResolver {
         } else {
             NOT_FOUND_TTL_MS
         };
-        self.api_keys.lock().set(&hash, found.clone(), ttl, now_ms);
+        self.api_keys
+            .lock()
+            .set(&cache_key, found.clone(), ttl, now_ms);
         Ok(found)
     }
 
@@ -694,6 +746,44 @@ mod tests {
         ));
 
         handle.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn api_key_generation_reflects_valkey_bumps_immediately_without_stale_ttl() -> TestResult
+    {
+        let clock = TestClock::at(NOW_MS);
+        let key = format!("{API_KEY_GENERATION_NAMESPACE}-all");
+        let valkey = ScriptedCache::holding(&key, "gen-1");
+        let resolver = unreachable(PgAuthSettings::default())
+            .await?
+            .with_clock(clock.clone())
+            .with_shared_cache(valkey.clone());
+
+        assert_eq!(resolver.api_key_generation().await, "gen-1");
+
+        // Bumping the generation in Valkey is observed immediately (0ms later — no 1s/30s TTL).
+        valkey
+            .set(
+                &key,
+                "gen-2".to_string(),
+                std::time::Duration::from_secs(60),
+            )
+            .await?;
+        assert_eq!(resolver.api_key_generation().await, "gen-2");
+
+        // When Valkey is temporarily unreachable, the last-seen generation is preserved in the marker.
+        valkey.fails_reads.store(true, Ordering::SeqCst);
+        assert_eq!(resolver.api_key_generation().await, "unreachable:gen-2");
+
+        // Explicit local cache clearing empties cached entries immediately.
+        resolver
+            .api_keys
+            .lock()
+            .set("hash|gen-2", None, FOUND_TTL_MS, NOW_MS);
+        assert!(resolver.api_keys.lock().get("hash|gen-2", NOW_MS).is_some());
+        resolver.clear_api_key_cache();
+        assert!(resolver.api_keys.lock().get("hash|gen-2", NOW_MS).is_none());
         Ok(())
     }
 }

@@ -1180,16 +1180,26 @@ fn resource_of(env: &EnvSource, service_name: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
     use axum::extract::State;
-    use axum::http::StatusCode;
+    use axum::http::{Method, Request, StatusCode};
     use axum::routing::post;
     use axum::Json;
+    use http_body_util::BodyExt as _;
+    use ou_admin::certificates::EncryptionSecrets;
+    use ou_admin::health_findings::HealthThresholds;
+    use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
     use ou_runtime::app_metrics::{health, probe};
     use ou_runtime::own_telemetry::{OtlpLogRecord, OtlpSpanRecord, OtlpSpanStatus};
     use ou_runtime::ShutdownController;
+    use ou_security::{
+        ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
+    };
     use parking_lot::Mutex;
     use serde_json::{json, Value};
     use std::sync::Arc;
+    use tower::ServiceExt as _;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2145,6 +2155,92 @@ mod tests {
             .flush_traces_once(&client, &c2, Some(&sm_bad), &reporter)
             .await
             .is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admin_self_monitoring_enable_provisions_target_loadable_by_own_telemetry() -> TestResult
+    {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let master_id = Uuid::new_v4();
+        let slug = format!("master-{}", master_id.simple());
+        sqlx::query(
+            r#"
+            INSERT INTO "User" ("_id", "createdAt", "updatedAt", "version", "email", "name", "slug", "isMasterAdmin", "isEmailVerified")
+            VALUES ($1, NOW(), NOW(), 1, $2, 'Master Admin', $3, true, true)
+            "#,
+        )
+        .bind(master_id)
+        .bind(format!("{slug}@example.test"))
+        .bind(&slug)
+        .execute(&pool)
+        .await?;
+
+        let enc_secret = "r3-own-telemetry-roundtrip-secret";
+        let auth = Arc::new(InMemoryAuthResolver::new("own-telemetry-sm-jwt"));
+        let token = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: master_id.to_string(),
+            session_id: Some("sess-sm-e2e".to_string()),
+            is_master_admin: true,
+            exp: Some((Utc::now() + chrono::Duration::hours(1)).timestamp()),
+        })?;
+
+        let rl = Arc::new(InMemoryRateLimitStore::new());
+        let cluster_key = Arc::new(ClusterKeyAuthorization::new(
+            Some("own-telemetry-cluster-key".to_string()),
+            "own-telemetry-signing-key",
+            Arc::new(WrongClusterKeyLimit::new(rl)),
+            ClientIpResolver::new(1),
+        ));
+        let state = AdminState::new(
+            pool.clone(),
+            AdminSettings {
+                host: "localhost".to_string(),
+                encryption: EncryptionSecrets::new(enc_secret, None),
+            },
+            AdminServices {
+                cluster_key,
+                rate_limit_store: None,
+                client_ip: ClientIpResolver::new(1),
+                installation_health: None,
+            },
+        )
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_pg_installation_health(HealthThresholds::default());
+
+        let router = build_admin_router(state);
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/admin/self-monitoring")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(json!({ "enabled": true }).to_string()))?;
+        let resp = router.oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(body["enabled"], true);
+        assert!(body["project"]["id"].is_string());
+        assert!(body["ingestionKey"]["id"].is_string());
+
+        let db_src = SelfMonitoringDbSource::new(
+            pool.clone(),
+            KeySecrets::new(enc_secret, None),
+            "http://127.0.0.1:3002/otlp",
+        );
+        let target = db_src
+            .load_target()
+            .await?
+            .ok_or("SelfMonitoringDbSource::load_target must load newly provisioned key")?;
+        assert_eq!(target.endpoint, "http://127.0.0.1:3002/otlp");
+        assert!(
+            Uuid::parse_str(&target.ingestion_key).is_ok(),
+            "decrypted self-monitoring key must be a valid UUID, got {}",
+            target.ingestion_key
+        );
+
         Ok(())
     }
 }

@@ -14,8 +14,8 @@ use ou_base_api::{
 };
 use ou_db_pg::{
     find_table, DbError, InMemoryPgExecutor, InteractionProps, NoopPgHooks, PgExecutor, PgRow,
-    PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_realtime::*;
 use ou_testkit::TestPgDatabase;
@@ -96,6 +96,7 @@ scenarios!(
     a_delete_is_told_to_whoever_read_the_record,
     a_postmortem_is_edited_by_whoever_may_change_its_note,
     a_table_with_hooks_is_read_a_batch_at_a_time,
+    billing_plan_and_unpaid_lockout_are_enforced_on_cloud,
     a_lookup_that_fails_is_an_error,
 );
 
@@ -1333,6 +1334,193 @@ async fn a_table_with_hooks_is_read_a_batch_at_a_time(world: &World) -> TestResu
         .await?
         .ok_or("a member reads their project")?;
     assert!(!provider.reads_every_record(&monitor_reader, "Alert").await);
+    Ok(())
+}
+
+/// Regression test for #16546 (`R3-T2-04`): `PgRealtimeAuthProvider` must hydrate `current_plan`
+/// and `is_subscription_unpaid` from `ProjectAuthState` in both `authenticate_join`/`holds_model_read`
+/// and `load_reader`, and return `Ok(None)` in `load_reader` when the project no longer exists.
+async fn billing_plan_and_unpaid_lockout_are_enforced_on_cloud(world: &World) -> TestResult {
+    let billing_cfg = PgServiceConfig {
+        rbac: RbacEngine::new().with_billing_enabled(true),
+        ..PgServiceConfig::default()
+    };
+    let billing_service = Arc::new(PgService::new(world.sources.executor.clone(), billing_cfg));
+    let provider = PgRealtimeAuthProvider::new(RealtimeAuthSources {
+        service: billing_service,
+        ..world.sources.clone()
+    })
+    .with_clock(world.clock.clone());
+
+    let person = world.person(false).await?;
+    let token = world.token(&person)?;
+
+    // 1. Paid Scale project: allowed on Scale-gated model (`MonitorGroup`) AND `Incident`.
+    let scale_project = world
+        .project(|state| {
+            state.current_plan = Some(PlanType::Scale);
+            state.is_subscription_unpaid = false;
+        })
+        .await?;
+    let scale_incident = world.incident(&scale_project, &[]).await?;
+    world.member(&person, &scale_project, member_of_everything());
+
+    let joined_mg = provider
+        .authenticate_join(&creds(&token)?, &scale_project, Some("MonitorGroup"))
+        .await?;
+    assert_eq!(
+        allowed(&joined_mg).map(|(_, can_read)| can_read),
+        Some(true),
+        "Scale project must be allowed to join Scale-gated MonitorGroup realtime room"
+    );
+    let scale_reader = provider
+        .load_reader(
+            &RealtimeReaderIdentity {
+                user_id: person.user_id.clone(),
+                is_master_admin: false,
+            },
+            &scale_project,
+        )
+        .await?
+        .ok_or("expected Scale reader")?;
+    assert_eq!(scale_reader.props().current_plan, Some(PlanType::Scale));
+    assert!(!scale_reader.props().is_subscription_unpaid);
+    assert!(
+        provider
+            .reads_every_record(&scale_reader, "MonitorGroup")
+            .await,
+        "Scale reader must pass TableBillingAccessControl for MonitorGroup"
+    );
+    assert_eq!(
+        provider
+            .check_postmortem_access(&scale_reader, &scale_incident)
+            .await?,
+        PostmortemAccess::ReadWrite
+    );
+
+    // 2. Free project: refused on Scale-gated `MonitorGroup`, still allowed on `Incident`.
+    let free_project = world
+        .project(|state| {
+            state.current_plan = Some(PlanType::Free);
+            state.is_subscription_unpaid = false;
+        })
+        .await?;
+    world.member(&person, &free_project, member_of_everything());
+
+    let free_mg = provider
+        .authenticate_join(&creds(&token)?, &free_project, Some("MonitorGroup"))
+        .await?;
+    assert_eq!(
+        allowed(&free_mg).map(|(_, can_read)| can_read),
+        Some(false),
+        "Free project must NOT pass MonitorGroup billing gate"
+    );
+    let free_reader = provider
+        .load_reader(
+            &RealtimeReaderIdentity {
+                user_id: person.user_id.clone(),
+                is_master_admin: false,
+            },
+            &free_project,
+        )
+        .await?
+        .ok_or("expected Free reader")?;
+    assert!(
+        !provider
+            .reads_every_record(&free_reader, "MonitorGroup")
+            .await,
+        "Free reader must NOT pass reads_every_record for Scale-gated MonitorGroup"
+    );
+    let free_inc = provider
+        .authenticate_join(&creds(&token)?, &free_project, Some("Incident"))
+        .await?;
+    assert_eq!(
+        allowed(&free_inc).map(|(_, can_read)| can_read),
+        Some(true),
+        "Free project must still be allowed to read Incident"
+    );
+
+    // 3. Unpaid Growth project: locked out of unpaid-blocked tables (`Incident`, `Monitor`) and postmortems!
+    let unpaid_project = world
+        .project(|state| {
+            state.current_plan = Some(PlanType::Growth);
+            state.is_subscription_unpaid = true;
+        })
+        .await?;
+    let unpaid_incident = world.incident(&unpaid_project, &[]).await?;
+    world.member(&person, &unpaid_project, member_of_everything());
+
+    let unpaid_inc = provider
+        .authenticate_join(&creds(&token)?, &unpaid_project, Some("Incident"))
+        .await?;
+    assert_eq!(
+        allowed(&unpaid_inc).map(|(_, can_read)| can_read),
+        Some(false),
+        "unpaid Cloud project must be refused Incident realtime model room"
+    );
+    let unpaid_reader = provider
+        .load_reader(
+            &RealtimeReaderIdentity {
+                user_id: person.user_id.clone(),
+                is_master_admin: false,
+            },
+            &unpaid_project,
+        )
+        .await?
+        .ok_or("expected reader carrying unpaid state")?;
+    assert!(unpaid_reader.props().is_subscription_unpaid);
+    assert!(
+        !provider
+            .reads_every_record(&unpaid_reader, "Incident")
+            .await,
+        "unpaid Cloud reader must never pass reads_every_record for Incident"
+    );
+    assert!(
+        provider
+            .get_readable_ids(
+                &unpaid_reader,
+                "Incident",
+                std::slice::from_ref(&unpaid_incident),
+                false,
+            )
+            .await
+            .is_err(),
+        "unpaid Cloud reader must be blocked by PaymentRequired in get_readable_ids"
+    );
+    assert!(
+        provider
+            .check_postmortem_access(&unpaid_reader, &unpaid_incident)
+            .await
+            .is_err(),
+        "unpaid Cloud reader must be blocked from postmortem access"
+    );
+
+    // 4. Missing/deleted project returns Ok(None) in load_reader instead of proceeding with default props.
+    let missing_project = Uuid::new_v4().to_string();
+    world.member(&person, &missing_project, member_of_everything());
+    let missing_reader = provider
+        .load_reader(
+            &RealtimeReaderIdentity {
+                user_id: person.user_id.clone(),
+                is_master_admin: false,
+            },
+            &missing_project,
+        )
+        .await?;
+    assert!(
+        missing_reader.is_none(),
+        "deleted/nonexistent project must return Ok(None) from load_reader"
+    );
+
+    // 5. describe_person reads User name/email for server-side awareness identity stamping.
+    let person_info = provider.describe_person(&person.user_id).await;
+    assert_eq!(person_info.id, person.user_id.to_ascii_lowercase());
+    assert_eq!(person_info.name, "Person");
+    assert_eq!(
+        person_info.color,
+        pick_color_for_name(&person.user_id.to_ascii_lowercase())
+    );
+
     Ok(())
 }
 

@@ -235,12 +235,17 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
     assert!(pm_evt_ws2.contains(r#""kind":"Update""#));
 
     // ws1 sends awareness -> ws2 receives Awareness event
+    let valid_awareness = write_awareness_update(&[AwarenessEntry {
+        client_id: 55,
+        clock: 1,
+        state: Some(serde_json::Map::new()),
+    }]);
     let aware = SocketPacket::event(
         client_events::POSTMORTEM_DOCUMENT_AWARENESS,
         json!({
             "tenantId": TENANT_1,
             "incidentId": INCIDENT_1,
-            "update": STANDARD.encode(b"cursor-pos")
+            "update": STANDARD.encode(&valid_awareness)
         }),
     );
     ws1.send(ClientWsMessage::Text(aware.encode_engine_frame().into()))

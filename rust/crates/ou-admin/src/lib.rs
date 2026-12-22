@@ -262,6 +262,9 @@ pub struct HealthSettings {
     /// `TRUSTED_PROXY_HOPS`: how many proxies in front of OneUptime it trusts
     /// to say a visitor's address, which Network & domains shows.
     pub trusted_proxy_hops: u32,
+    /// `BILLING_ENABLED`: whether this server runs OneUptime Cloud billing
+    /// (`IsBillingEnabled`), which disables self-hosted-only Monitor This OneUptime.
+    pub is_billing_enabled: bool,
 }
 
 /// The cluster OneUptime's tables are on, unless `CLICKHOUSE_CLUSTER_NAME`
@@ -288,6 +291,7 @@ impl Default for HealthSettings {
             critical_worker_queues: Vec::new(),
             plan_install: capacity_plan::PlanInstall::default(),
             trusted_proxy_hops: 1,
+            is_billing_enabled: false,
         }
     }
 }
@@ -342,6 +346,7 @@ impl HealthSettings {
                 ou_security::client_ip::ClientIpResolver::from_env(env).trusted_proxy_hops,
             )
             .unwrap_or(u32::MAX),
+            is_billing_enabled: env.parse_bool("BILLING_ENABLED", false, true, &mut warnings),
         }
     }
 }

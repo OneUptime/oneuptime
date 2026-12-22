@@ -619,6 +619,12 @@ pub trait RealtimeAuthProvider: Send + Sync + std::fmt::Debug {
         Ok(PostmortemAccess::ReadWrite)
     }
 
+    /// Resolves the authenticated person (`id`, `name`, `color`) stamped server-side into
+    /// collaborative postmortem awareness updates (`PostmortemCollaboration.describePerson`).
+    async fn describe_person(&self, user_id: &str) -> crate::postmortem::AwarenessPerson {
+        crate::postmortem::AwarenessPerson::from_user_id(user_id, None)
+    }
+
     /// Returns active server-wide session length rules, if configured.
     async fn session_lengths(&self) -> Result<Option<SessionLengths>, AuthProviderError> {
         Ok(None)

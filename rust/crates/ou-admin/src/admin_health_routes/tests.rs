@@ -1,8 +1,11 @@
+use super::fleet_and_versions::{parse_valkey_server_version, scrub_mutation_fail_reason};
+use super::queues::{parse_requested_job_name, scrubbed_first_line, validate_support_queue};
 use super::reports_and_checks::{
     accepts_gzip, build_backup_script_run_record, is_kept_backup_run_newer,
     merge_host_checks_state, remove_host_checks_source,
 };
 use super::*;
+use axum::body::Bytes;
 use chrono::Duration as ChronoDuration;
 
 #[test]
@@ -134,4 +137,57 @@ fn accepts_gzip_respects_rfc_quality_values() {
     assert!(!accepts_gzip(&headers_with("gzip;q=0")));
     assert!(!accepts_gzip(&headers_with("gzip;q=0, *;q=1")));
     assert!(!accepts_gzip(&headers_with("*;q=0")));
+}
+
+#[test]
+fn diagnostics_helpers_scrub_secrets_validate_queues_and_parse_versions() {
+    // Secret scrubbing & length caps on mutation reasons and queue failure first lines.
+    let raw_mutation = format!(
+        "Code: 497. Authorization: Bearer sk-secret-123 password=hunter2 {}",
+        "x".repeat(600)
+    );
+    let scrubbed_mut = scrub_mutation_fail_reason(Some(&raw_mutation));
+    let scrubbed_mut = scrubbed_mut.as_deref().unwrap_or("");
+    assert!(!scrubbed_mut.contains("sk-secret-123"));
+    assert!(!scrubbed_mut.contains("hunter2"));
+    assert!(scrubbed_mut.chars().count() <= 500);
+
+    let multiline_err =
+        "Failed with Authorization: Bearer top-secret-token and password=mysecret\n  at stack:1";
+    let first = scrubbed_first_line(Some(multiline_err));
+    let first = first.as_deref().unwrap_or("");
+    assert!(!first.contains("top-secret-token"));
+    assert!(!first.contains("mysecret"));
+    assert!(!first.contains('\n'));
+    assert!(!first.contains("at stack:1"));
+    assert!(first.chars().count() <= 300);
+
+    // Queue validation and `{ job }` filter parsing.
+    assert_eq!(validate_support_queue("Worker").ok(), Some("Worker"));
+    assert_eq!(
+        validate_support_queue("AuditLogWrite").ok(),
+        Some("AuditLogWrite")
+    );
+    assert!(validate_support_queue("arbitrary-unknown-queue").is_err());
+
+    assert_eq!(parse_requested_job_name(&Bytes::new()).ok(), Some(None));
+    assert_eq!(
+        parse_requested_job_name(&Bytes::from_static(br#"{"job":"Webhook:Send"}"#)).ok(),
+        Some(Some("Webhook:Send".to_string()))
+    );
+    assert!(parse_requested_job_name(&Bytes::from_static(br#"{"job":"   "}"#)).is_err());
+    assert!(parse_requested_job_name(&Bytes::from_static(br#"{"job":123}"#)).is_err());
+    let too_long = format!(r#"{{"job":"{}"}}"#, "a".repeat(121));
+    assert!(parse_requested_job_name(&Bytes::from(too_long)).is_err());
+
+    // Valkey INFO server version parsing (valkey_version preferred, redis_version fallback).
+    assert_eq!(
+        parse_valkey_server_version("# Server\r\nvalkey_version:8.0.2\r\nredis_version:7.2.4\r\n")
+            .as_deref(),
+        Some("8.0.2")
+    );
+    assert_eq!(
+        parse_valkey_server_version("# Server\r\nredis_version:7.2.4\r\n").as_deref(),
+        Some("7.2.4")
+    );
 }

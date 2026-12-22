@@ -393,11 +393,169 @@ fn parse_fleet_log_entry(
     })
 }
 
+/// Filter parameters for fleet application diagnostic logs
+/// (`GET /api/admin/health/logs`, matching Node `readFleetLogQuery`).
+#[derive(Debug, Clone)]
+pub(crate) struct FleetLogQuery {
+    /// `"warnings"` (default), `"errors"`, or `"all"`.
+    pub(crate) level: String,
+    /// Validated `FLEET_ROLES` to scan; empty means every role.
+    pub(crate) roles: Vec<&'static str>,
+    /// Optional exact replica hostname filter.
+    pub(crate) replica: Option<String>,
+    /// Lookback window in minutes (clamped 1..=1440, default 1440).
+    pub(crate) minutes: i64,
+    /// Optional case-insensitive search substring (message, stack, reference, replica, role).
+    pub(crate) search: Option<String>,
+    /// Optional exclusive upper timestamp bound in epoch milliseconds.
+    pub(crate) before_ms: Option<i64>,
+    /// Maximum total entries returned (used for HTTP route).
+    pub(crate) limit: Option<usize>,
+    /// Per-role cap (used for support bundle).
+    pub(crate) limit_per_role: Option<usize>,
+}
+
+/// Raw query-string filter params accepted by `GET /api/admin/health/logs`.
+#[derive(Debug, Default)]
+pub(crate) struct HttpLogsFilterParams<'a> {
+    pub(crate) level: Option<&'a str>,
+    pub(crate) role: Option<&'a str>,
+    pub(crate) roles: Option<&'a str>,
+    pub(crate) service: Option<&'a str>,
+    pub(crate) replica: Option<&'a str>,
+    pub(crate) minutes: Option<i64>,
+    pub(crate) search: Option<&'a str>,
+    pub(crate) limit: Option<usize>,
+    pub(crate) before: Option<&'a str>,
+}
+
+impl FleetLogQuery {
+    /// Default query used when building support bundles.
+    pub(crate) fn support_bundle_default() -> Self {
+        Self {
+            level: "warnings".to_string(),
+            roles: Vec::new(),
+            replica: None,
+            minutes: 1440,
+            search: None,
+            before_ms: None,
+            limit: None,
+            limit_per_role: Some(SUPPORT_BUNDLE_LOG_LINES_PER_ROLE),
+        }
+    }
+
+    /// Parses Node's `GET /api/admin/health/logs` query parameters.
+    pub(crate) fn from_http_params(params: &HttpLogsFilterParams<'_>) -> Self {
+        let level_norm = match params
+            .level
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("errors" | "error") => "errors",
+            Some("all" | "everything") => "all",
+            _ => "warnings",
+        };
+        let mut parsed_roles: Vec<&'static str> = Vec::new();
+        for raw in [params.role, params.roles, params.service]
+            .into_iter()
+            .flatten()
+        {
+            for part in raw.split(',') {
+                let candidate = part.trim().to_ascii_lowercase();
+                if let Some(&fleet_role) = FLEET_ROLES.iter().find(|r| **r == candidate) {
+                    if !parsed_roles.contains(&fleet_role) {
+                        parsed_roles.push(fleet_role);
+                    }
+                }
+            }
+        }
+        let replica_opt = params
+            .replica
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let search_opt = params
+            .search
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| clip_chars(s, 200));
+        let minutes_clamped = params.minutes.unwrap_or(1440).clamp(1, 1440);
+        let before_ms = params.before.and_then(parse_before_ms);
+        let limit_clamped = params.limit.unwrap_or(200).clamp(1, 500);
+        Self {
+            level: level_norm.to_string(),
+            roles: parsed_roles,
+            replica: replica_opt,
+            minutes: minutes_clamped,
+            search: search_opt,
+            before_ms,
+            limit: Some(limit_clamped),
+            limit_per_role: None,
+        }
+    }
+
+    fn matches_level(&self, level: &str) -> bool {
+        match self.level.as_str() {
+            "errors" => matches!(level, "ERROR" | "FATAL"),
+            "all" => true,
+            _ => is_warning_or_error(level),
+        }
+    }
+
+    fn matches_record(&self, record: &FleetLogRecord) -> bool {
+        if !self.matches_level(record.level) {
+            return false;
+        }
+        if let Some(before_ms) = self.before_ms {
+            if record.time_ms >= before_ms {
+                return false;
+            }
+        }
+        if let Some(ref replica) = self.replica {
+            if record.replica != *replica {
+                return false;
+            }
+        }
+        if let Some(ref search) = self.search {
+            let needle = search.to_ascii_lowercase();
+            let haystacks = [
+                record.message.as_str(),
+                record.stack.as_deref().unwrap_or(""),
+                record.reference.as_deref().unwrap_or(""),
+                record.replica.as_str(),
+                record.role,
+            ];
+            if !haystacks
+                .iter()
+                .any(|h| h.to_ascii_lowercase().contains(&needle))
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn parse_before_ms(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(ms) = trimmed.parse::<i64>() {
+        return Some(ms);
+    }
+    DateTime::parse_from_rfc3339(trimmed)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
 async fn read_fleet_role_stream(
     valkey: &ValkeyCacheBackend,
     role: &'static str,
     since_ms: i64,
     keep: usize,
+    query: &FleetLogQuery,
 ) -> Result<(Vec<FleetLogRecord>, bool), String> {
     let key = format!("{FLEET_LOG_STREAM_PREFIX}:{role}");
     let start = since_ms.max(0).to_string();
@@ -420,7 +578,7 @@ async fn read_fleet_role_stream(
             let Some(record) = parse_fleet_log_entry(role, &id, &fields) else {
                 continue;
             };
-            if !is_warning_or_error(record.level) {
+            if !query.matches_record(&record) {
                 continue;
             }
             if records.len() >= keep {
@@ -488,18 +646,22 @@ async fn read_fleet_replicas(
         .collect())
 }
 
-async fn application_logs(state: &AdminState, now: DateTime<Utc>) -> Value {
+pub(crate) async fn application_logs_filtered(
+    state: &AdminState,
+    now: DateTime<Utc>,
+    query: &FleetLogQuery,
+) -> Value {
     let role = fleet_role_of_app_role(&state.health_settings().app_role);
     let replica = current_hostname();
     let answered_by = json!({ "role": role, "replica": replica });
     let query_json = json!({
-        "level": "warnings",
-        "roles": [],
-        "replica": null,
-        "minutes": 1440,
-        "search": null,
-        "limit": null,
-        "limitPerRole": SUPPORT_BUNDLE_LOG_LINES_PER_ROLE,
+        "level": query.level,
+        "roles": query.roles,
+        "replica": query.replica,
+        "minutes": query.minutes,
+        "search": query.search,
+        "limit": query.limit,
+        "limitPerRole": query.limit_per_role,
     });
 
     let fallback = |reason: String| {
@@ -528,10 +690,20 @@ async fn application_logs(state: &AdminState, now: DateTime<Utc>) -> Value {
     };
 
     let now_ms = now.timestamp_millis();
-    let since_ms = (now_ms - FLEET_LOG_KEPT_FOR_MS).max(0);
-    let stream_futs = FLEET_ROLES
+    let window_ms = (query.minutes * 60 * 1000).clamp(60_000, FLEET_LOG_KEPT_FOR_MS);
+    let since_ms = (now_ms - window_ms).max(0);
+    let target_roles: Vec<&'static str> = if query.roles.is_empty() {
+        FLEET_ROLES.to_vec()
+    } else {
+        query.roles.clone()
+    };
+    let per_role_keep = query
+        .limit_per_role
+        .or(query.limit)
+        .unwrap_or(SUPPORT_BUNDLE_LOG_LINES_PER_ROLE);
+    let stream_futs = target_roles
         .iter()
-        .map(|r| read_fleet_role_stream(valkey, r, since_ms, SUPPORT_BUNDLE_LOG_LINES_PER_ROLE));
+        .map(|r| read_fleet_role_stream(valkey, r, since_ms, per_role_keep, query));
     let stream_results = futures::future::try_join_all(stream_futs).await;
     let streams = match stream_results {
         Ok(streams) => streams,
@@ -549,13 +721,21 @@ async fn application_logs(state: &AdminState, now: DateTime<Utc>) -> Value {
             is_truncated = true;
         }
         role_records.sort_by(|a, b| b.time_ms.cmp(&a.time_ms).then_with(|| b.id.cmp(&a.id)));
-        if role_records.len() > SUPPORT_BUNDLE_LOG_LINES_PER_ROLE {
-            is_truncated = true;
-            role_records.truncate(SUPPORT_BUNDLE_LOG_LINES_PER_ROLE);
+        if let Some(per_role) = query.limit_per_role {
+            if role_records.len() > per_role {
+                is_truncated = true;
+                role_records.truncate(per_role);
+            }
         }
         records.extend(role_records);
     }
     records.sort_by(|a, b| b.time_ms.cmp(&a.time_ms).then_with(|| b.id.cmp(&a.id)));
+    if let Some(total_limit) = query.limit {
+        if records.len() > total_limit {
+            is_truncated = true;
+            records.truncate(total_limit);
+        }
+    }
 
     let entries: Vec<Value> = records
         .into_iter()
@@ -836,12 +1016,16 @@ async fn redis_logs(valkey: Option<&ValkeyCacheBackend>) -> Value {
     result
 }
 
-pub async fn diagnostic_logs(state: &AdminState, now: DateTime<Utc>) -> Value {
+pub(crate) async fn diagnostic_logs_filtered(
+    state: &AdminState,
+    now: DateTime<Utc>,
+    query: &FleetLogQuery,
+) -> Value {
     let pool = state.postgres_pool();
     let ch = state.clickhouse_client().map(std::sync::Arc::as_ref);
     let valkey = state.cache_backend().and_then(|c| c.as_valkey());
     let (application, postgres, clickhouse, redis) = tokio::join!(
-        application_logs(state, now),
+        application_logs_filtered(state, now, query),
         postgres_logs(pool),
         clickhouse_logs(ch),
         redis_logs(valkey),
@@ -853,6 +1037,10 @@ pub async fn diagnostic_logs(state: &AdminState, now: DateTime<Utc>) -> Value {
         "redis": redis,
         "containerLogsNote": CONTAINER_LOGS_NOTE,
     })
+}
+
+pub async fn diagnostic_logs(state: &AdminState, now: DateTime<Utc>) -> Value {
+    diagnostic_logs_filtered(state, now, &FleetLogQuery::support_bundle_default()).await
 }
 
 #[cfg(test)]

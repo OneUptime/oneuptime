@@ -96,7 +96,9 @@ pub(crate) async fn handle_post_health_action(
             turn_on_clickhouse_pruning(&state, trigger, target, user_id).await
         }
         ActionRequest::SendTestEmail => send_test_email(&state, user_id).await,
-        ActionRequest::RetryFailedJobs { queue } => retry_failed_jobs(&state, &queue).await,
+        ActionRequest::RetryFailedJobs { queue } => {
+            retry_failed_jobs(&state, &queue, user_id).await
+        }
         ActionRequest::RerunPendingMigrations => rerun_pending_migrations(&state, user_id).await,
         ActionRequest::AdoptEncryptionSecret => adopt_encryption_secret(&state, user_id).await,
         ActionRequest::KillClickhouseMutation {
@@ -419,13 +421,17 @@ async fn turn_on_clickhouse_pruning(
     ))
 }
 
-async fn retry_failed_jobs(state: &AdminState, queue: &str) -> Result<Value, ActionRefusal> {
+async fn retry_failed_jobs(
+    state: &AdminState,
+    queue: &str,
+    user_id: Option<&str>,
+) -> Result<Value, ActionRefusal> {
     let Some(pool) = state.postgres_pool() else {
         return Err(ActionRefusal::BadData(
             "PostgreSQL is not connected: no failed job was retried.".to_string(),
         ));
     };
-    let count = retry_queue_dead_letters(pool, Some(queue))
+    let count = super::queues::retry_queue_dead_letters(pool, Some(queue), None)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, queue, "could not retry the queue's failed jobs");
@@ -433,6 +439,7 @@ async fn retry_failed_jobs(state: &AdminState, queue: &str) -> Result<Value, Act
                 "The failed jobs of the {queue} queue could not be retried."
             ))
         })?;
+    super::queues::record_failed_jobs_audit(state, "retry", queue, None, count, user_id).await;
     let mut answer = action_answer("retry-failed-jobs", true, None, &[("queue", queue)]);
     answer["failedJobs"] = json!({
         "queue": queue,
