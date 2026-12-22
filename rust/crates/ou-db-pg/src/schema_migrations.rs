@@ -136,17 +136,20 @@ impl StatementLockPolicy {
 }
 
 /// Why one try of a migration failed, and whether a later try may get past
-/// it: a lock wait that ran out (`55P03`) or a lost deadlock (`40P01`).
+/// it: a lock wait that ran out (`55P03`) or a lost deadlock (`40P01`), or a
+/// concurrent unique-index build collision (`23505`).
 #[derive(Debug)]
 pub(crate) struct MigrationAttemptError {
     pub(crate) error: PgError,
     pub(crate) is_lock_contention: bool,
+    pub(crate) is_unique_violation: bool,
 }
 
 impl MigrationAttemptError {
     /// `err`, which a statement of `migration` met.
     pub(crate) fn of_statement(migration: &str, statement: &str, err: sqlx::Error) -> Self {
         let is_lock_contention = is_lock_contention(&err);
+        let is_unique_violation = is_unique_violation(&err);
         Self {
             error: PgError::MigrationStatement {
                 migration: migration.to_string(),
@@ -154,6 +157,7 @@ impl MigrationAttemptError {
                 reason: err.to_string(),
             },
             is_lock_contention,
+            is_unique_violation,
         }
     }
 }
@@ -162,6 +166,7 @@ impl From<sqlx::Error> for MigrationAttemptError {
     fn from(err: sqlx::Error) -> Self {
         Self {
             is_lock_contention: is_lock_contention(&err),
+            is_unique_violation: is_unique_violation(&err),
             error: PgError::Sqlx(err),
         }
     }
@@ -172,6 +177,13 @@ fn is_lock_contention(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .and_then(|err| err.code())
         .is_some_and(|code| code == "55P03" || code == "40P01")
+}
+
+/// Whether `err` is PostgreSQL SQLSTATE `23505` (`unique_violation`).
+fn is_unique_violation(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .and_then(|err| err.code())
+        .is_some_and(|code| code == "23505")
 }
 
 /// The tries of one migration, against `policy`: whether a failed one is

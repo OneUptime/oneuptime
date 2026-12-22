@@ -225,6 +225,32 @@ fn load_all_bridge_migrations() -> Result<Vec<BridgeMigration>, String> {
     Ok(migrations)
 }
 
+/// Applies one [`BridgeMigration`] and records it in `public.migrations` (test helper).
+#[cfg(any(test, feature = "testing"))]
+pub async fn apply_bridge_migration_for_test(
+    conn: &mut PgConnection,
+    bridge: &BridgeMigration,
+    lock_timeout: Option<Duration>,
+) -> Result<(), PgError> {
+    apply_one_bridge(conn, bridge, lock_timeout)
+        .await
+        .map_err(|err| err.error)
+}
+
+/// Runs `ensure_index_online` and returns `(is_unique_violation, PgError)` on failure (test helper).
+#[cfg(any(test, feature = "testing"))]
+pub async fn ensure_index_online_probe_for_test(
+    conn: &mut PgConnection,
+    migration: &str,
+    name: &str,
+    quoted_name: &str,
+    create_sql: &str,
+) -> Result<(), (bool, PgError)> {
+    ensure_index_online(conn, migration, name, quoted_name, create_sql)
+        .await
+        .map_err(|err| (err.is_unique_violation, err.error))
+}
+
 /// Applies one [`BridgeMigration`] and records it in `public.migrations`.
 pub(crate) async fn apply_one_bridge(
     conn: &mut PgConnection,
@@ -304,6 +330,7 @@ pub(crate) async fn apply_one_bridge(
                         bridge.name, other
                     )),
                     is_lock_contention: false,
+                    is_unique_violation: false,
                 });
             }
         }
@@ -407,6 +434,7 @@ async fn execute_non_transactional_step(
                     "non-transactional bridge migration {migration} contains transactional-only step {other:?}"
                 )),
                 is_lock_contention: false,
+                is_unique_violation: false,
             });
         }
     }
@@ -554,11 +582,7 @@ async fn merge_duplicate_metric_types_and_index(
         {
             Ok(()) => return Ok(()),
             Err(err) => {
-                let is_unique_violation = matches!(
-                    &err.error,
-                    PgError::MigrationStatement { reason, .. } if reason.contains("23505")
-                );
-                if is_unique_violation && attempt < MAX_METRIC_TYPE_MERGE_ATTEMPTS {
+                if err.is_unique_violation && attempt < MAX_METRIC_TYPE_MERGE_ATTEMPTS {
                     tracing::warn!(
                         attempt = attempt + 1,
                         max_attempts = MAX_METRIC_TYPE_MERGE_ATTEMPTS,
