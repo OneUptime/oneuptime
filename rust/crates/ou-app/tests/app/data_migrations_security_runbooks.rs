@@ -838,3 +838,193 @@ async fn move_runbook_secrets_and_remove_runbook_credentials_rewrite_steps_and_c
     assert_eq!(remaining_cred_runners, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn huntress_and_runbook_migrations_propagate_db_read_errors_without_partial_writes(
+) -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[]);
+    let ds = Datastores::connect(&env, LIMIT).await?;
+    let pool = &ds.postgres;
+    let runner = AppDomainDataMigrationRunner::new(
+        pool.clone(),
+        None,
+        None,
+        &env,
+        CURR_SECRET.to_string(),
+        Some(PREV_SECRET.to_string()),
+    );
+    let project_id = seed_project(pool, "Error Propagation Proj", None).await?;
+
+    // 1. Huntress: if reading HuntressConnectionOnCallDutyPolicy fails, no partial Workflow
+    // (with empty onCallPolicyIds) is created, preserving legacy tables until retry succeeds.
+    let conn_id = Uuid::new_v4();
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS "HuntressConnection" (
+               "_id" uuid PRIMARY KEY,
+               "projectId" uuid NOT NULL,
+               "name" text,
+               "signingSecret" text,
+               "pageOnCallFor" text,
+               "criticalIncidentSeverityId" uuid,
+               "highIncidentSeverityId" uuid,
+               "lowIncidentSeverityId" uuid,
+               "watchedOrganizations" text,
+               "resolveIncidentWhenReportCloses" boolean,
+               "lastEventReceivedAt" timestamptz,
+               "lastError" text,
+               "lastErrorAt" timestamptz,
+               "createdByUserId" uuid,
+               "deletedAt" timestamptz
+           )"#,
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS "HuntressConnectionOnCallDutyPolicy" (
+               "huntressConnectionId" uuid NOT NULL,
+               "onCallDutyPolicyId" uuid NOT NULL
+           )"#,
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS "HuntressConnectionLabel" (
+               "huntressConnectionId" uuid NOT NULL,
+               "labelId" uuid NOT NULL
+           )"#,
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "HuntressConnection" ("_id", "projectId", "name", "pageOnCallFor")
+           VALUES ($1, $2, 'Broken Policy Read', 'critical')"#,
+    )
+    .bind(conn_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    // Simulate a DB query failure on HuntressConnectionOnCallDutyPolicy.
+    sqlx::query(
+        r#"ALTER TABLE "HuntressConnectionOnCallDutyPolicy"
+           RENAME COLUMN "onCallDutyPolicyId" TO "onCallDutyPolicyId_broken""#,
+    )
+    .execute(pool)
+    .await?;
+    runner
+        .run_domain_migration("MoveHuntressConnectionsToWorkflows")
+        .await?;
+    let partial_wf_count: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*)::bigint FROM "Workflow" WHERE "_id" = $1"#)
+            .bind(conn_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(
+        partial_wf_count, 0,
+        "failed HuntressConnectionOnCallDutyPolicy query must not create a partial Workflow"
+    );
+    // Restore column so subsequent runs succeed cleanly.
+    sqlx::query(
+        r#"ALTER TABLE "HuntressConnectionOnCallDutyPolicy"
+           RENAME COLUMN "onCallDutyPolicyId_broken" TO "onCallDutyPolicyId""#,
+    )
+    .execute(pool)
+    .await?;
+
+    // 2. RunbookSecretRunner query error propagates Err and creates zero partial RunbookVariable rows.
+    let sec_id = Uuid::new_v4();
+    let sec_enc = encrypt("secret-value", CURR_SECRET);
+    sqlx::query(
+        r#"INSERT INTO "RunbookSecret"
+           ("_id", "version", "projectId", "name", "secretValue", "isAvailableToGlobalRunners")
+           VALUES ($1, 1, $2, 'SHOULD_NOT_PARTIAL_MIGRATE', $3, false)"#,
+    )
+    .bind(sec_id)
+    .bind(project_id)
+    .bind(&sec_enc)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"ALTER TABLE "RunbookSecretRunner" RENAME COLUMN "runnerId" TO "runnerId_broken""#,
+    )
+    .execute(pool)
+    .await?;
+    let secret_res = runner
+        .run_domain_migration("MoveRunbookSecretsAndCredentialsToVariables")
+        .await;
+    assert!(
+        secret_res.is_err(),
+        "RunbookSecretRunner query failure must propagate Err, got {secret_res:?}"
+    );
+    let partial_vars: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "RunbookVariable"
+           WHERE "projectId" = $1 AND "name" = 'SHOULD_NOT_PARTIAL_MIGRATE'"#,
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(partial_vars, 0);
+    sqlx::query(
+        r#"ALTER TABLE "RunbookSecretRunner" RENAME COLUMN "runnerId_broken" TO "runnerId""#,
+    )
+    .execute(pool)
+    .await?;
+
+    // 3. RemoveRunbookCredentials must propagate Err from credential move failure and NOT delete
+    // legacy RunbookCredential rows!
+    let cred_id = Uuid::new_v4();
+    let pw_enc = encrypt("keep-me-safe", CURR_SECRET);
+    sqlx::query(
+        r#"INSERT INTO "RunbookCredential"
+           ("_id", "version", "projectId", "name", "credentialType", "sshHostname", "sshUsername", "sshPassword")
+           VALUES ($1, 1, $2, 'Preserve Cred', 'SSH', '10.0.0.5', 'root', $3)"#,
+    )
+    .bind(cred_id)
+    .bind(project_id)
+    .bind(&pw_enc)
+    .execute(pool)
+    .await?;
+    let rb_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "steps")
+           VALUES ($1, 1, $2, 'Cred Error RB', 'cred-err-rb', $3::jsonb)"#,
+    )
+    .bind(rb_id)
+    .bind(project_id)
+    .bind(json!([
+        { "id": "s1", "type": "SSH", "config": { "credentialId": cred_id.to_string(), "command": "id" } }
+    ]))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"ALTER TABLE "RunbookCredentialRunner" RENAME COLUMN "runnerId" TO "runnerId_broken""#,
+    )
+    .execute(pool)
+    .await?;
+    let remove_res = runner
+        .run_domain_migration("RemoveRunbookCredentials")
+        .await;
+    assert!(
+        remove_res.is_err(),
+        "RemoveRunbookCredentials must propagate move-step DB failure, got {remove_res:?}"
+    );
+    let preserved_creds: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*)::bigint FROM "RunbookCredential" WHERE "_id" = $1"#)
+            .bind(cred_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(
+        preserved_creds, 1,
+        "legacy RunbookCredential must be preserved when move step fails"
+    );
+    sqlx::query(
+        r#"ALTER TABLE "RunbookCredentialRunner" RENAME COLUMN "runnerId_broken" TO "runnerId""#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
