@@ -4,15 +4,23 @@ use crate::public_dashboard::{
     build_public_component_summaries, build_slo_history_policy,
     collect_dashboard_variable_attribute_keys, collect_public_dashboard_metrics_used,
     extract_drawn_data_source_widgets, format_public_slo_record, get_drawn_view_config,
-    interpolate_dashboard_promql_variables, parse_dashboard_theme,
-    resolve_dashboard_variable_selections, sanitize_public_dashboard_view_config,
-    select_public_resource_widget, SloWidgetTarget, PUBLIC_RESOURCE_NOT_ON_DASHBOARD_MESSAGE,
+    parse_dashboard_theme, sanitize_public_dashboard_view_config, select_public_resource_widget,
+    SloWidgetTarget, PUBLIC_RESOURCE_NOT_ON_DASHBOARD_MESSAGE,
 };
 use crate::public_dashboard_lists::{
     build_policy as build_resource_list_policy, find_public_dashboard_resource, keep_to_states,
     read_drawn_variables, read_list as read_resource_list, read_telemetry_list, resolved_state_ids,
-    ResourceListPolicy, ResourceStore, SloTarget, TelemetryStore,
+    resource_scope_attributes, ResourceListPolicy, ResourceStore, SloTarget, TelemetryStore,
     DASHBOARD_WIDGET_SORT_REQUEST_FIELD,
+};
+use crate::public_dashboard_metrics::{
+    build_public_metrics_aggregate_request, execute_public_metrics_aggregate,
+    resolve_attribute_value_scope,
+};
+use crate::public_dashboard_promql::{
+    interpolate_promql_variables, resolve_public_promql_variables,
+    resolve_public_slo_history_variables, shape_promql_time_series_result,
+    ValidatedDashboardVariable,
 };
 use crate::request_transport::is_https_request;
 use crate::state::{
@@ -781,6 +789,11 @@ pub(super) async fn dashboard_attribute_values(
             "This attribute is not part of this dashboard.".to_string(),
         ));
     }
+    let resource_scope = resolve_attribute_value_scope(
+        &drawn_view_config,
+        attribute_key,
+        req_body.get("resourceScope"),
+    )?;
 
     let mut values: Vec<String> = Vec::new();
     if let Some(ch) = state.store.clickhouse_client() {
@@ -804,7 +817,29 @@ pub(super) async fn dashboard_attribute_values(
         );
         stmt.push_sql(" AND mapContains(attributes, ");
         stmt.push_param(ChParamType::String, attribute_key.to_string());
-        stmt.push_sql(") ORDER BY val ASC LIMIT 500");
+        stmt.push_sql(")");
+        if let Some(scope) = resource_scope.as_deref() {
+            for (scope_key, op_val) in resource_scope_attributes(scope) {
+                match op_val.get("_type").and_then(Value::as_str) {
+                    Some("NotNull") => {
+                        stmt.push_sql(" AND (mapContains(attributes, ");
+                        stmt.push_param(ChParamType::String, scope_key.clone());
+                        stmt.push_sql(") AND attributes[");
+                        stmt.push_param(ChParamType::String, scope_key);
+                        stmt.push_sql("] != '')");
+                    }
+                    Some("IsNull") => {
+                        stmt.push_sql(" AND NOT (mapContains(attributes, ");
+                        stmt.push_param(ChParamType::String, scope_key.clone());
+                        stmt.push_sql(") AND attributes[");
+                        stmt.push_param(ChParamType::String, scope_key);
+                        stmt.push_sql("] != '')");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        stmt.push_sql(" ORDER BY val ASC LIMIT 500");
 
         let rows = ch
             .query_statement_json_values(&stmt, &QuerySettings::interactive())
@@ -896,44 +931,6 @@ pub(super) async fn dashboard_metric_types(
     Ok(Json(json!({ "metricTypes": metric_types })))
 }
 
-pub(super) fn parse_metric_aggregation_fn(raw: Option<&str>) -> &'static str {
-    match raw.map(str::trim) {
-        Some("Sum") | Some("sum") => "sum(value)",
-        Some("Min") | Some("min") => "min(value)",
-        Some("Max") | Some("max") => "max(value)",
-        Some("Count") | Some("count") => "count()",
-        _ => "avg(value)",
-    }
-}
-
-pub(super) fn parse_metric_interval_sql(
-    start: chrono::DateTime<chrono::Utc>,
-    end: chrono::DateTime<chrono::Utc>,
-    requested: Option<&str>,
-) -> &'static str {
-    match requested.map(str::trim) {
-        Some("1m") | Some("1 Minute") => "INTERVAL 1 MINUTE",
-        Some("5m") | Some("5 Minutes") => "INTERVAL 5 MINUTE",
-        Some("15m") | Some("15 Minutes") => "INTERVAL 15 MINUTE",
-        Some("1h") | Some("1 Hour") => "INTERVAL 1 HOUR",
-        Some("1d") | Some("1 Day") => "INTERVAL 1 DAY",
-        _ => {
-            let span_secs = (end - start).num_seconds().max(60);
-            if span_secs <= 3600 {
-                "INTERVAL 1 MINUTE"
-            } else if span_secs <= 6 * 3600 {
-                "INTERVAL 5 MINUTE"
-            } else if span_secs <= 24 * 3600 {
-                "INTERVAL 15 MINUTE"
-            } else if span_secs <= 7 * 86_400 {
-                "INTERVAL 1 HOUR"
-            } else {
-                "INTERVAL 1 DAY"
-            }
-        }
-    }
-}
-
 pub(super) async fn dashboard_metrics_aggregate(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -953,127 +950,22 @@ pub(super) async fn dashboard_metrics_aggregate(
         .get("aggregateBy")
         .and_then(Value::as_object)
         .ok_or_else(|| PlatformError::BadData("aggregateBy is required.".to_string()))?;
-    let query_obj = aggregate_by
-        .get("query")
-        .and_then(Value::as_object)
-        .ok_or_else(|| PlatformError::BadData("aggregateBy.query is required.".to_string()))?;
-    let requested_name = query_obj
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("Metric name is required.".to_string()))?;
 
     let drawn_view_config = get_drawn_view_config(&dash.view_config);
-    let allowed_names = collect_public_dashboard_metrics_used(&drawn_view_config);
-    if !allowed_names.iter().any(|n| n == requested_name) {
-        return Err(PlatformError::BadData(
-            "This metric is not part of this dashboard.".to_string(),
-        ));
-    }
-    let allowed_filter_keys = collect_dashboard_filter_attribute_keys(&drawn_view_config);
-    if let Some(attrs) = query_obj.get("attributes").and_then(Value::as_object) {
-        for key in attrs.keys() {
-            if !allowed_filter_keys.contains(key) {
-                return Err(PlatformError::BadData(
-                    "This attribute is not part of this dashboard.".to_string(),
-                ));
-            }
-        }
-    }
+    let agg_req = build_public_metrics_aggregate_request(
+        &drawn_view_config,
+        &dash.project_id,
+        aggregate_by,
+        state.config.now(),
+    )?;
 
-    let now = state.config.now();
-    let start_ts = aggregate_by
-        .get("startTimestamp")
-        .and_then(|v| parse_datetime_value(v).ok())
-        .unwrap_or_else(|| now - chrono::Duration::hours(1));
-    let end_ts = aggregate_by
-        .get("endTimestamp")
-        .and_then(|v| parse_datetime_value(v).ok())
-        .unwrap_or(now);
-    if start_ts >= end_ts {
-        return Err(PlatformError::BadData(
-            "startTimestamp must be before endTimestamp.".to_string(),
-        ));
-    }
-
-    let agg_fn =
-        parse_metric_aggregation_fn(aggregate_by.get("aggregationType").and_then(Value::as_str));
-    let interval_sql = parse_metric_interval_sql(
-        start_ts,
-        end_ts,
-        aggregate_by
-            .get("aggregationInterval")
-            .and_then(Value::as_str),
-    );
-
-    let mut data_points: Vec<Value> = Vec::new();
     if let Some(ch) = state.store.clickhouse_client() {
-        let mut stmt = Statement::from_sql(format!(
-            "SELECT toStartOfInterval(time, {interval_sql}) AS timestamp, {agg_fn} AS value FROM "
-        ));
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".MetricItemV3 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, dash.project_id.clone());
-        stmt.push_sql(" AND retentionDate >= now() AND name = ");
-        stmt.push_param(ChParamType::String, requested_name.to_string());
-        stmt.push_sql(" AND time >= ");
-        stmt.push_param(
-            ChParamType::DateTime,
-            start_ts.format("%Y-%m-%d %H:%M:%S").to_string(),
-        );
-        stmt.push_sql(" AND time <= ");
-        stmt.push_param(
-            ChParamType::DateTime,
-            end_ts.format("%Y-%m-%d %H:%M:%S").to_string(),
-        );
-        if let Some(attrs) = query_obj.get("attributes").and_then(Value::as_object) {
-            for (k, v) in attrs {
-                if let Some(val_str) = v.as_str() {
-                    stmt.push_sql(" AND attributes[");
-                    stmt.push_param(ChParamType::String, k.clone());
-                    stmt.push_sql("] = ");
-                    stmt.push_param(ChParamType::String, val_str.to_string());
-                }
-            }
-        }
-        stmt.push_sql(" GROUP BY timestamp ORDER BY timestamp ASC LIMIT 10000");
-
-        let rows = ch
-            .query_statement_json_values(&stmt, &QuerySettings::interactive())
-            .await
-            .map_err(|err| {
-                tracing::warn!(
-                    error = %err,
-                    dashboard_id = %dash.id,
-                    metric = %requested_name,
-                    "Failed to query MetricItemV3 from ClickHouse for public dashboard."
-                );
-                PlatformError::Internal(
-                    "Failed to query metric data for public dashboard.".to_string(),
-                )
-            })?;
-        for row in &rows {
-            let Some(ts) = row
-                .get("timestamp")
-                .and_then(|v| parse_datetime_value(v).ok())
-            else {
-                continue;
-            };
-            let val = row
-                .get("value")
-                .and_then(|v| wire_value_to_f64(v, "MetricItemV3.value").ok())
-                .filter(|v| v.is_finite())
-                .unwrap_or(0.0);
-            data_points.push(json!({
-                "timestamp": ts.to_rfc3339(),
-                "value": val,
-            }));
-        }
+        let response = execute_public_metrics_aggregate(ch, &dash.id, &agg_req).await?;
+        return Ok(Json(response));
     }
 
     Ok(Json(json!({
-        "data": data_points,
+        "data": [],
         "truncated": false,
     })))
 }
@@ -1169,8 +1061,11 @@ pub(super) async fn dashboard_slo_history_aggregate(
     let drawn_view_config = get_drawn_view_config(&dash.view_config);
     let widget =
         select_public_resource_widget(&drawn_view_config, &["Slo"], req_body.get("componentId"))?;
-    let variables =
-        resolve_dashboard_variable_selections(&drawn_view_config, req_body.get("variables"));
+    let variables: Vec<Value> =
+        resolve_public_slo_history_variables(&drawn_view_config, req_body.get("variables"))?
+            .iter()
+            .map(ValidatedDashboardVariable::to_json_value)
+            .collect();
     let policy = build_slo_history_policy(widget, &variables, aggregate_by)?;
     let slo_id = resolve_public_slo_target_id(&state, &dash.project_id, &policy.target).await?;
 
@@ -1313,14 +1208,24 @@ pub(super) async fn dashboard_promql_query(
     };
 
     let drawn_widgets = extract_drawn_data_source_widgets(&dash.view_config);
-    let (raw_stored_query, result_kind) = if let Some(widget) = drawn_widgets
-        .iter()
-        .find(|w| w.component_id == component_id)
+    let (raw_stored_query, result_kind, widget_component_type, query_legend) = if let Some(widget) =
+        drawn_widgets
+            .iter()
+            .find(|w| w.component_id == component_id)
     {
         let query = widget.queries.get(query_index).ok_or_else(|| {
             PlatformError::BadData("This query is not part of this widget.".to_string())
         })?;
-        (query.as_str(), widget.result_kind)
+        let legend = widget
+            .query_legends
+            .get(query_index)
+            .and_then(Option::as_deref);
+        (
+            query.as_str(),
+            widget.result_kind,
+            widget.component_type.as_str(),
+            legend,
+        )
     } else if query_index == 0 {
         let query = dash
             .stored_promql_queries
@@ -1328,7 +1233,7 @@ pub(super) async fn dashboard_promql_query(
             .ok_or_else(|| {
                 PlatformError::NotFound("This widget is not part of this dashboard.".to_string())
             })?;
-        (query.as_str(), "TimeSeries")
+        (query.as_str(), "TimeSeries", "DataSourceChart", None)
     } else {
         return Err(PlatformError::NotFound(
             "This widget is not part of this dashboard.".to_string(),
@@ -1336,9 +1241,12 @@ pub(super) async fn dashboard_promql_query(
     };
 
     let drawn_view_config = get_drawn_view_config(&dash.view_config);
-    let variables =
-        resolve_dashboard_variable_selections(&drawn_view_config, body.get("variables"));
-    let interpolated = interpolate_dashboard_promql_variables(raw_stored_query, &variables)?;
+    let variables = resolve_public_promql_variables(
+        &drawn_view_config,
+        body.get("variables"),
+        raw_stored_query,
+    )?;
+    let interpolated = interpolate_promql_variables(raw_stored_query, &variables)?;
     if interpolated.chars().count() > 100_000 {
         return Err(PlatformError::BadData(
             "This widget's query is too long to run.".to_string(),
@@ -1370,6 +1278,8 @@ pub(super) async fn dashboard_promql_query(
             .get(DASHBOARD_WIDGET_SORT_REQUEST_FIELD)
             .or_else(|| body.get("sort"));
         shape_data_source_table_result(&mut result.result, widget_args, requested_sort);
+    } else {
+        shape_promql_time_series_result(&mut result.result, widget_component_type, query_legend);
     }
     Ok(Json(json!({
         "resultKind": result.result_kind,
@@ -1666,63 +1576,6 @@ pub(super) async fn in_memory_resource_rows(
     }
 }
 
-fn collect_object_keys_non_empty(val: &Value, out: &mut BTreeSet<String>) {
-    if let Some(obj) = val.as_object() {
-        for key in obj.keys() {
-            if !key.is_empty() && key != "__proto__" {
-                out.insert(key.clone());
-            }
-        }
-    }
-}
-
-fn collect_metric_filter_attribute_keys_recursive(val: &Value, out: &mut BTreeSet<String>) {
-    match val {
-        Value::Array(items) => {
-            for item in items {
-                collect_metric_filter_attribute_keys_recursive(item, out);
-            }
-        }
-        Value::Object(obj) => {
-            if let Some(filter_data) = obj.get("filterData").and_then(Value::as_object) {
-                if let Some(attrs) = filter_data.get("attributes") {
-                    collect_object_keys_non_empty(attrs, out);
-                }
-            }
-            if let Some(attr_filters) = obj.get("attributeFilters") {
-                collect_object_keys_non_empty(attr_filters, out);
-            }
-            for (k, v) in obj {
-                if k != "__proto__" {
-                    collect_metric_filter_attribute_keys_recursive(v, out);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Collects every attribute key a public dashboard's metric widgets or variables
-/// are permitted to filter by (`DashboardAPI.collectDashboardFilterAttributeKeys`).
-fn collect_dashboard_filter_attribute_keys(drawn_config: &Value) -> BTreeSet<String> {
-    let mut keys = collect_dashboard_variable_attribute_keys(drawn_config);
-    let Some(components) = drawn_config.get("components").and_then(Value::as_array) else {
-        return keys;
-    };
-    for component in components {
-        let comp_type = component
-            .get("componentType")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if matches!(comp_type, "Chart" | "Value" | "Gauge" | "Table") {
-            if let Some(args) = component.get("arguments") {
-                collect_metric_filter_attribute_keys_recursive(args, &mut keys);
-            }
-        }
-    }
-    keys
-}
-
 fn find_drawn_component_arguments<'a>(
     drawn_config: &'a Value,
     component_id: &str,
@@ -1937,28 +1790,45 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
     #[test]
-    fn metric_aggregation_and_interval_sql_helpers_cover_all_variants() {
-        assert_eq!(parse_metric_aggregation_fn(Some("Sum")), "sum(value)");
-        assert_eq!(parse_metric_aggregation_fn(Some("min")), "min(value)");
-        assert_eq!(parse_metric_aggregation_fn(Some("Max")), "max(value)");
-        assert_eq!(parse_metric_aggregation_fn(Some("count")), "count()");
-        assert_eq!(parse_metric_aggregation_fn(None), "avg(value)");
-
+    fn public_metrics_aggregate_request_validates_types_and_intervals() -> TestResult {
         let now = Utc::now();
-        for (req, expected) in [
-            (Some("1m"), "INTERVAL 1 MINUTE"),
-            (Some("5m"), "INTERVAL 5 MINUTE"),
-            (Some("15m"), "INTERVAL 15 MINUTE"),
-            (Some("1h"), "INTERVAL 1 HOUR"),
-            (Some("1d"), "INTERVAL 1 DAY"),
+        let drawn = json!({
+            "components": [{
+                "componentId": Uuid::new_v4().to_string(),
+                "componentType": "Chart",
+                "arguments": {
+                    "metricQueryConfig": {
+                        "metricQueryData": {
+                            "filterData": { "metricName": "cpu.usage" }
+                        }
+                    }
+                }
+            }]
+        });
+        for (agg_type, interval) in [
+            ("Sum", Some("1m")),
+            ("min", Some("5m")),
+            ("Max", Some("15m")),
+            ("count", Some("1h")),
+            ("Avg", Some("1d")),
+            ("P95", None),
         ] {
-            assert_eq!(
-                parse_metric_interval_sql(now - chrono::Duration::hours(1), now, req),
-                expected
+            let mut body = Map::new();
+            body.insert("query".into(), json!({ "name": "cpu.usage" }));
+            body.insert("aggregationType".into(), json!(agg_type));
+            if let Some(iv) = interval {
+                body.insert("aggregationInterval".into(), json!(iv));
+            }
+            body.insert(
+                "startTimestamp".into(),
+                json!((now - chrono::Duration::hours(1)).to_rfc3339()),
             );
+            body.insert("endTimestamp".into(), json!(now.to_rfc3339()));
+            let req = build_public_metrics_aggregate_request(&drawn, "proj-1", &body, now)?;
+            assert_eq!(req.aggregate_column_name, "value");
+            assert_eq!(req.aggregation_timestamp_column_name, "time");
         }
-        assert!(!parse_metric_interval_sql(now - chrono::Duration::days(60), now, None).is_empty());
-        assert!(!parse_metric_interval_sql(now - chrono::Duration::hours(2), now, None).is_empty());
+        Ok(())
     }
 
     #[tokio::test]
@@ -2348,16 +2218,19 @@ mod tests {
                 .is_empty()
         );
 
-        // 4. js_parse_int & collect_metric_filter_attribute_keys_recursive
+        // 4. js_parse_int & collect_dashboard_filter_attribute_keys
         assert_eq!(js_parse_int("42px"), Some(42));
         assert_eq!(js_parse_int("nope"), None);
-        let mut attr_keys = std::collections::BTreeSet::new();
-        collect_metric_filter_attribute_keys_recursive(
+        let attr_keys = crate::public_dashboard_metrics::collect_dashboard_filter_attribute_keys(
             &json!({
-                "filterData": { "attributes": { "service.name": "api", "__proto__": "x", "": "y" } },
-                "nested": [{ "attributeFilters": { "env": "prod" } }]
+                "components": [{
+                    "componentType": "Chart",
+                    "arguments": {
+                        "filterData": { "attributes": { "service.name": "api", "__proto__": "x", "": "y" } },
+                        "nested": [{ "attributeFilters": { "env": "prod" } }]
+                    }
+                }]
             }),
-            &mut attr_keys,
         );
         assert!(attr_keys.contains("service.name"));
         assert!(attr_keys.contains("env"));

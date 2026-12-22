@@ -30,6 +30,7 @@ mod private_pages;
 mod public_dashboard_and_form_parity;
 mod public_dashboard_lists_pg;
 mod public_dashboard_telemetry_lists_pg_ch;
+mod r2_t3_p0_security_matrix;
 mod rule_run;
 mod scrub_rule_helpers;
 mod scrub_rule_readers;

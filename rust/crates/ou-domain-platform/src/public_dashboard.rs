@@ -4,6 +4,9 @@
 //! `StoredDashboardViewConfig`, `PublicDashboardServedSettings`,
 //! `PublicDashboardSloWidget`, and `PublicDashboardSloHistoryPolicy`).
 
+use crate::public_dashboard_promql::{
+    interpolate_promql_variables, resolve_public_slo_history_variables, ValidatedDashboardVariable,
+};
 use crate::state::{SliType, SloRecord, SloStatus};
 use crate::PlatformError;
 use chrono::{DateTime, Duration, Utc};
@@ -1010,6 +1013,8 @@ pub struct DrawnDataSourceWidget {
     pub component_type: String,
     /// Stored PromQL query texts in order (`queryIndex`).
     pub queries: Vec<String>,
+    /// Optional legend templates in order (parallel to `queries`).
+    pub query_legends: Vec<Option<String>>,
     /// `"Table"` for `DataSourceTable`, otherwise `"TimeSeries"`.
     pub result_kind: &'static str,
 }
@@ -1077,15 +1082,18 @@ pub fn extract_drawn_data_source_widgets(raw: &Value) -> Vec<DrawnDataSourceWidg
             continue;
         }
         let args = read_arguments_object(entry);
-        let queries: Vec<String> = read_configured_data_source_queries(comp_type, &args)
+        let configured = read_configured_data_source_queries(comp_type, &args);
+        let queries: Vec<String> = configured.iter().map(|(_, _, q, _)| q.clone()).collect();
+        let query_legends: Vec<Option<String>> = configured
             .into_iter()
-            .map(|(_, _, q, _)| q)
+            .map(|(_, _, _, legend)| legend)
             .collect();
         if !queries.is_empty() {
             out.push(DrawnDataSourceWidget {
                 component_id: comp_id,
                 component_type: comp_type.to_string(),
                 queries,
+                query_legends,
                 result_kind: if comp_type == "DataSourceTable" {
                     "Table"
                 } else {
@@ -1108,41 +1116,55 @@ pub fn extract_stored_promql_queries(raw: &Value) -> BTreeMap<String, String> {
 }
 
 /// Interpolates resolved dashboard variable selections into a stored PromQL query
-/// (`{{varName}}` and `$varName`), rejecting control characters or nested tokens.
+/// (`{{varName}}` and `$varName`), escaping label matchers and rejecting control characters or
+/// nested tokens.
 pub fn interpolate_dashboard_promql_variables(
     query: &str,
     variables: &[Value],
 ) -> Result<String, PlatformError> {
-    let mut result = query.to_string();
-    for var in variables {
-        let Some(obj) = var.as_object() else {
-            continue;
-        };
-        let Some(name) = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let Some(val) = obj
-            .get("selectedValue")
-            .or_else(|| obj.get("defaultValue"))
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        if val.contains("{{") || val.contains("}}") || val.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            return Err(PlatformError::BadData(format!(
-                "This dashboard's {name} variable does not offer this value."
-            )));
-        }
-        let braces = format!("{{{{{name}}}}}");
-        let dollar = format!("${name}");
-        result = result.replace(&braces, val).replace(&dollar, val);
-    }
-    Ok(result)
+    let typed: Vec<ValidatedDashboardVariable> = variables
+        .iter()
+        .filter_map(|var| {
+            let obj = var.as_object()?;
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let text = |key: &str| obj.get(key).and_then(Value::as_str).map(str::to_string);
+            let selected_values = obj
+                .get("selectedValues")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                });
+            let label_option_values = obj
+                .get("labelOptions")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|o| o.get("value").and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(ValidatedDashboardVariable {
+                id: text("id").unwrap_or_default(),
+                name,
+                label: text("label"),
+                variable_type: text("type").unwrap_or_default(),
+                custom_list_values: text("customListValues"),
+                label_option_values,
+                is_multi_select: obj.get("isMultiSelect").and_then(Value::as_bool) == Some(true),
+                default_value: text("defaultValue"),
+                selected_value: text("selectedValue"),
+                selected_values,
+            })
+        })
+        .collect();
+    interpolate_promql_variables(query, &typed)
 }
 
 /// Collects the allowlist of telemetry attribute keys configured on this dashboard's
@@ -1325,55 +1347,17 @@ pub fn select_public_resource_widget<'a>(
 }
 
 /// Applies validated viewer toolbar variable selections onto the dashboard's
-/// drawn variable definitions (`PublicDashboardResourceListPolicy.resolveDashboardVariableSelections`).
+/// drawn variable definitions (`PublicDashboardResourceListPolicy.resolveDashboardVariableSelections`),
+/// enforcing selection bounds, `isMultiSelect`, and `CustomList`/`ProjectLabel` allowlists.
 pub fn resolve_dashboard_variable_selections(
     drawn_config: &Value,
     requested_variables: Option<&Value>,
-) -> Vec<Value> {
-    let stored = drawn_config
-        .get("variables")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let Some(req_arr) = requested_variables.and_then(Value::as_array) else {
-        return stored;
-    };
-
-    let mut req_by_id: BTreeMap<String, &Map<String, Value>> = BTreeMap::new();
-    for entry in req_arr {
-        if let Some(obj) = entry.as_object() {
-            if let Some(id) = read_non_empty_id(obj.get("id")) {
-                req_by_id.insert(id, obj);
-            }
-        }
-    }
-
-    stored
-        .into_iter()
-        .map(|mut var| {
-            if let Some(obj) = var.as_object_mut() {
-                if let Some(id) = read_non_empty_id(obj.get("id")) {
-                    if let Some(req_obj) = req_by_id.get(&id) {
-                        if let Some(sel) = req_obj.get("selectedValue") {
-                            if sel.is_string() || sel.is_null() {
-                                obj.insert("selectedValue".to_string(), sel.clone());
-                            }
-                        }
-                        if let Some(sels) = req_obj.get("selectedValues").and_then(Value::as_array)
-                        {
-                            if sels.iter().all(Value::is_string) {
-                                obj.insert(
-                                    "selectedValues".to_string(),
-                                    Value::Array(sels.clone()),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            var
-        })
-        .collect()
+) -> Result<Vec<Value>, PlatformError> {
+    let validated = resolve_public_slo_history_variables(drawn_config, requested_variables)?;
+    Ok(validated
+        .iter()
+        .map(ValidatedDashboardVariable::to_json_value)
+        .collect())
 }
 
 /// Target objective resolved from an `Slo` widget (`PublicDashboardSloWidgetTarget`).
@@ -1977,15 +1961,15 @@ mod tests {
             select_public_resource_widget(&drawn, &["Html"], Some(&json!(slo_widget_id))).is_ok()
         );
 
-        // resolve_dashboard_variable_selections
+        // resolve_dashboard_variable_selections (single-select keeps selectedValue, ignores selectedValues)
         let resolved = resolve_dashboard_variable_selections(
             &drawn,
             Some(&json!([
                 { "id": "v1", "selectedValue": "staging", "selectedValues": ["staging"] }
             ])),
-        );
+        )?;
         assert_eq!(resolved[0]["selectedValue"], json!("staging"));
-        assert_eq!(resolved[0]["selectedValues"], json!(["staging"]));
+        assert!(resolved[0].get("selectedValues").is_none());
 
         // Array root & single component object unwrapping
         let arr_drawn = get_drawn_view_config(&json!([

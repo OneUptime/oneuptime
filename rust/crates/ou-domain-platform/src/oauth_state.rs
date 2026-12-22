@@ -182,6 +182,8 @@ pub enum ConnectCallbackError {
     NotConfigured,
     /// Any other failure.
     CouldNotFinish,
+    /// Project is no longer connected to the Matrix homeserver.
+    MatrixNotConnected,
     /// Project is no longer connected to the Mattermost team.
     MattermostNotConnected,
     /// Video call sign-in came back without meeting creation permission.
@@ -214,6 +216,7 @@ impl ConnectCallbackError {
             Self::Cancelled => "cancelled",
             Self::NotConfigured => "not-configured",
             Self::CouldNotFinish => "could-not-finish",
+            Self::MatrixNotConnected => "matrix-not-connected",
             Self::MattermostNotConnected => "mattermost-not-connected",
             Self::VideoCallPermissionNotGranted => "video-call-permission-not-granted",
             Self::VideoCallWorkAccountRequired => "video-call-work-account-required",

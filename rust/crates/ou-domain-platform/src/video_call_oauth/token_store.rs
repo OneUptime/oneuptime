@@ -111,17 +111,19 @@ impl VideoCallOAuthTokenStore {
         store
     }
 
-    /// Returns a fresh access token for `connection_id`, refreshing under distributed lock when
-    /// `< 2 min` remain and saving the rotated refresh token to every connection of the same account.
+    /// Returns a fresh access token for `connection_id`, scoped to `project_id` when supplied,
+    /// refreshing under distributed lock when `< 2 min` remain and saving the rotated refresh
+    /// token to every connection of the same account.
     pub async fn get_access_token(
         &self,
         pool: &sqlx::PgPool,
         connection_id: Uuid,
+        project_id: Option<Uuid>,
         now: DateTime<Utc>,
     ) -> Result<ResolvedVideoCallToken, String> {
         let token = self
             .unified_store()
-            .get_access_token(pool, connection_id, None, now)
+            .get_access_token(pool, connection_id, project_id, now)
             .await
             .map_err(|err| err.to_platform_string())?;
         let provider = VideoCallOAuthProviderKind::from_db_value(&token.provider)

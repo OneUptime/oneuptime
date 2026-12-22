@@ -1494,7 +1494,7 @@ async fn video_call_oauth_token_store_serializes_zoom_refresh_with_valkey_and_pr
 
     // Race get_access_token against keep_sign_ins_alive across two store instances.
     let (tok_res, keep_res) = tokio::join!(
-        store_a.get_access_token(&pool, conn_id, now),
+        store_a.get_access_token(&pool, conn_id, Some(project_id), now),
         store_b.keep_sign_ins_alive(&pool, 7, now),
     );
     let tok = tok_res?;
@@ -1510,7 +1510,10 @@ async fn video_call_oauth_token_store_serializes_zoom_refresh_with_valkey_and_pr
     }
 
     // Revoked OAuth refresh returns `"OAuth provider returned HTTP 400"` for call_transcripts parity.
-    let Err(refused_err) = store_a.get_access_token(&pool, revoked_conn_id, now).await else {
+    let Err(refused_err) = store_a
+        .get_access_token(&pool, revoked_conn_id, Some(project_id), now)
+        .await
+    else {
         return Err("expected revoked Zoom refresh token to fail".into());
     };
     assert!(
