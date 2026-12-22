@@ -14,7 +14,7 @@ use ou_runtime::app_metrics::worker::QueueSizes;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
@@ -118,6 +118,18 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
 
     /// Returns waiting + delayed backlog count for `queue`, STRICTLY excluding active/running jobs.
     async fn backlog_size(&self, queue: QueueName) -> Result<u64, WorkerError>;
+
+    /// Returns the subset of scheduled-run `idempotency_key`s in `keys` that are still
+    /// waiting in `'queued'` status on `queue` (`#16585`). Used by the HA cron scheduler
+    /// so unrelated jobs or delayed retries on `queue` never starve due cron schedules.
+    async fn pending_due_run_keys(
+        &self,
+        queue: QueueName,
+        keys: &[String],
+    ) -> Result<HashSet<String>, WorkerError> {
+        let _ = (queue, keys);
+        Ok(HashSet::new())
+    }
 
     /// How many jobs each `ou_jobs.queue` partition holds now, by the states of the Monitor
     /// OneUptime page's `queue.size`, as Node's `readQueueStats` counted a BullMQ queue's: a
@@ -415,6 +427,29 @@ impl WorkerQueueBackend for PgQueueBackend {
         .map_err(|e| WorkerError::Queue(e.to_string()))?;
         let count: i64 = row.try_get("cnt").unwrap_or(0);
         Ok(u64::try_from(count.max(0)).unwrap_or(0))
+    }
+
+    async fn pending_due_run_keys(
+        &self,
+        queue: QueueName,
+        keys: &[String],
+    ) -> Result<HashSet<String>, WorkerError> {
+        if keys.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let rows: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "idempotency_key"
+               FROM "ou_jobs"
+               WHERE "queue" = $1
+                 AND "status" = 'queued'
+                 AND "idempotency_key" = ANY($2::text[])"#,
+        )
+        .bind(queue.as_str())
+        .bind(keys)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| WorkerError::Queue(e.to_string()))?;
+        Ok(rows.into_iter().collect())
     }
 
     async fn queue_sizes(&self) -> Result<BTreeMap<String, QueueSizes>, WorkerError> {
@@ -900,6 +935,31 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
             .filter(|j| !waits_for_its_due_time(j.idempotency_key.as_deref(), j.available_at, now))
             .count();
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    async fn pending_due_run_keys(
+        &self,
+        queue: QueueName,
+        keys: &[String],
+    ) -> Result<HashSet<String>, WorkerError> {
+        if keys.is_empty() {
+            return Ok(HashSet::new());
+        }
+        if self.fail_backlog_reads.load(Ordering::SeqCst) {
+            return Err(WorkerError::Queue(
+                "simulated pending due run query failure".to_string(),
+            ));
+        }
+        let wanted: HashSet<&str> = keys.iter().map(String::as_str).collect();
+        let guard = self.jobs.lock();
+        let pending = guard
+            .values()
+            .filter(|j| j.queue == queue.as_str() && j.status == InMemoryJobStatus::Queued)
+            .filter_map(|j| j.idempotency_key.as_deref())
+            .filter(|k| wanted.contains(*k))
+            .map(ToString::to_string)
+            .collect();
+        Ok(pending)
     }
 
     async fn queue_sizes(&self) -> Result<BTreeMap<String, QueueSizes>, WorkerError> {

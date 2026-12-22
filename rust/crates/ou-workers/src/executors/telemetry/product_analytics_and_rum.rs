@@ -2,14 +2,73 @@
 
 use super::*;
 use crate::cron::HandlerError;
-use crate::execution::JobDeadline;
+use crate::execution::{CronRunReport, JobDeadline};
 use crate::executors::support::{failed, ExecutorDeps};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
-use ou_db_ch::{ChParamType, QuerySettings, Statement};
+use ou_config::EnvSource;
+use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, SettingValue, Statement};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::Duration;
 use uuid::Uuid;
+
+/// Minimum HTTP request timeout for ClickHouse `ALTER TABLE ... ON CLUSTER ... DELETE`
+/// mutations (`#16596`, matching `ou-telemetry-jobs/src/rum/erasure.rs` & Node `ClickhouseConfig.ts`).
+const CH_DDL_REQUEST_TIMEOUT_FLOOR: Duration = Duration::from_secs(300);
+
+/// Default `distributed_ddl_task_timeout` (seconds) when
+/// `CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS` is unset.
+const DEFAULT_CH_DDL_TASK_TIMEOUT_SECS: i64 = 180;
+
+/// Extra client-side HTTP slack above `distributed_ddl_task_timeout` so ClickHouse
+/// returns its own status instead of the HTTP client severing the request first.
+const CH_DDL_TIMEOUT_SLACK_SECS: u64 = 120;
+
+/// Computes `(http_request_timeout, distributed_ddl_task_timeout_setting)` from `env`
+/// for ClickHouse `ALTER TABLE ... DELETE` mutations (`#16596`).
+pub(super) fn clickhouse_ddl_timeouts(env: &EnvSource) -> (Duration, Option<u64>) {
+    let mut warnings = Vec::new();
+    let ddl_secs = env.parse_int(
+        "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS",
+        DEFAULT_CH_DDL_TASK_TIMEOUT_SECS,
+        None,
+        None,
+        &mut warnings,
+    );
+    for warning in warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let request_timeout = if ddl_secs > 0 {
+        let with_slack = u64::try_from(ddl_secs)
+            .unwrap_or(180)
+            .saturating_add(CH_DDL_TIMEOUT_SLACK_SECS);
+        Duration::from_secs(with_slack).max(CH_DDL_REQUEST_TIMEOUT_FLOOR)
+    } else {
+        CH_DDL_REQUEST_TIMEOUT_FLOOR
+    };
+    let setting_secs = u64::try_from(ddl_secs).ok();
+    (request_timeout, setting_secs)
+}
+
+/// Builds a primary-routed ClickHouse DDL mutation client with a long HTTP request
+/// timeout (>= 300s) and `QuerySettings` carrying `distributed_ddl_task_timeout` (`#16596`).
+pub(super) fn clickhouse_ddl_client_and_settings(
+    base: &ClickHouseClient,
+    env: &EnvSource,
+) -> Result<(ClickHouseClient, QuerySettings), String> {
+    let (timeout, ddl_secs) = clickhouse_ddl_timeouts(env);
+    let ddl_ch = base
+        .reading_from_primary()
+        .with_request_timeout(timeout)
+        .map_err(|err| err.to_string())?;
+    let mut settings = QuerySettings::default();
+    if let Some(secs) = ddl_secs {
+        settings =
+            settings.with_additional("distributed_ddl_task_timeout", SettingValue::Int(secs));
+    }
+    Ok((ddl_ch, settings))
+}
 
 /// Normalizes a Product Analytics retention tier to the valid set `{3, 6, 13, 25}`,
 /// defaulting to `13` months (`RumProductAnalyticsRetention.ts`).
@@ -94,10 +153,15 @@ pub fn build_pa_retention_buckets(apps: &[(Uuid, Option<i32>)]) -> Vec<PaRetenti
 }
 
 /// Enforces per-application (and deleted/disabled default-13m) Product Analytics
-/// retention on `*Local ON CLUSTER` ClickHouse tables (`#14441`).
+/// retention on `*Local ON CLUSTER` ClickHouse tables (`#14441`, `#16596`):
+/// - Uses a long DDL HTTP request timeout (>= 300s) and `distributed_ddl_task_timeout`
+///   so `ALTER TABLE ... DELETE` mutations do not time out at the 58s interactive ceiling.
+/// - Isolates per-table / per-bucket errors via `report.partial(...)` so remaining
+///   tables and expired session replay blob cleanup always run.
 pub(super) async fn enforce_product_analytics_retention(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
+    report: &CronRunReport,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
@@ -134,17 +198,23 @@ pub(super) async fn enforce_product_analytics_retention(
         }
     }
 
-    let Some(ref ch) = deps.clickhouse else {
+    let Some(ref ch_base) = deps.clickhouse else {
         return Ok(0);
     };
-    // It acts on what it reads, so it reads the primary (#14692).
-    let ch = &ch.reading_from_primary();
+    // It acts on what it reads, so it reads the primary (#14692), and submits
+    // DDL mutations through the long-timeout client (#16596).
+    let ch = &ch_base.reading_from_primary();
+    let (ddl_ch, ddl_settings) =
+        clickhouse_ddl_client_and_settings(ch_base, &deps.env).map_err(failed)?;
 
     let db = ch.database();
     let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
     let now = Utc::now();
     let buckets = build_pa_retention_buckets(&apps);
     let mut mutations_issued = 0u64;
+    let mut targets_ok = 0u64;
+    let mut targets_failed = 0u64;
+    let mut first_error: Option<String> = None;
 
     #[derive(Debug, Deserialize)]
     struct ProbeRow {
@@ -228,26 +298,70 @@ pub(super) async fn enforce_product_analytics_retention(
             probe_stmt.push_sql(&format!(".{dist_table} WHERE "));
             push_where(&mut probe_stmt, time_col, cutoff);
             probe_stmt.push_sql(" LIMIT 1");
-            let rows = ch
+            let rows = match ch
                 .query_statement_rows::<ProbeRow>(&probe_stmt, &probe_settings)
                 .await
-                .map_err(failed)?;
+            {
+                Ok(rows) => rows,
+                Err(err) => {
+                    let msg = format!("{dist_table} retention probe failed: {err}");
+                    tracing::error!(table = dist_table, months, "{msg}");
+                    targets_failed = targets_failed.saturating_add(1);
+                    if first_error.is_none() {
+                        first_error = Some(msg);
+                    }
+                    continue;
+                }
+            };
             if rows.is_empty() {
+                targets_ok = targets_ok.saturating_add(1);
                 continue;
             }
             let mut delete_stmt = Statement::from_sql("ALTER TABLE ");
             delete_stmt.push_identifier(db);
             delete_stmt.push_sql(&format!(".{local_table}{cluster_clause} DELETE WHERE "));
             push_where(&mut delete_stmt, time_col, cutoff);
-            ch.execute_statement(&delete_stmt, &QuerySettings::default())
-                .await
-                .map_err(failed)?;
-            mutations_issued = mutations_issued.saturating_add(1);
+            match ddl_ch.execute_statement(&delete_stmt, &ddl_settings).await {
+                Ok(_) => {
+                    mutations_issued = mutations_issued.saturating_add(1);
+                    targets_ok = targets_ok.saturating_add(1);
+                }
+                Err(err) => {
+                    let msg = format!("{local_table} retention mutation failed: {err}");
+                    tracing::error!(table = local_table, months, "{msg}");
+                    targets_failed = targets_failed.saturating_add(1);
+                    if first_error.is_none() {
+                        first_error = Some(msg);
+                    }
+                }
+            }
         }
     }
 
-    let blobs_deleted =
-        super::pinned_sessions::cleanup_expired_session_replay_blobs(deps, ch, deadline).await?;
+    let blobs_deleted = match super::pinned_sessions::cleanup_expired_session_replay_blobs(
+        deps, ch, deadline,
+    )
+    .await
+    {
+        Ok(deleted) => {
+            targets_ok = targets_ok.saturating_add(1);
+            deleted
+        }
+        Err(err) => {
+            let msg = format!("expired session replay blob cleanup failed: {err}");
+            tracing::error!("{msg}");
+            targets_failed = targets_failed.saturating_add(1);
+            if first_error.is_none() {
+                first_error = Some(msg);
+            }
+            0
+        }
+    };
+
+    if targets_failed > 0 {
+        report.partial("retention targets", targets_failed, targets_ok, first_error);
+    }
+
     Ok(mutations_issued.saturating_add(blobs_deleted))
 }
 

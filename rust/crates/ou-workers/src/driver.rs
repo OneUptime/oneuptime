@@ -38,6 +38,7 @@
 
 use crate::cron::CronExpression;
 use crate::execution::{DeadlineReason, JobDeadline, SCHEDULE_CLAIM_TTL_MS};
+use crate::queue_backends::due_run_key;
 use crate::queues::{QueueName, SCHEDULE_CLAIMED_QUEUES};
 use crate::{JobProcessOutcome, WorkerConfig, WorkerError, WorkerRuntime};
 use chrono::{DateTime, Utc};
@@ -47,7 +48,7 @@ use ou_runtime::app_metrics::database::{
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -1022,6 +1023,38 @@ impl WorkerRuntime {
                 }
             }
             let now = Utc::now();
+            // Batch-check only the specific awaiting due-run keys per queue (at most
+            // one query per queue instead of per-schedule global backlog_size counts,
+            // preventing HA cron starvation when unrelated jobs occupy the queue, #16585).
+            let mut awaiting_keys_by_queue: BTreeMap<QueueName, Vec<String>> = BTreeMap::new();
+            for schedule in &schedules {
+                if let Some(due) = schedule.due {
+                    if due <= now && schedule.awaiting_claim {
+                        awaiting_keys_by_queue
+                            .entry(schedule.queue)
+                            .or_default()
+                            .push(due_run_key(&schedule.job_name, due));
+                    }
+                }
+            }
+            let mut pending_by_queue: BTreeMap<QueueName, Option<HashSet<String>>> =
+                BTreeMap::new();
+            for (queue, keys) in awaiting_keys_by_queue {
+                match self.queue_backend.pending_due_run_keys(queue, &keys).await {
+                    Ok(pending) => {
+                        pending_by_queue.insert(queue, Some(pending));
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            queue = queue.as_str(),
+                            error = %err,
+                            "Could not check pending due-run keys; keeping awaiting schedules until next tick"
+                        );
+                        pending_by_queue.insert(queue, None);
+                    }
+                }
+            }
+
             for schedule in schedules
                 .iter_mut()
                 .filter(|s| s.due.is_none_or(|due| due <= now))
@@ -1029,23 +1062,33 @@ impl WorkerRuntime {
                 if stop.borrow().is_some() {
                     return Vec::new();
                 }
-                if schedule.due.is_none() {
+                let Some(due) = schedule.due else {
                     schedule.awaiting_claim = false;
                     self.queue_next_run(schedule, now, &counts).await;
-                } else if !schedule.awaiting_claim {
+                    continue;
+                };
+                if !schedule.awaiting_claim {
                     // The queued run just fell due: wake its worker and wait for
                     // it to be claimed before enqueuing another run.
                     wakes[&schedule.queue].notify_one();
                     schedule.awaiting_claim = true;
-                } else if matches!(self.queue_backend.backlog_size(schedule.queue).await, Ok(0)) {
-                    // Queue has no ready backlog (e.g. another replica claimed the
-                    // due run), so it is safe to enqueue the next run.
-                    schedule.awaiting_claim = false;
-                    self.queue_next_run(schedule, now, &counts).await;
                 } else {
-                    // Queue is still backlogged with the unclaimed due run: wake
-                    // the worker but do NOT pile up another copy (`#14409`).
-                    wakes[&schedule.queue].notify_one();
+                    let key = due_run_key(&schedule.job_name, due);
+                    let no_longer_queued = pending_by_queue
+                        .get(&schedule.queue)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|pending| !pending.contains(&key));
+                    if no_longer_queued {
+                        // This schedule's due run is no longer queued (e.g. another
+                        // replica claimed it), so advance even if unrelated jobs remain
+                        // on the queue.
+                        schedule.awaiting_claim = false;
+                        self.queue_next_run(schedule, now, &counts).await;
+                    } else {
+                        // This schedule's own due run is still queued (or DB check failed):
+                        // wake the worker without piling up another copy (`#14409`).
+                        wakes[&schedule.queue].notify_one();
+                    }
                 }
             }
             let wait = next_wait(&schedules);

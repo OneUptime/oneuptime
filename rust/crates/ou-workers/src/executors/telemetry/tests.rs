@@ -1534,3 +1534,254 @@ async fn finalize_rum_sessions_reads_exclusively_from_clickhouse_primary(
     replica_handle.abort();
     Ok(())
 }
+
+// ============================================================================
+// #16596 (R3-T6-12): DDL Timeout & Per-Table Fault Isolation on Retention / Pins
+// ============================================================================
+
+#[test]
+fn r3_t6_12_clickhouse_ddl_timeouts_respect_floor_and_env_override() {
+    let default_env = ou_config::EnvSource::new();
+    let (timeout, setting) = product_analytics_and_rum::clickhouse_ddl_timeouts(&default_env);
+    assert_eq!(timeout, std::time::Duration::from_secs(300));
+    assert_eq!(setting, Some(180));
+
+    let mut custom_env = ou_config::EnvSource::new();
+    custom_env.set("CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS", "600");
+    let (custom_timeout, custom_setting) =
+        product_analytics_and_rum::clickhouse_ddl_timeouts(&custom_env);
+    assert_eq!(custom_timeout, std::time::Duration::from_secs(720));
+    assert_eq!(custom_setting, Some(600));
+}
+
+#[tokio::test]
+async fn r3_t6_12_pa_retention_isolates_table_failures_and_sets_ddl_timeout(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let recorded = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let recorded_c = Arc::clone(&recorded);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let rec = Arc::clone(&recorded_c);
+            tokio::spawn(async move {
+                let mut buf = vec![0_u8; 16_384];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                rec.lock().push(req.clone());
+                let (status, body) = if req.contains("SELECT 1 AS found") {
+                    ("200 OK", "{\"found\":1}\n")
+                } else if req.contains("ALTER TABLE")
+                    && req.contains("RumProductAnalyticsEventV1Local")
+                {
+                    ("500 Internal Server Error", "simulated mutation failure")
+                } else {
+                    ("200 OK", "")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let ch = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+    let deps = test_deps(pool).with_clickhouse(ch);
+    let report = crate::execution::CronRunReport::new();
+
+    let count = product_analytics_and_rum::enforce_product_analytics_retention(
+        &deps,
+        &JobDeadline::none(),
+        &report,
+    )
+    .await?;
+
+    handle.abort();
+
+    // Event mutation failed, but Session and User mutations still executed!
+    assert_eq!(
+        count, 2,
+        "Session and User retention mutations must still run after Event failure"
+    );
+    let reqs = recorded.lock();
+    let alter_reqs: Vec<&String> = reqs.iter().filter(|r| r.contains("ALTER TABLE")).collect();
+    assert_eq!(
+        alter_reqs.len(),
+        3,
+        "all 3 PA tables should have received ALTER TABLE DELETE attempts: {alter_reqs:?}"
+    );
+    for req in &alter_reqs {
+        assert!(
+            req.contains("distributed_ddl_task_timeout"),
+            "retention ALTER TABLE DELETE must carry distributed_ddl_task_timeout setting: {req}"
+        );
+    }
+
+    let failure = report
+        .into_failure()
+        .ok_or("partial failure on Event table must be reported via CronRunReport::partial")?;
+    assert!(
+        failure.message.contains("1 of ") && failure.message.contains("retention targets failed"),
+        "unexpected partial failure summary: {}",
+        failure.message
+    );
+    Ok(())
+}
+
+// ============================================================================
+// #16597 (R3-T6-13): Case-Insensitive Attribute Matching & Bloom Pruning
+// ============================================================================
+
+#[test]
+fn r3_t6_13_attribute_is_case_insensitive_emits_bloom_guard_and_lowerutf8_fallback() {
+    let stmt = recording_rules::attribute_is_case_insensitive("Http.Route", "/checkout");
+    assert!(
+        stmt.sql.contains("has(mapValues(attributes), "),
+        "non-empty value must emit idx_attribute_values bloom guard: {}",
+        stmt.sql
+    );
+    assert!(
+        stmt.sql.contains("has(attributeKeys, "),
+        "exact-key fast path must guard with has(attributeKeys, ...): {}",
+        stmt.sql
+    );
+    assert!(
+        stmt.sql
+            .contains("arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8("),
+        "must emit lowerUTF8 case-insensitive fallback: {}",
+        stmt.sql
+    );
+
+    let empty_stmt = recording_rules::attribute_is_case_insensitive("Http.Route", "");
+    assert!(
+        !empty_stmt.sql.contains("has(mapValues(attributes), "),
+        "empty value must omit mapValues bloom guard: {}",
+        empty_stmt.sql
+    );
+    assert!(
+        empty_stmt.sql.contains("has(attributeKeys, "),
+        "empty value must still guard exact match with has(attributeKeys, ...): {}",
+        empty_stmt.sql
+    );
+}
+
+#[tokio::test]
+async fn r3_t6_13_live_clickhouse_log_and_trace_recording_rules_match_mixed_case_attribute_keys(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = Uuid::new_v4();
+    let svc_id = Uuid::new_v4();
+    let now = Utc::now();
+    let ts_str = now.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
+    let dt_str = now.format("%Y-%m-%d %H:%M:%S").to_string();
+    let future_str = (now + chrono::Duration::days(15))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+
+    // Insert a log row and a span row with LOWERCASE `http.route = "/checkout"`
+    let log_row = json!({
+        "_id": Uuid::new_v4().to_string(),
+        "createdAt": dt_str,
+        "projectId": project_id.to_string(),
+        "serviceId": svc_id.to_string(),
+        "primaryEntityId": svc_id.to_string(),
+        "primaryEntityType": "Service",
+        "time": ts_str,
+        "timeUnixNano": now.timestamp_nanos_opt().unwrap_or(0),
+        "severityText": "Error",
+        "severityNumber": 17,
+        "body": "checkout failed",
+        "attributes": { "http.route": "/checkout" },
+        "attributeKeys": ["http.route"],
+        "retentionDate": future_str,
+    });
+    ch.insert_json_each_row_bytes("LogItemV3", format!("{log_row}\n").as_bytes())
+        .await?;
+
+    let span_row = json!({
+        "_id": Uuid::new_v4().to_string(),
+        "createdAt": dt_str,
+        "projectId": project_id.to_string(),
+        "serviceId": svc_id.to_string(),
+        "primaryEntityId": svc_id.to_string(),
+        "primaryEntityType": "Service",
+        "startTime": ts_str,
+        "endTime": ts_str,
+        "startTimeUnixNano": now.timestamp_nanos_opt().unwrap_or(0),
+        "endTimeUnixNano": now.timestamp_nanos_opt().unwrap_or(0),
+        "durationUnixNano": 5_000_000_i64,
+        "traceId": "0123456789abcdef0123456789abcdef",
+        "spanId": "0123456789abcdef",
+        "name": "POST /checkout",
+        "kind": "SPAN_KIND_SERVER",
+        "statusCode": 2,
+        "attributes": { "http.route": "/checkout" },
+        "attributeKeys": ["http.route"],
+        "retentionDate": future_str,
+    });
+    ch.insert_json_each_row_bytes("SpanItemV3", format!("{span_row}\n").as_bytes())
+        .await?;
+
+    // Verify our generated SQL predicate matches MIXED-CASE `Http.Route` against BOTH tables
+    // AND does NOT falsely match a missing key with empty value.
+    for (table, expected_match) in [("LogItemV3", 1_u64), ("SpanItemV3", 1_u64)] {
+        let mut match_stmt = ou_db_ch::Statement::from_sql("SELECT count() AS cnt FROM ");
+        match_stmt.push_identifier(ch.database());
+        match_stmt.push_sql(&format!(".{table} WHERE projectId = "));
+        match_stmt.push_param(ou_db_ch::ChParamType::String, project_id.to_string());
+        match_stmt.push_sql(" AND ");
+        match_stmt.append(&recording_rules::attribute_is_case_insensitive(
+            "Http.Route",
+            "/checkout",
+        ));
+        let rows = ch
+            .query_statement_json_values(&match_stmt, &ou_db_ch::QuerySettings::default())
+            .await?;
+        let cnt = rows
+            .first()
+            .and_then(|r| r.get("cnt"))
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            })
+            .unwrap_or(0);
+        assert_eq!(
+            cnt, expected_match,
+            "{table} mixed-case Http.Route must match stored http.route"
+        );
+
+        let mut miss_stmt = ou_db_ch::Statement::from_sql("SELECT count() AS cnt FROM ");
+        miss_stmt.push_identifier(ch.database());
+        miss_stmt.push_sql(&format!(".{table} WHERE projectId = "));
+        miss_stmt.push_param(ou_db_ch::ChParamType::String, project_id.to_string());
+        miss_stmt.push_sql(" AND ");
+        miss_stmt.append(&recording_rules::attribute_is_case_insensitive(
+            "Nonexistent.Key",
+            "",
+        ));
+        let miss_rows = ch
+            .query_statement_json_values(&miss_stmt, &ou_db_ch::QuerySettings::default())
+            .await?;
+        let miss_cnt = miss_rows
+            .first()
+            .and_then(|r| r.get("cnt"))
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            })
+            .unwrap_or(99);
+        assert_eq!(
+            miss_cnt, 0,
+            "{table} empty-value predicate must NOT falsely match missing key"
+        );
+    }
+
+    Ok(())
+}

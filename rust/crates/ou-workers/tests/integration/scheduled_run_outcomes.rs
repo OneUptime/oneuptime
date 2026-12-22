@@ -537,3 +537,214 @@ async fn each_job_a_worker_runs_is_counted_in_the_worker_metrics() -> TestResult
     }
     Ok(())
 }
+
+// ============================================================================
+// #16585 (R3-T6-01): HA Cron Scheduler Per-Schedule Pending Check
+// ============================================================================
+
+#[tokio::test]
+async fn r3_t6_01_pg_pending_due_run_keys_ignores_unrelated_jobs_and_claimed_runs(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let backend = ou_workers::PgQueueBackend::new(pool.clone());
+    backend.ensure_schema().await?;
+
+    let due_unclaimed = chrono::Utc::now() + chrono::Duration::seconds(30);
+    let due_claimed = chrono::Utc::now() + chrono::Duration::seconds(31);
+    let key_unclaimed = ou_workers::due_run_key("Job:UnclaimedCron", due_unclaimed);
+    let key_claimed = ou_workers::due_run_key("Job:ClaimedCron", due_claimed);
+
+    // Enqueue two scheduled runs + one unrelated delayed retry job on the same queue.
+    assert!(
+        backend
+            .enqueue_due_run(QueueName::Worker, "Job:UnclaimedCron", due_unclaimed)
+            .await?
+    );
+    assert!(
+        backend
+            .enqueue_due_run(QueueName::Worker, "Job:ClaimedCron", due_claimed)
+            .await?
+    );
+    let mut unrelated = EnqueueJob::new(
+        QueueName::Worker.as_str(),
+        json!({ "jobName": "Job:UnrelatedDelayedRetry", "data": {} }),
+    );
+    unrelated.delay = Duration::from_secs(600);
+    assert!(backend.enqueue(&unrelated).await?.is_some());
+
+    // Make the claimed cron due now and claim it as another replica ("replica-2").
+    sqlx::query(
+        r#"UPDATE "ou_jobs" SET "available_at" = NOW() - INTERVAL '5 seconds'
+           WHERE "idempotency_key" = $1"#,
+    )
+    .bind(&key_claimed)
+    .execute(&pool)
+    .await?;
+    let claimed = backend
+        .claim_next(QueueName::Worker, "replica-2", Duration::from_secs(60))
+        .await?
+        .ok_or("expected replica-2 to claim due run")?;
+    assert_eq!(
+        claimed.idempotency_key.as_deref(),
+        Some(key_claimed.as_str())
+    );
+
+    // Unrelated delayed retry keeps backlog_size > 0, which previously starved HA cron scheduling!
+    assert!(
+        backend.backlog_size(QueueName::Worker).await? >= 1,
+        "unrelated delayed retry must keep backlog_size >= 1"
+    );
+
+    // Per-schedule pending_due_run_keys returns ONLY the genuinely queued due-run key.
+    let pending = backend
+        .pending_due_run_keys(
+            QueueName::Worker,
+            &[key_unclaimed.clone(), key_claimed.clone()],
+        )
+        .await?;
+    assert!(
+        pending.contains(&key_unclaimed),
+        "still-queued due run must remain in pending set: {pending:?}"
+    );
+    assert!(
+        !pending.contains(&key_claimed),
+        "claimed due run must NOT appear in pending set even when unrelated jobs sit in queue: {pending:?}"
+    );
+
+    // Empty input returns empty set without error.
+    assert!(backend
+        .pending_due_run_keys(QueueName::Worker, &[])
+        .await?
+        .is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_t6_01_ha_cron_scheduler_advances_despite_unrelated_delayed_backlog() -> TestResult {
+    let backend = Arc::new(InMemoryQueueBackend::new());
+    let queue: Arc<dyn WorkerQueueBackend> = backend.clone();
+
+    // Seed an unrelated delayed retry job on QueueName::Worker so backlog_size(Worker) is permanently >= 1.
+    let mut delayed_retry = EnqueueJob::new(
+        QueueName::Worker.as_str(),
+        json!({ "jobName": "Job:SlowRetry", "data": {} }),
+    );
+    delayed_retry.delay = Duration::from_secs(3600);
+    backend.enqueue(&delayed_retry).await?;
+    assert_eq!(backend.backlog_size(QueueName::Worker).await?, 1);
+
+    // Build Replica 1 with a 1-second schedule on QueueName::Worker.
+    // Registering a blocking slow job on Replica 1 (concurrency=1) guarantees Replica 1's own
+    // worker loop cannot claim the scheduled runs — only Replica 2 claims them, forcing
+    // Replica 1's scheduler through the `awaiting_claim` -> `pending_due_run_keys` path!
+    let config = WorkerConfig::from_env(&EnvSource::from_pairs([
+        ("APP_VERSION", "18.7.0"),
+        ("WORKER_QUEUES", "Worker"),
+        ("WORKER_CONCURRENCY", "1"),
+    ]));
+    let runtime = Arc::new(WorkerRuntime::new(
+        config,
+        queue,
+        Arc::new(InMemoryCronLeaseStore::new()),
+        Arc::new(LocalCacheBackend::new(1_000)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            InMemoryOwnerProbeRunner::new(),
+        ))),
+    ));
+    let release_blocker = Arc::new(tokio::sync::Notify::new());
+    let release_blocker_c = Arc::clone(&release_blocker);
+    let blocker_started = Arc::new(tokio::sync::Notify::new());
+    let blocker_started_c = Arc::clone(&blocker_started);
+    runtime.dictionary().register_handler(
+        "Job:PinWorkerSlot",
+        Some(30_000),
+        FnJobHandler::new("pin-slot", move |_| {
+            let started = Arc::clone(&blocker_started_c);
+            let release = Arc::clone(&release_blocker_c);
+            async move {
+                started.notify_one();
+                release.notified().await;
+                Ok(())
+            }
+        }),
+    );
+    runtime.dictionary().register_cron(
+        "Job:HaHeartbeat",
+        CronOptions {
+            queue_name: Some(QueueName::Worker),
+            ..CronOptions::new("* * * * * *")
+        },
+        FnJobHandler::new("ha-heartbeat", |_| async { Ok(()) }),
+        false,
+        &runtime.config().worker_queues,
+        false,
+    );
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+
+    // Occupy Replica 1's single worker slot so Replica 1 never claims `Job:HaHeartbeat` itself.
+    let mut blocker = EnqueueJob::new(
+        QueueName::Worker.as_str(),
+        json!({ "jobName": "Job:PinWorkerSlot", "data": {} }),
+    );
+    blocker.priority = 100;
+    backend.enqueue(&blocker).await?;
+
+    // Start Replica 1 driver.
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let run_handle = tokio::spawn({
+        let rt = Arc::clone(&runtime);
+        async move {
+            rt.run(
+                ou_workers::DriverSettings {
+                    drain: Duration::from_millis(500),
+                    claim_refresh_every: Duration::from_secs(60),
+                    stalled_check_every: Some(Duration::from_secs(60)),
+                    lock_duration: Some(Duration::from_secs(30)),
+                    max_concurrent_jobs: Some(1),
+                },
+                async move {
+                    let _ = stop_rx.await;
+                },
+            )
+            .await
+        }
+    });
+
+    // Wait until Replica 1 holds the blocker slot, then have Replica 2 claim the scheduled runs.
+    tokio::time::timeout(Duration::from_secs(3), blocker_started.notified()).await?;
+
+    let replica2_claimed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    while tokio::time::Instant::now() < deadline {
+        if let Some(job) = backend
+            .claim_next(QueueName::Worker, "replica-2", Duration::from_secs(30))
+            .await?
+        {
+            backend.ack(job.id, "replica-2").await?;
+            let n = replica2_claimed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if n >= 2 {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    release_blocker.notify_waiters();
+    let _ = stop_tx.send(());
+    let report = run_handle.await??;
+
+    // Unrelated delayed job remained in queue the whole time (`backlog_size >= 1`).
+    assert!(backend.backlog_size(QueueName::Worker).await? >= 1);
+    let claimed_by_r2 = replica2_claimed.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        claimed_by_r2 >= 2 && report.runs_queued >= 2,
+        "HA cron scheduler must keep advancing schedules when another replica claims them despite unrelated backlog (claimed_by_r2={claimed_by_r2}, runs_queued={})",
+        report.runs_queued
+    );
+    Ok(())
+}
