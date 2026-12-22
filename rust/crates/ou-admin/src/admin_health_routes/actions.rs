@@ -58,13 +58,17 @@ pub(crate) async fn handle_post_health_action(
     if matches!(
         kind.as_str(),
         "kill-clickhouse-mutation" | "terminate-postgres-backend"
-    ) && state.health_settings().is_enterprise_edition == Some(false)
-    {
-        return exception_answer(
-            ExceptionCode::PaymentRequiredException,
-            COMMUNITY_EDITION_REFUSAL,
-            &request_id(&headers),
-        );
+    ) {
+        if let Err(unavailable) = state
+            .enterprise_features
+            .feature_availability("instance-health")
+        {
+            return exception_answer(
+                ExceptionCode::PaymentRequiredException,
+                unavailable.message(),
+                &request_id(&headers),
+            );
+        }
     }
 
     let request = match read_action_request(&kind, &payload) {
@@ -151,10 +155,6 @@ const HEALTH_ACTION_KINDS: &[&str] = &[
     "kill-clickhouse-mutation",
     "terminate-postgres-backend",
 ];
-
-/// What the Community Edition answers an Enterprise fix (`EnterpriseEdition.ts`).
-const COMMUNITY_EDITION_REFUSAL: &str =
-    "This is a OneUptime Enterprise Edition feature and is not available in the Community Edition.";
 
 /// Why "Run the migrations again" does not run here: a migrate Job applies them.
 pub const MIGRATIONS_APPLIED_BY_A_JOB: &str = "This server does not apply the migrations: RUN_DATABASE_MIGRATIONS_ON_BOOT is false, so a migrate Job applies them. Run the Job again, as OneUptime Health's fix says.";

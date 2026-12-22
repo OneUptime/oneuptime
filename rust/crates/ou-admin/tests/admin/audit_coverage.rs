@@ -53,7 +53,10 @@ use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::{CacheBackend, CacheError, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
-use ou_db_pg::enterprise_features::EnterpriseFeatures;
+use ou_db_pg::enterprise_features::{
+    CommunityEditionFeatures, EnterpriseFeatures, FeatureUnavailable, COMMUNITY_EDITION_MESSAGE,
+    LICENSE_REQUIRED_MESSAGE,
+};
 use ou_db_pg::ReplicaReads;
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_jobs::{EnqueueJob, PgJobQueue};
@@ -834,21 +837,113 @@ async fn admin_health_actions_cover_every_action_kind_and_refusal_branch() -> Te
     .await?;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
 
-    // Community Edition blocks kill-clickhouse-mutation
+    // Default AdminState (Community Edition, is_enterprise_edition = None) fails closed with 402
+    // on both Enterprise health actions BEFORE session confirmation.
     let ce_router = build_admin_router(
         state_with_pg(pool.clone(), EncryptionSecrets::new("enc-secret", None))
             .with_auth_resolver(auth.clone())
             .with_session_confirmation(confirm.clone()),
     );
-    let (st, _) = req_json(
-        &ce_router,
-        Method::POST,
-        "/api/admin/health/actions/kill-clickhouse-mutation",
-        &hdr,
-        Some(json!({ "database": "default", "table": "t", "mutation": "m1" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    for (kind, payload) in [
+        (
+            "kill-clickhouse-mutation",
+            json!({ "database": "default", "table": "t", "mutation": "m1" }),
+        ),
+        ("terminate-postgres-backend", json!({ "pid": 12345 })),
+    ] {
+        let (st, body) = req_json(
+            &ce_router,
+            Method::POST,
+            &format!("/api/admin/health/actions/{kind}"),
+            &hdr,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(
+            st,
+            StatusCode::PAYMENT_REQUIRED,
+            "default CE {kind}: {body}"
+        );
+        assert_eq!(body["error"], COMMUNITY_EDITION_MESSAGE);
+    }
+
+    // Even when HealthSettings sets is_enterprise_edition = Some(true), an Enterprise server
+    // without a valid license covering "instance-health" (missing, expired, or unlicensed) MUST
+    // return 402 with LICENSE_REQUIRED_MESSAGE rather than failing open or bypassing the license.
+    #[derive(Debug)]
+    struct UnlicensedEnterprise;
+    impl EnterpriseFeatures for UnlicensedEnterprise {
+        fn is_feature_active(&self, _feature: &str) -> bool {
+            false
+        }
+        fn feature_availability(&self, _feature: &str) -> Result<(), FeatureUnavailable> {
+            Err(FeatureUnavailable::LicenseRequired)
+        }
+        fn is_enterprise_edition(&self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Debug)]
+    struct EnterpriseWithoutInstanceHealth;
+    impl EnterpriseFeatures for EnterpriseWithoutInstanceHealth {
+        fn is_feature_active(&self, feature: &str) -> bool {
+            feature == "help-and-support"
+        }
+        fn is_enterprise_edition(&self) -> bool {
+            true
+        }
+    }
+
+    let confirmed_ok = Arc::new(StubSessionConfirmation {
+        allow: AtomicBool::new(true),
+    });
+    for (label, features, expected_msg) in [
+        (
+            "community-with-ee-health-setting",
+            Arc::new(CommunityEditionFeatures) as Arc<dyn EnterpriseFeatures>,
+            COMMUNITY_EDITION_MESSAGE,
+        ),
+        (
+            "unlicensed-or-expired-ee",
+            Arc::new(UnlicensedEnterprise) as Arc<dyn EnterpriseFeatures>,
+            LICENSE_REQUIRED_MESSAGE,
+        ),
+        (
+            "ee-without-instance-health-feature",
+            Arc::new(EnterpriseWithoutInstanceHealth) as Arc<dyn EnterpriseFeatures>,
+            LICENSE_REQUIRED_MESSAGE,
+        ),
+    ] {
+        let gated_router = build_admin_router(
+            state_with_pg(pool.clone(), EncryptionSecrets::new("enc-secret", None))
+                .with_health_settings(HealthSettings {
+                    is_enterprise_edition: Some(true),
+                    ..HealthSettings::default()
+                })
+                .with_enterprise_features(features)
+                .with_auth_resolver(auth.clone())
+                .with_session_confirmation(confirmed_ok.clone()),
+        );
+        for (kind, payload) in [
+            (
+                "kill-clickhouse-mutation",
+                json!({ "database": "default", "table": "t", "mutation": "m1" }),
+            ),
+            ("terminate-postgres-backend", json!({ "pid": 12345 })),
+        ] {
+            let (st, body) = req_json(
+                &gated_router,
+                Method::POST,
+                &format!("/api/admin/health/actions/{kind}"),
+                &hdr,
+                Some(payload),
+            )
+            .await?;
+            assert_eq!(st, StatusCode::PAYMENT_REQUIRED, "{label} {kind}: {body}");
+            assert_eq!(body["error"], expected_msg, "{label} {kind}");
+        }
+    }
 
     let ee_state = state_with_pg(pool.clone(), EncryptionSecrets::new("enc-secret", None))
         .with_auth_resolver(auth.clone())
