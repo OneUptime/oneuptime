@@ -7,6 +7,7 @@ use aws_lc_rs::hmac;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use ou_domain_core::saas_analytics::PaidInvoiceInfo;
+use ou_http_kit::trusting_process_roots;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::Duration;
@@ -209,7 +210,7 @@ impl StripeBillingProvider {
         secret_key: impl Into<String>,
         api_base: Option<String>,
     ) -> Result<Self, BillingError> {
-        let client = reqwest::Client::builder()
+        let client = trusting_process_roots(reqwest::Client::builder())
             .timeout(STRIPE_HTTP_TIMEOUT)
             .build()
             .map_err(stripe_transport_error)?;
