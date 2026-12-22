@@ -78,8 +78,12 @@ pub struct TotpSecretSpec {
     /// Number of decimal digits (`6..=8`, default `6`).
     #[serde(default = "default_digits")]
     pub digits: u32,
-    /// Time step period in seconds (default `30`).
-    #[serde(default = "default_period")]
+    /// Time step period in seconds (default `30`, wire key `periodInSeconds`, alias `period`).
+    #[serde(
+        default = "default_period",
+        rename = "periodInSeconds",
+        alias = "period"
+    )]
     pub period: u64,
 }
 
@@ -731,6 +735,29 @@ mod tests {
         assert!(slept2.borrow().is_empty());
         assert_eq!(issuer2.waited_in_ms(), 0);
         assert_eq!(code2, period1_code);
+        Ok(())
+    }
+
+    #[test]
+    fn totp_secret_spec_serializes_period_in_seconds_and_accepts_legacy_period_alias(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let spec = TotpSecretSpec {
+            secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".to_string(),
+            algorithm: TotpAlgorithm::Sha256,
+            digits: 8,
+            period: 600,
+        };
+        let serialized = serde_json::to_value(&spec)?;
+        assert_eq!(serialized["periodInSeconds"], 600);
+        assert!(serialized.get("period").is_none());
+
+        let from_canonical: TotpSecretSpec = serde_json::from_value(serialized)?;
+        assert_eq!(from_canonical.period, 600);
+
+        let from_legacy: TotpSecretSpec = serde_json::from_str(
+            r#"{"secret":"GEZDGNBVGY3TQOJQ","algorithm":"SHA1","digits":6,"period":45}"#,
+        )?;
+        assert_eq!(from_legacy.period, 45);
         Ok(())
     }
 }

@@ -6,22 +6,29 @@ use crate::client::ProbeApiClient;
 use crate::config::ProbeConfig;
 use axum::{
     body::Bytes,
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 use ou_runtime::{build_runtime_router, RuntimeState};
-use reqwest::Client;
+use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 /// Maximum incoming request body forwarded by `IncomingRequestIngress` (`50 MiB`).
 pub const INGRESS_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
+
+/// Maximum concurrent in-flight background forwards permitted by `IncomingRequestIngress`.
+pub const INGRESS_MAX_IN_FLIGHT_FORWARDS: usize = 256;
+
+/// Maximum length of a valid incoming request / heartbeat secret key.
+const MAX_INGRESS_SECRET_KEY_LEN: usize = 256;
 
 const STRIPPED_FORWARD_HEADERS: &[&str] = &[
     "host",
@@ -202,6 +209,8 @@ pub struct IngressState {
     pub forward_retry_base_delay: Duration,
     /// Maximum allowed incoming request body size in bytes.
     pub max_body_bytes: usize,
+    /// Semaphore bounding concurrent in-flight background forwards.
+    pub forward_concurrency: Arc<Semaphore>,
 }
 
 impl IngressState {
@@ -232,17 +241,38 @@ impl IngressState {
             forward_retry_limit: config.ingress_forward_retry_limit,
             forward_retry_base_delay: Duration::from_secs(2),
             max_body_bytes: INGRESS_MAX_BODY_BYTES,
+            forward_concurrency: Arc::new(Semaphore::new(INGRESS_MAX_IN_FLIGHT_FORWARDS)),
         })
     }
 }
 
-/// Builds the upstream OneUptime forward URL matching `IncomingRequestIngress.getForwardUrl`.
+/// Returns `true` when `secret_key` is a safe single-segment incoming-request/heartbeat key
+/// (non-empty ASCII alphanumeric, `-`, or `_`, at most 256 bytes — preventing percent-decoded
+/// path traversal, query injection, and fragment smuggling).
+pub fn is_valid_ingress_secret_key(secret_key: &str) -> bool {
+    !secret_key.is_empty()
+        && secret_key.len() <= MAX_INGRESS_SECRET_KEY_LEN
+        && secret_key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Builds the upstream OneUptime forward URL matching `IncomingRequestIngress.getForwardUrl`,
+/// appending `secret_key` as a single URL path segment so traversal characters cannot escape
+/// `/incoming-request-ingest/incoming-request/`.
 pub fn build_ingress_forward_url(oneuptime_base_url: &str, secret_key: &str) -> String {
-    format!(
-        "{}/incoming-request-ingest/incoming-request/{}",
-        oneuptime_base_url.trim_end_matches('/'),
-        secret_key
-    )
+    let trimmed_base = oneuptime_base_url.trim_end_matches('/');
+    if let Ok(mut parsed) = Url::parse(trimmed_base) {
+        if let Ok(mut segments) = parsed.path_segments_mut() {
+            segments.pop_if_empty();
+            segments.push("incoming-request-ingest");
+            segments.push("incoming-request");
+            segments.push(secret_key);
+        }
+        return parsed.to_string();
+    }
+    let encoded: String = url::form_urlencoded::byte_serialize(secret_key.as_bytes()).collect();
+    format!("{trimmed_base}/incoming-request-ingest/incoming-request/{encoded}")
 }
 
 /// Returns `true` for 4xx responses that will fail identically on retry (all 4xx except 408 and 429).
@@ -273,6 +303,7 @@ pub fn build_forward_headers(incoming: &HeaderMap, probe_id: Option<&str>) -> He
 /// Builds the optional `IncomingRequestIngress` Axum router accepting
 /// `GET/POST /incoming-request/{secretkey}` and `GET/POST /heartbeat/{secretkey}`.
 pub fn build_incoming_request_ingress_router(state: IngressState) -> Router {
+    let body_limit = state.max_body_bytes.saturating_add(1);
     Router::new()
         .route(
             "/incoming-request/{secretkey}",
@@ -282,6 +313,7 @@ pub fn build_incoming_request_ingress_router(state: IngressState) -> Router {
             "/heartbeat/{secretkey}",
             get(ingress_forward_handler).post(ingress_forward_handler),
         )
+        .layer(DefaultBodyLimit::max(body_limit))
         .with_state(state)
 }
 
@@ -292,7 +324,7 @@ async fn ingress_forward_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if secret_key.trim().is_empty() {
+    if !is_valid_ingress_secret_key(&secret_key) {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "Invalid Secret Key" })),
@@ -306,6 +338,13 @@ async fn ingress_forward_handler(
         )
             .into_response();
     }
+    let Ok(permit) = Arc::clone(&state.forward_concurrency).try_acquire_owned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "Ingress forward queue is saturated" })),
+        )
+            .into_response();
+    };
 
     let forward_url = build_ingress_forward_url(&state.oneuptime_base_url, &secret_key);
     let probe_id = state.client.probe_id();
@@ -317,6 +356,7 @@ async fn ingress_forward_handler(
     };
 
     tokio::spawn(async move {
+        let _permit = permit;
         forward_with_retry(&state, &forward_url, forward_method, forward_headers, body).await;
     });
 
@@ -472,6 +512,7 @@ mod tests {
                     },
                 ),
             )
+            .layer(DefaultBodyLimit::max(INGRESS_MAX_BODY_BYTES + 1))
             .with_state(st);
 
         Ok(format!("http://{}", serve(app).await?))
@@ -803,6 +844,152 @@ mod tests {
             err.starts_with("failed to build ingress forward HTTP client: "),
             "{err}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ingress_rejects_path_traversal_ssrf_and_encodes_forward_segment() -> TestResult {
+        let traversed = Arc::new(AtomicUsize::new(0));
+        let hit_flag = Arc::clone(&traversed);
+        let app = Router::new()
+            .route(
+                "/internal/admin",
+                post(move || {
+                    let flag = Arc::clone(&hit_flag);
+                    async move {
+                        flag.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                })
+                .get(|| async { StatusCode::OK }),
+            )
+            .route(
+                "/incoming-request-ingest/incoming-request/{secretkey}",
+                post(|| async { StatusCode::OK }),
+            );
+        let base_url = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("PROBE_ID", "probe-ssrf-test"),
+            ("PROBE_KEY", "a-strong-random-key-for-ssrf-test"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let state = IngressState::new(&cfg, ProbeApiClient::new(&cfg)?)?;
+        let router = build_incoming_request_ingress_router(state);
+
+        for malicious_uri in [
+            "/incoming-request/..%2F..%2Finternal%2Fadmin",
+            "/incoming-request/a%2Fb",
+            "/incoming-request/key%3Fquery=1",
+            "/incoming-request/key%23fragment",
+            "/heartbeat/..%5Cinternal",
+            "/heartbeat/..",
+            "/incoming-request/valid%20space",
+        ] {
+            let resp = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(malicious_uri)
+                        .body(Body::from("pwn"))?,
+                )
+                .await?;
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "malicious URI {malicious_uri} must be rejected"
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            traversed.load(Ordering::SeqCst),
+            0,
+            "traversal payload must never reach upstream internal endpoints"
+        );
+
+        // Defense-in-depth: build_ingress_forward_url encodes traversal chars as a single segment.
+        let encoded_url = build_ingress_forward_url("https://ou.example.com", "../../admin?x=1");
+        assert_eq!(
+            encoded_url,
+            "https://ou.example.com/incoming-request-ingest/incoming-request/..%2F..%2Fadmin%3Fx=1"
+        );
+        assert!(is_valid_ingress_secret_key(
+            "550e8400-e29b-41d4-a716-446655440000"
+        ));
+        assert!(is_valid_ingress_secret_key("key_123-ABC"));
+        assert!(!is_valid_ingress_secret_key(""));
+        assert!(!is_valid_ingress_secret_key("../admin"));
+        assert!(!is_valid_ingress_secret_key(&"a".repeat(257)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ingress_accepts_bodies_above_axum_2mib_default_up_to_50mib_and_bounds_concurrency(
+    ) -> TestResult {
+        let up = UpstreamState::default();
+        let base_url = spawn_upstream(up.clone()).await?;
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("PROBE_ID", "probe-large-body"),
+            ("PROBE_KEY", "a-strong-random-key-for-large-body"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let state = IngressState::new(&cfg, ProbeApiClient::new(&cfg)?)?;
+        let sem = Arc::clone(&state.forward_concurrency);
+        let router = build_incoming_request_ingress_router(state);
+
+        // 3 MiB payload exceeds Axum's default 2 MiB extractor cap, must succeed (200 OK).
+        let three_mib = vec![b'a'; 3 * 1024 * 1024];
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/incoming-request/550e8400-e29b-41d4-a716-446655440000")
+                    .body(Body::from(three_mib.clone()))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Wait for background forward to complete and verify exact body size arrived.
+        for _ in 0..40 {
+            if !up.received_bodies.lock().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            up.received_bodies.lock().first().map(Vec::len),
+            Some(three_mib.len())
+        );
+
+        // Exhaust concurrency permits -> ingress responds 503 instead of spawning unbounded tasks.
+        let held = sem
+            .acquire_many(INGRESS_MAX_IN_FLIGHT_FORWARDS as u32)
+            .await?;
+        let saturated = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/incoming-request/550e8400-e29b-41d4-a716-446655440000")
+                    .body(Body::from("overflow"))?,
+            )
+            .await?;
+        assert_eq!(saturated.status(), StatusCode::SERVICE_UNAVAILABLE);
+        drop(held);
+
+        // Once permits are released, requests succeed again.
+        let recovered = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/heartbeat/550e8400-e29b-41d4-a716-446655440000")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(recovered.status(), StatusCode::OK);
         Ok(())
     }
 }

@@ -368,10 +368,33 @@ pub fn default_health_port_for_collectors(collectors: &[CollectorKind], env: &En
     13133
 }
 
+/// Returns the default health server bind host for `collectors`.
+///
+/// `resource-ai` and `host-ai` default to loopback `127.0.0.1` (matching Node
+/// `ResourceAIAgent/Config.ts` and `agents/HostAIAgent/docker-compose.yml` so
+/// host-networked deployments do not expose `/status` across all interfaces),
+/// while Kubernetes collectors default to `0.0.0.0` so kubelet probes reach them.
+pub fn default_health_host_for_collectors(collectors: &[CollectorKind]) -> &'static str {
+    if !collectors.is_empty()
+        && collectors
+            .iter()
+            .all(|c| matches!(c, CollectorKind::ResourceAi | CollectorKind::HostAi))
+    {
+        return "127.0.0.1";
+    }
+    "0.0.0.0"
+}
+
 /// Returns whether the local health HTTP server should be started by default
-/// for `collectors` (disabled for standalone `host` unless `HEALTH_PORT` or `HEALTH_HOST` is set).
+/// for `collectors` (disabled for standalone `host` unless `HEALTH_PORT`,
+/// `HEALTH_HOST`, or `ONEUPTIME_AI_AGENT_HEALTH_HOST` is set).
 pub fn default_health_server_enabled(collectors: &[CollectorKind], env: &EnvSource) -> bool {
-    if env.get_non_empty("HEALTH_PORT").is_some() || env.get_non_empty("HEALTH_HOST").is_some() {
+    if env.get_non_empty("HEALTH_PORT").is_some()
+        || env.get_non_empty("HEALTH_HOST").is_some()
+        || env
+            .get_non_empty("ONEUPTIME_AI_AGENT_HEALTH_HOST")
+            .is_some()
+    {
         return true;
     }
     !(collectors.len() == 1 && collectors[0] == CollectorKind::Host)
@@ -458,8 +481,9 @@ impl AgentRuntimeConfig {
         let proxy_url = https_proxy.clone().or_else(|| http_proxy.clone());
         let health_server_enabled = default_health_server_enabled(&collectors, env);
         let health_host = env
-            .get_non_empty("HEALTH_HOST")
-            .unwrap_or_else(|| "0.0.0.0".to_string());
+            .get_non_empty("ONEUPTIME_AI_AGENT_HEALTH_HOST")
+            .or_else(|| env.get_non_empty("HEALTH_HOST"))
+            .unwrap_or_else(|| default_health_host_for_collectors(&collectors).to_string());
         let health_port = match env.get_non_empty("HEALTH_PORT") {
             Some(raw) => raw.parse::<u16>().map_err(|e| ConfigError::InvalidValue {
                 key: "HEALTH_PORT".to_string(),
@@ -730,7 +754,27 @@ mod tests {
 
         let res_ai_cfg = AgentRuntimeConfig::from_env(vec![CollectorKind::ResourceAi], &empty)?;
         assert!(res_ai_cfg.health_server_enabled);
+        assert_eq!(res_ai_cfg.health_host, "127.0.0.1");
         assert_eq!(res_ai_cfg.health_port, 3877);
+
+        let host_ai_cfg = AgentRuntimeConfig::from_env(vec![CollectorKind::HostAi], &empty)?;
+        assert!(host_ai_cfg.health_server_enabled);
+        assert_eq!(host_ai_cfg.health_host, "127.0.0.1");
+        assert_eq!(host_ai_cfg.health_port, 3877);
+
+        // `PORT` and `ONEUPTIME_AI_AGENT_HEALTH_HOST` override defaults cleanly for host/resource AI.
+        let mut ai_override_env = EnvSource::new();
+        ai_override_env.set("PORT", "3899");
+        ai_override_env.set("HEALTH_HOST", "10.0.0.5");
+        ai_override_env.set("ONEUPTIME_AI_AGENT_HEALTH_HOST", "0.0.0.0");
+        let ai_override =
+            AgentRuntimeConfig::from_env(vec![CollectorKind::HostAi], &ai_override_env)?;
+        assert_eq!(ai_override.health_port, 3899);
+        assert_eq!(ai_override.health_host, "0.0.0.0");
+
+        // Kubernetes collectors continue binding 0.0.0.0 by default for kubelet probes.
+        assert_eq!(k8s_ai_cfg.health_host, "0.0.0.0");
+        assert_eq!(cost_cfg.health_host, "0.0.0.0");
 
         let mut proxy_env = EnvSource::new();
         proxy_env.set("http_proxy", "http://proxy.local:8080");

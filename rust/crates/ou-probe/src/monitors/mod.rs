@@ -355,6 +355,11 @@ impl MonitorExecutor {
         host: &str,
         timeout: Duration,
     ) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
+        if PingTarget::new(host).is_none() {
+            return self
+                .check_device_reachability_pinned(host, None, timeout)
+                .await;
+        }
         let port = if self.icmp.is_fallback_active() {
             self.icmp.fallback_port()
         } else {
@@ -794,9 +799,9 @@ impl MonitorExecutor {
             "API" => self.execute_api_step(ctx, &mut resp).await?,
             "Port" => self.execute_port_step(&ctx, &mut resp).await?,
             "Ping" | "IP" => self.execute_ping_or_ip_step(&ctx, &mut resp).await?,
-            "SSL Certificate" => self.execute_ssl_step(&ctx, &mut resp).await,
+            "SSL Certificate" => self.execute_ssl_step(&ctx, &mut resp).await?,
             "DNS" => self.execute_dns_step(&ctx, &mut resp).await?,
-            "DNSSEC" => self.execute_dnssec_step(&ctx, &mut resp).await,
+            "DNSSEC" => self.execute_dnssec_step(&ctx, &mut resp).await?,
             "Domain" => self.execute_domain_step(&ctx, &mut resp).await?,
             "NTP" => self.execute_ntp_step(&ctx, &mut resp).await?,
             "External Status Page" => {
@@ -806,7 +811,7 @@ impl MonitorExecutor {
             "SQL Query" => self.execute_sql_query_step(&ctx, &mut resp).await?,
             "Database" => self.execute_database_step(&ctx, &mut resp).await?,
             "Custom JavaScript Code" => self.execute_custom_code_step(ctx, &mut resp).await,
-            "Network Device" | "SNMP" => self.execute_snmp_step(&ctx, &mut resp).await,
+            "Network Device" | "SNMP" => self.execute_snmp_step(&ctx, &mut resp).await?,
             "Synthetic Monitor" => self.execute_synthetic_step(&ctx, &mut resp).await,
             // A type the probe does not check (Manual, Incoming Request, Server, ...) gets
             // the bare result, as Monitor.ts gives it: no verdict for its criteria.
@@ -854,9 +859,15 @@ impl ServerLookupFailure {
     }
 }
 
-/// Why the DNSSEC step cannot query its resolvers: the failure cause, and `Some(true)`
-/// when looking up a resolver's name timed out.
-type ResolverFailure = (String, Option<bool>);
+/// Why the DNSSEC step cannot query its resolvers: the failure cause, `Some(true)`
+/// when looking up a resolver's name timed out, and whether a probe-offline check
+/// should suppress reporting (`false` for SSRF or invalid-config refusals).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ResolverFailure {
+    pub(super) failure_cause: String,
+    pub(super) is_timeout: Option<bool>,
+    pub(super) check_probe_online: bool,
+}
 
 impl MonitorExecutor {
     /// Validates a non-HTTP monitor target `host` against `self.ssrf_policy` before dialing.
@@ -956,7 +967,11 @@ impl MonitorExecutor {
                 Ok(addr) => {
                     self.validate_monitor_target_host(&addr.ip().to_string(), addr.port(), timeout)
                         .await
-                        .map_err(|refusal| (refusal.failure_cause, Some(refusal.is_timeout)))?;
+                        .map_err(|refusal| ResolverFailure {
+                            failure_cause: refusal.failure_cause,
+                            is_timeout: Some(refusal.is_timeout),
+                            check_probe_online: refusal.check_probe_online,
+                        })?;
                     addr
                 }
                 Err(_) if is_resolver_host(entry) => self
@@ -964,10 +979,22 @@ impl MonitorExecutor {
                     .await
                     .map_err(|failure| {
                         let timed_out = failure.is_timeout();
-                        let cause = failure.cause("DNSSEC resolver", entry);
-                        (cause, timed_out.then_some(true))
+                        let check_probe_online =
+                            !matches!(failure, ServerLookupFailure::Refused(_));
+                        let failure_cause = failure.cause("DNSSEC resolver", entry);
+                        ResolverFailure {
+                            failure_cause,
+                            is_timeout: timed_out.then_some(true),
+                            check_probe_online,
+                        }
                     })?,
-                Err(_) => return Err((format!("Invalid resolver: {entry}"), None)),
+                Err(_) => {
+                    return Err(ResolverFailure {
+                        failure_cause: format!("Invalid resolver: {entry}"),
+                        is_timeout: None,
+                        check_probe_online: false,
+                    });
+                }
             };
             resolvers.push(addr);
         }

@@ -38,6 +38,8 @@ const MAX_SCREENSHOT_NAME_LENGTH: number = 200;
  */
 const BASE64_PATTERN: RegExp = /^[A-Za-z0-9+/]*={0,2}$/;
 const HTTP_PROXY_URL_PATTERN: RegExp = /^https?:\/\//i;
+const TOTP_CODE_PATTERN: RegExp = /^[0-9]{6,8}$/;
+const MAX_ISSUED_TOTP_CODES_PER_EXECUTION: number = 1_000;
 const MAX_PRIVATE_NETWORK_HINT_LENGTH: number = 2_000;
 
 /*
@@ -133,6 +135,11 @@ export interface SyntheticMonitorWorkerExecution {
   scriptError?: string | undefined;
   // See SandboxExecutionResult.totpWaitInMs.
   totpWaitInMs?: number | undefined;
+  /*
+   * One-time codes issued during this run so the probe can redact them across
+   * retry-attempt history in addition to the runner's own masking.
+   */
+  issuedTotpCodes?: Array<string> | undefined;
 }
 
 export interface SyntheticMonitorWorkerScreenSizeResult {
@@ -170,7 +177,7 @@ const TOTP_PARAMETER_KEYS: ReadonlyArray<string> = [
 ];
 
 // Whether a worker config's TOTP secrets are exactly what a step may carry.
-function isWorkerTotpSecrets(value: unknown): boolean {
+export function isWorkerTotpSecrets(value: unknown): value is TotpSecrets {
   if (!isRecord(value)) {
     return false;
   }
@@ -385,6 +392,7 @@ export function isSyntheticMonitorWorkerExecution(
         "screenshots",
         "scriptError",
         "totpWaitInMs",
+        "issuedTotpCodes",
       ].includes(key);
     }) ||
     (value["totpWaitInMs"] !== undefined &&
@@ -392,6 +400,12 @@ export function isSyntheticMonitorWorkerExecution(
         Number(value["totpWaitInMs"]) < 0 ||
         Number(value["totpWaitInMs"]) >
           MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS)) ||
+    (value["issuedTotpCodes"] !== undefined &&
+      (!Array.isArray(value["issuedTotpCodes"]) ||
+        value["issuedTotpCodes"].length > MAX_ISSUED_TOTP_CODES_PER_EXECUTION ||
+        !value["issuedTotpCodes"].every((code: unknown): boolean => {
+          return typeof code === "string" && TOTP_CODE_PATTERN.test(code);
+        }))) ||
     byteLengthOfJson(value["returnValue"]) > MAX_RPC_RESULT_BYTES ||
     !Array.isArray(value["logMessages"]) ||
     value["logMessages"].length > MAX_SANDBOX_LOG_MESSAGES ||

@@ -154,6 +154,13 @@ RUN apt-get update \
 # which never had the build toolchain: run without arguments, it exits 2.
 RUN { /usr/lib/oneuptime-probe/synthetic-process-memory 2>/dev/null; test $? -eq 2; }
 
+# Pre-create the key directory owned by 65532:65532 so Docker copies that
+# ownership into newly initialized named volumes (browser-runner-key) when
+# Compose runs browser-runner as numeric nonroot 65532:65532 (#16618).
+RUN mkdir -p /run/oneuptime-browser-runner \
+    && chown 65532:65532 /run/oneuptime-browser-runner \
+    && chmod 0750 /run/oneuptime-browser-runner
+
 # 127.0.0.1: nothing outside its network namespace reaches it. Its key, a new
 # one each time it starts, is written for the probe beside it to read: the
 # probe sends it with every check, and the runner runs no other.

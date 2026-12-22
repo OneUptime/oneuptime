@@ -135,3 +135,40 @@ describe("the time a synthetic run waited for codes", () => {
     }
   });
 });
+
+describe("issued TOTP codes reported by a synthetic worker", () => {
+  function withIssuedCodes(
+    issuedTotpCodes: unknown,
+  ): SyntheticMonitorWorkerResult {
+    return {
+      screenSizes: [
+        {
+          screenSizeType: ScreenSizeType.Desktop,
+          elapsedInMs: 1_500,
+          execution: {
+            returnValue: { data: "******" },
+            logMessages: [],
+            capturedMetrics: [],
+            screenshots: {},
+            issuedTotpCodes: issuedTotpCodes as Array<string>,
+          },
+        },
+      ],
+    };
+  }
+
+  test("accepts bounded 6-to-8 digit code lists and refuses malformed entries", () => {
+    expect(isSyntheticMonitorWorkerResult(withIssuedCodes(undefined))).toBe(
+      true,
+    );
+    expect(
+      isSyntheticMonitorWorkerResult(withIssuedCodes(["123456", "12345678"])),
+    ).toBe(true);
+    for (const bad of ["123456", ["12345"], ["123456789"], ["abcdef"], [123]]) {
+      expect({
+        bad,
+        accepted: isSyntheticMonitorWorkerResult(withIssuedCodes(bad)),
+      }).toEqual({ bad, accepted: false });
+    }
+  });
+});

@@ -128,11 +128,30 @@ services:
     profiles: ["browser"]
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/browser-runner:${APP_TAG:-release}
     restart: unless-stopped
+    user: "65532:65532"
+    shm_size: 512m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./packages/BrowserRunner/seccomp_profile.json
     environment:
-      BIND_HOST: 127.0.0.1
+      BIND_HOST: 0.0.0.0
       PORT: "4100"
+      PROBE_BROWSER_RUNNER_KEY: ${PROBE_BROWSER_RUNNER_KEY:-}
+      PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
+      PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
+    volumes:
+      - rust_browser_runner_key:/run/oneuptime-browser-runner
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
 volumes:
   rust_postgres_15_data:
   rust_clickhouse_data:
   rust_oneuptime_data:
+  rust_browser_runner_key:

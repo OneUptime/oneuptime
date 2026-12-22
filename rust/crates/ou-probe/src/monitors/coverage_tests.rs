@@ -17,7 +17,10 @@ use ou_config::EnvSource;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
@@ -83,6 +86,10 @@ async fn monitors_mod_covers_device_ping_icmp_fallback_and_status_code_range_par
     );
     let cfg = ProbeConfig::from_env(&EnvSource::from_pairs(env_map), None)?;
     let mut executor = MonitorExecutor::from_config(&cfg);
+    executor.ssrf_policy.allowlist = ["127.0.0.1/32", "::1/128", "localhost"]
+        .into_iter()
+        .filter_map(AllowlistEntry::parse)
+        .collect();
     executor.icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(tcp_port);
     executor.icmp.decide_at_start(&executor.online_check).await;
 
@@ -931,5 +938,317 @@ async fn global_probe_ssrf_and_dns_rebinding_matrix_blocks_all_14_probe_executio
     );
 
     syn_srv.abort();
+    Ok(())
+}
+
+/// `#16611` (`R3-T8-02`): When `allow_private_networks = true` (self-hosted probe mode),
+/// Ping/IP and SNMP monitors MUST still pin the validated IP address returned by
+/// `validate_monitor_target_host` so a DNS-rebinding hostname cannot pivot to a
+/// forbidden address (`127.0.0.1`, `169.254.169.254`) on a second OS DNS lookup.
+#[tokio::test]
+async fn ping_and_snmp_pin_validated_ips_even_when_private_networks_allowed() -> TestResult {
+    #[derive(Debug)]
+    struct FixedPrivateResolver {
+        ip: IpAddr,
+        calls: AtomicUsize,
+    }
+    #[async_trait]
+    impl HostResolver for FixedPrivateResolver {
+        async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![SocketAddr::new(self.ip, port)])
+        }
+    }
+
+    // Create a fake ping script that records every argument passed to it and exits 0.
+    let tmp_dir = tempfile::tempdir()?;
+    let args_file = tmp_dir.path().join("ping_args.txt");
+    let fake_ping = tmp_dir.path().join("ping");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nprintf 'PING 10.42.0.7 (10.42.0.7) 56(84) bytes of data.\\n64 bytes from 10.42.0.7: icmp_seq=1 ttl=64 time=1.0 ms\\n--- 10.42.0.7 ping statistics ---\\n5 packets transmitted, 5 received, 0%% packet loss, time 800ms\\nrtt min/avg/max/mdev = 1.0/1.0/1.0/0.0 ms\\n'\nexit 0\n",
+        args_file.display()
+    );
+    fs::write(&fake_ping, script)?;
+    #[cfg(unix)]
+    {
+        let mut perms = fs::metadata(&fake_ping)?.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_ping, perms)?;
+    }
+
+    let cfg = ProbeConfig::from_env(
+        &EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("PROBE_ID", "probe-pin-private"),
+            ("PROBE_KEY", "a-strong-random-key-for-pin-private"),
+            ("PROBE_ALLOW_PRIVATE_NETWORK_MONITORS", "true"),
+        ]),
+        None,
+    )?;
+    let mut executor =
+        MonitorExecutor::from_config(&cfg).with_host_resolver(FixedPrivateResolver {
+            ip: IpAddr::V4(Ipv4Addr::new(10, 42, 0, 7)),
+            calls: AtomicUsize::new(0),
+        });
+    executor.ping_program = PingProgram::in_dir(tmp_dir.path(), Duration::from_secs(5));
+
+    // 1. Ping monitor targeting a hostname under allow_private_networks=true MUST pass
+    //    the pinned IP `10.42.0.7` to `ping`, never the raw hostname `rebind.internal.test`.
+    let ping_mon = json!({
+        "_id": "m-ping-pinned-priv",
+        "monitorType": "Ping",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "s1",
+                "monitorDestination": { "_type": "Hostname", "value": "rebind.internal.test" }
+            }
+        }] } }
+    });
+    let r = executor.execute_monitor_json(&ping_mon, "p-priv").await;
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].is_online, Some(true), "ping resp: {:?}", r[0]);
+    let recorded_args = fs::read_to_string(&args_file)?;
+    assert!(
+        recorded_args.contains("10.42.0.7"),
+        "expected pinned IP 10.42.0.7 in ping args, got: {recorded_args:?}"
+    );
+    assert!(
+        !recorded_args.contains("rebind.internal.test"),
+        "raw hostname must never be passed to ping binary: {recorded_args:?}"
+    );
+
+    // 2. Forbidden addresses (127.0.0.1, 169.254.169.254) remain strictly refused even
+    //    when allow_private_networks=true.
+    let imds_exec = MonitorExecutor::from_config(&cfg).with_host_resolver(FixedPrivateResolver {
+        ip: IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+        calls: AtomicUsize::new(0),
+    });
+    let snmp_imds = json!({
+        "_id": "m-snmp-imds-priv",
+        "monitorType": "SNMP",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "s1",
+                "snmpMonitor": {
+                    "hostname": "rebind-imds.internal.test",
+                    "port": 161,
+                    "snmpVersion": "v2c",
+                    "communityString": "public",
+                    "oids": [{ "oid": "1.3.6.1.2.1.1.1.0", "name": "sysDescr" }]
+                }
+            }
+        }] } }
+    });
+    let snmp_r = imds_exec.execute_monitor_json(&snmp_imds, "p-priv").await;
+    assert_eq!(snmp_r.len(), 1);
+    assert_eq!(snmp_r[0].is_online, Some(false));
+
+    // 3. SNMP monitor with allow_private_networks=true resolving to an allowlisted local
+    //    UDP socket via a non-OS-resolvable hostname succeeds ONLY because execute_snmp_step
+    //    pins the resolved IP (unpinned lookup_host("rebind-snmp.invalid") would fail DNS!).
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let udp_port = udp.local_addr()?.port();
+    let snmp_hit = Arc::new(AtomicBool::new(false));
+    let snmp_hit_bg = Arc::clone(&snmp_hit);
+    let udp_task = tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        if let Ok((_n, _peer)) =
+            tokio::time::timeout(Duration::from_secs(2), udp.recv_from(&mut buf)).await?
+        {
+            snmp_hit_bg.store(true, Ordering::SeqCst);
+        }
+        Ok::<(), std::io::Error>(())
+    });
+    let mut allow_loopback_exec =
+        MonitorExecutor::from_config(&cfg).with_host_resolver(FixedPrivateResolver {
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            calls: AtomicUsize::new(0),
+        });
+    allow_loopback_exec.ssrf_policy.allowlist = ["127.0.0.1/32"]
+        .into_iter()
+        .filter_map(AllowlistEntry::parse)
+        .collect();
+    let snmp_pinned = json!({
+        "_id": "m-snmp-pinned-priv",
+        "monitorType": "SNMP",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "s1",
+                "snmpMonitor": {
+                    "hostname": "rebind-snmp.invalid",
+                    "port": udp_port,
+                    "timeout": 200,
+                    "retries": 0,
+                    "snmpVersion": "v2c",
+                    "communityString": "public",
+                    "oids": [{ "oid": "1.3.6.1.2.1.1.1.0", "name": "sysDescr" }]
+                }
+            }
+        }] } }
+    });
+    let _ = allow_loopback_exec
+        .execute_monitor_json(&snmp_pinned, "p-priv")
+        .await;
+    let _ = udp_task.await;
+    assert!(
+        snmp_hit.load(Ordering::SeqCst),
+        "SNMP step must dial the pinned IP returned by validate_monitor_target_host even when allow_private_networks=true"
+    );
+    Ok(())
+}
+
+/// `#16615` (`R3-T8-06`): SSL Certificate, DNSSEC, and SNMP/Network Device monitor failures
+/// MUST consult `OnlineCheck` and suppress reporting (`None`) when the probe is offline,
+/// while still reporting SSRF policy refusals even when offline.
+#[tokio::test]
+async fn ssl_dnssec_and_snmp_suppress_failures_when_probe_offline_but_report_ssrf_refusals(
+) -> TestResult {
+    let cfg = ProbeConfig::from_env(
+        &EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("PROBE_ID", "probe-offline-check"),
+            ("PROBE_KEY", "a-strong-random-key-for-offline-check"),
+        ]),
+        None,
+    )?;
+
+    // Closed local port for deterministic fast failure.
+    let closed_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let closed_port = closed_tcp.local_addr()?.port();
+    drop(closed_tcp);
+
+    let offline = OnlineCheck::asking(Vec::new()).connecting(Vec::new());
+    let mut exec = MonitorExecutor::from_config(&cfg).with_online_check(offline);
+    exec.retry_limit = 0;
+    exec.ssrf_policy = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: ["127.0.0.1/32"]
+            .into_iter()
+            .filter_map(AllowlistEntry::parse)
+            .collect(),
+        ..SsrfPolicy::default()
+    };
+
+    // 1. SSL Certificate failure while offline -> suppressed (empty results).
+    let ssl_mon = json!({
+        "_id": "m-ssl-offline",
+        "monitorType": "SSL Certificate",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "s1",
+                "requestTimeout": 500,
+                "monitorDestination": { "_type": "URL", "value": format!("https://127.0.0.1:{closed_port}/") }
+            }
+        }] } }
+    });
+    assert!(
+        exec.execute_monitor_json(&ssl_mon, "p-off")
+            .await
+            .is_empty(),
+        "SSL failure must be suppressed when probe is offline"
+    );
+
+    // 2. DNSSEC failure while offline -> suppressed (empty results).
+    let dnssec_mon = json!({
+        "_id": "m-dnssec-offline",
+        "monitorType": "DNSSEC",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "s1",
+                "dnssecMonitor": {
+                    "domainName": "example.invalid",
+                    "resolvers": [format!("127.0.0.1:{closed_port}")],
+                    "timeout": 200,
+                    "retries": 0
+                }
+            }
+        }] } }
+    });
+    assert!(
+        exec.execute_monitor_json(&dnssec_mon, "p-off")
+            .await
+            .is_empty(),
+        "DNSSEC failure must be suppressed when probe is offline"
+    );
+
+    // 3. SNMP / Network Device failure while offline -> suppressed (empty results).
+    for mtype in ["SNMP", "Network Device"] {
+        let snmp_mon = json!({
+            "_id": format!("m-{mtype}-offline"),
+            "monitorType": mtype,
+            "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+                "value": {
+                    "id": "s1",
+                    "snmpMonitor": {
+                        "hostname": "127.0.0.1",
+                        "port": closed_port,
+                        "timeout": 200,
+                        "retries": 0,
+                        "snmpVersion": "v2c",
+                        "communityString": "public",
+                        "oids": [{ "oid": "1.3.6.1.2.1.1.1.0", "name": "sysDescr" }]
+                    }
+                }
+            }] } }
+        });
+        assert!(
+            exec.execute_monitor_json(&snmp_mon, "p-off")
+                .await
+                .is_empty(),
+            "{mtype} failure must be suppressed when probe is offline"
+        );
+    }
+
+    // 4. SSRF refusals (169.254.169.254) are STILL reported even when probe is offline.
+    let ssrf_ssl = json!({
+        "_id": "m-ssl-ssrf-offline",
+        "monitorType": "SSL Certificate",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "s1",
+                "monitorDestination": { "_type": "URL", "value": "https://169.254.169.254/" }
+            }
+        }] } }
+    });
+    let ssl_refused = exec.execute_monitor_json(&ssrf_ssl, "p-off").await;
+    assert_eq!(ssl_refused.len(), 1);
+    assert_eq!(ssl_refused[0].is_online, Some(false));
+
+    let ssrf_dnssec = json!({
+        "_id": "m-dnssec-ssrf-offline",
+        "monitorType": "DNSSEC",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "s1",
+                "dnssecMonitor": {
+                    "domainName": "example.com",
+                    "resolvers": ["169.254.169.254:53"]
+                }
+            }
+        }] } }
+    });
+    let dnssec_refused = exec.execute_monitor_json(&ssrf_dnssec, "p-off").await;
+    assert_eq!(dnssec_refused.len(), 1);
+    assert_eq!(dnssec_refused[0].is_online, Some(false));
+
+    let ssrf_snmp = json!({
+        "_id": "m-snmp-ssrf-offline",
+        "monitorType": "SNMP",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "s1",
+                "snmpMonitor": {
+                    "hostname": "169.254.169.254",
+                    "port": 161,
+                    "snmpVersion": "v2c",
+                    "communityString": "public",
+                    "oids": [{ "oid": "1.3.6.1.2.1.1.1.0", "name": "sysDescr" }]
+                }
+            }
+        }] } }
+    });
+    let snmp_refused = exec.execute_monitor_json(&ssrf_snmp, "p-off").await;
+    assert_eq!(snmp_refused.len(), 1);
+    assert_eq!(snmp_refused[0].is_online, Some(false));
     Ok(())
 }

@@ -6,10 +6,13 @@
 use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
 use ou_base_api::InMemoryAuthResolver;
-use ou_cache::{CacheError, DistributedLock, LocalCacheBackend, LockLease};
+use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgService,
+    PgServiceConfig, SqlxPgExecutor,
+};
 use ou_domain_core::{
     CoreDomainConfig, CoreDomainState, InMemoryCoreStore, MonitorRecord, MonitorStore,
 };
@@ -18,9 +21,10 @@ use ou_monitor::evaluator::{
     PgMonitorEvaluator, StatusChange, StatusWrite, PROBED_MONITOR_TYPES,
 };
 use ou_monitor::incoming_request::to_millisecond;
+use ou_monitor::maintenance_suppression::MAINTENANCE_SUPPRESSION_NAMESPACE;
 use ou_monitor::records::MonitorRecords;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::error::Error;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -688,6 +692,633 @@ async fn a_status_another_check_wrote_first_is_left_as_node_leaves_it() -> TestR
             .await?
             .as_deref(),
         Some(OFFLINE)
+    );
+    Ok(())
+}
+
+#[derive(Debug)]
+struct AlertCreateHook {
+    created_state_id: Uuid,
+}
+
+#[async_trait]
+impl ModelHooks for AlertCreateHook {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if ctx.table.table_name == "Alert" {
+            create_by
+                .data
+                .entry("currentAlertStateId".to_string())
+                .or_insert_with(|| json!(self.created_state_id.to_string()));
+        }
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+fn evaluator_with_alerts(
+    pool: &PgPool,
+    status: Arc<dyn MonitorStatusWriter>,
+    created_alert_state_id: Uuid,
+) -> Result<PgMonitorEvaluator, Box<dyn Error>> {
+    let mut hooks = PgHookRegistry::new();
+    hooks.register(
+        "Alert",
+        Arc::new(AlertCreateHook {
+            created_state_id: created_alert_state_id,
+        }),
+    )?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let records = MonitorRecords::new(pool.clone(), Arc::new(service), &EnvSource::new());
+    Ok(PgMonitorEvaluator::new(
+        pool.clone(),
+        status,
+        records,
+        Arc::new(LocalCacheBackend::new(100)),
+    ))
+}
+
+async fn seed_alert_states_and_severity(pool: &PgPool) -> Result<(Uuid, Uuid), sqlx::Error> {
+    let project_id = Uuid::parse_str(PROJECT).unwrap_or_default();
+    let severity_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1)"#,
+    )
+    .bind(severity_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let created_state_id = Uuid::new_v4();
+    let resolved_state_id = Uuid::new_v4();
+    for (id, name, order, created, resolved) in [
+        (created_state_id, "Triggered", 1i16, true, false),
+        (resolved_state_id, "Resolved", 2, false, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState")
+               VALUES ($1, 1, $2, $3, '#ff0000', $4, $5, $6)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(order)
+        .bind(created)
+        .bind(resolved)
+        .execute(pool)
+        .await?;
+    }
+    Ok((severity_id, created_state_id))
+}
+
+fn grouped_cpu_mem_steps(severity_id: Uuid) -> Value {
+    json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "defaultMonitorStatusId": ONLINE,
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-metrics",
+                    "metricMonitor": {
+                        "metricViewConfig": {
+                            "queryConfigs": [
+                                { "metricAliasData": { "metricVariable": "cpu" }, "metricQueryData": { "filterData": { "metricName": "host.cpu" } } },
+                                { "metricAliasData": { "metricVariable": "memory" }, "metricQueryData": { "filterData": { "metricName": "host.memory" } } }
+                            ],
+                            "formulaConfigs": []
+                        }
+                    },
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [
+                                {
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "id": "crit-cpu-95",
+                                        "name": "CPU Critical",
+                                        "filterCondition": "All",
+                                        "changeMonitorStatus": true,
+                                        "monitorStatusId": OFFLINE,
+                                        "createAlerts": true,
+                                        "alerts": [{
+                                            "id": "tpl-cpu-crit",
+                                            "title": "CPU Critical on {{seriesLabel}}",
+                                            "description": "CPU > 95%",
+                                            "alertSeverityId": severity_id.to_string(),
+                                            "autoResolveAlert": true
+                                        }],
+                                        "filters": [{
+                                            "checkOn": "Metric Value",
+                                            "filterType": "Greater Than",
+                                            "value": 95,
+                                            "metricMonitorOptions": { "metricAlias": "cpu" }
+                                        }]
+                                    }
+                                },
+                                {
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "id": "warn-cpu-80",
+                                        "name": "CPU Warning",
+                                        "filterCondition": "All",
+                                        "changeMonitorStatus": false,
+                                        "createAlerts": true,
+                                        "alerts": [{
+                                            "id": "tpl-cpu-warn",
+                                            "title": "CPU Warning on {{seriesLabel}}",
+                                            "description": "CPU > 80%",
+                                            "alertSeverityId": severity_id.to_string(),
+                                            "autoResolveAlert": true
+                                        }],
+                                        "filters": [{
+                                            "checkOn": "Metric Value",
+                                            "filterType": "Greater Than",
+                                            "value": 80,
+                                            "metricMonitorOptions": { "metricAlias": "cpu" }
+                                        }]
+                                    }
+                                },
+                                {
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "id": "warn-mem-85",
+                                        "name": "Memory Full",
+                                        "filterCondition": "All",
+                                        "changeMonitorStatus": false,
+                                        "createAlerts": true,
+                                        "alerts": [{
+                                            "id": "tpl-mem-warn",
+                                            "title": "Memory Full on {{seriesLabel}}",
+                                            "description": "Memory > 85%",
+                                            "alertSeverityId": severity_id.to_string(),
+                                            "autoResolveAlert": true
+                                        }],
+                                        "filters": [{
+                                            "checkOn": "Metric Value",
+                                            "filterType": "Greater Than",
+                                            "value": 85,
+                                            "metricMonitorOptions": { "metricAlias": "memory" }
+                                        }]
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }]
+        }
+    })
+}
+
+#[tokio::test]
+async fn criteria_bands_opens_distinct_measurement_alerts_but_suppresses_same_band() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let (severity_id, created_alert_state_id) = seed_alert_states_and_severity(&pool).await?;
+
+    let steps = grouped_cpu_mem_steps(severity_id);
+    let monitor_id = seed_monitor(&pool, &json!({ "monitorSteps": steps }), "Metrics").await?;
+    let (store, state) = domain();
+    store.insert_monitor(MonitorRecord {
+        monitor_type: "Metrics".to_string(),
+        ..monitor_record(monitor_id)
+    });
+    let eval = evaluator_with_alerts(
+        &pool,
+        Arc::new(CoreStatusWriter::new(state)),
+        created_alert_state_id,
+    )?;
+
+    // Single host `web-01` breaches CPU (>95 AND >80, same band) AND Memory (>85, distinct band).
+    let metric_view = json!({
+        "queryConfigs": [
+            { "metricAliasData": { "metricVariable": "cpu" }, "metricQueryData": { "filterData": { "metricName": "host.cpu" } } },
+            { "metricAliasData": { "metricVariable": "memory" }, "metricQueryData": { "filterData": { "metricName": "host.memory" } } }
+        ],
+        "formulaConfigs": []
+    });
+    let payload = json!({
+        "monitorId": monitor_id.to_string(),
+        "monitorStepId": "step-metrics",
+        "metricViewConfig": metric_view,
+        "metricResult": [
+            { "data": [{ "value": 98.0 }] },
+            { "data": [{ "value": 92.0 }] }
+        ],
+        "seriesBreakdown": [
+            {
+                "labels": { "resource.host.name": "web-01" },
+                "aggregatedResults": [
+                    { "data": [{ "value": 98.0 }] },
+                    { "data": [{ "value": 92.0 }] }
+                ]
+            }
+        ]
+    });
+
+    let outcome = eval
+        .evaluate_telemetry_response(monitor_id, Some("step-metrics"), &payload, Utc::now())
+        .await?;
+    assert_eq!(
+        outcome.alerts_opened.len(),
+        2,
+        "expected exactly 2 alerts (CPU Critical + Memory Full; CPU Warning suppressed as same band)"
+    );
+    let rows = sqlx::query(
+        r#"SELECT "createdCriteriaId" FROM "Alert" WHERE "monitorId" = $1 ORDER BY "createdCriteriaId""#,
+    )
+    .bind(monitor_id)
+    .fetch_all(&pool)
+    .await?;
+    let criteria_ids: Vec<String> = rows
+        .into_iter()
+        .filter_map(|r| {
+            r.try_get::<Option<String>, _>("createdCriteriaId")
+                .ok()
+                .flatten()
+        })
+        .collect();
+    assert_eq!(
+        criteria_ids,
+        vec!["crit-cpu-95".to_string(), "warn-mem-85".to_string()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn maintenance_suppression_silences_only_maintained_series_and_honors_generation_cache(
+) -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let (severity_id, created_alert_state_id) = seed_alert_states_and_severity(&pool).await?;
+    let project_id = Uuid::parse_str(PROJECT).unwrap_or_default();
+
+    // Seed two hosts; attach ONLY `web-01` to an ongoing scheduled maintenance event
+    // in a custom intermediate `"Verifying"` state between Ongoing and Ended.
+    let host_maintained = Uuid::new_v4();
+    let host_active = Uuid::new_v4();
+    for (hid, ident) in [(host_maintained, "web-01"), (host_active, "web-02")] {
+        sqlx::query(
+            r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier")
+               VALUES ($1, 1, $2, $3, $3, $3)"#,
+        )
+        .bind(hid)
+        .bind(project_id)
+        .bind(ident)
+        .execute(&pool)
+        .await?;
+    }
+
+    let ongoing_state = Uuid::new_v4();
+    let verifying_state = Uuid::new_v4();
+    let ended_state = Uuid::new_v4();
+    for (sid, name, order, is_ongoing, is_ended) in [
+        (ongoing_state, "Ongoing", 2i16, true, false),
+        (verifying_state, "Verifying", 3, false, false),
+        (ended_state, "Ended", 4, false, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceState"
+               ("_id", "version", "projectId", "name", "slug", "color", "order", "isOngoingState", "isEndedState")
+               VALUES ($1, 1, $2, $3, $3, '#0000ff', $4, $5, $6)"#,
+        )
+        .bind(sid)
+        .bind(project_id)
+        .bind(name)
+        .bind(order)
+        .bind(is_ongoing)
+        .bind(is_ended)
+        .execute(&pool)
+        .await?;
+    }
+
+    let event_id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance"
+           ("_id", "version", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt")
+           VALUES ($1, 1, $2, 'Host upgrade', 'host-upgrade', $3, $4, $5)"#,
+    )
+    .bind(event_id)
+    .bind(project_id)
+    .bind(verifying_state)
+    .bind(now - chrono::Duration::minutes(10))
+    .bind(now + chrono::Duration::minutes(50))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceHost" ("scheduledMaintenanceId", "hostId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(event_id)
+    .bind(host_maintained)
+    .execute(&pool)
+    .await?;
+
+    let steps = grouped_cpu_mem_steps(severity_id);
+    let monitor_id = seed_monitor(&pool, &json!({ "monitorSteps": steps }), "Metrics").await?;
+    let (store, state) = domain();
+    store.insert_monitor(MonitorRecord {
+        monitor_type: "Metrics".to_string(),
+        ..monitor_record(monitor_id)
+    });
+    let shared_cache = Arc::new(LocalCacheBackend::new(128));
+    let eval = evaluator_with_alerts(
+        &pool,
+        Arc::new(CoreStatusWriter::new(state)),
+        created_alert_state_id,
+    )?
+    .with_cache(Arc::clone(&shared_cache) as Arc<dyn CacheBackend>);
+
+    let payload = json!({
+        "monitorId": monitor_id.to_string(),
+        "monitorStepId": "step-metrics",
+        "metricViewConfig": {
+            "queryConfigs": [
+                { "metricAliasData": { "metricVariable": "cpu" }, "metricQueryData": { "filterData": { "metricName": "host.cpu" } } },
+                { "metricAliasData": { "metricVariable": "memory" }, "metricQueryData": { "filterData": { "metricName": "host.memory" } } }
+            ],
+            "formulaConfigs": []
+        },
+        "metricResult": [{ "data": [{ "value": 98.0 }] }, { "data": [{ "value": 10.0 }] }],
+        "seriesBreakdown": [
+            {
+                "labels": { "resource.host.name": "web-01" },
+                "aggregatedResults": [{ "data": [{ "value": 98.0 }] }, { "data": [{ "value": 10.0 }] }]
+            },
+            {
+                "labels": { "resource.host.name": "web-02" },
+                "aggregatedResults": [{ "data": [{ "value": 98.0 }] }, { "data": [{ "value": 10.0 }] }]
+            }
+        ]
+    });
+
+    // 1. While `web-01` is in `"Verifying"` maintenance, ONLY `web-02` opens an alert.
+    let first = eval
+        .evaluate_telemetry_response(monitor_id, Some("step-metrics"), &payload, now)
+        .await?;
+    assert_eq!(first.alerts_opened.len(), 1);
+    let first_labels: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "seriesLabels" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(first.alerts_opened[0])
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        first_labels
+            .as_ref()
+            .and_then(|v| v.get("resource.host.name"))
+            .and_then(Value::as_str),
+        Some("web-02")
+    );
+
+    // 2. End the maintenance event in Postgres and bump the exact shared generation key
+    //    that `ou-workers/src/executors/scheduled_maintenance.rs` writes.
+    sqlx::query(
+        r#"UPDATE "ScheduledMaintenance" SET "currentScheduledMaintenanceStateId" = $1 WHERE "_id" = $2"#,
+    )
+    .bind(ended_state)
+    .bind(event_id)
+    .execute(&pool)
+    .await?;
+    let gen_key = format!(
+        "{MAINTENANCE_SUPPRESSION_NAMESPACE}-{}",
+        project_id.to_string().to_ascii_lowercase()
+    );
+    shared_cache
+        .set(
+            &gen_key,
+            "gen-after-end".to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+
+    // 3. Re-evaluating immediately sees the generation bump and opens the alert for `web-01`.
+    let second = eval
+        .evaluate_telemetry_response(
+            monitor_id,
+            Some("step-metrics"),
+            &payload,
+            now + chrono::Duration::seconds(30),
+        )
+        .await?;
+    assert_eq!(
+        second.alerts_opened.len(),
+        1,
+        "expected web-01 alert to open immediately after maintenance ended and generation bumped"
+    );
+    let second_labels: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "seriesLabels" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(second.alerts_opened[0])
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        second_labels
+            .as_ref()
+            .and_then(|v| v.get("resource.host.name"))
+            .and_then(Value::as_str),
+        Some("web-01")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn maintenance_suppression_silences_whole_database_monitor_while_updating_status(
+) -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let (severity_id, created_alert_state_id) = seed_alert_states_and_severity(&pool).await?;
+    let project_id = Uuid::parse_str(PROJECT).unwrap_or_default();
+
+    let db_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DatabaseServer"
+           ("_id", "version", "projectId", "name", "slug", "databaseIdentifier", "dbSystem")
+           VALUES ($1, 1, $2, 'orders-db', 'orders-db', 'orders-db.internal:5432', 'postgresql')"#,
+    )
+    .bind(db_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let ongoing_state = Uuid::new_v4();
+    let ended_state = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState"
+           ("_id", "version", "projectId", "name", "slug", "color", "order", "isOngoingState", "isEndedState")
+           VALUES ($1, 1, $2, 'Ongoing', 'ongoing', '#0000ff', 2, true, false),
+                  ($3, 1, $2, 'Ended', 'ended', '#00ff00', 3, false, true)"#,
+    )
+    .bind(ongoing_state)
+    .bind(project_id)
+    .bind(ended_state)
+    .execute(&pool)
+    .await?;
+
+    let event_id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance"
+           ("_id", "version", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt")
+           VALUES ($1, 1, $2, 'DB upgrade', 'db-upgrade', $3, $4, $5)"#,
+    )
+    .bind(event_id)
+    .bind(project_id)
+    .bind(ongoing_state)
+    .bind(now - chrono::Duration::minutes(5))
+    .bind(now + chrono::Duration::minutes(55))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceDatabaseServer" ("scheduledMaintenanceId", "databaseServerId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(event_id)
+    .bind(db_id)
+    .execute(&pool)
+    .await?;
+
+    let db_monitor_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "defaultMonitorStatusId": ONLINE,
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-db",
+                    "metricMonitor": {
+                        "metricViewConfig": {
+                            "queryConfigs": [{
+                                "metricAliasData": { "metricVariable": "conn" },
+                                "metricQueryData": {
+                                    "filterData": {
+                                        "metricName": "db.client.connections.usage",
+                                        "attributes": {
+                                            "oneuptime.database.server.id": db_id.to_string()
+                                        }
+                                    }
+                                }
+                            }],
+                            "formulaConfigs": []
+                        }
+                    },
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "crit-db-down",
+                                    "name": "DB High Connections",
+                                    "filterCondition": "All",
+                                    "changeMonitorStatus": true,
+                                    "monitorStatusId": OFFLINE,
+                                    "createAlerts": true,
+                                    "alerts": [{
+                                        "id": "tpl-db-alert",
+                                        "title": "DB High Connections",
+                                        "description": "Connections > 90",
+                                        "alertSeverityId": severity_id.to_string(),
+                                        "autoResolveAlert": true
+                                    }],
+                                    "filters": [{
+                                        "checkOn": "Metric Value",
+                                        "filterType": "Greater Than",
+                                        "value": 90,
+                                        "metricMonitorOptions": { "metricAlias": "conn" }
+                                    }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+
+    let monitor_id = seed_monitor(
+        &pool,
+        &json!({ "monitorSteps": db_monitor_steps }),
+        "Metrics",
+    )
+    .await?;
+    let (store, state) = domain();
+    store.insert_monitor(MonitorRecord {
+        monitor_type: "Metrics".to_string(),
+        ..monitor_record(monitor_id)
+    });
+    let eval = evaluator_with_alerts(
+        &pool,
+        Arc::new(CoreStatusWriter::new(state)),
+        created_alert_state_id,
+    )?;
+
+    let payload = json!({
+        "monitorId": monitor_id.to_string(),
+        "monitorStepId": "step-db",
+        "metricViewConfig": {
+            "queryConfigs": [{
+                "metricAliasData": { "metricVariable": "conn" },
+                "metricQueryData": {
+                    "filterData": {
+                        "metricName": "db.client.connections.usage",
+                        "attributes": { "oneuptime.database.server.id": db_id.to_string() }
+                    }
+                }
+            }],
+            "formulaConfigs": []
+        },
+        "metricResult": [{ "data": [{ "value": 99.0 }] }]
+    });
+
+    let outcome = eval
+        .evaluate_telemetry_response(monitor_id, Some("step-db"), &payload, now)
+        .await?;
+    assert!(
+        outcome.alerts_opened.is_empty(),
+        "alert creation must be suppressed while named DatabaseServer is under maintenance"
+    );
+    assert_eq!(
+        outcome.status_changed_to.as_deref(),
+        Some(OFFLINE),
+        "monitor status must still update normally during database maintenance"
+    );
+
+    // Once maintenance ends, re-evaluating MUST open the alert (proving suppression was real).
+    sqlx::query(
+        r#"UPDATE "ScheduledMaintenance" SET "currentScheduledMaintenanceStateId" = $1 WHERE "_id" = $2"#,
+    )
+    .bind(ended_state)
+    .bind(event_id)
+    .execute(&pool)
+    .await?;
+    let after = eval
+        .evaluate_telemetry_response(
+            monitor_id,
+            Some("step-db"),
+            &payload,
+            now + chrono::Duration::seconds(30),
+        )
+        .await?;
+    assert_eq!(
+        after.alerts_opened.len(),
+        1,
+        "alert must open once database maintenance ends"
     );
     Ok(())
 }

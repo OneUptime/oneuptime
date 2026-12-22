@@ -617,20 +617,38 @@ impl<'a> MonitorRecordResources<'a> {
         self.series_resolved.lock().insert(key, resolved);
     }
 
-    /// What the monitor's configuration names (`getResourceContext`).
-    async fn configured(&self, pool: &PgPool, opening: &Opening<'_>) -> &ResolvedResources {
+    /// What the monitor's configuration names (`getResourceContext`), shared across
+    /// maintenance suppression and record creation within a single evaluation.
+    pub(crate) async fn resolve_configured(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+        monitor_id: Uuid,
+        monitor_type: &str,
+    ) -> &ResolvedResources {
         self.configured
             .get_or_init(|| async {
                 configured_resources(
                     pool,
-                    opening.project_id,
-                    &opening.monitor_id.to_string(),
-                    &opening.monitor.monitor_type,
+                    project_id,
+                    &monitor_id.to_string(),
+                    monitor_type,
                     self.monitor_steps,
                 )
                 .await
             })
             .await
+    }
+
+    /// What the monitor's configuration names (`getResourceContext`).
+    async fn configured(&self, pool: &PgPool, opening: &Opening<'_>) -> &ResolvedResources {
+        self.resolve_configured(
+            pool,
+            opening.project_id,
+            opening.monitor_id,
+            &opening.monitor.monitor_type,
+        )
+        .await
     }
 
     /// What the monitor was linked to by hand, and the network devices it reports on

@@ -16,10 +16,12 @@ import {
   SyntheticMonitorWorkerResult,
   getRunScreenshotBytes,
   isSyntheticMonitorWorkerResult,
+  isWorkerTotpSecrets,
 } from "./SyntheticRuntime/SyntheticMonitorWorkerTypes";
 import BrowserType from "./Types/BrowserType";
 import ScreenSizeType from "./Types/ScreenSizeType";
 import logger from "./Utils/Logger";
+import { TotpSecrets } from "./Utils/TotpParameters";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -56,6 +58,11 @@ export interface BrowserRunRequest {
    * The runner's own setting when the probe names none.
    */
   maxScreenshotBytes?: number | undefined;
+  /*
+   * One-time code (TOTP) secrets the script may request via
+   * `oneuptime.getTotpCode(name)`.
+   */
+  totpSecrets?: TotpSecrets | undefined;
 }
 
 // What it reads back (BrowserRunnerJobResponse).
@@ -66,6 +73,7 @@ export interface BrowserRunResponse {
   capturedMetrics: Array<unknown>;
   screenshots: Record<string, string>;
   executionTimeInMS: number;
+  issuedTotpCodes?: Array<string> | undefined;
 }
 
 // The part of ProcessRunner a run uses, so a test can stand in for it.
@@ -158,6 +166,19 @@ export function parseBrowserRunRequest(
     return `maxScreenshotBytes must be a whole number from 0 to ${MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK}.`;
   }
 
+  const totpSecrets: unknown = request["totpSecrets"];
+  let parsedTotpSecrets: TotpSecrets | undefined = undefined;
+
+  if (totpSecrets !== undefined && totpSecrets !== null) {
+    if (!isWorkerTotpSecrets(totpSecrets)) {
+      return "totpSecrets must be a map of valid TOTP secret parameters.";
+    }
+
+    if (Object.keys(totpSecrets).length > 0) {
+      parsedTotpSecrets = totpSecrets;
+    }
+  }
+
   return {
     script: request["script"] as string,
     browserType: request["browserType"] as BrowserType,
@@ -169,6 +190,7 @@ export function parseBrowserRunRequest(
     privateNetworkHint: typeof hint === "string" ? hint : undefined,
     maxScreenshotBytes:
       typeof maxScreenshotBytes === "number" ? maxScreenshotBytes : undefined,
+    ...(parsedTotpSecrets ? { totpSecrets: parsedTotpSecrets } : {}),
   };
 }
 
@@ -395,6 +417,7 @@ export default class BrowserRun {
             request.privateNetworkHint ?? DEFAULT_PRIVATE_NETWORK_HINT,
         },
         args: {},
+        ...(request.totpSecrets ? { totpSecrets: request.totpSecrets } : {}),
         maxScreenshotBytes,
       };
 
@@ -445,6 +468,9 @@ export default class BrowserRun {
             0,
             Date.now() - startedAt - (execution.totpWaitInMs || 0),
           ),
+          ...(execution.issuedTotpCodes && execution.issuedTotpCodes.length > 0
+            ? { issuedTotpCodes: execution.issuedTotpCodes }
+            : {}),
         },
       };
     } catch (error: unknown) {

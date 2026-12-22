@@ -215,6 +215,7 @@ export default class SyntheticMonitorWorkerRun {
        * browser, so one policy - the probe's, from config.egressPolicy -
        * holds every request the check can make.
        */
+      let issuedTotpCodes: Array<string> = [];
       const execution: SandboxExecutionResult = await WorkerController.execute({
         browserContext: opened.browserContext,
         page: opened.page,
@@ -224,12 +225,16 @@ export default class SyntheticMonitorWorkerRun {
         args: data.config.args,
         timeoutInMs: data.config.timeoutInMs,
         totpSecrets: data.config.totpSecrets,
+        onTotpCodesIssued: (codes: Array<string>): void => {
+          issuedTotpCodes = codes;
+        },
         egress: data.session.egress,
       });
 
       outcome = {
         execution: this.toWorkerExecution({
           execution,
+          issuedTotpCodes,
           screenshotBudget: data.screenshotBudget,
         }),
       };
@@ -258,6 +263,7 @@ export default class SyntheticMonitorWorkerRun {
 
   private static toWorkerExecution(data: {
     execution: SandboxExecutionResult;
+    issuedTotpCodes?: Array<string> | undefined;
     screenshotBudget: ScreenshotBudget;
   }): SyntheticMonitorWorkerExecution {
     const execution: SandboxExecutionResult = data.execution;
@@ -303,6 +309,10 @@ export default class SyntheticMonitorWorkerRun {
 
     if (execution.totpWaitInMs !== undefined) {
       result.totpWaitInMs = execution.totpWaitInMs;
+    }
+
+    if (data.issuedTotpCodes && data.issuedTotpCodes.length > 0) {
+      result.issuedTotpCodes = data.issuedTotpCodes;
     }
 
     return result;

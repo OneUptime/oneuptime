@@ -17,7 +17,7 @@ pub(super) fn build_http_client(
     conn: &OpenStackConnection,
     timeout: Duration,
 ) -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder()
+    let mut builder = crate::framework::agent_http_builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .timeout(timeout)

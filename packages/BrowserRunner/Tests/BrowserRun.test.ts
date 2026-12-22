@@ -19,6 +19,7 @@ import {
 } from "../src/SyntheticRuntime/SyntheticMonitorWorkerTypes";
 import BrowserType from "../src/Types/BrowserType";
 import ScreenSizeType from "../src/Types/ScreenSizeType";
+import { TotpAlgorithm, TotpSecrets } from "../src/Utils/TotpParameters";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -186,6 +187,24 @@ describe("parseBrowserRunRequest", () => {
       [
         { ...request(), maxScreenshotBytes: 24 * 1024 * 1024 + 1 },
         "maxScreenshotBytes must be a whole number from 0 to 25165824.",
+      ],
+      [
+        { ...request(), totpSecrets: "invalid" },
+        "totpSecrets must be a map of valid TOTP secret parameters.",
+      ],
+      [
+        {
+          ...request(),
+          totpSecrets: {
+            Login: {
+              secret: "GEZDGNBVGY3TQOJQ",
+              algorithm: "SHA1",
+              digits: 6,
+              period: 30,
+            },
+          },
+        },
+        "totpSecrets must be a map of valid TOTP secret parameters.",
       ],
     ];
 
@@ -534,5 +553,47 @@ describe("BrowserRun", () => {
       (await uninstalled.run(request({ browserType: BrowserType.Firefox })))
         .scriptError,
     ).toBe("Firefox executable path not found.");
+  });
+
+  test("forwards totpSecrets into the worker and returns issuedTotpCodes", async () => {
+    const totpSecrets: TotpSecrets = {
+      LoginCode: {
+        secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        algorithm: TotpAlgorithm.SHA256,
+        digits: 8,
+        periodInSeconds: 600,
+      },
+    };
+    const parsed: BrowserRunRequest | string = parseBrowserRunRequest(
+      {
+        ...request(),
+        totpSecrets,
+      },
+      MAX_TIMEOUT,
+    );
+    expect(parsed).toEqual({ ...request(), totpSecrets });
+
+    const worker: FakeWorkerRunner = new FakeWorkerRunner([
+      ran({
+        returnValue: { data: "********" },
+        logMessages: ["typed ********"],
+        issuedTotpCodes: ["12345678"],
+      }),
+    ]);
+    const run: BrowserRun = new BrowserRun({
+      settings: settings(),
+      workerRunner: worker,
+      executableFor: (): string => {
+        return "/browsers/chrome";
+      },
+    });
+
+    const response: BrowserRunResponse = await run.run(
+      parsed as BrowserRunRequest,
+    );
+
+    expect(worker.runs).toHaveLength(1);
+    expect(worker.runs[0]!.payload.totpSecrets).toEqual(totpSecrets);
+    expect(response.issuedTotpCodes).toEqual(["12345678"]);
   });
 });

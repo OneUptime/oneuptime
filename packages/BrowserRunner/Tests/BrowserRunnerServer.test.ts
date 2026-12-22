@@ -350,4 +350,63 @@ describe("the browser runner's server", () => {
       error: "The browser runner failed to run it.",
     });
   });
+
+  test("exposes effective concurrency on /healthz and POST /run for probe synchronization", async () => {
+    const concurrentServer: http.Server = createBrowserRunnerServer({
+      key: KEY,
+      run: async (): Promise<BrowserRunResponse> => {
+        return {
+          result: 1,
+          logMessages: [],
+          capturedMetrics: [],
+          screenshots: {},
+          executionTimeInMS: 2,
+        };
+      },
+      maxScriptTimeoutInMs: 600_000,
+      concurrency: 6,
+    });
+    await new Promise<void>((resolve: () => void) => {
+      concurrentServer.listen(0, "127.0.0.1", resolve);
+    });
+    const concurrentPort: number = (concurrentServer.address() as AddressInfo)
+      .port;
+
+    try {
+      const getHealth: Answer = await ask(concurrentPort, {
+        method: "GET",
+        path: "/healthz",
+      });
+      expect(getHealth.status).toBe(200);
+      expect(JSON.parse(getHealth.body)).toEqual({
+        status: "ok",
+        concurrency: 6,
+      });
+      expect(getHealth.headers["x-browser-runner-concurrency"]).toBe("6");
+
+      const headHealth: Answer = await ask(concurrentPort, {
+        method: "HEAD",
+        path: "/healthz",
+      });
+      expect(headHealth.status).toBe(200);
+      expect(headHealth.headers["x-browser-runner-concurrency"]).toBe("6");
+
+      const runResp: Answer = await ask(concurrentPort, {
+        headers: {
+          authorization: `Bearer ${KEY}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(CHECK),
+      });
+      expect(runResp.status).toBe(200);
+      expect(runResp.headers["x-browser-runner-concurrency"]).toBe("6");
+    } finally {
+      await new Promise<void>((resolve: () => void) => {
+        concurrentServer.close(() => {
+          resolve();
+        });
+        concurrentServer.closeAllConnections();
+      });
+    }
+  });
 });
