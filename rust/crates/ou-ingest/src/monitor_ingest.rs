@@ -11,11 +11,12 @@ use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, PgJobEnqueuer, REDACTED};
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
     capture_request_id, ct_eq_bytes, decode_http_body, header_str, hmac_sha256_hex,
-    json_error_with_retry_after, json_refusal, json_refusal_with_retry_after, sha256_hex,
-    wrong_key_client, ClientPeer, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    json_error_with_retry_after, json_refusal, json_refusal_with_retry_after, read_body_within,
+    sha256_hex, wrong_key_client, BodyReadRefusal, ClientPeer, WireCodecError,
+    UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -803,15 +804,49 @@ async fn ingest_server_monitor_response(
     State(state): State<MonitorIngestState>,
     Path(secret_key): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let trimmed_key = secret_key.trim();
     if trimmed_key.is_empty() {
         return json_refusal(StatusCode::BAD_REQUEST, "Invalid Secret Key");
     }
 
-    let decoded = match decode_http_body(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)
-    {
+    // Verify `secretkey` against the cached server monitor registry BEFORE reading
+    // or decompressing up to 50 MiB of request body or inserting JSONB into
+    // PostgreSQL `ou_jobs` (#16416).
+    match state.keys.find_server(trimmed_key).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return json_refusal(StatusCode::BAD_REQUEST, MONITOR_NOT_FOUND_MESSAGE),
+        Err(error) => {
+            tracing::error!(%error, "Could not look up a server monitor's key during ingest.");
+            return json_error_with_retry_after(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "OneUptime's server monitor lookup is temporarily unavailable. Retry this server monitor report shortly.",
+                MONITOR_INGEST_RETRY_AFTER_SECS,
+            );
+        }
+    }
+
+    let raw_body = match read_body_within(&headers, body, LARGE_BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(BodyReadRefusal::TooLarge) => {
+            return json_refusal(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("Payload exceeds {LARGE_BODY_LIMIT} bytes."),
+            );
+        }
+        Err(BodyReadRefusal::Broken) => {
+            return json_refusal(StatusCode::BAD_REQUEST, "Could not read request body.");
+        }
+    };
+
+    let decoded = match decode_http_body(
+        &headers,
+        &raw_body,
+        LARGE_BODY_LIMIT,
+        LARGE_BODY_LIMIT,
+        false,
+    ) {
         Ok(b) => b,
         Err(WireCodecError::TooLarge { max_bytes }) => {
             return json_refusal(

@@ -3239,3 +3239,110 @@ fn parse_probe_report_opening_handles_multibyte_utf8_crossing_4096_boundary() {
     truncated_short.extend_from_slice(&[0xE2, 0x82]);
     assert!(parse_probe_report_opening(&truncated_short).is_none());
 }
+
+/// Regression test for #16416 (`R2-T6-07`): `POST /server-monitor/response/ingest/{secretkey}`
+/// MUST verify `secretkey` via `state.keys.find_server` BEFORE reading/decompressing the body
+/// or writing into PostgreSQL `ou_jobs` — returning `400` (`Monitor not found.`) for unknown
+/// keys even on oversized gzip payloads, and `503` + `Retry-After: 5` on lookup outages.
+#[tokio::test]
+async fn server_monitor_ingest_verifies_secret_key_before_body_decode_or_queueing() -> TestResult {
+    #[derive(Debug)]
+    struct FailingServerLookup;
+
+    #[async_trait::async_trait]
+    impl ou_ingest::monitor_ingest::MonitorKeyLookup for FailingServerLookup {
+        async fn find_incoming(
+            &self,
+            _secret_key: &str,
+            _place_untracked: bool,
+        ) -> Result<
+            Option<ou_ingest::monitor_ingest::IncomingMonitorAtEdge>,
+            ou_ingest::monitor_ingest::LookupError,
+        > {
+            Err("db down".into())
+        }
+        async fn signing_secrets(
+            &self,
+            _monitor: &ou_ingest::monitor_ingest::IncomingMonitorAtEdge,
+        ) -> Result<
+            Vec<ou_monitor::incoming_signature::SigningSecret>,
+            ou_ingest::monitor_ingest::LookupError,
+        > {
+            Err("db down".into())
+        }
+        async fn remember_accepted(
+            &self,
+            _signature: &ou_monitor::incoming_signature::MatchedSignature,
+        ) -> bool {
+            false
+        }
+        async fn record_refusal(
+            &self,
+            _monitor: &ou_ingest::monitor_ingest::IncomingMonitorAtEdge,
+            _decision: &ou_monitor::incoming_secrets::SecretDecision,
+        ) {
+        }
+        async fn find_server(
+            &self,
+            _secret_key: &str,
+        ) -> Result<Option<WatchedProcesses>, ou_ingest::monitor_ingest::LookupError> {
+            Err("valkey/postgres unavailable".into())
+        }
+    }
+
+    let (state, jobs) = MonitorIngestState::in_memory();
+    state.register_server_monitor(ServerMonitorRecord {
+        monitor_id: "sm-valid".to_string(),
+        secret_key: "known-sm-key".to_string(),
+        watched_processes: WatchedProcesses::default(),
+    });
+    let app = monitor_ingest::router(state);
+
+    // 1. Unknown key with an oversized >50 MiB gzip bomb MUST be rejected with 400
+    //    (Monitor not found.) BEFORE decompressing the body (would be 413 if decoded first!)
+    //    and MUST enqueue zero jobs.
+    let mut gz_51m = GzEncoder::new(Vec::new(), Compression::fast());
+    gz_51m.write_all(&vec![b'0'; 50 * 1024 * 1024 + 64])?;
+    let gz_51m_bytes = gz_51m.finish()?;
+    let (status, _, body) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/server-monitor/response/ingest/bogus-attacker-key")
+            .header("content-encoding", "gzip")
+            .body(Body::from(gz_51m_bytes))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        String::from_utf8_lossy(&body)
+            .contains(ou_ingest::monitor_ingest::MONITOR_NOT_FOUND_MESSAGE),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(
+        jobs.snapshot().is_empty(),
+        "unknown server monitor key must enqueue zero jobs"
+    );
+
+    // 2. Lookup backend failure returns 503 + Retry-After: 5 and enqueues zero jobs.
+    let fail_jobs = Arc::new(ou_ingest::auth::MemoryJobEnqueuer::new());
+    let fail_state =
+        MonitorIngestState::with_lookup(Arc::new(FailingServerLookup), fail_jobs.clone());
+    let fail_app = monitor_ingest::router(fail_state);
+    let (status_503, headers_503, _) = send(
+        &fail_app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/server-monitor/response/ingest/known-sm-key")
+            .body(Body::from(r#"{"serverMonitorResponse":{}}"#))?,
+    )
+    .await?;
+    assert_eq!(status_503, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers_503.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    assert!(fail_jobs.snapshot().is_empty());
+    Ok(())
+}
