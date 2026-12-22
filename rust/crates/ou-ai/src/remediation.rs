@@ -947,3 +947,7 @@ pub async fn post_remediation_feed(
     )
     .await;
 }
+
+#[cfg(test)]
+#[path = "remediation_coverage_tests.rs"]
+mod coverage_tests;

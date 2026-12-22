@@ -754,6 +754,10 @@ impl ChangeRepositoryReader {
 }
 
 #[cfg(test)]
+#[path = "change_code_tests.rs"]
+mod extra_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

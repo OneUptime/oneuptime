@@ -1446,3 +1446,7 @@ fn deduplicate_and_cap(candidates: Vec<LessonCandidate>) -> Vec<LessonCandidate>
     unique.truncate(MAX_LESSONS_PER_EXTRACTION);
     unique
 }
+
+#[cfg(test)]
+#[path = "extractor_coverage_tests.rs"]
+mod coverage_tests;

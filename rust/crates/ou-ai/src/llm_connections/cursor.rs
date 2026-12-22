@@ -1320,3 +1320,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "cursor_coverage_tests.rs"]
+mod coverage_tests;

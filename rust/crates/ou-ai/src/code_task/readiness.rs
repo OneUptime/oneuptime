@@ -1385,3 +1385,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "readiness_coverage_tests.rs"]
+mod coverage_tests;

@@ -820,3 +820,7 @@ impl ApprovalSource for AutoRemediationApprovals {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "auto_remediation_coverage_tests.rs"]
+mod coverage_tests;

@@ -1281,3 +1281,7 @@ fn read_number(raw: Option<&Value>, default: i64, min: i64, max: i64) -> i64 {
 pub(crate) fn reads_as_request(task_context: &Value) -> bool {
     present::read_request(Some(task_context)).is_some()
 }
+
+#[cfg(test)]
+#[path = "mod_coverage_tests.rs"]
+mod coverage_tests;

@@ -1065,3 +1065,7 @@ async fn create_new_policy_escalation_level(
         failures: Vec::new(),
     })
 }
+
+#[cfg(test)]
+#[path = "add_to_policy_coverage_tests.rs"]
+mod coverage_tests;

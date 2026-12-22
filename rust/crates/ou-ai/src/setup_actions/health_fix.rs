@@ -890,6 +890,10 @@ impl SetupAction for ApplySetupHealthFix {
 }
 
 #[cfg(test)]
+#[path = "health_fix_coverage_tests.rs"]
+mod coverage_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

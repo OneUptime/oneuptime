@@ -960,3 +960,7 @@ fn review_comment(comment: LearningComment) -> ReviewComment {
         review_state: comment.review_state,
     }
 }
+
+#[cfg(test)]
+#[path = "capture_coverage_tests.rs"]
+mod coverage_tests;

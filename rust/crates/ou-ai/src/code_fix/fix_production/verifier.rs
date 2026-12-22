@@ -42,6 +42,8 @@ mod checks;
 mod checks_tests;
 mod deploy_and_settle;
 #[cfg(test)]
+mod extra_verifiers_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};

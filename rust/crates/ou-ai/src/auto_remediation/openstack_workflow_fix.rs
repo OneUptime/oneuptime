@@ -676,3 +676,7 @@ async fn record_run(
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(|| WorkflowError::Internal("Created AIRun had no _id".to_owned()))
 }
+
+#[cfg(test)]
+#[path = "openstack_workflow_fix_coverage_tests.rs"]
+mod coverage_tests;

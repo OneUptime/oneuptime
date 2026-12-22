@@ -1850,3 +1850,7 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         Ok(self.tables.read().global_llms.clone())
     }
 }
+
+#[cfg(test)]
+#[path = "pipelines_memory_tests.rs"]
+mod tests;

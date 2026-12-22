@@ -633,3 +633,7 @@ pub fn count_read_only_tools(tools: &[Value]) -> usize {
         .filter(|tool| tool.get("readsOnly") == Some(&Value::Bool(true)))
         .count()
 }
+
+#[cfg(test)]
+#[path = "tool_coverage_tests.rs"]
+mod coverage_tests;

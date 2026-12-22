@@ -340,6 +340,10 @@ pub async fn read_data_security_target_of_fix(
 }
 
 #[cfg(test)]
+#[path = "data_security_target_tests.rs"]
+mod extra_tests;
+
+#[cfg(test)]
 mod tests {
     use serde_json::json;
 

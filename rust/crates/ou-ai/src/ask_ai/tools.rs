@@ -482,6 +482,10 @@ pub fn citation_label(tool_name: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "tools_coverage_tests.rs"]
+mod coverage_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::toolbox::ALL_AI_READ_TOOL_NAMES;
