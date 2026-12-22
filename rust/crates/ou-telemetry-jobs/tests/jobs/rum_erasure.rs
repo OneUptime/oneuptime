@@ -11,7 +11,9 @@ use crate::common::{
     clickhouse_with, deps, run_job, unreachable_clickhouse, write_unchecked, AnyError, TestResult,
 };
 use async_trait::async_trait;
+use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
+use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
 use ou_cache::ValkeyCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
@@ -28,6 +30,7 @@ use ou_telemetry_jobs::rum::erasure::{
 use ou_telemetry_jobs::rum::tombstone::{erased_sessions_key, erasure_user_keys_key};
 use ou_telemetry_jobs::rum::user_keys::build_user_key_with;
 use ou_workers::execution::JobDeadline;
+use ou_workers::executors::support::session_replay_session_blob_prefix;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -940,6 +943,137 @@ async fn erasure_rejects_missing_targets_missing_clickhouse_and_unreachable_clic
     let (status_final, attempts_final, _, _, _, _) = request_state(&pool, bad_ch_req).await?;
     assert_eq!(status_final, "Failed");
     assert_eq!(attempts_final, MAX_ERASURE_ATTEMPTS);
+
+    forget(&valkey, &[erased_sessions_key(&project.to_string())]).await?;
+    Ok(())
+}
+
+/// Regression test for #16364 (`R2-T6-03`): GDPR erasure (`Rum:ProcessSessionErasureRequests`)
+/// MUST delete offloaded `session-replay/{projectId}/{sessionId}/...` blobs from `ou-blob`
+/// (both via explicit `with_blob_store` and auto-resolved `BLOB_STORE_LOCAL_DIR` in env),
+/// including sanitized unsafe session IDs, while leaving unrelated and prefix-neighbor
+/// sessions untouched.
+#[tokio::test]
+async fn erasure_deletes_offloaded_session_replay_blobs_and_preserves_neighbors() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(ERASURE_TABLES).await?);
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+
+    let project = seed_project(&pool).await?;
+    let app = seed_application(&pool, project).await?;
+
+    // Configure a real LocalFs blob store via `BLOB_STORE_LOCAL_DIR` in env to prove
+    // production env auto-resolution deletes blobs without extra wiring.
+    let blob_dir = tempfile::tempdir()?;
+    let local_blob = BlobStore::from_config(&BlobBackendConfig::LocalFs {
+        root_dir: blob_dir.path().to_path_buf(),
+    })?;
+    let erased_key_0 = format!(
+        "{}/tab-1/0",
+        session_replay_session_blob_prefix(&project.to_string(), "sess-1")
+    );
+    let erased_key_1 = format!(
+        "{}/tab-2/1",
+        session_replay_session_blob_prefix(&project.to_string(), "sess-1")
+    );
+    let sanitized_erased_key = format!(
+        "{}/tab-1/0",
+        session_replay_session_blob_prefix(&project.to_string(), "../evil/sub")
+    );
+    let neighbor_key = format!(
+        "{}/tab-1/0",
+        session_replay_session_blob_prefix(&project.to_string(), "sess-10")
+    );
+    let other_key = format!(
+        "{}/tab-1/0",
+        session_replay_session_blob_prefix(&project.to_string(), "kept-session")
+    );
+    for (k, v) in [
+        (&erased_key_0, b"erased-chunk-0".as_slice()),
+        (&erased_key_1, b"erased-chunk-1".as_slice()),
+        (&sanitized_erased_key, b"erased-unsafe".as_slice()),
+        (&neighbor_key, b"neighbor-must-survive".as_slice()),
+        (&other_key, b"other-must-survive".as_slice()),
+    ] {
+        local_blob.put(k, Bytes::copy_from_slice(v)).await?;
+    }
+
+    let now = Utc::now();
+    let _ = record_session(
+        &ch,
+        project,
+        app,
+        "sess-1",
+        now - Duration::hours(1),
+        "",
+        "",
+    )
+    .await?;
+    let _ = record_session(
+        &ch,
+        project,
+        app,
+        "sess-10",
+        now - Duration::hours(1),
+        "",
+        "",
+    )
+    .await?;
+
+    let req_id = request_erasure(
+        &pool,
+        project,
+        None,
+        "BySessionId",
+        Some("sess-1, ../evil/sub"),
+        None,
+        None,
+    )
+    .await?;
+
+    let mut env = EnvSource::new();
+    env.set(
+        "BLOB_STORE_LOCAL_DIR",
+        blob_dir.path().to_string_lossy().as_ref(),
+    );
+    let job = ProcessSessionErasureRequests::new(
+        deps(&pool)
+            .with_clickhouse(ch.clone())
+            .with_valkey(Arc::clone(&valkey))
+            .with_env(env),
+    );
+    let result = run_job(&job, PROCESS_SESSION_ERASURE_REQUESTS, JobDeadline::none()).await??;
+    assert!(
+        result.summary.contains("1 completed"),
+        "unexpected summary: {}",
+        result.summary
+    );
+    let (status, _, sessions_deleted, _, _, reason) = request_state(&pool, req_id).await?;
+    assert_eq!(status, "Completed", "reason={reason:?}");
+    assert_eq!(sessions_deleted, 2);
+
+    // Every blob of the erased sessions is gone from disk.
+    for deleted_key in [&erased_key_0, &erased_key_1, &sanitized_erased_key] {
+        assert!(
+            matches!(
+                local_blob.get(deleted_key).await,
+                Err(BlobError::NotFound(_))
+            ),
+            "expected {deleted_key} to be deleted on GDPR erasure"
+        );
+    }
+    // Prefix-neighbor (`sess-10`) and unrelated session (`kept-session`) blobs survive.
+    assert_eq!(
+        local_blob.get(&neighbor_key).await?.as_ref(),
+        b"neighbor-must-survive"
+    );
+    assert_eq!(
+        local_blob.get(&other_key).await?.as_ref(),
+        b"other-must-survive"
+    );
 
     forget(&valkey, &[erased_sessions_key(&project.to_string())]).await?;
     Ok(())

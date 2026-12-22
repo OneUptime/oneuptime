@@ -29,6 +29,24 @@ pub struct StoredChunkRecord {
     pub legacy_payload_base64: Option<String>,
 }
 
+/// Encodes a single `ou-blob` key segment so user-controlled IDs (`sessionId`,
+/// `tabId`) cannot inject sub-keys via `/`, trigger `InvalidKey` errors via `.` /
+/// `..` / `\` / control characters, or collide across inputs, while leaving
+/// standard IDs verbatim.
+pub fn sanitize_session_replay_blob_segment(segment: &str) -> String {
+    let unsafe_segment = segment.is_empty()
+        || segment == "."
+        || segment == ".."
+        || segment.starts_with("_enc_")
+        || segment
+            .bytes()
+            .any(|b| matches!(b, b'/' | b'\\' | 0x00..=0x1f | 0x7f));
+    if !unsafe_segment {
+        return segment.to_string();
+    }
+    format!("_enc_{}", hex::encode(segment.as_bytes()))
+}
+
 /// Computes the canonical tab-scoped `ou-blob` key for a session replay chunk.
 pub fn session_replay_blob_key(
     project_id: &str,
@@ -36,7 +54,10 @@ pub fn session_replay_blob_key(
     tab_id: &str,
     chunk_index: u32,
 ) -> String {
-    format!("session-replay/{project_id}/{session_id}/{tab_id}/{chunk_index}")
+    let project = sanitize_session_replay_blob_segment(project_id);
+    let session = sanitize_session_replay_blob_segment(session_id);
+    let tab = sanitize_session_replay_blob_segment(tab_id);
+    format!("session-replay/{project}/{session}/{tab}/{chunk_index}")
 }
 
 /// Manages session replay chunk persistence: scrubs and writes real ClickHouse
@@ -266,16 +287,13 @@ impl SessionReplayChunkStorage {
                 .unwrap_or_else(|_| BASE64_STD.encode(&raw_bytes)),
         };
 
-        // 2. Tab-scoped ou-blob offload when over threshold or offload_all_chunks: of the
-        // recording as it is kept - masked, and scrubbed by the project's rules - never the
-        // payload as it came.
+        // 2. Tab-scoped ou-blob offload when over threshold or offload_all_chunks: ALWAYS
+        // write ONLY scrubbed/masked bytes (`scrubbed_payload_text`), even when custom
+        // `rules` are empty, so raw wire PII (password inputs, credit cards, masked DOM
+        // text) is NEVER persisted to `ou-blob` (#16364).
         let should_offload =
             self.offload_all_chunks || frame.payload.len() > self.offload_threshold_bytes;
-        let kept_payload = if rules.is_empty() {
-            frame.payload.clone()
-        } else {
-            scrubbed_payload_text.clone().into_bytes()
-        };
+        let kept_payload = scrubbed_payload_text.as_bytes().to_vec();
         let (blob_key, legacy_payload_base64) = if should_offload {
             let key =
                 session_replay_blob_key(project_id, &env.session_id, &env.tab_id, env.chunk_index);
@@ -937,7 +955,10 @@ mod tests {
     };
     use crate::replay_valkey::{ChargeError, ReplayCounter, ReplayValkey, ValkeyError};
     use async_trait::async_trait;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
     use ou_blob::{BlobBackendConfig, BlobStore};
+    use std::io::Write as _;
     use std::sync::Mutex as StdMutex;
 
     #[derive(Debug)]
@@ -1295,6 +1316,170 @@ mod tests {
             Some(&json!("bob@example.com"))
         );
         assert_eq!(h3.get("identifiedUserTraits"), Some(&json!({})));
+        Ok(())
+    }
+
+    /// Regression test for #16364 (`R2-T6-03`): even when custom `rules` are empty
+    /// (the default for most projects!), `SessionReplayChunkStorage` MUST write ONLY
+    /// rrweb-scrubbed/masked bytes to `ou-blob` (never raw unmasked wire PII), for
+    /// both uncompressed and gzipped >64 KiB payloads, and must sanitize unsafe
+    /// `sessionId`/`tabId` key segments so `/` or `..` cannot inject sub-keys or fail.
+    #[tokio::test]
+    async fn blob_offload_always_scrubs_rrweb_pii_even_with_empty_custom_rules(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+        let buffer = Arc::new(MemoryIngestBuffer::default());
+        let storage = SessionReplayChunkStorage::new(blob.clone(), buffer.clone(), false);
+        let policy = base_policy();
+        let now = Utc::now();
+
+        let padding = "x".repeat(BLOB_OFFLOAD_THRESHOLD_BYTES + 4096);
+        let events = json!([
+            {
+                "type": 2,
+                "timestamp": 1777629600000i64,
+                "data": {
+                    "node": {
+                        "id": 1,
+                        "type": 2,
+                        "tagName": "form",
+                        "childNodes": [
+                            {
+                                "id": 10,
+                                "type": 2,
+                                "tagName": "input",
+                                "attributes": {
+                                    "type": "password",
+                                    "value": "SuperSecretPassw0rd!"
+                                }
+                            },
+                            {
+                                "id": 11,
+                                "type": 3,
+                                "textContent": padding
+                            }
+                        ]
+                    }
+                }
+            },
+            {
+                "type": 3,
+                "timestamp": 1777629601000i64,
+                "data": {
+                    "source": 5,
+                    "id": 10,
+                    "text": "TypedPasswordSecret99!"
+                }
+            }
+        ]);
+        let raw_json = serde_json::to_vec(&events)?;
+        assert!(raw_json.len() > BLOB_OFFLOAD_THRESHOLD_BYTES);
+
+        let make_frame = |session_id: &str, tab_id: &str, encoding: &str, payload: Vec<u8>| {
+            ParsedSessionReplayFrame {
+                envelope: SessionReplayChunkEnvelope {
+                    v: 1,
+                    schema_version: 1,
+                    app_identifier: "app-1".to_string(),
+                    session_id: session_id.to_string(),
+                    tab_id: tab_id.to_string(),
+                    chunk_index: 0,
+                    session_start_unix_ms: u64::try_from(now.timestamp_millis()).unwrap_or(0),
+                    client_send_unix_ms: u64::try_from(now.timestamp_millis()).unwrap_or(0),
+                    chunk_start_offset_ms: 0,
+                    chunk_end_offset_ms: 1000,
+                    event_count: 2,
+                    has_full_snapshot: true,
+                    is_final: false,
+                    url: "https://app.example/login".to_string(),
+                    routes: vec!["/login".to_string()],
+                    trigger_reason: "sampled".to_string(),
+                    payload_encoding: encoding.to_string(),
+                    payload_bytes: payload.len(),
+                    masking_mode: "MaskSensitiveInputsOnly".to_string(),
+                    consent_state: "NotRequired".to_string(),
+                    recorder_kind: "rrweb".to_string(),
+                    recorder_version: "1.0.0".to_string(),
+                    rrweb_version: "2.0.0".to_string(),
+                    snapshot_part_index: 0,
+                    snapshot_part_total: 0,
+                    capabilities: Vec::new(),
+                    trace_ids: Vec::new(),
+                    fidelity_notices: Vec::new(),
+                    signals: SessionReplaySignalCounts::default(),
+                    meta: None,
+                },
+                payload,
+            }
+        };
+
+        // 1. Uncompressed >64 KiB frame with EMPTY custom rules -> offloaded blob MUST be masked!
+        let rec_plain = storage
+            .store_frame_with_policy(
+                "p1",
+                &policy,
+                "secret",
+                "",
+                &make_frame("sess-plain", "tab-1", "identity", raw_json.clone()),
+            )
+            .await?;
+        let key_plain = rec_plain
+            .blob_key
+            .as_deref()
+            .ok_or("expected blob offload")?;
+        let stored_plain = String::from_utf8(blob.get(key_plain).await?.to_vec())?;
+        assert!(
+            !stored_plain.contains("SuperSecretPassw0rd!"),
+            "raw password leaked to ou-blob: {stored_plain:.200}"
+        );
+        assert!(
+            !stored_plain.contains("TypedPasswordSecret99!"),
+            "typed password leaked to ou-blob: {stored_plain:.200}"
+        );
+        assert!(stored_plain.contains("****"));
+
+        // 2. Gzipped frame forced to offload with EMPTY custom rules -> offloaded blob MUST be
+        //    decompressed + masked UTF-8 JSON (never raw gzipped wire bytes with unmasked PII!).
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(&raw_json)?;
+        let gz_bytes = gz.finish()?;
+        let storage_all = SessionReplayChunkStorage::new(blob.clone(), buffer.clone(), true);
+        let rec_gz = storage_all
+            .store_frame_with_policy(
+                "p1",
+                &policy,
+                "secret",
+                "",
+                &make_frame("sess-gz", "tab-1", "gzip", gz_bytes),
+            )
+            .await?;
+        let key_gz = rec_gz
+            .blob_key
+            .as_deref()
+            .ok_or("expected gzip blob offload")?;
+        let stored_gz = String::from_utf8(blob.get(key_gz).await?.to_vec())?;
+        assert!(!stored_gz.contains("SuperSecretPassw0rd!"));
+        assert!(!stored_gz.contains("TypedPasswordSecret99!"));
+        assert!(stored_gz.contains("****"));
+
+        // 3. Unsafe sessionId/tabId segments (`..`, `/`, `\`) are sanitized cleanly so
+        //    they cannot inject sub-keys or trigger `InvalidKey` 503 errors.
+        let rec_unsafe = storage_all
+            .store_frame_with_policy(
+                "p1",
+                &policy,
+                "secret",
+                "",
+                &make_frame("../evil/sub", "..\\tab", "identity", b"[]".to_vec()),
+            )
+            .await?;
+        let key_unsafe = rec_unsafe
+            .blob_key
+            .as_deref()
+            .ok_or("expected sanitized blob key")?;
+        assert!(key_unsafe.starts_with("session-replay/p1/_enc_"));
+        assert_eq!(key_unsafe.split('/').count(), 5);
+        assert_eq!(blob.get(key_unsafe).await?.as_ref(), b"[]");
         Ok(())
     }
 }
