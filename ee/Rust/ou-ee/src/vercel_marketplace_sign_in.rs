@@ -180,15 +180,15 @@ async fn vercel_sso(
         is_support: read("support") == Some("true"),
     };
     let signed_in = sign_in
-        .sign_in(
+        .sign_in(VercelSignInContext {
             identity,
-            &caller,
-            &person,
-            &asked,
-            &parts.headers,
-            &parts.uri,
+            caller: &caller,
+            person: &person,
+            asked: &asked,
+            headers: &parts.headers,
+            uri: &parts.uri,
             peer,
-        )
+        })
         .await;
     match signed_in {
         Ok(response) => response,
@@ -226,19 +226,28 @@ fn redirect_url(public_origin: &str, project_id: Uuid, request: &SignInRequest<'
     format!("{project}/home/")
 }
 
+struct VercelSignInContext<'a> {
+    identity: &'a IdentityAppState,
+    caller: &'a VercelCaller,
+    person: &'a VercelPerson,
+    asked: &'a SignInRequest<'a>,
+    headers: &'a axum::http::HeaderMap,
+    uri: &'a axum::http::Uri,
+    peer: Option<SocketAddr>,
+}
+
 impl VercelSignIn {
     /// The person's projects, their account, their memberships, then the session.
-    #[allow(clippy::too_many_arguments)]
-    async fn sign_in(
-        &self,
-        identity: &IdentityAppState,
-        caller: &VercelCaller,
-        person: &VercelPerson,
-        asked: &SignInRequest<'_>,
-        headers: &axum::http::HeaderMap,
-        uri: &axum::http::Uri,
-        peer: Option<SocketAddr>,
-    ) -> Result<Response, Stopped> {
+    async fn sign_in(&self, ctx: VercelSignInContext<'_>) -> Result<Response, Stopped> {
+        let VercelSignInContext {
+            identity,
+            caller,
+            person,
+            asked,
+            headers,
+            uri,
+            peer,
+        } = ctx;
         let purchases = self.purchases(caller, asked.resource_id).await?;
         let user = match self.find_or_create_user(identity, person).await? {
             Ok(user) => user,

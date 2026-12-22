@@ -175,7 +175,7 @@ mod tests {
     fn every_declared_domain_migration_has_a_handler_branch() {
         let sources = [
             include_str!("migrations_17x.rs"),
-            include_str!("pre17_access_billing.rs"),
+            include_str!("pre17_access_billing/mod.rs"),
             include_str!("pre17_monitors_network.rs"),
             include_str!("pre17_security_runbooks.rs"),
             include_str!("pre17_analytics_platform.rs"),

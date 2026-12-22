@@ -452,21 +452,23 @@ pub(super) async fn handle_project_saml_acs(
         .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
     complete_project_sso_login(
         &state,
-        &project_id,
-        &provider_id,
-        &provider.name,
-        "saml",
-        "ProjectSSO",
-        &provider.default_team_ids,
-        &verified.email,
-        verified.name.as_deref(),
-        verified.object_id.as_deref(),
-        &headers,
-        &meta,
-        fields.get("RelayState").and_then(Value::as_str),
-        None,
-        Some(ProviderSignIn::Saml(saml_sign_in)),
-        sign_in_again,
+        ProjectSsoCompletion {
+            project_id: &project_id,
+            provider_id: &provider_id,
+            provider_name: &provider.name,
+            kind: "saml",
+            provider_type: "ProjectSSO",
+            default_team_ids: &provider.default_team_ids,
+            email: &verified.email,
+            name: verified.name.as_deref(),
+            object_id: verified.object_id.as_deref(),
+            headers: &headers,
+            meta: &meta,
+            relay_state: fields.get("RelayState").and_then(Value::as_str),
+            oidc_mobile_flow: None,
+            provider_sign_in: Some(ProviderSignIn::Saml(saml_sign_in)),
+            sign_in_again,
+        },
     )
     .await
 }
@@ -611,19 +613,21 @@ pub(super) async fn handle_global_saml_acs(
         .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
     complete_global_sso_login(
         &state,
-        &provider_id,
-        &provider.name,
-        "GlobalSSO",
-        provider.disable_sign_up_with_sso,
-        &provider.global_attachments,
-        &verified.email,
-        verified.name.as_deref(),
-        &headers,
-        &meta,
-        fields.get("RelayState").and_then(Value::as_str),
-        None,
-        Some(ProviderSignIn::Saml(saml_sign_in)),
-        sign_in_again,
+        GlobalSsoCompletion {
+            provider_id: &provider_id,
+            provider_name: &provider.name,
+            provider_type: "GlobalSSO",
+            disable_sign_up_with_sso: provider.disable_sign_up_with_sso,
+            attachments: &provider.global_attachments,
+            email: &verified.email,
+            name: verified.name.as_deref(),
+            headers: &headers,
+            meta: &meta,
+            relay_state: fields.get("RelayState").and_then(Value::as_str),
+            oidc_mobile_flow: None,
+            provider_sign_in: Some(ProviderSignIn::Saml(saml_sign_in)),
+            sign_in_again,
+        },
     )
     .await
 }

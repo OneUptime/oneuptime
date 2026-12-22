@@ -390,8 +390,10 @@ mod tests {
                 .await
                 .is_err()
         );
-        // RemoveRunbookCredentials logs step failures and returns Ok(())
-        remove_runbook_credentials(&dead_pool, "sec", None).await?;
+        // RemoveRunbookCredentials propagates Step 1 DB errors before destructive legacy drops (#16380).
+        assert!(remove_runbook_credentials(&dead_pool, "sec", None)
+            .await
+            .is_err());
 
         // Real PG: Google SecOps connection with undecryptable serviceAccountJson is skipped cleanly
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {

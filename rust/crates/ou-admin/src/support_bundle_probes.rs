@@ -63,8 +63,6 @@ const QUEUE_JOB_NAME_ID_MARK: &str = "<id>";
 /// ClickHouse diagnostic query execution cap (seconds).
 const CH_QUERY_TIMEOUT_SECONDS: u64 = 10;
 const CH_MESSAGE_MAX_LENGTH: usize = 500;
-/// ClickHouse reports UInt64 max (~18.4 EB) as free/total space on unbounded S3 disks.
-const REMOTE_UNBOUNDED_SPACE_THRESHOLD: f64 = 1e18;
 
 /// Postgres server log tail caps (`PG_LOG_TAIL_BYTES`, `PG_LOG_TAIL_MAX_LINES`).
 const PG_LOG_TAIL_BYTES: i64 = 65_536;
@@ -191,11 +189,7 @@ fn quote_ch_identifier(value: &str) -> String {
 }
 
 fn normalize_host_label(host: &str) -> String {
-    host.split('.')
-        .next()
-        .filter(|label| !label.is_empty())
-        .unwrap_or(host)
-        .to_lowercase()
+    ou_db_ch::diagnostics::normalize_host_label(host)
 }
 
 fn text_of(value: Option<&Value>) -> String {
@@ -235,11 +229,6 @@ fn pg_iso(row: &PgRow, column: &str) -> Value {
         .map_or(Value::Null, |at| to_iso_or_null(&Value::String(iso(at))))
 }
 
-fn put(result: &mut Value, key: &str, found: Option<Value>) {
-    let kept = result[key].take();
-    result[key] = found.unwrap_or(kept);
-}
-
 // ---------------------------------------------------------------------------
 // Secret scrubbing (Node's `redactDefaultExpression`, `redactDdlSecrets`,
 // `scrubSecretsFromText`, `scrubSecretsFromMessage`, `scrubClickhouseDiskPath`)
@@ -260,7 +249,6 @@ struct RedactionPatterns {
     credential_name_value: Regex,
     aws_access_key: Regex,
     azure_conn_key: Regex,
-    url_credentials: Regex,
 }
 
 static REDACTION_PATTERNS: LazyLock<Option<RedactionPatterns>> = LazyLock::new(|| {
@@ -322,7 +310,6 @@ static REDACTION_PATTERNS: LazyLock<Option<RedactionPatterns>> = LazyLock::new(|
             r"(?i)((?:accountkey|sharedaccesssignature|sharedaccesskey)\s*=\s*)[^\s;'\x22,)]+",
         )
         .ok()?,
-        url_credentials: Regex::new(r"(?i)([a-z][a-z0-9+.\-]*://)[^/@\s]+@").ok()?,
     })
 });
 
@@ -493,28 +480,7 @@ pub fn scrub_secrets_from_message(text: &str) -> String {
 /// Scrubs credentials from ClickHouse disk paths / object-storage endpoints
 /// (`scrubClickhouseDiskPath`).
 pub fn scrub_clickhouse_disk_path(raw: &str) -> String {
-    if raw.is_empty() {
-        return String::new();
-    }
-    let without_creds = REDACTION_PATTERNS.as_ref().map_or_else(
-        || raw.to_string(),
-        |p| {
-            let mut out = String::with_capacity(raw.len());
-            let mut last = 0;
-            for caps in p.url_credentials.captures_iter(raw) {
-                let (Some(whole), Some(scheme)) = (caps.get_match(), caps.get_group(1)) else {
-                    continue;
-                };
-                out.push_str(&raw[last..whole.start()]);
-                out.push_str(&raw[scheme.start..scheme.end]);
-                out.push_str("***REDACTED***@");
-                last = whole.end();
-            }
-            out.push_str(&raw[last..]);
-            out
-        },
-    );
-    scrub_secrets_from_message(&without_creds)
+    ou_db_ch::diagnostics::scrub_disk_path(raw, scrub_secrets_from_message)
 }
 
 // ---------------------------------------------------------------------------

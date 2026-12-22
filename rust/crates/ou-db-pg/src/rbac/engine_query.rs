@@ -2,6 +2,16 @@
 
 use super::*;
 
+pub(super) struct SingleTenantQueryCheck<'a> {
+    pub(super) table: &'a PgTableDescriptor,
+    pub(super) raw_query: &'a Map<String, Value>,
+    pub(super) raw_select: Option<&'a Map<String, Value>>,
+    pub(super) raw_sort: Option<&'a Map<String, Value>>,
+    pub(super) props: &'a InteractionProps,
+    pub(super) op: DatabaseRequestType,
+    pub(super) update_data: Option<&'a Map<String, Value>>,
+}
+
 impl RbacEngine {
     /// Creates an `RbacEngine` with default OneUptime billing gates.
     pub fn new() -> Self {
@@ -481,15 +491,15 @@ impl RbacEngine {
                 let mut tenantless = props.clone();
                 tenantless.is_multi_tenant_request = false;
                 tenantless.tenant_id = None;
-                return self.check_single_tenant_query(
+                return self.check_single_tenant_query(SingleTenantQueryCheck {
                     table,
                     raw_query,
                     raw_select,
                     raw_sort,
-                    &tenantless,
+                    props: &tenantless,
                     op,
                     update_data,
-                );
+                });
             }
             return Err(DbError::BadData(
                 "Multi-tenant queries are not allowed for write operations.".to_string(),
@@ -502,7 +512,7 @@ impl RbacEngine {
         }
 
         // 4. Single-tenant / tenantless check
-        self.check_single_tenant_query(
+        self.check_single_tenant_query(SingleTenantQueryCheck {
             table,
             raw_query,
             raw_select,
@@ -510,7 +520,7 @@ impl RbacEngine {
             props,
             op,
             update_data,
-        )
+        })
     }
 
     pub(super) fn check_multi_tenant_read(
@@ -556,15 +566,15 @@ impl RbacEngine {
                 continue;
             }
             let pinned = props.pinned_to_tenant(tid);
-            match self.check_single_tenant_query(
+            match self.check_single_tenant_query(SingleTenantQueryCheck {
                 table,
-                &query,
+                raw_query: &query,
                 raw_select,
                 raw_sort,
-                &pinned,
-                DatabaseRequestType::Read,
-                None,
-            ) {
+                props: &pinned,
+                op: DatabaseRequestType::Read,
+                update_data: None,
+            }) {
                 Ok(res) => {
                     branches.extend(res.branches);
                     // Each project's rows are held to its own grants' columns.
@@ -586,15 +596,15 @@ impl RbacEngine {
             let mut tenantless = props.clone();
             tenantless.is_multi_tenant_request = false;
             tenantless.tenant_id = None;
-            return self.check_single_tenant_query(
+            return self.check_single_tenant_query(SingleTenantQueryCheck {
                 table,
                 raw_query,
                 raw_select,
                 raw_sort,
-                &tenantless,
-                DatabaseRequestType::Read,
-                None,
-            );
+                props: &tenantless,
+                op: DatabaseRequestType::Read,
+                update_data: None,
+            });
         }
 
         // No project lets the read through: refused with the last project's reason, as Node's
@@ -613,17 +623,19 @@ impl RbacEngine {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_single_tenant_query(
         &self,
-        table: &PgTableDescriptor,
-        raw_query: &Map<String, Value>,
-        raw_select: Option<&Map<String, Value>>,
-        raw_sort: Option<&Map<String, Value>>,
-        props: &InteractionProps,
-        op: DatabaseRequestType,
-        update_data: Option<&Map<String, Value>>,
+        check: SingleTenantQueryCheck<'_>,
     ) -> Result<RbacQueryResult, DbError> {
+        let SingleTenantQueryCheck {
+            table,
+            raw_query,
+            raw_select,
+            raw_sort,
+            props,
+            op,
+            update_data,
+        } = check;
         let mut query = raw_query.clone();
         let mut scope_predicates = Vec::new();
         let tenant_id = props.normalized_tenant_id();

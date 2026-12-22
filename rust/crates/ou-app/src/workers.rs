@@ -128,7 +128,7 @@ pub use ai_executors::{
 };
 pub use monitor_and_video::requeue_waiting_workflows_on_boot;
 use monitor_and_video::{
-    register_monitor_raw_ingest_consumers, register_wave4_executors,
+    register_monitor_raw_ingest_consumers, register_wave4_executors, MonitorRawIngestConsumers,
     NetworkDeviceStalePollsExecutor,
 };
 
@@ -254,18 +254,30 @@ struct MonitorStack {
     check_heartbeat: CheckHeartbeat,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn build_monitor_stack(
-    composition: &Composition,
-    pool: &PgPool,
-    env: &EnvSource,
+struct MonitorStackInputs<'a> {
+    composition: &'a Composition,
+    pool: &'a PgPool,
+    env: &'a EnvSource,
     auth_resolver: Arc<dyn AuthResolver>,
     app_cache: Arc<crate::datastores::AppCache>,
     cache: Arc<dyn CacheBackend>,
     lock: Arc<dyn DistributedLock>,
     max_requests_per_job: usize,
     sweep_inline_only: bool,
-) -> MonitorStack {
+}
+
+async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
+    let MonitorStackInputs {
+        composition,
+        pool,
+        env,
+        auth_resolver,
+        app_cache,
+        cache,
+        lock,
+        max_requests_per_job,
+        sweep_inline_only,
+    } = inputs;
     let core_state = core_domain::state(
         &composition.config,
         env,
@@ -391,16 +403,27 @@ async fn build_monitor_stack(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct CoreSecurityExecutorsInput<'a> {
+    composition: &'a Composition,
+    pool: &'a PgPool,
+    env: &'a EnvSource,
+    deps: &'a ExecutorDeps,
+    ai_service: &'a Arc<ou_ai::AiService>,
+    jobs_code_tasks: &'a Arc<ou_ai::code_task::CodeTaskApiState>,
+}
+
 fn register_core_and_security_executors(
     executors: &mut DomainExecutorRegistry,
-    composition: &Composition,
-    pool: &PgPool,
-    env: &EnvSource,
-    deps: &ExecutorDeps,
-    ai_service: &Arc<ou_ai::AiService>,
-    jobs_code_tasks: &Arc<ou_ai::code_task::CodeTaskApiState>,
+    input: CoreSecurityExecutorsInput<'_>,
 ) {
+    let CoreSecurityExecutorsInput {
+        composition,
+        pool,
+        env,
+        deps,
+        ai_service,
+        jobs_code_tasks,
+    } = input;
     register_executors(executors, deps);
     ou_domain_incidents::register_executors(executors, deps);
     ou_domain_core::register_executors(executors, deps);
@@ -475,21 +498,37 @@ fn register_core_and_security_executors(
     register_wave4_executors(executors, pool.clone(), env.clone(), transcripts_of_calls);
 }
 
-#[allow(clippy::too_many_arguments)]
+struct AiCodeExecutorsInput<'a> {
+    composition: &'a Composition,
+    pool: &'a PgPool,
+    env: &'a EnvSource,
+    cache: &'a Arc<dyn CacheBackend>,
+    deps: &'a ExecutorDeps,
+    server_products: &'a ServerProducts,
+    runbook_signing_key: &'a ou_auth::crypto_tokens::TokenSigningKey,
+    ai_service: &'a Arc<ou_ai::AiService>,
+    insight_scan_reads: &'a Arc<dyn ou_ai::code_task::telemetry::TelemetryReads>,
+    jobs_code_tasks: &'a Arc<ou_ai::code_task::CodeTaskApiState>,
+    external_mcp: &'a ou_ai::external_mcp::toolkit::ExternalMcpAccess,
+}
+
 async fn register_ai_and_code_executors(
     executors: &mut DomainExecutorRegistry,
-    composition: &Composition,
-    pool: &PgPool,
-    env: &EnvSource,
-    cache: &Arc<dyn CacheBackend>,
-    deps: &ExecutorDeps,
-    server_products: &ServerProducts,
-    runbook_signing_key: &ou_auth::crypto_tokens::TokenSigningKey,
-    ai_service: &Arc<ou_ai::AiService>,
-    insight_scan_reads: &Arc<dyn ou_ai::code_task::telemetry::TelemetryReads>,
-    jobs_code_tasks: &Arc<ou_ai::code_task::CodeTaskApiState>,
-    external_mcp: &ou_ai::external_mcp::toolkit::ExternalMcpAccess,
+    input: AiCodeExecutorsInput<'_>,
 ) {
+    let AiCodeExecutorsInput {
+        composition,
+        pool,
+        env,
+        cache,
+        deps,
+        server_products,
+        runbook_signing_key,
+        ai_service,
+        insight_scan_reads,
+        jobs_code_tasks,
+        external_mcp,
+    } = input;
     crate::remediation_jobs::register_executors(
         executors,
         deps,
@@ -680,17 +719,17 @@ pub async fn start_with_auth(
         )),
     ));
 
-    let monitors = build_monitor_stack(
+    let monitors = build_monitor_stack(MonitorStackInputs {
         composition,
-        &pool,
+        pool: &pool,
         env,
-        Arc::clone(&auth_resolver),
-        Arc::clone(&app_cache),
-        Arc::clone(&cache),
-        Arc::clone(&lock),
+        auth_resolver: Arc::clone(&auth_resolver),
+        app_cache: Arc::clone(&app_cache),
+        cache: Arc::clone(&cache),
+        lock: Arc::clone(&lock),
         max_requests_per_job,
         sweep_inline_only,
-    )
+    })
     .await;
 
     let workflow_engine = crate::workflow::engine_with_env(
@@ -763,26 +802,30 @@ pub async fn start_with_auth(
     let mut executors = DomainExecutorRegistry::ported_only();
     register_core_and_security_executors(
         &mut executors,
-        composition,
-        &pool,
-        env,
-        &deps,
-        &ai_service,
-        &jobs_code_tasks,
+        CoreSecurityExecutorsInput {
+            composition,
+            pool: &pool,
+            env,
+            deps: &deps,
+            ai_service: &ai_service,
+            jobs_code_tasks: &jobs_code_tasks,
+        },
     );
     register_ai_and_code_executors(
         &mut executors,
-        composition,
-        &pool,
-        env,
-        &cache,
-        &deps,
-        &server_products,
-        &runbook_signing_key,
-        &ai_service,
-        &insight_scan_reads,
-        &jobs_code_tasks,
-        &external_mcp,
+        AiCodeExecutorsInput {
+            composition,
+            pool: &pool,
+            env,
+            cache: &cache,
+            deps: &deps,
+            server_products: &server_products,
+            runbook_signing_key: &runbook_signing_key,
+            ai_service: &ai_service,
+            insight_scan_reads: &insight_scan_reads,
+            jobs_code_tasks: &jobs_code_tasks,
+            external_mcp: &external_mcp,
+        },
     )
     .await;
 
@@ -845,13 +888,15 @@ pub async fn start_with_auth(
     );
     register_monitor_raw_ingest_consumers(
         &runtime,
-        pool.clone(),
-        composition.datastores.clickhouse.clone(),
-        monitors.evaluator,
-        monitors.monitor_keys,
-        monitors.key_secrets,
-        monitors.server_monitor_job_concrete,
-        monitors.incoming_email_job_concrete,
+        MonitorRawIngestConsumers {
+            pool: pool.clone(),
+            clickhouse: composition.datastores.clickhouse.clone(),
+            evaluator: monitors.evaluator,
+            monitor_keys: monitors.monitor_keys,
+            key_secrets: monitors.key_secrets,
+            server_monitor_job: monitors.server_monitor_job_concrete,
+            incoming_email_job: monitors.incoming_email_job_concrete,
+        },
     );
     register_telemetry_monitor_evaluation(&runtime, monitors.telemetry_evaluator);
     workflow_executor.register_on(&runtime);

@@ -863,7 +863,6 @@ pub(super) async fn second_step_answer(
 /// session's cookies, and the account with the tokens a mobile app keeps
 /// in `_miscData`. A sign-in that has just enrolled a second step shows
 /// the backup codes it minted, once, or says the account has some already.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn sign_in_answer(
     state: &IdentityAppState,
     user: &UserRecord,

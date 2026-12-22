@@ -19,6 +19,19 @@ use std::fmt;
 use std::time::Duration;
 use uuid::Uuid;
 
+struct ReactivateSubscriptionRequest<'a> {
+    project_id: Uuid,
+    subscription_id: &'a str,
+    metered_subscription_id: Option<&'a str>,
+    plan: &'a SubscriptionPlan,
+    is_yearly: bool,
+    stored_seats: Option<i32>,
+    trial_ends_at: Option<DateTime<Utc>>,
+    provider: &'a dyn BillingProvider,
+    billing_settings: &'a BillingSettings,
+    now: DateTime<Utc>,
+}
+
 // ============================================================================
 // Core Store DTOs & Pass Cursors
 // ============================================================================
@@ -961,18 +974,20 @@ impl PgBillingStore {
                 ) {
                     if let Some(plan) = plans.by_id(pid) {
                         if let Err(err) = self
-                            .reactivate_project_subscription(
+                            .reactivate_project_subscription(ReactivateSubscriptionRequest {
                                 project_id,
-                                sub_id,
-                                metered_sub_id.as_deref().filter(|s| !s.is_empty()),
+                                subscription_id: sub_id,
+                                metered_subscription_id: metered_sub_id
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty()),
                                 plan,
-                                plans.is_yearly_plan(pid),
+                                is_yearly: plans.is_yearly_plan(pid),
                                 stored_seats,
                                 trial_ends_at,
                                 provider,
                                 billing_settings,
                                 now,
-                            )
+                            })
                             .await
                         {
                             log_billing_error(&format!(
@@ -1006,20 +1021,22 @@ impl PgBillingStore {
     /// Node's `ProjectService.reactiveSubscription` (`#14483` Finding 4): recreates finished
     /// flat-fee/metered subscriptions via `change_plan_full`, reads live statuses of the new
     /// subscriptions, and updates only the billing columns on `"Project"`.
-    #[allow(clippy::too_many_arguments)]
     async fn reactivate_project_subscription(
         &self,
-        project_id: Uuid,
-        subscription_id: &str,
-        metered_subscription_id: Option<&str>,
-        plan: &SubscriptionPlan,
-        is_yearly: bool,
-        stored_seats: Option<i32>,
-        trial_ends_at: Option<DateTime<Utc>>,
-        provider: &dyn BillingProvider,
-        billing_settings: &BillingSettings,
-        now: DateTime<Utc>,
+        req: ReactivateSubscriptionRequest<'_>,
     ) -> Result<bool, BillingError> {
+        let ReactivateSubscriptionRequest {
+            project_id,
+            subscription_id,
+            metered_subscription_id,
+            plan,
+            is_yearly,
+            stored_seats,
+            trial_ends_at,
+            provider,
+            billing_settings,
+            now,
+        } = req;
         let seats = match stored_seats.filter(|&s| s > 0) {
             Some(s) => u64::try_from(s).unwrap_or(1),
             None => {

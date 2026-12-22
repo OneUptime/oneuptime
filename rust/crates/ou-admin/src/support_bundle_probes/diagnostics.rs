@@ -1,10 +1,11 @@
 //! PostgreSQL, ClickHouse, probe fleet, and TLS certificate diagnostics for support bundles.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
+use ou_db_ch::diagnostics::{collect_cluster_health_fields, empty_cluster_health_fields};
 use ou_db_ch::ClickHouseClient;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::PgPool;
 
@@ -484,437 +485,6 @@ pub async fn postgres_session_diagnostics(state: &AdminState, now: DateTime<Utc>
 // 9. `clickhouseDiagnostics` (`getClickhouseDiagnostics`)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy)]
-enum ChCell {
-    Text,
-    Number,
-    Message,
-    Time,
-}
-
-fn project_ch_row(row: &ChRow, fields: &[(&str, &str, ChCell)]) -> Value {
-    let mut out = Map::new();
-    for (key, col, cell) in fields {
-        let value = match cell {
-            ChCell::Text => json!(text_of(row.get(*col))),
-            ChCell::Number => row.get(*col).map_or(Value::Null, to_number_or_null),
-            ChCell::Message => match row.get(*col) {
-                Some(Value::String(text)) if !text.is_empty() => json!(clip_chars(
-                    &scrub_secrets_from_message(text),
-                    CH_MESSAGE_MAX_LENGTH
-                )),
-                _ => Value::Null,
-            },
-            ChCell::Time => row.get(*col).map_or(Value::Null, to_iso_or_null),
-        };
-        out.insert((*key).to_string(), value);
-    }
-    Value::Object(out)
-}
-
-fn project_ch_rows(rows: &[ChRow], fields: &[(&str, &str, ChCell)]) -> Value {
-    Value::Array(rows.iter().map(|row| project_ch_row(row, fields)).collect())
-}
-
-const CLUSTER_FIELDS: &[(&str, &str, ChCell)] = &[
-    ("shardNum", "shard_num", ChCell::Number),
-    ("replicaNum", "replica_num", ChCell::Number),
-    ("hostName", "host_name", ChCell::Text),
-    ("errorsCount", "errors_count", ChCell::Number),
-    ("slowdownsCount", "slowdowns_count", ChCell::Number),
-    (
-        "estimatedRecoveryTime",
-        "estimated_recovery_time",
-        ChCell::Number,
-    ),
-];
-
-const DDL_STATUS_FIELDS: &[(&str, &str, ChCell)] = &[
-    ("host", "host", ChCell::Text),
-    ("status", "status", ChCell::Text),
-    ("count", "n", ChCell::Number),
-];
-
-const DDL_ITEM_FIELDS: &[(&str, &str, ChCell)] = &[
-    ("entry", "entry", ChCell::Text),
-    ("host", "host", ChCell::Text),
-    ("status", "status", ChCell::Text),
-    ("exceptionCode", "exception_code", ChCell::Number),
-    ("exceptionText", "exception_text", ChCell::Message),
-    ("queryDurationMs", "query_duration_ms", ChCell::Number),
-];
-
-const INSERT_TABLE_FIELDS: &[(&str, &str, ChCell)] = &[
-    ("database", "database", ChCell::Text),
-    ("table", "table", ChCell::Text),
-    ("queueRows", "queue_rows", ChCell::Number),
-    ("pendingFiles", "pending_files", ChCell::Number),
-    ("pendingBytes", "pending_bytes", ChCell::Number),
-    ("maxErrorCount", "max_error_count", ChCell::Number),
-    ("lastExceptionTime", "last_exception_time", ChCell::Time),
-];
-
-const INSERT_ITEM_FIELDS: &[(&str, &str, ChCell)] = &[
-    ("database", "database", ChCell::Text),
-    ("table", "table", ChCell::Text),
-    ("dataPath", "data_path", ChCell::Text),
-    ("isBlocked", "is_blocked", ChCell::Number),
-    ("errorCount", "error_count", ChCell::Number),
-    ("lastException", "last_exception", ChCell::Message),
-    ("lastExceptionTime", "last_exception_time", ChCell::Time),
-    ("dataFiles", "data_files", ChCell::Number),
-    (
-        "dataCompressedBytes",
-        "data_compressed_bytes",
-        ChCell::Number,
-    ),
-];
-
-const UNHEALTHY_REPLICA_FIELDS: &[(&str, &str, ChCell)] = &[
-    ("database", "database", ChCell::Text),
-    ("table", "table", ChCell::Text),
-    ("isReadonly", "is_readonly", ChCell::Number),
-    ("isSessionExpired", "is_session_expired", ChCell::Number),
-    ("absoluteDelay", "absolute_delay", ChCell::Number),
-    ("queueSize", "queue_size", ChCell::Number),
-    ("totalReplicas", "total_replicas", ChCell::Number),
-    ("activeReplicas", "active_replicas", ChCell::Number),
-];
-
-const REPLICATION_QUEUE_FIELDS: &[(&str, &str, ChCell)] = &[
-    ("database", "database", ChCell::Text),
-    ("table", "table", ChCell::Text),
-    ("count", "n", ChCell::Number),
-    ("maxTries", "max_tries", ChCell::Number),
-    ("maxPostponed", "max_postponed", ChCell::Number),
-];
-
-const KEEPER_CONNECTION_FIELDS: &[(&str, &str, ChCell)] = &[
-    ("name", "name", ChCell::Text),
-    ("host", "host", ChCell::Text),
-    ("isExpired", "is_expired", ChCell::Number),
-    (
-        "sessionUptimeSeconds",
-        "session_uptime_elapsed_seconds",
-        ChCell::Number,
-    ),
-    ("keeperApiVersion", "keeper_api_version", ChCell::Number),
-];
-
-fn classify_disk_tier(disk_name: &str, disk_type: &str) -> &'static str {
-    let kind = disk_type.trim().to_lowercase();
-    let name = disk_name.trim().to_lowercase();
-    if kind.contains("cache") {
-        return "cache";
-    }
-    if matches!(
-        kind.as_str(),
-        "s3" | "s3_plain"
-            | "s3_plain_rewritable"
-            | "object_storage"
-            | "azure_blob_storage"
-            | "gcs"
-            | "hdfs"
-            | "web"
-    ) || kind.contains("s3")
-        || kind.contains("object")
-        || kind.contains("azure")
-        || kind.contains("gcs")
-    {
-        return "cold";
-    }
-    if kind == "local" && name.contains("cache") {
-        return "cache";
-    }
-    "hot"
-}
-
-fn space_bytes(value: Option<&Value>, tier: &str) -> Option<f64> {
-    let parsed = value.and_then(number_of)?;
-    if parsed < 0.0
-        || (tier == "cold" && (parsed == 0.0 || parsed >= REMOTE_UNBOUNDED_SPACE_THRESHOLD))
-    {
-        return None;
-    }
-    Some(parsed)
-}
-
-fn row_name(row: &ChRow, field: &str) -> Option<String> {
-    row.get(field)
-        .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-}
-
-fn build_tiered_storage_summary(
-    disk_rows: &[ChRow],
-    policy_rows: &[ChRow],
-    per_node_part_rows: &[ChRow],
-    cluster_part_rows: &[ChRow],
-) -> Value {
-    let mut parts_by_host_disk: HashMap<String, (f64, f64)> = HashMap::new();
-    for row in per_node_part_rows {
-        let Some(disk_name) = row_name(row, "disk_name") else {
-            continue;
-        };
-        let host = row_name(row, "host").unwrap_or_else(|| "local".to_string());
-        let entry = parts_by_host_disk
-            .entry(format!("{}::{disk_name}", normalize_host_label(&host)))
-            .or_insert((0.0, 0.0));
-        entry.0 += row.get("bytes_on_disk").and_then(number_of).unwrap_or(0.0);
-        entry.1 += row.get("parts").and_then(number_of).unwrap_or(0.0);
-    }
-
-    struct DiskEntry {
-        host: String,
-        name: String,
-        tier: &'static str,
-        free: Option<f64>,
-        total: Option<f64>,
-        bytes_on_disk: f64,
-        json: Value,
-    }
-
-    let mut disks: Vec<DiskEntry> = Vec::new();
-    let mut tier_by_disk: HashMap<String, &'static str> = HashMap::new();
-    let mut seen_disks: HashSet<String> = HashSet::new();
-    for row in disk_rows {
-        let Some(name) = row_name(row, "name") else {
-            continue;
-        };
-        let kind = row_name(row, "type").unwrap_or_else(|| "local".to_string());
-        let host = row_name(row, "host").unwrap_or_else(|| "local".to_string());
-        let tier = classify_disk_tier(&name, &kind);
-        let (bytes_on_disk, parts) = parts_by_host_disk
-            .get(&format!("{}::{name}", normalize_host_label(&host)))
-            .copied()
-            .unwrap_or((0.0, 0.0));
-        seen_disks.insert(name.clone());
-        tier_by_disk.entry(name.clone()).or_insert(tier);
-        let cache_path = row
-            .get("cache_path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .map(scrub_clickhouse_disk_path);
-        let free = space_bytes(row.get("free_space"), tier);
-        let total = space_bytes(row.get("total_space"), tier);
-        disks.push(DiskEntry {
-            json: json!({
-                "host": host,
-                "name": name,
-                "type": kind,
-                "tier": tier,
-                "path": scrub_clickhouse_disk_path(&text_of(row.get("path"))),
-                "cachePath": cache_path,
-                "bytesOnDisk": js_number(bytes_on_disk),
-                "activeParts": js_number(parts),
-                "freeInBytes": free.map_or(Value::Null, js_number),
-                "totalInBytes": total.map_or(Value::Null, js_number),
-                "keepFreeInBytes": row.get("keep_free_space").map_or(Value::Null, to_number_or_null),
-            }),
-            host,
-            name,
-            tier,
-            free,
-            total,
-            bytes_on_disk,
-        });
-    }
-
-    let mut policies: Vec<(String, Vec<String>, Option<f64>, Value)> = Vec::new();
-    let mut policies_seen: HashSet<String> = HashSet::new();
-    for row in policy_rows {
-        let Some(policy_name) = row_name(row, "policy_name") else {
-            continue;
-        };
-        let volume_name = text_of(row.get("volume_name"));
-        if !policies_seen.insert(format!("{policy_name}::{volume_name}")) {
-            continue;
-        }
-        let policy_disks: Vec<String> = match row.get("disks") {
-            Some(Value::Array(items)) => items.iter().map(|item| text_of(Some(item))).collect(),
-            Some(Value::String(text)) => text
-                .split(',')
-                .map(str::trim)
-                .filter(|disk| !disk.is_empty())
-                .map(str::to_string)
-                .collect(),
-            _ => Vec::new(),
-        };
-        let move_factor = row.get("move_factor").and_then(number_of);
-        policies.push((
-            policy_name.clone(),
-            policy_disks.clone(),
-            move_factor,
-            json!({
-                "policyName": policy_name,
-                "volumeName": volume_name,
-                "volumePriority": row.get("volume_priority").map_or(Value::Null, to_number_or_null),
-                "disks": policy_disks,
-                "moveFactor": move_factor.map_or(Value::Null, js_number),
-            }),
-        ));
-    }
-
-    let has_object_storage = disks.iter().any(|d| d.tier == "cold");
-    let mut hot_bytes = 0.0;
-    let mut cold_bytes = 0.0;
-    let valid_cluster_rows: Vec<&ChRow> = cluster_part_rows
-        .iter()
-        .filter(|row| row_name(row, "disk_name").is_some())
-        .collect();
-    if valid_cluster_rows.is_empty() {
-        for disk in &disks {
-            match disk.tier {
-                "cold" => cold_bytes += disk.bytes_on_disk,
-                "hot" => hot_bytes += disk.bytes_on_disk,
-                _ => {}
-            }
-        }
-    } else {
-        for row in valid_cluster_rows {
-            let bytes = row.get("bytes_on_disk").and_then(number_of).unwrap_or(0.0);
-            let tier = row_name(row, "disk_name")
-                .and_then(|d| tier_by_disk.get(&d).copied())
-                .unwrap_or("hot");
-            match tier {
-                "cold" => cold_bytes += bytes,
-                "hot" => hot_bytes += bytes,
-                _ => {}
-            }
-        }
-    }
-
-    let mut cache_used = 0.0;
-    let mut cache_total = 0.0;
-    let mut has_cache_metrics = false;
-    for disk in &disks {
-        if let (Some(total), Some(free)) = (disk.total, disk.free) {
-            if disk.tier == "cache" && total > 0.0 {
-                has_cache_metrics = true;
-                cache_total += total;
-                cache_used += (total - free).max(0.0);
-            }
-        }
-    }
-
-    let mut warnings: Vec<Value> = Vec::new();
-    if has_object_storage {
-        let mut move_factor_by_hot_disk: BTreeMap<String, f64> = BTreeMap::new();
-        for (policy_name, policy_disks, move_factor, _) in &policies {
-            for disk_name in policy_disks {
-                if !seen_disks.contains(disk_name) {
-                    warnings.push(json!({
-                        "code": "cold-disk-unavailable",
-                        "diskName": disk_name,
-                        "host": "cluster",
-                        "message": format!(
-                            "Storage policy \"{policy_name}\" references disk \"{disk_name}\", which is not reported in system.disks."
-                        ),
-                    }));
-                } else if let Some(factor) = move_factor
-                    .filter(|factor| *factor > 0.0 && *factor < 1.0)
-                    .filter(|_| tier_by_disk.get(disk_name) == Some(&"hot"))
-                {
-                    let prev = move_factor_by_hot_disk
-                        .get(disk_name)
-                        .copied()
-                        .unwrap_or(0.0);
-                    move_factor_by_hot_disk.insert(disk_name.clone(), prev.max(factor));
-                }
-            }
-        }
-        for disk in &disks {
-            let (Some(total), Some(free)) = (disk.total, disk.free) else {
-                continue;
-            };
-            if disk.tier != "hot" || total <= 0.0 {
-                continue;
-            }
-            let threshold = move_factor_by_hot_disk
-                .get(&disk.name)
-                .copied()
-                .unwrap_or(0.15);
-            let free_ratio = free / total;
-            if free_ratio <= threshold {
-                warnings.push(json!({
-                    "code": "hot-disk-near-move-threshold",
-                    "diskName": disk.name,
-                    "host": disk.host,
-                    "message": format!(
-                        "Hot disk \"{}\" on {} has {}% free space (move threshold {}%).",
-                        disk.name,
-                        disk.host,
-                        (free_ratio * 100.0).round(),
-                        (threshold * 100.0).round()
-                    ),
-                }));
-            }
-        }
-    }
-
-    json!({
-        "hasObjectStorage": has_object_storage,
-        "hotBytesInBytes": js_number(hot_bytes),
-        "coldBytesInBytes": js_number(cold_bytes),
-        "cacheUsedInBytes": if has_cache_metrics { js_number(cache_used) } else { Value::Null },
-        "cacheTotalInBytes": if has_cache_metrics { js_number(cache_total) } else { Value::Null },
-        "disks": disks.into_iter().map(|d| d.json).collect::<Vec<_>>(),
-        "policies": policies.into_iter().map(|p| p.3).collect::<Vec<_>>(),
-        "warnings": warnings,
-    })
-}
-
-async fn clickhouse_tiered_storage(
-    client: &ClickHouseClient,
-    cluster_name: &str,
-    database: &str,
-) -> Value {
-    let cluster = literal(cluster_name);
-    let database = literal(database);
-    let disk_rows = ch_first_answer(
-        client,
-        &[
-            format!("SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type, cache_path FROM clusterAllReplicas('{cluster}', system.disks) ORDER BY host ASC, name ASC"),
-            format!("SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type FROM clusterAllReplicas('{cluster}', system.disks) ORDER BY host ASC, name ASC"),
-            "SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type, cache_path FROM system.disks ORDER BY name ASC".to_string(),
-            "SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type FROM system.disks ORDER BY name ASC".to_string(),
-        ],
-    )
-    .await
-    .unwrap_or_default();
-    let policy_rows = ch_probe(
-        client,
-        "SELECT policy_name, volume_name, volume_priority, disks, move_factor FROM system.storage_policies ORDER BY policy_name ASC, volume_priority ASC",
-        "system.storage_policies",
-    )
-    .await
-    .unwrap_or_default();
-    let per_node_part_rows = ch_first_answer(
-        client,
-        &[
-            format!("SELECT hostName() AS host, disk_name, sum(bytes_on_disk) AS bytes_on_disk, count() AS parts FROM clusterAllReplicas('{cluster}', system.parts) WHERE active AND database = '{database}' GROUP BY host, disk_name"),
-            format!("SELECT hostName() AS host, disk_name, sum(bytes_on_disk) AS bytes_on_disk, count() AS parts FROM system.parts WHERE active AND database = '{database}' GROUP BY host, disk_name"),
-        ],
-    )
-    .await
-    .unwrap_or_default();
-    let cluster_part_rows = ch_probe(
-        client,
-        &format!("SELECT disk_name, sum(bytes_on_disk) AS bytes_on_disk FROM cluster('{cluster}', system.parts) WHERE active AND database = '{database}' GROUP BY disk_name"),
-        "per-shard ClickHouse disk bytes",
-    )
-    .await
-    .unwrap_or_default();
-    build_tiered_storage_summary(
-        &disk_rows,
-        &policy_rows,
-        &per_node_part_rows,
-        &cluster_part_rows,
-    )
-}
-
 pub async fn clickhouse_diagnostics(
     client: Option<&ClickHouseClient>,
     cluster_name: &str,
@@ -926,25 +496,7 @@ pub async fn clickhouse_diagnostics(
         "mutations": { "total": null, "unfinished": null, "failed": null, "items": [] },
         "activeMerges": null,
         "topTablesByParts": [],
-        "clusterHealth": {
-            "clusterName": null,
-            "clusters": [],
-            "distributedDdlQueue": { "unfinished": null, "byStatus": [], "items": [] },
-            "distributedInsertQueue": { "tables": [], "items": [] },
-            "unhealthyReplicas": [],
-            "replicationQueue": [],
-            "keeperConnection": [],
-            "tieredStorage": {
-                "hasObjectStorage": false,
-                "hotBytesInBytes": 0,
-                "coldBytesInBytes": 0,
-                "cacheUsedInBytes": null,
-                "cacheTotalInBytes": null,
-                "disks": [],
-                "policies": [],
-                "warnings": [],
-            },
-        },
+        "clusterHealth": empty_cluster_health_fields(Value::Null),
     });
     let Some(client) = client else {
         return result;
@@ -1060,146 +612,13 @@ pub async fn clickhouse_diagnostics(
         );
     }
 
-    // Cluster health.
-    let cluster = literal(cluster_name);
-    let mut cluster_health = result["clusterHealth"].take();
-    cluster_health["clusterName"] = json!(cluster_name);
-
-    let data_rows = ch_probe(
+    result["clusterHealth"] = collect_cluster_health_fields(
         client,
-        &format!("SELECT hostName() AS host, sum(bytes_on_disk) AS data_bytes FROM clusterAllReplicas('{cluster}', system.parts) WHERE active GROUP BY host"),
-        "per-node ClickHouse data size",
-    )
-    .await
-    .unwrap_or_default();
-    let disk_rows = ch_probe(
-        client,
-        &format!("SELECT hostName() AS host, sum(free_space) AS free, sum(total_space) AS total FROM clusterAllReplicas('{cluster}', system.disks) GROUP BY host"),
-        "per-node ClickHouse disk capacity",
-    )
-    .await
-    .unwrap_or_default();
-    let mut storage_by_host: HashMap<String, (Value, Value, Value)> = HashMap::new();
-    for row in &data_rows {
-        let host = normalize_host_label(&text_of(row.get("host")));
-        storage_by_host
-            .entry(host)
-            .or_insert((Value::Null, Value::Null, Value::Null))
-            .0 = row.get("data_bytes").map_or(Value::Null, to_number_or_null);
-    }
-    for row in &disk_rows {
-        let host = normalize_host_label(&text_of(row.get("host")));
-        let entry = storage_by_host
-            .entry(host)
-            .or_insert((Value::Null, Value::Null, Value::Null));
-        entry.1 = row.get("free").map_or(Value::Null, to_number_or_null);
-        entry.2 = row.get("total").map_or(Value::Null, to_number_or_null);
-    }
-
-    if let Some(cluster_rows) = ch_probe(
-        client,
-        &format!("SELECT shard_num, replica_num, host_name, errors_count, slowdowns_count, estimated_recovery_time FROM system.clusters WHERE cluster = '{cluster}' ORDER BY shard_num ASC, replica_num ASC"),
-        "system.clusters",
-    )
-    .await
-    {
-        let clusters: Vec<Value> = cluster_rows
-            .iter()
-            .map(|row| {
-                let mut entry = project_ch_row(row, CLUSTER_FIELDS);
-                let host = normalize_host_label(&text_of(row.get("host_name")));
-                let (data, free, total) = storage_by_host
-                    .get(&host)
-                    .cloned()
-                    .unwrap_or((Value::Null, Value::Null, Value::Null));
-                entry["dataSizeInBytes"] = data;
-                entry["diskFreeInBytes"] = free;
-                entry["diskTotalInBytes"] = total;
-                entry
-            })
-            .collect();
-        cluster_health["clusters"] = Value::Array(clusters);
-    }
-
-    let ddl_status = ch_probe(
-        client,
-        "SELECT host, status, count() AS n FROM system.distributed_ddl_queue WHERE status != 'Finished' GROUP BY host, status ORDER BY host ASC",
-        "system.distributed_ddl_queue status",
+        cluster_name,
+        client.database(),
+        scrub_secrets_from_message,
     )
     .await;
-    let ddl_items = ch_probe(
-        client,
-        "SELECT entry, host, status, exception_code, exception_text, query_duration_ms FROM system.distributed_ddl_queue WHERE status != 'Finished' ORDER BY entry ASC LIMIT 50",
-        "system.distributed_ddl_queue items",
-    )
-    .await;
-    if let Some((by_status, items)) = ddl_status.zip(ddl_items) {
-        let unfinished: f64 = by_status
-            .iter()
-            .filter_map(|row| row.get("n").and_then(number_of))
-            .sum();
-        cluster_health["distributedDdlQueue"] = json!({
-            "unfinished": js_number(unfinished),
-            "byStatus": project_ch_rows(&by_status, DDL_STATUS_FIELDS),
-            "items": project_ch_rows(&items, DDL_ITEM_FIELDS),
-        });
-    }
-
-    let insert_tables = ch_probe(
-        client,
-        "SELECT database, table, count() AS queue_rows, sum(data_files) AS pending_files, sum(data_compressed_bytes) AS pending_bytes, max(error_count) AS max_error_count, toString(max(last_exception_time)) AS last_exception_time FROM system.distribution_queue GROUP BY database, table ORDER BY pending_files DESC, pending_bytes DESC LIMIT 50",
-        "system.distribution_queue tables",
-    )
-    .await;
-    let insert_items = ch_probe(
-        client,
-        "SELECT database, table, data_path, is_blocked, error_count, substring(last_exception, 1, 1000) AS last_exception, toString(last_exception_time) AS last_exception_time, data_files, data_compressed_bytes FROM system.distribution_queue ORDER BY data_files DESC, data_compressed_bytes DESC LIMIT 50",
-        "system.distribution_queue items",
-    )
-    .await;
-    if let Some((tables, items)) = insert_tables.zip(insert_items) {
-        cluster_health["distributedInsertQueue"] = json!({
-            "tables": project_ch_rows(&tables, INSERT_TABLE_FIELDS),
-            "items": project_ch_rows(&items, INSERT_ITEM_FIELDS),
-        });
-    }
-
-    put(
-        &mut cluster_health,
-        "unhealthyReplicas",
-        ch_probe(
-            client,
-            "SELECT database, table, is_readonly, is_session_expired, absolute_delay, queue_size, total_replicas, active_replicas FROM system.replicas WHERE is_readonly OR is_session_expired OR active_replicas < total_replicas OR absolute_delay > 60 ORDER BY absolute_delay DESC LIMIT 50",
-            "system.replicas",
-        )
-        .await
-        .map(|rows| project_ch_rows(&rows, UNHEALTHY_REPLICA_FIELDS)),
-    );
-    put(
-        &mut cluster_health,
-        "replicationQueue",
-        ch_probe(
-            client,
-            "SELECT database, table, count() AS n, max(num_tries) AS max_tries, max(num_postponed) AS max_postponed FROM system.replication_queue GROUP BY database, table ORDER BY n DESC LIMIT 20",
-            "system.replication_queue",
-        )
-        .await
-        .map(|rows| project_ch_rows(&rows, REPLICATION_QUEUE_FIELDS)),
-    );
-    put(
-        &mut cluster_health,
-        "keeperConnection",
-        ch_probe(
-            client,
-            "SELECT name, host, is_expired, session_uptime_elapsed_seconds, keeper_api_version FROM system.zookeeper_connection",
-            "system.zookeeper_connection",
-        )
-        .await
-        .map(|rows| project_ch_rows(&rows, KEEPER_CONNECTION_FIELDS)),
-    );
-    cluster_health["tieredStorage"] =
-        clickhouse_tiered_storage(client, cluster_name, client.database()).await;
-    result["clusterHealth"] = cluster_health;
     result
 }
 
@@ -1596,6 +1015,10 @@ pub async fn tls_certificates_summary(state: &AdminState, now: DateTime<Utc>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_ch::diagnostics::{
+        build_tiered_storage_summary, classify_disk_tier, project_row, project_rows, space_bytes,
+        DDL_ITEM_FIELDS, INSERT_TABLE_FIELDS, REMOTE_UNBOUNDED_SPACE_THRESHOLD,
+    };
 
     fn row_of(pairs: &[(&str, Value)]) -> ChRow {
         pairs
@@ -1635,15 +1058,19 @@ mod tests {
             ("query_duration_ms", json!(123)),
             ("last_exception_time", json!("2026-01-01 00:00:00")),
         ])];
-        let projected = project_ch_rows(&rows, DDL_ITEM_FIELDS);
+        let projected = project_rows(&rows, DDL_ITEM_FIELDS, scrub_secrets_from_message);
         assert_eq!(projected[0]["entry"], "query-0001");
         assert_eq!(projected[0]["exceptionCode"], 202);
         let msg = projected[0]["exceptionText"].as_str().unwrap_or("");
         assert!(!msg.contains("supersecret"));
-        let empty_msg = project_ch_row(&row_of(&[("exception_text", json!(""))]), DDL_ITEM_FIELDS);
+        let empty_msg = project_row(
+            &row_of(&[("exception_text", json!(""))]),
+            DDL_ITEM_FIELDS,
+            scrub_secrets_from_message,
+        );
         assert!(empty_msg["exceptionText"].is_null());
 
-        let insert_proj = project_ch_rows(&rows, INSERT_TABLE_FIELDS);
+        let insert_proj = project_rows(&rows, INSERT_TABLE_FIELDS, scrub_secrets_from_message);
         assert!(insert_proj[0]["lastExceptionTime"].is_string());
     }
 
@@ -1717,7 +1144,13 @@ mod tests {
         ];
 
         // 1. Without cluster part rows -> sums from per-node disks
-        let summary_local = build_tiered_storage_summary(&disks, &policies, &per_node_parts, &[]);
+        let summary_local = build_tiered_storage_summary(
+            &disks,
+            &policies,
+            &per_node_parts,
+            &[],
+            scrub_secrets_from_message,
+        );
         assert_eq!(summary_local["hasObjectStorage"], true);
         assert_eq!(summary_local["hotBytesInBytes"], 500_000);
         assert_eq!(summary_local["coldBytesInBytes"], 9_000_000);
@@ -1746,8 +1179,13 @@ mod tests {
                 ("bytes_on_disk", json!(50)),
             ]),
         ];
-        let summary_cluster =
-            build_tiered_storage_summary(&disks, &policies, &per_node_parts, &cluster_parts);
+        let summary_cluster = build_tiered_storage_summary(
+            &disks,
+            &policies,
+            &per_node_parts,
+            &cluster_parts,
+            scrub_secrets_from_message,
+        );
         assert_eq!(summary_cluster["hotBytesInBytes"], 700);
         assert_eq!(summary_cluster["coldBytesInBytes"], 300);
     }

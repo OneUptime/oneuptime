@@ -169,13 +169,15 @@ impl PgInstallationHealthFindings {
 
         finish_health_report(
             checks,
-            ds,
-            migrations,
-            queues,
-            workers,
-            probes,
-            self_heartbeat,
-            applied.host_checks,
+            HealthReportInputs {
+                ds,
+                migrations,
+                queues,
+                workers,
+                probes,
+                self_heartbeat,
+                host_checks: applied.host_checks,
+            },
         )
     }
 
@@ -726,9 +728,7 @@ impl PgInstallationHealthFindings {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn finish_health_report(
-    checks: Checks,
+struct HealthReportInputs {
     ds: DatastoreProbeSnapshot,
     migrations: MigrationHealthStatus,
     queues: QueueHealthStatus,
@@ -736,7 +736,18 @@ fn finish_health_report(
     probes: ProbeFleetHealthStatus,
     self_heartbeat: Option<InstallationHealthSelfHeartbeat>,
     host_checks: Option<Value>,
-) -> InstallationHealthReport {
+}
+
+fn finish_health_report(checks: Checks, inputs: HealthReportInputs) -> InstallationHealthReport {
+    let HealthReportInputs {
+        ds,
+        migrations,
+        queues,
+        workers,
+        probes,
+        self_heartbeat,
+        host_checks,
+    } = inputs;
     let Checks {
         mut findings,
         not_run,

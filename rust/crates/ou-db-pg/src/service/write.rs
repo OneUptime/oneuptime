@@ -25,6 +25,16 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
+struct UpdateRowEvents<'a> {
+    table: &'static PgTableDescriptor,
+    patch: &'a PgRow,
+    props: &'a InteractionProps,
+    row_change_reports: Vec<(Uuid, Option<RowUpdateChange>)>,
+    track_workflow: bool,
+    track_realtime: bool,
+    readers_before: Option<RealtimeWriteDecision>,
+}
+
 impl PgService {
     /// Updates a single record by `_id` with `UpdatePermission`, optional `ListChanges`,
     /// `MONOTONIC_UPDATED_AT_SQL`, `UserAttribution`, encryption/hashing, hooks, and emitters.
@@ -465,15 +475,15 @@ impl PgService {
                 let report = if track_changes {
                     if let Some(before) = before {
                         boxed(|| {
-                            self.compute_row_update_changes(
+                            self.compute_row_update_changes(events_and_diff::RowUpdateDiffRequest {
                                 table,
                                 id,
-                                &before,
-                                &write_spec,
-                                &row_stored_patch,
-                                update_by.heard_only_where_watched,
-                                track_workflow,
-                            )
+                                before: &before,
+                                spec: &write_spec,
+                                stored_patch: &row_stored_patch,
+                                heard_only_where_watched: update_by.heard_only_where_watched,
+                                need_workflow_payload: track_workflow,
+                            })
                         })
                         .await
                     } else {
@@ -504,15 +514,15 @@ impl PgService {
             }
         }
 
-        self.emit_update_row_events(
+        self.emit_update_row_events(UpdateRowEvents {
             table,
-            &patch,
+            patch: &patch,
             props,
             row_change_reports,
             track_workflow,
             track_realtime,
             readers_before,
-        )
+        })
         .await;
         Ok(updated_ids)
     }
@@ -584,17 +594,16 @@ impl PgService {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn emit_update_row_events(
-        &self,
-        table: &'static PgTableDescriptor,
-        patch: &PgRow,
-        props: &InteractionProps,
-        row_change_reports: Vec<(Uuid, Option<RowUpdateChange>)>,
-        track_workflow: bool,
-        track_realtime: bool,
-        readers_before: Option<RealtimeWriteDecision>,
-    ) {
+    async fn emit_update_row_events(&self, events: UpdateRowEvents<'_>) {
+        let UpdateRowEvents {
+            table,
+            patch,
+            props,
+            row_change_reports,
+            track_workflow,
+            track_realtime,
+            readers_before,
+        } = events;
         for (id, report) in row_change_reports {
             let record_id = id.to_string();
             let tenant_id = Self::event_tenant_id(table, patch, props);

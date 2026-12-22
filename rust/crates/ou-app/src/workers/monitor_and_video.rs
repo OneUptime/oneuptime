@@ -92,20 +92,32 @@ impl DomainJobExecutor for NetworkDeviceStalePollsExecutor {
     }
 }
 
+pub(super) struct MonitorRawIngestConsumers {
+    pub(super) pool: PgPool,
+    pub(super) clickhouse: ClickHouseClient,
+    pub(super) evaluator: PgMonitorEvaluator,
+    pub(super) monitor_keys: MonitorKeys,
+    pub(super) key_secrets: KeySecrets,
+    pub(super) server_monitor_job: Arc<ServerMonitorIngestJob>,
+    pub(super) incoming_email_job: Arc<IncomingEmailIngestJob>,
+}
+
 /// Registers all 6 `ou-monitor`-backed raw ingest queue consumers under `QueueName::MonitorIngest`:
 /// `server-monitor-ingest`, `incoming-email`, `probe-monitor-test`, `probe-snmp-trap`,
 /// `probe-network-device-poll`, and `probe-network-device-poll-batch` (`#14020`, `#14428`).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn register_monitor_raw_ingest_consumers(
     runtime: &WorkerRuntime,
-    pool: PgPool,
-    clickhouse: ClickHouseClient,
-    evaluator: PgMonitorEvaluator,
-    monitor_keys: MonitorKeys,
-    key_secrets: KeySecrets,
-    server_monitor_job: Arc<ServerMonitorIngestJob>,
-    incoming_email_job: Arc<IncomingEmailIngestJob>,
+    consumers: MonitorRawIngestConsumers,
 ) {
+    let MonitorRawIngestConsumers {
+        pool,
+        clickhouse,
+        evaluator,
+        monitor_keys,
+        key_secrets,
+        server_monitor_job,
+        incoming_email_job,
+    } = consumers;
     let dict = runtime.dictionary();
     let timeout_ms =
         u64::try_from(QueueName::MonitorIngest.policy().lock_duration.as_millis()).ok();
