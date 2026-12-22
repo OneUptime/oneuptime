@@ -621,3 +621,50 @@ async fn save_snapshot(
     .map(|_| ())
     .map_err(|error| error.to_string())
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn capacity_stores_debug_summary_and_closed_pool_save_snapshot(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let cache = ou_cache::LocalCacheBackend::new(16);
+        let stores = CapacityStores {
+            pool: &closed,
+            clickhouse: None,
+            importer: None,
+            cache: &cache,
+        };
+        assert!(format!("{stores:?}").contains("CapacityStores"));
+
+        let run_ok = CapacityRun {
+            refreshed: 2,
+            failed: Vec::new(),
+            clouds: 2,
+        };
+        assert!(run_ok.summary().contains("2 of 2"));
+        let run_fail = CapacityRun {
+            refreshed: 1,
+            failed: vec!["CloudA: timeout".to_string()],
+            clouds: 2,
+        };
+        assert!(run_fail.summary().contains("1 could not be refreshed"));
+
+        assert!(refresh_cloud(
+            stores,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "CloudA",
+            None,
+            Utc::now()
+        )
+        .await
+        .is_err());
+        Ok(())
+    }
+}

@@ -551,7 +551,21 @@ mod tests {
     use super::super::savings::json;
     use super::super::savings::tests_fixture;
     use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use axum::extract::{Path, Query};
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
+    use base64::Engine;
     use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -622,6 +636,209 @@ mod tests {
                 case[0]
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gcp_read_savings_covers_recommenders_commitments_inventory_and_errors() -> TestResult {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let der: Pkcs8V1Der<'static> = key.as_der()?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+        );
+        let sa = json!({
+            "client_email": "savings@shop-prod.iam.gserviceaccount.com",
+            "private_key": pem,
+            "project_id": "shop-prod"
+        })
+        .to_string();
+
+        let paged_rec = Arc::new(AtomicBool::new(false));
+        let paged_rec_srv = Arc::clone(&paged_rec);
+        let slow_bq = Arc::new(AtomicBool::new(false));
+        let slow_bq_srv = Arc::clone(&slow_bq);
+        let fail_rec = Arc::new(AtomicBool::new(false));
+        let fail_rec_srv = Arc::clone(&fail_rec);
+
+        let app = Router::new().route(
+            "/{*rest}",
+            post({
+                let slow_bq_srv = Arc::clone(&slow_bq_srv);
+                move |Path(rest): Path<String>| {
+                    let slow_bq_srv = Arc::clone(&slow_bq_srv);
+                    async move {
+                        if rest.contains("/queries") {
+                            if slow_bq_srv.load(Ordering::SeqCst) {
+                                return (
+                                    StatusCode::OK,
+                                    json!({
+                                        "jobComplete": false,
+                                        "jobReference": { "jobId": "slow-job" }
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "jobComplete": true,
+                                    "rows": [{
+                                        "f": [
+                                            {"v": "shop-prod"},
+                                            {"v": "USD"},
+                                            {"v": "100.0"},
+                                            {"v": "-25.0"}
+                                        ]
+                                    }]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            json!({ "access_token": "gcp-sav-tok", "expires_in": 3600 }).to_string(),
+                        )
+                    }
+                }
+            })
+            .get(
+                move |Path(rest): Path<String>, Query(q): Query<HashMap<String, String>>| {
+                    let paged_rec_srv = Arc::clone(&paged_rec_srv);
+                    let fail_rec_srv = Arc::clone(&fail_rec_srv);
+                    async move {
+                        if rest.contains("recommendations") {
+                            if fail_rec_srv.load(Ordering::SeqCst) {
+                                return (
+                                    StatusCode::FORBIDDEN,
+                                    json!({"error": {"message": "Permission denied"}}).to_string(),
+                                );
+                            }
+                            if !q.contains_key("pageToken")
+                                && !paged_rec_srv.swap(true, Ordering::SeqCst)
+                            {
+                                return (
+                                    StatusCode::OK,
+                                    json!({
+                                        "recommendations": [{
+                                            "name": "projects/shop-prod/locations/us-central1-a/recommenders/google.compute.instance.MachineTypeRecommender/recommendations/r1",
+                                            "recommenderSubtype": "CHANGE_MACHINE_TYPE",
+                                            "description": "Change machine type to e2-medium",
+                                            "primaryImpact": {
+                                                "category": "COST",
+                                                "costProjection": {
+                                                    "cost": { "currencyCode": "USD", "units": "-30", "nanos": 0 }
+                                                }
+                                            },
+                                            "content": {
+                                                "overview": {
+                                                    "resourceName": "//compute.googleapis.com/projects/shop-prod/zones/us-central1-a/instances/vm-1"
+                                                }
+                                            }
+                                        }],
+                                        "nextPageToken": "p2"
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                            return (StatusCode::OK, json!({ "recommendations": [] }).to_string());
+                        }
+                        if rest.contains("/queries/") {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "jobComplete": false,
+                                    "jobReference": { "jobId": "slow-job" }
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if rest.contains("/assets") {
+                            return (StatusCode::OK, json!({ "assets": [] }).to_string());
+                        }
+                        (StatusCode::OK, json!({}).to_string())
+                    }
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let now = Utc::now();
+        let known = vec![(
+            "//compute.googleapis.com/projects/shop-prod/zones/us-central1-a/instances/vm-1".into(),
+            "shop-prod".into(),
+        )];
+
+        // 1. No billing export table -> NotSetUp commitments + recommendations read
+        let settings_no_bq = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "gcp".into(),
+            config: Map::from_iter([("projectId".into(), json!("shop-prod"))]),
+            secrets: Map::from_iter([("serviceAccountJson".into(), json!(sa))]),
+        };
+        let mut state = Map::new();
+        let budget = ReadBudget::new(100, Duration::from_secs(10));
+        let res1 = read_savings(&clouds, &settings_no_bq, &mut state, &known, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(res1.complete);
+        assert!(!res1.recommendations.is_empty());
+        assert!(res1
+            .warnings
+            .iter()
+            .any(|w| w == NO_BILLING_EXPORT_COMMITMENTS));
+
+        // 2. With valid billing export table -> BigQuery commitments complete
+        let settings_bq = ConnectionSettings {
+            config: Map::from_iter([
+                ("projectId".into(), json!("shop-prod")),
+                (
+                    BILLING_EXPORT_TABLE_FIELD_KEY.into(),
+                    json!("shop-prod.billing.gcp_billing_export_v1_012345"),
+                ),
+            ]),
+            ..settings_no_bq.clone()
+        };
+        let res2 = read_savings(&clouds, &settings_bq, &mut state, &known, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(res2.complete);
+        assert_eq!(res2.commitments.len(), 1);
+
+        // 3. Slow BigQuery query -> COMMITMENTS_QUERY_TOO_SLOW + failed recommendations (403)
+        slow_bq.store(true, Ordering::SeqCst);
+        fail_rec.store(true, Ordering::SeqCst);
+        let res3 = read_savings(&clouds, &settings_bq, &mut state, &known, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!res3.complete);
+        assert!(res3
+            .warnings
+            .iter()
+            .any(|w| w == COMMITMENTS_QUERY_TOO_SLOW));
+
+        // 4. Budget spent error conversion & zero-budget path
+        assert_eq!(as_cloud_error(ReadError::BudgetSpent).message, BUDGET_SPENT);
+        let tiny = ReadBudget::new(0, Duration::from_secs(10));
+        let res4 = read_savings(&clouds, &settings_bq, &mut state, &known, now, &tiny)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!res4.complete);
+
+        srv.abort();
         Ok(())
     }
 }

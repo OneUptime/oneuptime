@@ -818,3 +818,139 @@ pub fn allowed_sync_fields_for_monitor_type(monitor_type: &str) -> Vec<&'static 
 
     fields
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+
+    fn obj(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn coverage_push_parse_recommendation_questions_and_coverage() {
+        // Missing questions array & >500 questions
+        assert!(parse_recommendation_questions(&obj(json!({}))).is_err());
+        let too_many = vec![json!({}); 501];
+        assert!(parse_recommendation_questions(&obj(json!({"questions": too_many}))).is_err());
+
+        // Non-object item, missing/long key, missing monitorType, missing/empty/over-10/non-str/empty-str/bad-json/wrong-len fingerprints
+        let fp8 = json!(["a", ["b", {"k": "c"}], "", null, 1, "d", "e", "f"]).to_string();
+        for bad in [
+            json!([123]),
+            json!([{"key": "", "monitorType": "Website", "fingerprints": [fp8]}]),
+            json!([{"key": "x".repeat(513), "monitorType": "Website", "fingerprints": [fp8]}]),
+            json!([{"key": "k1", "monitorType": "  ", "fingerprints": [fp8]}]),
+            json!([{"key": "k1", "monitorType": "Website"}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": []}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": vec![fp8.clone(); 11]}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": [42]}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": [""]}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": ["not-json"]}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": ["[1,2,3]"]}]),
+        ] {
+            assert!(parse_recommendation_questions(&obj(json!({"questions": bad}))).is_err());
+        }
+
+        // Valid question + compute_recommendation_coverage + collect_tokens recursion
+        let qs = parse_recommendation_questions(&obj(json!({
+            "questions": [{
+                "key": "rec-1",
+                "monitorType": "Website",
+                "fingerprints": [fp8]
+            }]
+        })));
+        assert!(qs.is_ok());
+        if let Ok(questions) = qs {
+            let monitors = vec![
+                MonitorRecord {
+                    id: "m-wrong-type".to_string(),
+                    project_id: "p1".to_string(),
+                    name: "A".to_string(),
+                    monitor_type: "Ping".to_string(),
+                    monitor_steps: Some(json!({"x": "a b c d e f"})),
+                    ..MonitorRecord::default()
+                },
+                MonitorRecord {
+                    id: "m-empty-steps".to_string(),
+                    project_id: "p1".to_string(),
+                    name: "B".to_string(),
+                    monitor_type: "Website".to_string(),
+                    monitor_steps: None,
+                    ..MonitorRecord::default()
+                },
+                MonitorRecord {
+                    id: "m-match".to_string(),
+                    project_id: "p1".to_string(),
+                    name: "C".to_string(),
+                    monitor_type: "Website".to_string(),
+                    monitor_steps: Some(json!({"url": "https://a.b.c.d.e.f.test"})),
+                    ..MonitorRecord::default()
+                },
+            ];
+            let covered = compute_recommendation_coverage(&questions, &monitors);
+            assert_eq!(covered.get("rec-1"), Some(&json!("m-match")));
+        }
+
+        // parse_template_sync_fields: absent, null, empty, non-array, non-string item, unknown field, valid
+        assert!(!parse_template_sync_fields(&obj(json!({})))
+            .unwrap_or_default()
+            .is_empty());
+        assert!(!parse_template_sync_fields(&obj(json!({"fields": null})))
+            .unwrap_or_default()
+            .is_empty());
+        assert!(!parse_template_sync_fields(&obj(json!({"fields": []})))
+            .unwrap_or_default()
+            .is_empty());
+        assert!(parse_template_sync_fields(&obj(json!({"fields": "monitorSteps"}))).is_err());
+        assert!(parse_template_sync_fields(&obj(json!({"fields": [123]}))).is_err());
+        assert!(parse_template_sync_fields(&obj(json!({"fields": ["bogusField"]}))).is_err());
+        let valid = parse_template_sync_fields(&obj(
+            json!({"fields": ["monitorSteps", "monitoringInterval"]}),
+        ));
+        assert_eq!(valid.ok().map(|v| v.len()), Some(2));
+
+        // refused_value truncation + parse_iana_timezone invalid/blank
+        assert!(refused_value(&"z".repeat(90)).ends_with('…'));
+        assert_eq!(refused_value("short"), "short");
+        assert!(parse_iana_timezone(Some("Not/AZone")).is_err());
+        assert!(parse_iana_timezone(Some("  ")).is_ok());
+
+        // tally_window edge cases (inverted, monitoring_off, build_group_uptime_summary)
+        assert_eq!(tally_window(&[], 1000, 1000).0, 0.0);
+        let now_ms = 1_765_965_600_000i64;
+        let rows = vec![
+            MonitorStatusTimelineRow {
+                id: "tl-1".to_string(),
+                project_id: "p1".to_string(),
+                monitor_id: "m1".to_string(),
+                monitor_status_id: "st-down".to_string(),
+                starts_at_ms: now_ms - 3_600_000,
+                ends_at_ms: Some(now_ms - 1_800_000),
+                is_operational: false,
+                is_monitoring_off: false,
+                state_change_log: None,
+                root_cause: None,
+                is_owner_notified: false,
+            },
+            MonitorStatusTimelineRow {
+                id: "tl-2".to_string(),
+                project_id: "p1".to_string(),
+                monitor_id: "m1".to_string(),
+                monitor_status_id: "st-off".to_string(),
+                starts_at_ms: now_ms - 1_800_000,
+                ends_at_ms: Some(now_ms),
+                is_operational: false,
+                is_monitoring_off: true,
+                state_change_log: None,
+                root_cause: None,
+                is_owner_notified: false,
+            },
+        ];
+        let summary = build_monitor_uptime_summary("m1", Tz::UTC, "UTC", now_ms, &rows, &[]);
+        assert_eq!(summary["monitorId"], "m1");
+        let grp =
+            build_group_uptime_summary("g1", Tz::UTC, "UTC", now_ms, &[rows], &HashSet::new());
+        assert!(grp["downtimeSeconds"].as_f64().unwrap_or(0.0) > 0.0);
+    }
+}

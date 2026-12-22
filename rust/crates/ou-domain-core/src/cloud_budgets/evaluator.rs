@@ -1413,6 +1413,12 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 mod tests {
     use super::*;
     use crate::cloud_budgets::costs::CostAnomaly;
+    use chrono::Duration;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_workers::catalog::find_job_spec;
+    use ou_workers::execution::JobDeadline;
+    use ou_workers::queues::QueueName;
     use std::collections::BTreeMap;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1509,6 +1515,410 @@ mod tests {
             "00000000-0000-0000-0000-000000000000: The budget's costs could not be read: down"
         ));
         assert!(run_result(&RunReport::default()).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn coverage_push_budget_failure_and_helpers() -> TestResult {
+        let f_cost = BudgetFailure::from(AnalyticsApiError::BadData("bad".to_string()));
+        assert!(f_cost.to_string().contains("bad"));
+        let f_sql = BudgetFailure::from(sqlx::Error::RowNotFound);
+        assert!(f_sql.to_string().contains("database"));
+        let f_db = BudgetFailure::from(DbError::Database("boom".to_string()));
+        assert!(f_db.to_string().contains("boom"));
+
+        let id = Uuid::new_v4();
+        assert_eq!(
+            queued_budget(&json!({"data": {"cloudBudgetId": id.to_string()}})),
+            Some(id)
+        );
+        assert_eq!(
+            queued_budget(&json!({"cloudBudgetId": format!("  {id}  ")})),
+            Some(id)
+        );
+        assert_eq!(queued_budget(&json!({"cloudBudgetId": "not-a-uuid"})), None);
+        assert_eq!(queued_budget(&json!({})), None);
+
+        assert_eq!(provider_label("aws"), "AWS");
+        assert_eq!(provider_label("gcp"), "Google Cloud");
+        assert_eq!(provider_label("azure"), "Azure");
+        assert_eq!(provider_label("custom"), "custom");
+
+        // scope_anomaly_days without custom rule
+        let today = day("2026-11-20")?;
+        let mut totals: DailyServiceTotals = BTreeMap::new();
+        for back in 1..=28 {
+            let date = to_day(add_days(today, -back));
+            let amount = if back == 2 { 800.0 } else { 50.0 };
+            totals.insert(date, BTreeMap::from([("Amazon EC2".to_string(), amount)]));
+        }
+        let days = scope_anomaly_days(&totals, None, "every account", today);
+        assert!(!days.is_empty());
+
+        let w = Budget {
+            period: Some("year".to_string()),
+            monthly_amount: Some(1200.0),
+            ..Budget::default()
+        }
+        .check_window(today);
+        let cw = checked_days(&w, today);
+        assert!(cw.start <= today);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn coverage_push_evaluator_pg_and_executor_paths() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        ou_jobs::PgJobQueue::new(pool.clone())
+            .ensure_schema()
+            .await?;
+        let mut cfg = PgServiceConfig::default();
+        let hook_deps = ou_model_hooks::ModelHookDeps::default().with_postgres(pool.clone());
+        ou_model_hooks::register_model_hooks(&mut cfg.hooks, &hook_deps)?;
+        ou_domain_incidents::hooks::register_model_hooks(
+            &mut cfg.hooks,
+            &ou_domain_incidents::hooks::IncidentsHookDeps::default().with_postgres(pool.clone()),
+        )?;
+        let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::new(service),
+            Arc::new(LocalCacheBackend::new(64)),
+        );
+
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let severity_id = Uuid::new_v4();
+        let created_state_id = Uuid::new_v4();
+        let resolved_state_id = Uuid::new_v4();
+        let account_id = Uuid::new_v4();
+        let view_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        let budget_summary_id = Uuid::new_v4();
+        let budget_missing_acc_id = Uuid::new_v4();
+        let budget_cost_group_id = Uuid::new_v4();
+        let budget_disabled_id = Uuid::new_v4();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'BudgetProj', $2, 1)"#)
+            .bind(project_id)
+            .bind(format!("budget-proj-{project_id}"))
+            .execute(&pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, $2, 'Alice', $3, 1)"#)
+            .bind(user_id)
+            .bind(format!("alice-{user_id}@example.com"))
+            .bind(format!("alice-{user_id}"))
+            .execute(&pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'FinOps', $3, 1)"#)
+            .bind(team_id)
+            .bind(project_id)
+            .bind(format!("finops-{team_id}"))
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "version")
+               VALUES ($1, $2, $3, $4, TRUE, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "projectId", "teamId", "permission", "version")
+               VALUES ($1, $2, $3, 'ProjectOwner', 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
+               VALUES ($1, $2, 'High', $3, '#ff0000', 1, 1)"#,
+        )
+        .bind(severity_id)
+        .bind(project_id)
+        .bind(format!("high-{severity_id}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState", "version")
+               VALUES ($1, $2, 'Created', '#ff0000', 1, TRUE, FALSE, 1),
+                      ($3, $2, 'Resolved', '#00ff00', 2, FALSE, TRUE, 1)"#,
+        )
+        .bind(created_state_id)
+        .bind(project_id)
+        .bind(resolved_state_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostSetting" ("_id", "projectId", "costBasis", "version")
+               VALUES ($1, $2, 'amortized', 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let today = Utc::now().date_naive();
+        let this_month = to_month(today);
+        let cost_summary = json!({
+            "state": "reading",
+            "currency": "USD",
+            "month": this_month,
+            "currentMonthCost": 1200.0,
+            "projectedMonthCost": 1500.0,
+            "bases": {
+                "amortized": {
+                    "currentMonthCost": 1200.0,
+                    "projectedMonthCost": 1500.0
+                }
+            },
+            "topServices": [{"service": "Amazon EC2", "cost": 900.0}]
+        });
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "costSummary", "version")
+               VALUES ($1, $2, 'ProdAWS', 'aws', '123456789012', $3, 1)"#,
+        )
+        .bind(account_id)
+        .bind(project_id)
+        .bind(&cost_summary)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostView" ("_id", "projectId", "name", "version")
+               VALUES ($1, $2, 'MainView', 1)"#,
+        )
+        .bind(view_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostGroup" ("_id", "projectId", "cloudCostViewId", "name", "order", "teamId", "version")
+               VALUES ($1, $2, $3, 'Platform', 1, $4, 1)"#,
+        )
+        .bind(group_id)
+        .bind(project_id)
+        .bind(view_id)
+        .bind(team_id)
+        .execute(&pool)
+        .await?;
+
+        // 1. Summary budget (month, allAccounts) with alertState from a prior quarter to trigger resolve_alert
+        let old_alert_id = Uuid::new_v4();
+        let prev_state = json!({
+            "month": "2025-01/3",
+            "thresholds": [],
+            "projectedAlerted": false,
+            "anomalyKeys": [],
+            "alertIds": [old_alert_id.to_string(), "not-a-uuid"]
+        });
+        sqlx::query(
+            r#"INSERT INTO "CloudBudget" ("_id", "projectId", "name", "isEnabled", "scope", "monthlyAmount", "currency", "period", "alertThresholds", "alertOnProjection", "alertOnAnomaly", "alertSeverityId", "alertState", "version")
+               VALUES ($1, $2, 'SummaryBudget', TRUE, 'allAccounts', 1000, 'USD', 'month', '80,100', TRUE, TRUE, $3, $4, 1)"#,
+        )
+        .bind(budget_summary_id)
+        .bind(project_id)
+        .bind(severity_id)
+        .bind(&prev_state)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudBudgetNotifyUser" ("cloudBudgetId", "userId") VALUES ($1, $2)"#,
+        )
+        .bind(budget_summary_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudBudgetNotifyTeam" ("cloudBudgetId", "teamId") VALUES ($1, $2)"#,
+        )
+        .bind(budget_summary_id)
+        .bind(team_id)
+        .execute(&pool)
+        .await?;
+
+        // 2. Non-summary budget whose account is missing -> check_from_costs returns Ok(None) -> not_checked
+        sqlx::query(
+            r#"INSERT INTO "CloudBudget" ("_id", "projectId", "name", "isEnabled", "scope", "monthlyAmount", "currency", "period", "version")
+               VALUES ($1, $2, 'MissingAccBudget', TRUE, 'account', 500, 'USD', 'quarter', 1)"#,
+        )
+        .bind(budget_missing_acc_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        // 3. CostGroup budget with real cost group -> fails with CostRead (no ClickHouse)
+        sqlx::query(
+            r#"INSERT INTO "CloudBudget" ("_id", "projectId", "name", "isEnabled", "scope", "cloudCostGroupId", "monthlyAmount", "currency", "period", "version")
+               VALUES ($1, $2, 'CostGroupBudget', TRUE, 'costGroup', $3, 500, 'USD', 'month', 1)"#,
+        )
+        .bind(budget_cost_group_id)
+        .bind(project_id)
+        .bind(group_id)
+        .execute(&pool)
+        .await?;
+
+        // 4. Disabled budget (for read_notice_facts returning None & give_up in resume_notices)
+        sqlx::query(
+            r#"INSERT INTO "CloudBudget" ("_id", "projectId", "name", "isEnabled", "scope", "monthlyAmount", "currency", "period", "version")
+               VALUES ($1, $2, 'DisabledBudget', FALSE, 'filter', 500, 'USD', 'month', 1)"#,
+        )
+        .bind(budget_disabled_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        // Queue stale notices (> 2 min old) for resume_notices: one enabled, one disabled
+        let old_now = Utc::now() - Duration::minutes(10);
+        let _ = plan(
+            &pool,
+            project_id,
+            budget_summary_id,
+            &this_month,
+            80.0,
+            &[user_id],
+            old_now,
+        )
+        .await;
+        let _ = plan(
+            &pool,
+            project_id,
+            budget_disabled_id,
+            &this_month,
+            80.0,
+            &[user_id],
+            old_now,
+        )
+        .await;
+
+        let mut evaluator = Evaluator::new(&deps);
+        assert!(evaluator
+            .read_notice_facts(Uuid::new_v4(), 80.0)
+            .await
+            .is_ok_and(|r| r.is_none()));
+        assert!(evaluator
+            .read_notice_facts(budget_disabled_id, 80.0)
+            .await
+            .is_ok_and(|r| r.is_none()));
+        assert!(evaluator
+            .read_notice_facts(budget_summary_id, 80.0)
+            .await
+            .is_ok_and(|r| r.is_some()));
+        let _ = evaluator.resume_notices().await;
+
+        // resolve_alert branches: /12 and default month
+        evaluator
+            .resolve_alert(project_id, &old_alert_id.to_string(), "2025-01/12")
+            .await;
+        evaluator
+            .resolve_alert(project_id, &old_alert_id.to_string(), "2025-01")
+            .await;
+
+        // scope_words branches: AllAccounts, Filter, Account (missing row & present row), CostGroup (missing id & missing row)
+        let b_acc_present = Budget {
+            id: Uuid::new_v4(),
+            project_id,
+            scope: Some("account".to_string()),
+            cloud_account_id: Some(account_id),
+            ..Budget::default()
+        };
+        assert!(evaluator
+            .scope_words(&b_acc_present, BudgetScope::Account)
+            .await?
+            .is_some());
+        let b_acc_gone = Budget {
+            cloud_account_id: Some(Uuid::new_v4()),
+            ..b_acc_present.clone()
+        };
+        assert!(evaluator
+            .scope_words(&b_acc_gone, BudgetScope::Account)
+            .await?
+            .is_none());
+        let b_cg_none = Budget {
+            project_id,
+            scope: Some("costGroup".to_string()),
+            cloud_cost_group_id: None,
+            ..Budget::default()
+        };
+        assert!(evaluator
+            .scope_words(&b_cg_none, BudgetScope::CostGroup)
+            .await?
+            .is_none());
+        let b_cg_gone = Budget {
+            cloud_cost_group_id: Some(Uuid::new_v4()),
+            ..b_cg_none.clone()
+        };
+        assert!(evaluator
+            .scope_words(&b_cg_gone, BudgetScope::CostGroup)
+            .await?
+            .is_none());
+        assert!(evaluator
+            .scope_words(&b_cg_none, BudgetScope::AllAccounts)
+            .await?
+            .is_some());
+        assert!(evaluator
+            .scope_words(&b_cg_none, BudgetScope::Filter)
+            .await?
+            .is_some());
+        let _ = evaluator.people(&b_cg_none, Some(team_id)).await?;
+
+        // evaluate_budget_by_id: missing, summary (succeeds), cost_group (fails CostRead)
+        let missing_res = evaluate_budget_by_id(&deps, Uuid::new_v4()).await;
+        assert!(missing_res.is_ok());
+        let summary_res = evaluate_budget_by_id(&deps, budget_summary_id).await;
+        assert!(summary_res.is_ok());
+        let fail_res = evaluate_budget_by_id(&deps, budget_cost_group_id).await;
+        assert!(fail_res.is_err());
+
+        // evaluate_project exercises all enabled budgets of the project
+        let count = evaluate_project(&deps, project_id).await?;
+        assert_eq!(count, 3);
+
+        // evaluate_all with active deadline + past deadline (left_for_later)
+        let ctx_ok = WorkerJobContext::new(
+            EVALUATE_BUDGETS_JOB,
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::with_timeout(std::time::Duration::from_secs(60)),
+        );
+        let report = evaluate_all(&deps, &ctx_ok).await?;
+        assert!(report.checked >= 1);
+        assert!(report.not_checked >= 1);
+        assert!(!report.failed.is_empty());
+
+        let exp_deadline = JobDeadline::with_timeout(std::time::Duration::from_secs(1));
+        exp_deadline.end(ou_workers::execution::DeadlineReason::Timeout(
+            "expired".to_string(),
+        ));
+        let ctx_expired = WorkerJobContext::new(
+            EVALUATE_BUDGETS_JOB,
+            QueueName::Worker,
+            json!({}),
+            exp_deadline,
+        );
+        let exp_report = evaluate_all(&deps, &ctx_expired).await?;
+        assert!(exp_report.left_for_later >= 1);
+
+        // Executor + register_executors
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+        let exec = EvaluateBudgetsExecutor { deps: deps.clone() };
+        let spec = find_job_spec(EVALUATE_BUDGETS_JOB, false).ok_or("spec")?;
+        let q_ctx = WorkerJobContext::new(
+            EVALUATE_BUDGETS_JOB,
+            QueueName::Worker,
+            json!({"data": {"cloudBudgetId": budget_summary_id.to_string()}}),
+            JobDeadline::with_timeout(std::time::Duration::from_secs(60)),
+        );
+        assert!(exec.execute(spec, &q_ctx).await.is_ok());
+        assert!(exec.execute(spec, &ctx_ok).await.is_err());
         Ok(())
     }
 }

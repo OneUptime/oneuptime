@@ -154,3 +154,114 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         Arc::new(ProcessAutoImportRules { deps: deps.clone() }),
     );
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_workers::execution::DeadlineReason;
+    use ou_workers::queues::QueueName;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn auto_import_job_covers_sweep_lock_contention_deadline_and_executor(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+
+        let pid = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let scan_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'AIJob', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("aij-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "name", "slug", "key", "probeVersion", "isGlobalProbe", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'AIProbe', $2, 'k', '1.0.0', TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(probe_id)
+        .bind(format!("aip-{}", probe_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceDiscoveryScan" (
+                   "_id", "projectId", "probeId", "name", "status", "cidr",
+                   "completedAt", "discoveredDevices", "createdAt", "updatedAt", "version"
+               ) VALUES (
+                   $1, $2, $3, 'Scan 1', 'Completed', '10.0.0.0/24', NOW(),
+                   '[{"ipAddress":"10.0.0.5","hostname":"edge-1","isReachable":true}]'::jsonb,
+                   NOW(), NOW(), 1
+               )"#,
+        )
+        .bind(scan_id)
+        .bind(pid)
+        .bind(probe_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceAutoImportRule" (
+                   "_id", "projectId", "name", "isEnabled", "isExclusion", "ipMatchTarget",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'Import All', TRUE, FALSE, '10.0.0.0/24', NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let plans = MonitorPlanCheck::from_env(&deps.env, false);
+        let importer = AutoImporter {
+            service: &deps.service,
+            pool: &deps.pool,
+            plans: &plans,
+        };
+        let deadline = JobDeadline::with_timeout(Duration::from_secs(30));
+
+        // 1. Advisory lock held -> sweep returns default immediately
+        let held = AdvisoryLock::try_hold(&pool, LockSpace::AutoImportSweep, "")
+            .await?
+            .ok_or("expected lock")?;
+        let (contended, err) = sweep(&importer, &deadline, Utc::now()).await?;
+        assert_eq!(contended.reached, 0);
+        assert!(err.is_none());
+        held.release().await;
+
+        // 2. Expired deadline stops before scanning
+        let expired = JobDeadline::with_timeout(Duration::from_secs(10));
+        expired.end(DeadlineReason::Timeout("test".into()));
+        let (stopped, _) = sweep(&importer, &expired, Utc::now()).await?;
+        assert_eq!(stopped.reached, 0);
+
+        // 3. Executor runs full sweep over the pending scan
+        let spec = ou_workers::catalog::find_job_spec(PROCESS_AUTO_IMPORT_RULES, false)
+            .or_else(|| ou_workers::catalog::find_job_spec(PROCESS_AUTO_IMPORT_RULES, true))
+            .ok_or("missing auto import spec")?;
+        let exec = ProcessAutoImportRules { deps };
+        let ctx = WorkerJobContext::new(
+            PROCESS_AUTO_IMPORT_RULES,
+            QueueName::Worker,
+            json!({}),
+            deadline,
+        );
+        let res = exec.execute(spec, &ctx).await?;
+        assert!(res.records_processed >= 1);
+        assert!(res.summary.contains("Processed"));
+        Ok(())
+    }
+}

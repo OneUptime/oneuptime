@@ -1170,3 +1170,220 @@ mod tests {
         assert_eq!(proxied.request_id.as_deref(), Some("r-1"));
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn coverage_push_filters_outcomes_and_put_on() {
+        // Cover remaining text_matches & filter_matches operators & legacy matches fields
+        let site_id = Uuid::new_v4();
+        let f = NamingFacts {
+            ip_address: Some("10.10.0.5".to_string()),
+            discovered_name: Some("core-switch-01".to_string()),
+            mac_address: Some("aa:bb:cc:dd:ee:ff".to_string()),
+            vendor: Some("Cisco".to_string()),
+            site_ids: vec![site_id],
+            site_name: Some("HQ".to_string()),
+            site_code: Some("HQ".to_string()),
+        };
+        let make_filter = |field: &str, op: &str, val: Value| NamingRule {
+            id: Uuid::new_v4(),
+            name: "r".to_string(),
+            criteria: Some(json!({
+                "schemaVersion": 1, "filterCondition": "All",
+                "filters": [{"field": field, "operator": op, "value": val}]
+            })),
+            ip_match_target: String::new(),
+            discovered_name_pattern: String::new(),
+            mac_address_pattern: String::new(),
+            vendor_pattern: String::new(),
+            site_ids: Vec::new(),
+            pattern: parse_name_pattern(Some(&json!("SW-{nn}"))).unwrap_or_default(),
+            lookup: None,
+        };
+        assert!(
+            make_filter("discoveredNamePattern", "Equals", json!("core-switch-01")).matches(&f)
+        );
+        assert!(make_filter("discoveredNamePattern", "EndsWith", json!("-01")).matches(&f));
+        assert!(make_filter(
+            "discoveredNamePattern",
+            "DoesNotMatchPattern",
+            json!("^router")
+        )
+        .matches(&f));
+        assert!(
+            make_filter("ipMatchTarget", "DoesNotMatchPattern", json!("192.168.*.*")).matches(&f)
+        );
+        assert!(!make_filter("ipMatchTarget", "Equals", json!("10.10.0.5")).matches(&f));
+        assert!(make_filter("sites", "HasAllOf", json!([site_id.to_string()])).matches(&f));
+        assert!(!make_filter("sites", "Equals", json!([])).matches(&f));
+        assert!(!make_filter("unknownField", "Equals", json!("x")).matches(&f));
+
+        // Legacy non-criteria rule matching
+        let legacy = NamingRule {
+            id: Uuid::new_v4(),
+            name: "legacy".to_string(),
+            criteria: None,
+            ip_match_target: "10.10.0.0/24".to_string(),
+            discovered_name_pattern: "core-*".to_string(),
+            mac_address_pattern: "aa:bb:*".to_string(),
+            vendor_pattern: "Cisco".to_string(),
+            site_ids: vec![site_id],
+            pattern: parse_name_pattern(Some(&json!("LEG-{nn}"))).unwrap_or_default(),
+            lookup: None,
+        };
+        assert!(legacy.matches(&f));
+
+        // All NamingOutcome::as_str variants
+        for o in [
+            NamingOutcome::Named,
+            NamingOutcome::FollowsRules,
+            NamingOutcome::NoMatchingRule,
+            NamingOutcome::MissingValue,
+            NamingOutcome::NameTaken,
+            NamingOutcome::NameTooLong,
+        ] {
+            assert!(!o.as_str().is_empty());
+        }
+
+        // ImportName::put_on for both discovered device & scan device
+        let imp = ImportName {
+            result: NamingResult {
+                outcome: NamingOutcome::Named,
+                name: Some("HQ-01".to_string()),
+                rule: None,
+                missing: None,
+                taken_name: None,
+            },
+            discovered_name: "10.10.0.5".to_string(),
+            site_id: Some(site_id),
+        };
+        let mut row1 = PgRow::new();
+        row1.insert("name".to_string(), json!("HQ-01"));
+        imp.put_on(&mut row1, "10.10.0.5", true);
+        assert_eq!(row1.get("discoveredNameSource"), Some(&json!("address")));
+        assert!(row1.get("siteId").is_some());
+
+        let mut row2 = PgRow::new();
+        row2.insert("name".to_string(), json!("HQ-01"));
+        row2.insert("discoveredNameSource".to_string(), json!("snmp"));
+        imp.put_on(&mut row2, "10.10.0.5", false);
+        assert_eq!(row2.get("discoveredName"), Some(&json!("10.10.0.5")));
+
+        // preview(None, ...)
+        assert_eq!(preview(None, &[], false)["hasRules"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn coverage_push_naming_plan_preview_and_apply_renames_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let site_id = Uuid::new_v4();
+        let dev_rename = Uuid::new_v4();
+        let dev_follows = Uuid::new_v4();
+        let dev_mismatch = Uuid::new_v4();
+        let rule_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'NameCo', $2, 1)"#)
+            .bind(pid).bind(format!("nc-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "code", "version") VALUES ($1, $2, 'HQ', $3, 'HQ', 1)"#)
+            .bind(site_id).bind(pid).bind(format!("hq-{sfx}")).execute(&pool).await?;
+
+        // No rules yet -> plan_existing returns hasRules: false
+        assert_eq!(
+            plan_existing(&pool, pid, None).await?["hasRules"],
+            json!(false)
+        );
+
+        // Seed naming rule + devices
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceNamingRule"
+               ("_id", "projectId", "name", "namePattern", "isEnabled", "priority", "version")
+               VALUES ($1, $2, 'HQ Pattern', '{site.code}-SW-{nn}', TRUE, 1, 1)"#,
+        )
+        .bind(rule_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        for (did, nm, ip) in [
+            (dev_rename, "old-sw", "10.1.0.1"),
+            (dev_follows, "HQ-SW-01", "10.1.0.2"),
+            (dev_mismatch, "real-name", "10.1.0.3"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "NetworkDevice"
+                   ("_id", "projectId", "siteId", "name", "slug", "hostname", "isArchived", "version")
+                   VALUES ($1, $2, $3, $4, $5, $6, FALSE, 1)"#,
+            )
+            .bind(did).bind(pid).bind(site_id).bind(nm).bind(format!("{nm}-{}", did.simple())).bind(ip)
+            .execute(&pool).await?;
+        }
+
+        // preview with loaded context
+        let ctx = load_context(&pool, pid).await?;
+        let scan_host: DiscoveredHost = json!({"ipAddress": "10.1.0.9", "hostname": "sw-9"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let prev = preview(ctx, &[scan_host], false);
+        assert_eq!(prev["hasRules"], json!(true));
+
+        // plan_existing finds follows + renames
+        let plan = plan_existing(&pool, pid, None).await?;
+        assert_eq!(plan["hasRules"], json!(true));
+        assert_eq!(plan["followingCount"], json!(1));
+
+        // apply_renames: empty, valid rename, missing device, changed current name, changed rules target
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let props = InteractionProps::root();
+        assert_eq!(
+            apply_renames(&service, &pool, pid, &[], &props).await?["renamed"],
+            json!(0)
+        );
+        let applied = apply_renames(
+            &service,
+            &pool,
+            pid,
+            &[
+                Rename {
+                    device_id: dev_rename.to_string(),
+                    from: "old-sw".to_string(),
+                    to: "HQ-SW-02".to_string(),
+                },
+                Rename {
+                    device_id: Uuid::new_v4().to_string(),
+                    from: "x".to_string(),
+                    to: "y".to_string(),
+                },
+                Rename {
+                    device_id: dev_mismatch.to_string(),
+                    from: "wrong-from".to_string(),
+                    to: "HQ-SW-03".to_string(),
+                },
+                Rename {
+                    device_id: dev_mismatch.to_string(),
+                    from: "real-name".to_string(),
+                    to: "WRONG-TARGET".to_string(),
+                },
+            ],
+            &props,
+        )
+        .await?;
+        assert_eq!(applied["renamed"], json!(1));
+        assert_eq!(applied["skipped"].as_array().map(Vec::len), Some(3));
+
+        Ok(())
+    }
+}

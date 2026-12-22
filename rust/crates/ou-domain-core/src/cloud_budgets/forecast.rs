@@ -577,3 +577,128 @@ pub fn apply_growth(mut forecast: Forecast, growth: Option<Growth>) -> Forecast 
     forecast.growth = Some(growth);
     forecast
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+
+    #[test]
+    fn forecast_pace_trend_season_growth_and_math_helpers_cover_all_branches() {
+        assert_eq!(Method::Pace.as_str(), "pace");
+        assert_eq!(Method::Trend.as_str(), "trend");
+        assert_eq!(Method::TrendAndSeason.as_str(), "trendAndSeason");
+        assert_eq!(MonthKind::Actual.as_str(), "actual");
+        assert_eq!(MonthKind::Current.as_str(), "current");
+        assert_eq!(MonthKind::Forecast.as_str(), "forecast");
+
+        assert!((quantile(1) - 3.078).abs() < 1e-6);
+        assert!((quantile(0) - 3.078).abs() < 1e-6);
+        assert!((quantile(50) - 1.282).abs() < 1e-6);
+
+        assert!(is_month("2026-01"));
+        assert!(is_month("2026-12"));
+        assert!(!is_month("2026-00"));
+        assert!(!is_month("2026-13"));
+        assert!(!is_month("2026/01"));
+        assert!(!is_month("short"));
+
+        assert_eq!(add_months("2026-11", 2), "2027-01");
+        assert_eq!(add_months("2026-01", -1), "2025-12");
+        assert_eq!(month_days("2024-02"), 29.0);
+        assert_eq!(month_days("2026-02"), 28.0);
+        assert_eq!(month_days("2026-12"), 31.0);
+        assert_eq!(month_days("2026-99"), 30.0);
+        assert_eq!(month_days("invalid"), 31.0);
+
+        assert_eq!(median(&[]), 0.0);
+        assert_eq!(median(&[f64::NAN, 10.0, 2.0, 4.0]), 4.0);
+        assert_eq!(median(&[1.0, 3.0, 5.0, 7.0]), 4.0);
+
+        assert_eq!(fit_trend(&[]), (0.0, 0.0));
+        assert_eq!(fit_trend(&[(1.0, 5.0), (1.0, 5.0)]), (0.0, 5.0));
+        let (slope, intercept) = fit_trend(&[(0.0, 10.0), (1.0, 12.0), (2.0, 14.0)]);
+        assert!((slope - 2.0).abs() < 1e-9);
+        assert!((intercept - 10.0).abs() < 1e-9);
+
+        assert_eq!(spread(&[]), MIN_SPREAD);
+        assert!(spread(&[-0.2, 0.0, 0.25, 0.5]) > MIN_SPREAD);
+
+        // History: skips invalid, future, zero leading months, fills gaps, ignores NaN
+        let mut sparse = BTreeMap::new();
+        sparse.insert("bad".to_string(), 100.0);
+        sparse.insert("2026-01".to_string(), 0.0);
+        sparse.insert("2026-02".to_string(), 100.0);
+        sparse.insert("2026-04".to_string(), f64::NAN);
+        sparse.insert("2026-05".to_string(), 200.0);
+        sparse.insert("2026-06".to_string(), 300.0);
+        let hist = history(&sparse, "2026-06");
+        assert_eq!(hist.len(), 4);
+        assert_eq!(hist[0].0, "2026-02");
+        assert_eq!(hist[1], ("2026-03".to_string(), 0.0));
+        assert_eq!(hist[2], ("2026-04".to_string(), 0.0));
+        assert!(history(&BTreeMap::new(), "2026-06").is_empty());
+
+        let cur = Current {
+            month: "2026-06",
+            spent: 150.25,
+            projected: 300.0,
+            daily_pace: 10.0,
+        };
+
+        // 1. Pace (< 3 months history)
+        let mut two = BTreeMap::new();
+        two.insert("2026-04".to_string(), 280.0);
+        two.insert("2026-05".to_string(), 310.0);
+        let pace = forecast(&two, cur, Some(0));
+        assert_eq!(pace.method, Method::Pace);
+        assert_eq!(pace.months_of_history, 2);
+        let pace_json = pace.to_json();
+        assert_eq!(pace_json["method"], "pace");
+        assert_eq!(pace.by_month().len(), MONTHS_AHEAD as usize);
+
+        // 2. Trend (3..11 months)
+        let mut six = BTreeMap::new();
+        for (i, m) in [
+            "2025-12", "2026-01", "2026-02", "2026-03", "2026-04", "2026-05",
+        ]
+        .iter()
+        .enumerate()
+        {
+            six.insert((*m).to_string(), 1000.0 + (i as f64) * 50.0);
+        }
+        let trend = forecast(&six, cur, Some(4));
+        assert_eq!(trend.method, Method::Trend);
+        assert!(trend.trend_per_month.is_some());
+        assert!(trend.seasonal_factors.is_none());
+        let trend_json = trend.to_json();
+        assert_eq!(trend_json["method"], "trend");
+
+        // 3. TrendAndSeason (>= 12 months) + growth what-if
+        let mut full_year = BTreeMap::new();
+        let mut m = "2025-05".to_string();
+        for i in 0..13 {
+            let season = if i % 3 == 0 { 1.2 } else { 0.9 };
+            full_year.insert(m.clone(), (1000.0 + (i as f64) * 30.0) * season);
+            m = add_months(&m, 1);
+        }
+        let seasonal = forecast(&full_year, cur, Some(6));
+        assert_eq!(seasonal.method, Method::TrendAndSeason);
+        assert!(seasonal.seasonal_factors.is_some());
+        let no_growth = apply_growth(seasonal.clone(), None);
+        assert!(no_growth.growth.is_none());
+
+        assert!(read_growth(None).is_none());
+        assert!(read_growth(Some(&json!({"percent": 0, "fromMonth": "2026-07"}))).is_none());
+        assert!(read_growth(Some(&json!({"percent": 2000, "fromMonth": "2026-07"}))).is_none());
+        assert!(read_growth(Some(&json!({"percent": 15, "fromMonth": "bad"}))).is_none());
+        assert!(read_growth(Some(&json!({"percent": true, "fromMonth": "2026-07"}))).is_none());
+        let g_str = read_growth(Some(&json!({"percent": " 25.5 ", "fromMonth": "2026-08"})));
+        assert!(g_str.is_some());
+        let g_num = read_growth(Some(&json!({"percent": 20, "fromMonth": "2026-08"})));
+        let grown = apply_growth(seasonal, g_num);
+        assert!(grown.growth.is_some());
+        let grown_json = grown.to_json();
+        assert_eq!(grown_json["growth"]["fromMonth"], "2026-08");
+        assert!(grown_json["seasonalFactors"].is_object());
+    }
+}

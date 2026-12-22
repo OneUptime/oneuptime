@@ -1065,3 +1065,431 @@ pub(super) async fn openstack_cloud_counts(
         "rows": rows.into_iter().map(|(v, c)| json!({ "value": v, "count": c })).collect::<Vec<_>>()
     })))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::pg_store::PgCoreStore;
+    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore};
+    use axum::http::HeaderValue;
+    use ou_base_api::{
+        AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
+    };
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn make_state(
+        project_id: &str,
+        user_id: &str,
+        store: Arc<dyn CoreStore>,
+    ) -> Result<(Arc<CoreDomainState>, HeaderMap), Box<dyn std::error::Error>> {
+        let resolver = Arc::new(InMemoryAuthResolver::new("os-cloud-key"));
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_global_permissions(
+            user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            user_id,
+            project_id,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![Uuid::new_v4().to_string()],
+        );
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: Some("sess-osc".to_string()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}"))?,
+        );
+        headers.insert(HEADER_PROJECT_ID, HeaderValue::from_str(project_id)?);
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            resolver as Arc<dyn AuthResolver>,
+            store,
+        ));
+        Ok((state, headers))
+    }
+
+    #[tokio::test]
+    async fn coverage_push_openstack_cloud_actions_in_memory_and_pg() -> TestResult {
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let cid = Uuid::new_v4();
+
+        // 1. In-memory fallbacks
+        let mem = Arc::new(InMemoryCoreStore::new());
+        let (mem_state, headers) = make_state(
+            &pid.to_string(),
+            &uid.to_string(),
+            mem as Arc<dyn CoreStore>,
+        )?;
+        for act in [
+            "inventory-summary",
+            "rows",
+            "counts",
+            "project-summaries",
+            "host-impact",
+            "blast-radius",
+            "needs-attention",
+            "usage",
+            "other",
+        ] {
+            let _ = handle_openstack_cloud_action(
+                Arc::clone(&mem_state),
+                act,
+                cid.to_string(),
+                headers.clone(),
+                HashMap::new(),
+                Bytes::new(),
+            )
+            .await?;
+        }
+        assert!(handle_openstack_cloud_action(
+            Arc::clone(&mem_state),
+            "storage-pool-ceph-confirm",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new()
+        )
+        .await
+        .is_err());
+
+        // 2. Real PG: seed rich OpenStack resources
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let sfx = pid.simple().to_string();
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'OsCloud', $2, 1)"#)
+            .bind(pid).bind(format!("osc-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "OpenStackCloud" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'MainCloud', $3, 1)"#)
+            .bind(cid).bind(pid).bind(format!("mc-{sfx}")).execute(&pool).await?;
+
+        let rows_data = [
+            (
+                "Project",
+                "p-1",
+                "Billing",
+                "RegionOne",
+                Some("az1"),
+                None,
+                None,
+                Some("active"),
+                Some("enabled"),
+                json!({"domainId": "dom-1"}),
+            ),
+            (
+                "Hypervisor",
+                "hv-1",
+                "hv-1",
+                "RegionOne",
+                Some("az1"),
+                Some("hv-1"),
+                None,
+                Some("up"),
+                Some("enabled"),
+                json!({}),
+            ),
+            (
+                "Instance",
+                "i-1",
+                "app-1",
+                "RegionOne",
+                Some("az1"),
+                Some("hv-1"),
+                Some("p-1"),
+                Some("active"),
+                Some("enabled"),
+                json!({}),
+            ),
+            (
+                "Instance",
+                "i-2",
+                "app-2",
+                "RegionOne",
+                Some("az1"),
+                Some("hv-1"),
+                Some("p-1"),
+                Some("error"),
+                Some("enabled"),
+                json!({}),
+            ),
+            (
+                "Volume",
+                "v-1",
+                "vol-1",
+                "RegionOne",
+                Some("az1"),
+                None,
+                Some("p-1"),
+                Some("in-use"),
+                Some("enabled"),
+                json!({}),
+            ),
+            (
+                "StoragePool",
+                "sp-1",
+                "ceph-pool",
+                "RegionOne",
+                Some("az1"),
+                None,
+                None,
+                Some("up"),
+                Some("enabled"),
+                json!({"poolName": "rbd"}),
+            ),
+            (
+                "Service",
+                "svc-1",
+                "nova-compute",
+                "RegionOne",
+                Some("az1"),
+                Some("hv-1"),
+                None,
+                Some("down"),
+                Some("enabled"),
+                json!({}),
+            ),
+            (
+                "BareMetalNode",
+                "bm-1",
+                "bm-1",
+                "RegionOne",
+                Some("az1"),
+                None,
+                None,
+                Some("available"),
+                Some("enabled"),
+                json!({"resourceClass": "baremetal.large"}),
+            ),
+            (
+                "BareMetalNode",
+                "bm-2",
+                "bm-2",
+                "RegionOne",
+                Some("az1"),
+                None,
+                None,
+                Some("active"),
+                Some("maintenance"),
+                json!({"resourceClass": "baremetal.large"}),
+            ),
+            (
+                "BareMetalNode",
+                "bm-3",
+                "bm-3",
+                "RegionOne",
+                Some("az1"),
+                None,
+                None,
+                Some("deploy failed"),
+                Some("enabled"),
+                json!({"resourceClass": "baremetal.large", "maintenance": true}),
+            ),
+        ];
+        for (kind, ext, nm, reg, az, hyp, osp, st, adm, facts) in rows_data {
+            sqlx::query(
+                r#"INSERT INTO "OpenStackResource"
+                   ("_id", "projectId", "openStackCloudId", "kind", "externalId", "name",
+                    "regionName", "availabilityZone", "hypervisorName", "openStackProjectId",
+                    "status", "adminState", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                    "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes", "facts",
+                    "lastSeenAt", "version")
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 32, 16, 1024, 512, 2048, 1024, $13, NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4()).bind(pid).bind(cid).bind(kind).bind(ext).bind(nm)
+            .bind(reg).bind(az).bind(hyp).bind(osp).bind(st).bind(adm).bind(facts)
+            .execute(&pool).await?;
+        }
+
+        let pg_store = Arc::new(PgCoreStore::new(pool));
+        let (pg_state, _) = make_state(
+            &pid.to_string(),
+            &uid.to_string(),
+            pg_store as Arc<dyn CoreStore>,
+        )?;
+
+        let Json(sum) = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "inventory-summary",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        assert_eq!(sum["instanceCount"], 2);
+        let Json(bmc) = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "bare-metal-classes",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        assert_eq!(bmc["classes"].as_array().map(Vec::len), Some(1));
+        assert!(handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "bare-metal-failed-nodes",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"resourceClass": 123}).to_string())
+        )
+        .await
+        .is_err());
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "bare-metal-failed-nodes",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"resourceClass": "baremetal.large"}).to_string()),
+        )
+        .await?;
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "needs-attention",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "region-summaries",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "top-consumers",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        assert!(handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "blast-radius",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"kind": "Bogus", "externalId": "x"}).to_string())
+        )
+        .await
+        .is_err());
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "blast-radius",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"kind": "Hypervisor", "externalId": "hv-1"}).to_string()),
+        )
+        .await?;
+        assert!(handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "services",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"search": "a".repeat(260)}).to_string())
+        )
+        .await
+        .is_err());
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "services",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"search": "nova"}).to_string()),
+        )
+        .await?;
+        assert!(handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "rows",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"kind": "Bogus"}).to_string())
+        )
+        .await
+        .is_err());
+        let Json(paged) = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "rows",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"kind": "Instance", "limit": 1}).to_string()),
+        )
+        .await?;
+        assert!(paged["nextExternalId"].is_string());
+        for by in [
+            "status",
+            "regionName",
+            "availabilityZone",
+            "adminState",
+            "openStackProjectId",
+            "hypervisorName",
+        ] {
+            let _ = handle_openstack_cloud_action(
+                Arc::clone(&pg_state),
+                "counts",
+                cid.to_string(),
+                headers.clone(),
+                HashMap::new(),
+                Bytes::from(json!({"kind": "Instance", "by": by}).to_string()),
+            )
+            .await?;
+        }
+        assert!(handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "counts",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"kind": "Instance", "by": "invalid"}).to_string())
+        )
+        .await
+        .is_err());
+        assert!(handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "unsupported",
+            cid.to_string(),
+            headers,
+            HashMap::new(),
+            Bytes::new()
+        )
+        .await
+        .is_err());
+
+        Ok(())
+    }
+}

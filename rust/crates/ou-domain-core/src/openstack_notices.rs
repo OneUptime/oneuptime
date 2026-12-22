@@ -193,5 +193,48 @@ mod tests {
             assert_eq!(nobody.recipient(), None);
         }
         assert!(!format!("{webhook:?}").contains("hooks.example.com"));
+        let rec_map = serde_json::json!({
+            "email": "  ops@example.test  ",
+            "statusPageId": null
+        });
+        let from_rec = NoticeAddress::of_record(rec_map.as_object().unwrap_or(&Map::new()));
+        assert_eq!(from_rec.channel(), Some(NoticeChannel::Email));
+        let page_map = serde_json::json!({
+            "statusPageId": page.to_string()
+        });
+        let from_page = NoticeAddress::of_record(page_map.as_object().unwrap_or(&Map::new()));
+        assert_eq!(from_page.channel(), Some(NoticeChannel::StatusPage));
+    }
+
+    #[tokio::test]
+    async fn openstack_notices_of_row_and_is_notice_armed_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let row = sqlx::query(
+            r#"SELECT 'ops@example.com'::text AS "email",
+                      NULL::text AS "webhookUrl",
+                      NULL::uuid AS "statusPageId",
+                      TRUE AS "isEnabled",
+                      NOW() AS "previewSeenAt",
+                      'email:ops@example.com'::text AS "previewedRecipient""#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        let identity = |raw: &str| Some(raw.to_string());
+        assert!(is_notice_armed(&row, &identity)?);
+        let row_unarmed = sqlx::query(
+            r#"SELECT NULL::text AS "email",
+                      'https://hooks.example.com/a'::text AS "webhookUrl",
+                      NULL::uuid AS "statusPageId",
+                      TRUE AS "isEnabled",
+                      NOW() AS "previewSeenAt",
+                      'webhook:https://hooks.example.com/other'::text AS "previewedRecipient""#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(!is_notice_armed(&row_unarmed, &identity)?);
+        Ok(())
     }
 }

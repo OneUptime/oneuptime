@@ -722,6 +722,19 @@ mod tests {
         let env_clouds = Clouds::new(Arc::new(env_keys))?;
         let env_resolved = env_clouds.aws_server_keys("us-east-1").await?;
         assert_eq!(env_resolved.access_key_id, "AKIAENV");
+
+        // Cover wait_as_asked, pause_as_asked (Some & None), keep_token (short & valid) / kept_token, endpoints()
+        clouds.wait_as_asked(Duration::from_millis(1)).await;
+        clouds
+            .pause_as_asked(1, Some(Duration::from_millis(1)))
+            .await;
+        clouds.pause_as_asked(1, None).await;
+        clouds.keep_token("short-tok".into(), "val", 30);
+        assert!(clouds.kept_token("short-tok").is_none());
+        clouds.keep_token("good-tok".into(), "val-2", 600);
+        assert_eq!(clouds.kept_token("good-tok").as_deref(), Some("val-2"));
+        assert!(!clouds.endpoints().aws("s3", "us-east-1").is_empty());
+        assert!(real_clouds.aws_server_keys("us-east-1").await.is_err());
         let _ = json!({});
         Ok(())
     }

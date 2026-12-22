@@ -1508,3 +1508,154 @@ mod tests {
         assert_eq!(days_until(close.now, close.now), 0);
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn coverage_push_xcp_ng_token_expiry_warn_and_resume_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let conn_due = Uuid::new_v4();
+        let conn_resume_ok = Uuid::new_v4();
+        let conn_resume_gone = Uuid::new_v4();
+        let conn_resume_expired = Uuid::new_v4();
+        let pool_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+        let now = Utc::now();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'XcpCo', $2, 1)"#)
+            .bind(pid).bind(format!("xcp-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "timezone", "clockFormat", "version") VALUES ($1, 'xo@acme.test', 'XO', $2, 'UTC', '24h', 1)"#)
+            .bind(uid).bind(format!("xou-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'Owners', $3, 1)"#)
+            .bind(team_id).bind(pid).bind(format!("xot-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "TeamPermission" ("_id", "projectId", "teamId", "permission", "version") VALUES ($1, $2, $3, 'ProjectOwner', 1)"#)
+            .bind(Uuid::new_v4()).bind(pid).bind(team_id).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "version") VALUES ($1, $2, $3, $4, TRUE, 1)"#)
+            .bind(Uuid::new_v4()).bind(pid).bind(team_id).bind(uid).execute(&pool).await?;
+
+        // Connection due for LastDay warning + pool linked to it
+        let exp_due = now + ChronoDuration::hours(12);
+        sqlx::query(
+            r#"INSERT INTO "XcpNgConnection"
+               ("_id", "projectId", "name", "address", "connectionType", "isApiTokenSet", "apiTokenExpiresAt", "version")
+               VALUES ($1, $2, 'Paris XO', 'https://xo.acme.test', 'XenOrchestra', TRUE, $3, 1)"#,
+        )
+        .bind(conn_due).bind(pid).bind(exp_due).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "XcpNgPool" ("_id", "projectId", "name", "slug", "poolIdentifier", "xcpNgConnectionId", "version")
+               VALUES ($1, $2, 'Pool 1', $3, 'p-1', $4, 1)"#,
+        )
+        .bind(pool_id).bind(pid).bind(format!("xp-{sfx}")).bind(conn_due).execute(&pool).await?;
+
+        // Connection with pending delivery to resume (same expiry, still future)
+        let exp_resume = now + ChronoDuration::days(5);
+        sqlx::query(
+            r#"INSERT INTO "XcpNgConnection"
+               ("_id", "projectId", "name", "address", "connectionType", "isApiTokenSet", "apiTokenExpiresAt", "apiTokenExpiryWarnedAt", "version")
+               VALUES ($1, $2, 'Resume XO', 'https://xo2.acme.test', 'XenOrchestra', TRUE, $3, $4, 1)"#,
+        )
+        .bind(conn_resume_ok).bind(pid).bind(exp_resume).bind(now - ChronoDuration::hours(1)).execute(&pool).await?;
+
+        // Connection with expired token -> resume calls give_up ("expired")
+        let exp_past = now - ChronoDuration::hours(2);
+        sqlx::query(
+            r#"INSERT INTO "XcpNgConnection"
+               ("_id", "projectId", "name", "address", "connectionType", "isApiTokenSet", "apiTokenExpiresAt", "version")
+               VALUES ($1, $2, 'Expired XO', 'https://xo3.acme.test', 'XenOrchestra', TRUE, $3, 1)"#,
+        )
+        .bind(conn_resume_expired).bind(pid).bind(exp_past).execute(&pool).await?;
+
+        let old_attempt = now - ChronoDuration::minutes(RESUME_AFTER_MINUTES + 5);
+        let ghost_user = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "deletedAt", "version") VALUES ($1, 'ghost@acme.test', 'Ghost', $2, NOW(), 1)"#)
+            .bind(ghost_user).bind(format!("xog-{sfx}")).execute(&pool).await?;
+        let occ_ok = notice_occurrence(exp_resume, TokenExpiryStage::TwoWeeks);
+        let occ_exp = notice_occurrence(exp_past, TokenExpiryStage::LastDay);
+        let occ_gone = notice_occurrence(exp_resume, TokenExpiryStage::LastDay);
+        // Seed Pending rows: active user + exhausted attempts + nonexistent ghost user + gone connection + expired connection
+        for (cid, occ, u, attempts) in [
+            (conn_resume_ok, occ_ok, uid, 1i32),
+            (conn_resume_ok, occ_ok, ghost_user, 1i32),
+            (conn_resume_gone, occ_gone, uid, 1i32),
+            (conn_resume_expired, occ_exp, uid, 1i32),
+            (conn_resume_expired, occ_exp, ghost_user, ATTEMPTS_AT_MOST),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "OwnerNotificationDelivery"
+                   ("projectId", "kind", "resourceId", "eventId", "occurrence", "userId",
+                    "isProjectOwner", "status", "attempts", "attemptedAt", "version")
+                   VALUES ($1, $2, $3, $3, $4, $5, TRUE, 'Pending', $6, $7, 1)"#,
+            )
+            .bind(pid)
+            .bind(NOTICE_KIND)
+            .bind(cid)
+            .bind(occ)
+            .bind(u)
+            .bind(attempts)
+            .bind(old_attempt)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Also test plan() with empty owners + duplicate owners
+        assert!(plan(&pool, pid, conn_due, 1, &[], true, now)
+            .await
+            .to_tell
+            .is_empty());
+        let planned = plan(&pool, pid, conn_due, 999, &[uid, uid], true, now).await;
+        assert_eq!(planned.to_tell.len(), 1);
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::new(service),
+            Arc::new(LocalCacheBackend::new(64)),
+        );
+        // Run full job: resumes pending deliveries (ok, gone, expired, exhausted, ghost) AND warns conn_due!
+        let told = run_warn_expiring_xcp_ng_tokens(&deps, now).await?;
+        assert_eq!(told, 1);
+        // Second run skips already-warned connection
+        assert_eq!(run_warn_expiring_xcp_ng_tokens(&deps, now).await?, 0);
+
+        // Closed pool covers plan/tell error logging paths + empty give_up_telling
+        give_up_telling(&pool, &[], now).await?;
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let fallback = plan(&closed, pid, conn_due, 777, &[uid], true, now).await;
+        assert_eq!(fallback.to_tell, vec![(None, uid)]);
+        let closed_deps =
+            ExecutorDeps::new(closed, Arc::clone(&deps.service), Arc::clone(&deps.cache));
+        let dummy_facts = NoticeFacts {
+            project_id: pid,
+            project_name: "XO".into(),
+            connection_id: conn_due,
+            connection_name: "XO 1".into(),
+            expires_at: now + ChronoDuration::days(1),
+            step: TokenExpiryStage::LastDay,
+            now,
+            pool_names: vec!["Pool 1".into()],
+            edit_connection_link: "https://oneuptime.test/setup".into(),
+        };
+        assert_eq!(tell(&closed_deps, &planned, &dummy_facts).await, 0);
+        assert_eq!(tell(&closed_deps, &fallback, &dummy_facts).await, 0);
+
+        Ok(())
+    }
+}

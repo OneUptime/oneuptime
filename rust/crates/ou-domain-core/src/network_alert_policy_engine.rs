@@ -1141,3 +1141,295 @@ mod tests {
         assert_eq!(lower_limit(Some(0), false, 10), None);
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn coverage_push_plan_checks_and_policy_engine_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let site_id = Uuid::new_v4();
+        let other_site_id = Uuid::new_v4();
+        let status_id = Uuid::new_v4();
+        let tpl_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "paymentProviderPlanId", "paymentProviderSubscriptionStatus", "activeMonitorsLimit", "version")
+               VALUES ($1, 'PolCo', $2, 'plan_free_m', 'active', 2, 1)"#,
+        )
+        .bind(pid).bind(format!("pol-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version") VALUES ($1, $2, 'P1', $3, $3, '1.0', FALSE, 1)"#)
+            .bind(probe_id).bind(pid).bind(format!("pr-{sfx}")).execute(&pool).await?;
+        for (sid, nm) in [(site_id, "InScope"), (other_site_id, "OutScope")] {
+            sqlx::query(r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, $3, $4, 1)"#)
+                .bind(sid).bind(pid).bind(nm).bind(format!("{nm}-{}", sid.simple())).execute(&pool).await?;
+        }
+        sqlx::query(r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "version") VALUES ($1, $2, 'Up', $3, '#00ff00', 1, TRUE, 1)"#)
+            .bind(status_id).bind(pid).bind(format!("up-{sfx}")).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate"
+               ("_id", "projectId", "templateName", "slug", "monitorType", "monitorSteps", "version")
+               VALUES ($1, $2, 'PolTpl', $3, 'Network Device', '{"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[{"_type":"MonitorStep","value":{"id":"step-1","networkDeviceMonitor":{"networkDeviceId":""}}}]}}'::jsonb, 1)"#,
+        )
+        .bind(tpl_id).bind(pid).bind(format!("ptpl-{sfx}")).execute(&pool).await?;
+
+        // MonitorPlanCheck from_env, billing off/on, assert_create_allowed, lock_and_assert_room
+        let mut env = EnvSource::new();
+        env.set(
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,plan_free_m,plan_free_y,0,0,0",
+        );
+        env.set("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "2");
+        let billing_on = MonitorPlanCheck::from_env(&env, true);
+        let billing_off = MonitorPlanCheck::off();
+        assert!(billing_on.is_billing_enabled());
+        assert!(billing_off.assert_create_allowed(&pool, pid).await.is_ok());
+        assert!(billing_off
+            .lock_and_assert_room(&pool, pid, 1)
+            .await?
+            .is_none());
+        assert!(billing_on
+            .lock_and_assert_room(&pool, pid, 0)
+            .await?
+            .is_none());
+        assert!(billing_on
+            .assert_create_allowed(&pool, Uuid::new_v4())
+            .await
+            .is_err());
+
+        // Under limit: allowed + lock acquired & released
+        assert!(billing_on.assert_create_allowed(&pool, pid).await.is_ok());
+        assert!(billing_on.limit_refusal(&pool, pid).await?.is_none());
+        let guard = billing_on
+            .lock_and_assert_room(&pool, pid, 1)
+            .await?
+            .ok_or("expected guard")?;
+        assert!(format!("{guard:?}").contains("ActiveMonitorLimitGuard"));
+        guard.release().await;
+
+        // Devices: d_adopt (has unowned monitor), d_moved (person moved off), d_new (needs monitor), d_out (out of scope)
+        let d_adopt = Uuid::new_v4();
+        let d_moved = Uuid::new_v4();
+        let d_new = Uuid::new_v4();
+        let d_out = Uuid::new_v4();
+        for (did, nm, sid) in [
+            (d_adopt, "dev-adopt", site_id),
+            (d_moved, "dev-moved", site_id),
+            (d_new, "dev-new", site_id),
+            (d_out, "dev-out", other_site_id),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "NetworkDevice"
+                   ("_id", "projectId", "probeId", "siteId", "name", "slug", "hostname", "isArchived", "version")
+                   VALUES ($1, $2, $3, $4, $5, $6, '10.80.0.1', FALSE, 1)"#,
+            )
+            .bind(did).bind(pid).bind(probe_id).bind(sid).bind(nm).bind(format!("{nm}-{}", did.simple()))
+            .execute(&pool).await?;
+        }
+
+        let pol_id = Uuid::new_v4();
+        let bad_tpl_pol = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkAlertPolicy"
+               ("_id", "projectId", "name", "isEnabled", "monitorTemplateId", "scope", "version")
+               VALUES ($1, $2, 'InScope Policy', TRUE, $3, $4, 1)"#,
+        )
+        .bind(pol_id)
+        .bind(pid)
+        .bind(tpl_id)
+        .bind(json!({"siteIds": [site_id.to_string()]}))
+        .execute(&pool)
+        .await?;
+        let bad_tpl_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate"
+               ("_id", "projectId", "templateName", "slug", "monitorType", "version")
+               VALUES ($1, $2, 'WrongTpl', $3, 'Manual', 1)"#,
+        )
+        .bind(bad_tpl_id)
+        .bind(pid)
+        .bind(format!("wtpl-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkAlertPolicy"
+               ("_id", "projectId", "name", "isEnabled", "monitorTemplateId", "scope", "version")
+               VALUES ($1, $2, '', TRUE, $3, '{}'::jsonb, 1)"#,
+        )
+        .bind(bad_tpl_pol)
+        .bind(pid)
+        .bind(bad_tpl_id)
+        .execute(&pool)
+        .await?;
+
+        // Seed 3 monitors: unowned on d_adopt, moved-off on d_moved, stale owned on d_out (paused)
+        let m_adopt = Uuid::new_v4();
+        let m_moved = Uuid::new_v4();
+        let m_out = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Monitor"
+               ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+                "autoProvisionedNetworkDeviceId", "monitorTemplateId", "version")
+               VALUES ($1, $2, 'M-Adopt', $3, 'Network Device', $4, $5, $6, 1)"#,
+        )
+        .bind(m_adopt)
+        .bind(pid)
+        .bind(format!("ma-{sfx}"))
+        .bind(status_id)
+        .bind(d_adopt)
+        .bind(tpl_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor"
+               ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+                "autoProvisionedNetworkDeviceId", "releasedFromNetworkAlertPolicyId", "version")
+               VALUES ($1, $2, 'M-Moved', $3, 'Network Device', $4, $5, $6, 1)"#,
+        )
+        .bind(m_moved)
+        .bind(pid)
+        .bind(format!("mm-{sfx}"))
+        .bind(status_id)
+        .bind(d_moved)
+        .bind(pol_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor"
+               ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+                "autoProvisionedNetworkDeviceId", "networkAlertPolicyId", "disableActiveMonitoring", "version")
+               VALUES ($1, $2, 'M-Out', $3, 'Network Device', $4, $5, $6, TRUE, 1)"#,
+        )
+        .bind(m_out).bind(pid).bind(format!("mo-{sfx}")).bind(status_id).bind(d_out).bind(pol_id)
+        .execute(&pool).await?;
+
+        let mut cfg = PgServiceConfig::default();
+        let mut hook_deps = ou_model_hooks::ModelHookDeps::default();
+        hook_deps.postgres = Some(pool.clone());
+        ou_model_hooks::register_model_hooks(&mut cfg.hooks, &hook_deps)?;
+        let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+        let engine = PolicyEngine::new(&service, &pool, &billing_off);
+        assert!(format!("{engine:?}").contains("PolicyEngine"));
+        let _ = db(sqlx::Error::RowNotFound);
+
+        // policies_to_sync picks never-synced policies
+        let to_sync = policies_to_sync(&pool).await?;
+        assert!(to_sync.iter().any(|(id, _)| *id == pol_id));
+
+        // sync_policy: missing -> None; active -> adopts m_adopt, skips m_moved, creates for d_new, deletes m_out!
+        let mut ctx = PolicyRunContext::new(Uuid::new_v4());
+        assert!(engine
+            .sync_policy(Uuid::new_v4(), &mut ctx)
+            .await?
+            .is_none());
+        let res = engine
+            .sync_policy(pol_id, &mut ctx)
+            .await?
+            .ok_or("missing sync result")?;
+        assert_eq!(
+            (
+                res.monitors_adopted,
+                res.monitors_created,
+                res.monitors_deleted
+            ),
+            (1, 1, 1)
+        );
+
+        // Missing template records failure; test record_failure cap (>20) and zero budget
+        let mut bad_ctx = PolicyRunContext::new(pid);
+        let bad_res = engine
+            .sync_policy(bad_tpl_pol, &mut bad_ctx)
+            .await?
+            .ok_or("missing bad res")?;
+        assert!(bad_res.error.is_some());
+        for i in 0..25 {
+            bad_ctx.record_failure(format!("f-{i}"));
+        }
+        assert_eq!(bad_ctx.failures.len(), MAX_RECORDED_FAILURES_PER_RUN);
+        let mut zero_ctx = PolicyRunContext::with_budget(pid, 0);
+        assert!(!zero_ctx.take_budget());
+        assert!(zero_ctx.is_truncated);
+
+        // Disable policy -> pauses owned monitors; re-enable -> resumes them!
+        sqlx::query(r#"UPDATE "NetworkAlertPolicy" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+            .bind(pol_id)
+            .execute(&pool)
+            .await?;
+        let mut pause_ctx = PolicyRunContext::new(pid);
+        let pause_res = engine
+            .sync_policy(pol_id, &mut pause_ctx)
+            .await?
+            .ok_or("pause")?;
+        assert!(pause_res.monitors_updated >= 2);
+        sqlx::query(r#"UPDATE "NetworkAlertPolicy" SET "isEnabled" = TRUE WHERE "_id" = $1"#)
+            .bind(pol_id)
+            .execute(&pool)
+            .await?;
+        let mut resume_ctx = PolicyRunContext::new(pid);
+        let resume_res = engine
+            .sync_policy(pol_id, &mut resume_ctx)
+            .await?
+            .ok_or("resume")?;
+        assert!(resume_res.monitors_updated >= 2);
+
+        // Billing limit reached (3 monitors > limit 2) + unpaid subscription checks
+        assert!(billing_on.assert_create_allowed(&pool, pid).await.is_err());
+        assert!(billing_on
+            .lock_and_assert_room(&pool, pid, 1)
+            .await
+            .is_err());
+        assert!(billing_on.limit_refusal(&pool, pid).await?.is_some());
+        assert!(billing_on.refusal(&pool, pid).await?.is_some());
+        sqlx::query(r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'unpaid' WHERE "_id" = $1"#)
+            .bind(pid).execute(&pool).await?;
+        assert!(billing_on.assert_create_allowed(&pool, pid).await.is_err());
+        assert!(billing_on.limit_refusal(&pool, pid).await?.is_none());
+        let billing_engine = PolicyEngine::new(&service, &pool, &billing_on);
+        let mut stop_ctx = PolicyRunContext::new(pid);
+        assert!(
+            billing_engine
+                .stop_if_plan_refuses(&mut stop_ctx, false)
+                .await
+        );
+        assert!(
+            billing_engine
+                .stop_if_plan_refuses(&mut stop_ctx, false)
+                .await
+        );
+
+        // Unmatchable scope returns empty covered devices
+        assert!(engine
+            .covered_devices(pid, Some(&json!({"siteIds": ["bad"]})), None)
+            .await?
+            .is_empty());
+
+        // sync_devices & delete_monitors_of_policy & policies_to_sync (now synced -> stalest branch)
+        let _ = engine.sync_devices(pid, &[d_adopt]).await;
+        assert!(!policies_to_sync(&pool).await?.is_empty());
+        assert!(engine.delete_monitors_of_policy(pol_id).await >= 2);
+
+        // Invalid planId & missing planId errors
+        sqlx::query(r#"UPDATE "Project" SET "paymentProviderPlanId" = 'bogus' WHERE "_id" = $1"#)
+            .bind(pid)
+            .execute(&pool)
+            .await?;
+        assert!(billing_on.assert_create_allowed(&pool, pid).await.is_err());
+        sqlx::query(r#"UPDATE "Project" SET "paymentProviderPlanId" = NULL WHERE "_id" = $1"#)
+            .bind(pid)
+            .execute(&pool)
+            .await?;
+        assert!(billing_on.assert_create_allowed(&pool, pid).await.is_err());
+
+        Ok(())
+    }
+}

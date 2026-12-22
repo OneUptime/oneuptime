@@ -903,4 +903,92 @@ mod tests {
         assert_eq!(AlertState::read(Some(&json!({"month": ""}))), None);
         assert_eq!(AlertState::read(None), None);
     }
+
+    #[test]
+    fn anomaly_titles_descriptions_and_unusual_day_rules_cover_all_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mk_anom = |svc: &str, amount: f64, usual: f64| CostAnomaly {
+            day: "2026-11-18".into(),
+            service: svc.into(),
+            amount,
+            usual,
+        };
+        let empty_day = AnomalyDay {
+            account_row_id: SCOPE_ANOMALY_ROW.into(),
+            day: "2026-11-18".into(),
+            account_scope: "All accounts".into(),
+            anomalies: Vec::new(),
+        };
+        assert_eq!(anomaly_title_subject(&empty_day), "All accounts");
+        let one_day = AnomalyDay {
+            account_row_id: SCOPE_ANOMALY_ROW.into(),
+            day: "2026-11-18".into(),
+            account_scope: "All accounts".into(),
+            anomalies: vec![mk_anom("AWS Lambda", 80.0, 5.0)],
+        };
+        assert_eq!(anomaly_title_subject(&one_day), "AWS Lambda");
+        let two_day = AnomalyDay {
+            anomalies: vec![
+                mk_anom("AWS Lambda", 80.0, 5.0),
+                mk_anom("Amazon S3", 40.0, 4.0),
+            ],
+            ..one_day.clone()
+        };
+        assert_eq!(
+            anomaly_title_subject(&two_day),
+            "AWS Lambda and 1 more service"
+        );
+        let three_day = AnomalyDay {
+            anomalies: vec![
+                mk_anom("AWS Lambda", 80.0, 5.0),
+                mk_anom("Amazon S3", 40.0, 4.0),
+                mk_anom("Amazon EC2", 90.0, 10.0),
+            ],
+            ..one_day
+        };
+        assert_eq!(
+            anomaly_title_subject(&three_day),
+            "AWS Lambda and 2 more services"
+        );
+
+        assert!(
+            describe_anomaly(&mk_anom("", 25.0, 0.0), "USD", "Whole budget")
+                .contains("Whole budget cost $25.00")
+        );
+        assert!(
+            describe_anomaly(&mk_anom("AWS Lambda", 80.0, 5.0), "USD", "Whole")
+                .contains("16.0 times its usual $5.00")
+        );
+
+        let last_day = NaiveDate::from_ymd_opt(2026, 11, 30).ok_or("date")?;
+        let mk_win = |rule, whole_name| DescribedWindow {
+            noun: "month",
+            is_plan_month: false,
+            last_day,
+            has_later_months: false,
+            year_amount: None,
+            unusual_day_rule: rule,
+            whole_name,
+        };
+        let pct_win = mk_win(
+            Some(UnusualDayRule {
+                unit: UnusualDayUnit::Percent,
+                threshold: 50.0,
+            }),
+            None,
+        );
+        assert!(describe_unusual_day_rule(Some(&pct_win), "USD").contains("50%"));
+        let amt_win = mk_win(
+            Some(UnusualDayRule {
+                unit: UnusualDayUnit::Amount,
+                threshold: 25.0,
+            }),
+            None,
+        );
+        assert!(describe_unusual_day_rule(Some(&amt_win), "USD").contains("$25.00"));
+        let whole_win = mk_win(None, Some("Prod"));
+        assert!(describe_unusual_day_rule(Some(&whole_win), "USD").contains("as a whole"));
+        assert!(!describe_unusual_day_rule(None, "USD").is_empty());
+        Ok(())
+    }
 }

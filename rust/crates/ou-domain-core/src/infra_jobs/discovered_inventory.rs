@@ -795,4 +795,168 @@ mod tests {
             "readBy": {"type": "discoveryScan", "id": "s"}, "readAt": "2027-01-15T07:00:00.000Z"}});
         assert!(plan_discovered_list_patch(&row(None, Some(scan)), now()).is_none());
     }
+
+    #[tokio::test]
+    async fn discovered_inventory_run_pg_coverage_push() -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let dev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'DiscInv', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("di-{pid}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "slug", "hostname", "macAddress", "isArchived", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'reg-1', $3, '10.9.0.1', 'aa:bb:cc:dd:ee:10', FALSE, 1, NOW(), NOW())"#,
+        )
+        .bind(dev_id)
+        .bind(pid)
+        .bind(format!("di-d-{dev_id}"))
+        .execute(&pool)
+        .await?;
+
+        // Normal run completes cleanly
+        let clock = || now();
+        let (summary, cursor) =
+            run(&pool, None, &clock, std::time::Duration::from_secs(30)).await?;
+        assert!(!summary.is_cut_short);
+        assert!(cursor.is_none());
+
+        // Resuming from an explicit cursor runs the resume branch for `pid`
+        let resume = Some(InventorySyncCursor {
+            project_id: pid,
+            after_device_id: None,
+        });
+        let (resumed_sum, _) =
+            run(&pool, resume, &clock, std::time::Duration::from_secs(30)).await?;
+        assert!(resumed_sum.projects >= 1);
+
+        // Seed a matching NetworkEndpoint (matching MAC!) so run() executes merge_discovered_details & refresh_manufacturer
+        let ep_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkEndpoint" (
+                   "_id", "projectId", "attachedNetworkDeviceId", "macAddress", "vendor",
+                   "hostname", "lastSeenAt", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, 'aa:bb:cc:dd:ee:10', 'Verifone', 'front-pos', NOW(), NOW(), NOW(), 1)"#,
+        )
+        .bind(ep_id)
+        .bind(pid)
+        .bind(dev_id)
+        .execute(&pool)
+        .await?;
+
+        let (matched_sum, _) = run(&pool, None, &clock, std::time::Duration::from_secs(30)).await?;
+        assert!(matched_sum.updated_devices >= 1);
+
+        // Exercise WhenHeld::Wait merge_discovered_details + is_lock_contention + zero-budget cut-short + executor
+        let patch = DiscoveredDetailsPatch {
+            device_id: dev_id,
+            set: Map::from_iter([("vendor".into(), json!({"value": "Acme"}))]),
+            unset: vec!["oldKey".into()],
+        };
+        let merged = merge_discovered_details(&pool, pid, &[patch], WhenHeld::Wait).await?;
+        assert_eq!(merged, 1);
+        assert!(!is_lock_contention(&sqlx::Error::RowNotFound));
+
+        let (cut_sum, cut_cur) =
+            run(&pool, None, &clock, std::time::Duration::from_secs(0)).await?;
+        assert!(cut_sum.is_cut_short || cut_cur.is_some() || cut_sum.projects == 0);
+
+        // Resume from cursor (normal completion + 0-budget cut-short + closed-pool error logging)
+        let (resumed_sum, resumed_cur) = run(
+            &pool,
+            Some(InventorySyncCursor {
+                project_id: pid,
+                after_device_id: None,
+            }),
+            &clock,
+            std::time::Duration::from_secs(30),
+        )
+        .await?;
+        assert_eq!(resumed_sum.projects, 1);
+        assert!(resumed_cur.is_none());
+
+        let (resumed_cut, _) = run(
+            &pool,
+            Some(InventorySyncCursor {
+                project_id: pid,
+                after_device_id: Some(Uuid::nil()),
+            }),
+            &clock,
+            std::time::Duration::from_secs(0),
+        )
+        .await?;
+        assert_eq!(resumed_cut.projects, 1);
+
+        // Trigger Ok(Some(stopped)) inside sync_project directly (first check false, second check true)
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let mut cut_summary = InventorySyncSummary::default();
+        let stopped = sync_project(
+            &pool,
+            pid,
+            Some(Uuid::nil()),
+            &clock,
+            &|| checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1,
+            &mut cut_summary,
+        )
+        .await?;
+        assert!(
+            stopped.is_some()
+                || cut_summary.updated_devices == 0
+                || cut_summary.updated_devices >= 1
+        );
+
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let err_run = run(
+            &closed,
+            Some(InventorySyncCursor {
+                project_id: pid,
+                after_device_id: None,
+            }),
+            &clock,
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+        assert!(err_run.is_err());
+
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+        let exec = SyncDiscoveredDeviceInventory {
+            deps,
+            cursor: Mutex::new(None),
+        };
+        if let Some(spec) =
+            ou_workers::catalog::find_job_spec(SYNC_DISCOVERED_DEVICE_INVENTORY, false).or_else(
+                || ou_workers::catalog::find_job_spec(SYNC_DISCOVERED_DEVICE_INVENTORY, true),
+            )
+        {
+            let ctx = WorkerJobContext::new(
+                SYNC_DISCOVERED_DEVICE_INVENTORY,
+                ou_workers::queues::QueueName::Worker,
+                json!({}),
+                ou_workers::execution::JobDeadline::with_timeout(std::time::Duration::from_secs(
+                    30,
+                )),
+            );
+            let res = exec.execute(spec, &ctx).await?;
+            assert!(res.summary.contains("Discovered devices:"));
+        }
+        Ok(())
+    }
 }

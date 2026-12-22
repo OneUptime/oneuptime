@@ -428,6 +428,80 @@ fn cooldown_message(last: DateTime<Utc>, now: DateTime<Utc>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::custom_domain_certificates::orders::{
+        CertificateAuthority, CertificateOrderError, CertificateOrderFailureCause,
+    };
+    use crate::custom_domain_certificates::reach::{DnsLookup, DomainReach};
+    use async_trait::async_trait;
+    use ou_cache::redis_semaphore::Semaphore;
+    use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use parking_lot::Mutex;
+    use sqlx::PgPool;
+
+    #[derive(Debug)]
+    struct FakeCa {
+        pool: PgPool,
+        fail: Mutex<bool>,
+    }
+
+    #[async_trait]
+    impl super::super::orders::CertificateAuthority for FakeCa {
+        fn is_lets_encrypt(&self) -> bool {
+            true
+        }
+        async fn order_and_store(&self, domain: &str) -> Result<(), CertificateOrderError> {
+            if *self.fail.lock() {
+                return Err(CertificateOrderError {
+                    message: "CAA denied".to_string(),
+                    cause: CertificateOrderFailureCause::Caa,
+                });
+            }
+            let now = Utc::now();
+            let _ = sqlx::query(
+                r#"INSERT INTO "AcmeCertificate" ("_id", "domain", "certificate", "certificateKey", "issuedAt", "expiresAt", "version")
+                   VALUES ($1, $2, 'cert', 'key', $3, $4, 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(domain)
+            .bind(now)
+            .bind(now + ChronoDuration::days(90))
+            .execute(&self.pool)
+            .await;
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct FakeReach;
+
+    #[async_trait]
+    impl super::super::reach::DomainReach for FakeReach {
+        async fn get(&self, _url: &str, _target_label: &str) -> Result<u16, String> {
+            Ok(200)
+        }
+    }
+
+    #[derive(Debug)]
+    struct FakeDns;
+
+    #[async_trait]
+    impl DnsLookup for FakeDns {
+        async fn resolve_cname(&self, _name: &str) -> crate::custom_domains::DnsLookupAnswer {
+            crate::custom_domains::DnsLookupAnswer {
+                values: vec!["sp.acme.test.".to_string()],
+                failure: None,
+                error_code: None,
+            }
+        }
+        async fn resolve_addresses(&self, _name: &str) -> crate::custom_domains::DnsLookupAnswer {
+            crate::custom_domains::DnsLookupAnswer {
+                values: Vec::new(),
+                failure: None,
+                error_code: None,
+            }
+        }
+    }
 
     #[test]
     fn the_wait_of_a_reissue_reads_as_node_words_it() {
@@ -449,5 +523,226 @@ mod tests {
             cooldown_message(ago(23, 0), now),
             "A certificate reissue was already requested for this domain in the last 24\u{a0}hours. Certificates are issued by Let's Encrypt, which rate limits how often the same domain can be issued, so a reissue can only be requested once every 24\u{a0}hours. Please try again in 1\u{a0}hour."
         );
+    }
+
+    #[tokio::test]
+    async fn on_demand_order_and_reissue_cover_all_guards_windows_and_outcomes_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let apex_id = Uuid::new_v4();
+        let sp_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'ODCo', $2, 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("od-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "domainVerificationText", "slug", "isVerified", "version")
+               VALUES ($1, $2, 'od.test', $3, $4, TRUE, 1)"#,
+        )
+        .bind(apex_id)
+        .bind(pid)
+        .bind(format!("v-{sfx}"))
+        .bind(format!("dom-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "version")
+               VALUES ($1, $2, 'OD SP', $3, 1)"#,
+        )
+        .bind(sp_id)
+        .bind(pid)
+        .bind(format!("odsp-{sfx}"))
+        .execute(&pool)
+        .await?;
+
+        let cache = Arc::new(LocalCacheBackend::new(1000));
+        let ca = Arc::new(FakeCa {
+            pool: pool.clone(),
+            fail: Mutex::new(false),
+        });
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let orders = super::super::orders::CertificateOrders::new(
+            pool.clone(),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
+            Semaphore::in_process(),
+            Arc::clone(&ca) as Arc<dyn CertificateAuthority>,
+        );
+        let certs = Arc::new(CustomDomainCertificates::new(
+            orders,
+            service,
+            Arc::new(FakeReach) as Arc<dyn DomainReach>,
+            Arc::new(FakeDns) as Arc<dyn DnsLookup>,
+            super::super::domains::CnameTargets {
+                status_page: "sp.acme.test".to_string(),
+                dashboard: String::new(),
+                form: String::new(),
+            },
+        ));
+
+        let d_custom = Uuid::new_v4();
+        let d_unver = Uuid::new_v4();
+        let d_unord = Uuid::new_v4();
+        let d_live = Uuid::new_v4();
+        let d_fail = Uuid::new_v4();
+        for (id, sub, full, ver, custom, ordered) in [
+            (d_custom, "c1", "c1.od.test", true, true, false),
+            (d_unver, "u1", "u1.od.test", false, false, false),
+            (d_unord, "n1", "n1.od.test", true, false, false),
+            (d_live, "l1", "l1.od.test", true, false, true),
+            (d_fail, "f1", "f1.od.test", true, false, false),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "StatusPageDomain"
+                   ("_id", "projectId", "domainId", "statusPageId", "subdomain", "fullDomain",
+                    "cnameVerificationToken", "isCnameVerified", "isCustomCertificate",
+                    "isSslOrdered", "isSslProvisioned", "version")
+                   VALUES ($1, $2, $3, $4, $5, $6, 'tok', $7, $8, $9, FALSE, 1)"#,
+            )
+            .bind(id)
+            .bind(pid)
+            .bind(apex_id)
+            .bind(sp_id)
+            .bind(sub)
+            .bind(full)
+            .bind(ver)
+            .bind(custom)
+            .bind(ordered)
+            .execute(&pool)
+            .await?;
+        }
+
+        let sp = certs.of(CustomDomainKind::StatusPage);
+        let row_custom = sp.find(d_custom).await?.ok_or("custom")?;
+        let row_unord = sp.find(d_unord).await?.ok_or("unord")?;
+        let row_fail = sp.find(d_fail).await?.ok_or("fail")?;
+
+        // 1. order_once_cname_is_verified: custom cert -> Uploaded
+        let r_up = order_once_cname_is_verified(
+            &certs,
+            CustomDomainKind::StatusPage,
+            &row_custom,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(
+            r_up.certificate_status,
+            CustomDomainCertificateStatus::Uploaded
+        );
+
+        // 2. order_once_cname_is_verified: fresh domain orders cert -> Issuing; second click -> Taken -> Issuing
+        let r_ord = order_once_cname_is_verified(
+            &certs,
+            CustomDomainKind::StatusPage,
+            &row_unord,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(
+            r_ord.certificate_status,
+            CustomDomainCertificateStatus::Issuing
+        );
+
+        // 3. Now cert exists in AcmeCertificate, and row_unord still has is_ssl_ordered=false -> records ordered & returns Issued!
+        let r_iss = order_once_cname_is_verified(
+            &certs,
+            CustomDomainKind::StatusPage,
+            &row_unord,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(
+            r_iss.certificate_status,
+            CustomDomainCertificateStatus::Issued
+        );
+
+        // 4. Failing CA -> records failure -> Failed; repeat -> Taken { last_error: Some } -> Failed!
+        *ca.fail.lock() = true;
+        let r_f1 = order_once_cname_is_verified(
+            &certs,
+            CustomDomainKind::StatusPage,
+            &row_fail,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(
+            r_f1.certificate_status,
+            CustomDomainCertificateStatus::Failed
+        );
+        let r_f2 = order_once_cname_is_verified(
+            &certs,
+            CustomDomainKind::StatusPage,
+            &row_fail,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(
+            r_f2.certificate_status,
+            CustomDomainCertificateStatus::Failed
+        );
+        // order_on_demand within window with last_error -> TooManyRequests
+        assert!(matches!(
+            order_on_demand(&certs, CustomDomainKind::StatusPage, &row_fail).await,
+            Err(OnDemandRefusal::TooManyRequests(_))
+        ));
+
+        // 5. order_on_demand fresh domain succeeds, repeat within window -> TooManyRequests
+        *ca.fail.lock() = false;
+        let row_live = sp.find(d_live).await?.ok_or("live")?;
+        let od_ok = order_on_demand(&certs, CustomDomainKind::StatusPage, &row_live).await?;
+        assert_eq!(od_ok, CertificateOrderOutcome::Ordered);
+        assert!(matches!(
+            order_on_demand(&certs, CustomDomainKind::StatusPage, &row_live).await,
+            Err(OnDemandRefusal::TooManyRequests(_))
+        ));
+
+        // 6. reissue guards: NotFound, custom cert, unverified CNAME, not ordered, lock contention, ok, cooldown!
+        assert!(matches!(
+            reissue(&certs, CustomDomainKind::StatusPage, Uuid::new_v4()).await,
+            Err(OnDemandRefusal::BadData(_))
+        ));
+        assert!(matches!(
+            reissue(&certs, CustomDomainKind::StatusPage, d_custom).await,
+            Err(OnDemandRefusal::BadData(_))
+        ));
+        assert!(matches!(
+            reissue(&certs, CustomDomainKind::StatusPage, d_unver).await,
+            Err(OnDemandRefusal::BadData(_))
+        ));
+        assert!(matches!(
+            reissue(&certs, CustomDomainKind::StatusPage, d_fail).await,
+            Err(OnDemandRefusal::BadData(_))
+        ));
+        if let Some(held) = certs.orders().try_lock("l1.od.test").await {
+            assert!(matches!(
+                reissue(&certs, CustomDomainKind::StatusPage, d_live).await,
+                Err(OnDemandRefusal::TooManyRequests(_))
+            ));
+            certs.orders().release(held).await;
+        }
+        reissue(&certs, CustomDomainKind::StatusPage, d_live).await?;
+        // Immediate second reissue -> cooldown TooManyRequests
+        assert!(matches!(
+            reissue(&certs, CustomDomainKind::StatusPage, d_live).await,
+            Err(OnDemandRefusal::TooManyRequests(_))
+        ));
+
+        // OnDemandRefusal::of Unavailable logs and returns Failed
+        let unavail = OnDemandRefusal::of(
+            "x.od.test",
+            &OrderFailure::Unavailable("db down".to_string()),
+        );
+        assert!(matches!(unavail, OnDemandRefusal::Failed(_)));
+        Ok(())
     }
 }

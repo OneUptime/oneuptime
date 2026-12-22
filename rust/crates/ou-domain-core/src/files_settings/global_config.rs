@@ -1260,13 +1260,17 @@ pub(super) fn maker_name(user: &UserRecord) -> Option<String> {
 mod tests {
     use super::*;
     use crate::build_router;
-    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore};
+    use crate::state::{
+        CoreDomainConfig, CoreStore, GlobalConfigState, GlobalConfigStore, InMemoryCoreStore,
+        ProjectRecord, ServerAlertDestination, UserRecord,
+    };
     use axum::body::Body;
     use axum::http::{Method, Request};
     use axum::routing::post as axum_post;
     use axum::Router;
     use http_body_util::BodyExt as _;
     use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
+    use ou_cache::LocalCacheBackend;
     use tokio::net::TcpListener;
     use tower::ServiceExt as _;
 
@@ -1449,6 +1453,338 @@ mod tests {
         )
         .await?;
         assert_eq!(st, StatusCode::OK, "{http_res}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn global_config_channels_checklist_retention_destinations_and_helpers_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Pure helpers: channel_failure, build_server_channel_status, destination_row, maker_name
+        let cred_fail = json!({
+            "email": {
+                "credentialsProblem": "401 Unauthorized",
+                "credentialsFailingSince": "2026-12-01T00:00:00Z",
+                "credentialsCheckedAt": "2026-12-01T01:00:00Z"
+            },
+            "sms": {
+                "deliveryFailingSince": "2026-12-01T00:00:00Z",
+                "lastDeliveryFailure": "Carrier rejected",
+                "credentialsCheckedAt": "2026-12-01T01:00:00Z",
+                "credentialsUnchecked": "skipped"
+            },
+            "call": {
+                "lastWorkedAt": "2026-12-01T00:00:00Z"
+            }
+        });
+        let st_email = build_server_channel_status("email", true, None, Some(&cred_fail));
+        assert_eq!(st_email["state"], "failing");
+        assert_eq!(st_email["isCredentialsRefused"], true);
+        let st_sms = build_server_channel_status("sms", true, None, Some(&cred_fail));
+        assert_eq!(st_sms["state"], "failing");
+        assert_eq!(st_sms["isUndelivered"], true);
+        assert_eq!(st_sms["credentialsUnchecked"], "skipped");
+        let st_call = build_server_channel_status("call", true, None, Some(&cred_fail));
+        assert_eq!(st_call["state"], "working");
+        let st_untested = build_server_channel_status("push", true, None, None);
+        assert_eq!(st_untested["state"], "untested");
+        for ch in ["email", "sms", "call", "push", "other"] {
+            assert_eq!(
+                build_server_channel_status(ch, false, None, None)["state"],
+                "not-set-up"
+            );
+        }
+
+        let pd_eu = destination_row(&ServerAlertDestination {
+            id: "d1".into(),
+            kind: "pagerDuty".into(),
+            name: "PD EU".into(),
+            target: "rk".into(),
+            secret: None,
+            key: Some("rk".into()),
+            region: Some("eu".into()),
+            on_call_policy_id: None,
+            added_at: Some("2026-12-01T00:00:00Z".into()),
+        });
+        assert!(pd_eu["target"]
+            .as_str()
+            .unwrap_or("")
+            .contains("events.eu.pagerduty.com"));
+        let og_eu = destination_row(&ServerAlertDestination {
+            id: "d2".into(),
+            kind: "opsgenie".into(),
+            name: "OG EU".into(),
+            target: "ak".into(),
+            secret: None,
+            key: Some("ak".into()),
+            region: Some("eu".into()),
+            on_call_policy_id: None,
+            added_at: Some("2026-12-01T00:00:00Z".into()),
+        });
+        assert!(og_eu["target"]
+            .as_str()
+            .unwrap_or("")
+            .contains("api.eu.opsgenie.com"));
+        assert_eq!(
+            maker_name(&UserRecord::new("u1", "a@b.com", "")).as_deref(),
+            Some("a@b.com")
+        );
+        assert_eq!(
+            maker_name(&UserRecord::new("u2", "", "Alice")).as_deref(),
+            Some("Alice")
+        );
+        assert_eq!(maker_name(&UserRecord::new("u3", "", "")), None);
+
+        // 2. Routes via Router: sending_status, messaging_channel_status, update_status,
+        //    setup_checklist choice/hide, retention_projects_reached, twilio/email_environment,
+        //    alert destinations add/list/remove/test
+        let store = Arc::new(InMemoryCoreStore::new());
+        let auth = Arc::new(InMemoryAuthResolver::new("gc-cov-jwt"));
+        let uid = Uuid::new_v4().to_string();
+        let pid = Uuid::new_v4().to_string();
+        let mut proj = ProjectRecord::new(&pid, "Alert Target Proj");
+        proj.retention.incident_days = 180;
+        proj.retention.alert_days = 30;
+        proj.retention.eligible_incidents = 5;
+        store.insert_project(proj);
+        let mut admin = UserRecord::new(&uid, "adm@example.com", "Admin");
+        admin.is_master_admin = true;
+        store.insert_user(admin);
+
+        store
+            .set_global_config(GlobalConfigState {
+                email_configured: true,
+                twilio_configured: true,
+                whatsapp_set_up: true,
+                telegram_set_up: true,
+                server_sending_health: Some(json!({
+                    "whatsapp": { "failingSince": "2026-12-01T00:00:00Z", "lastFailure": "rate limit" },
+                    "telegram": { "lastSucceededAt": "2026-12-01T00:00:00Z" }
+                })),
+                ..GlobalConfigState::default()
+            })
+            .await?;
+
+        let tok_gc = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.clone(),
+            session_id: Some("sess-gc".into()),
+            is_master_admin: true,
+            exp: None,
+        })?;
+
+        let mut domain_state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            Arc::clone(&auth) as Arc<dyn AuthResolver>,
+            Arc::clone(&store) as Arc<dyn CoreStore>,
+        );
+        domain_state.cache = Some(Arc::new(LocalCacheBackend::new(1000)));
+        let app = build_router(Arc::new(domain_state));
+
+        let (st, ss) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/sending-status",
+            &tok_gc,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ss["emailConfigured"], true);
+
+        let (st, mcs) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/messaging-channel-status",
+            &tok_gc,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{mcs}");
+
+        let (st, _) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/update-status",
+            &tok_gc,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, tw) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/twilio-environment",
+            &tok_gc,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(tw["configured"], true);
+
+        let (st, em) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/email-environment",
+            &tok_gc,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(em["configured"], true);
+
+        // Retention projects reached (with kind+max, invalid partial query, and summary)
+        let (st, r1) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/resolved-record-retention/projects-reached?kind=Incident&maximumInDays=90",
+            &tok_gc,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(r1["count"], 1);
+        let (st, r2) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/resolved-record-retention/projects-reached?kind=Alert&maximumInDays=90",
+            &tok_gc,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(r2["count"], 0);
+        let (st, _) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/resolved-record-retention/projects-reached?kind=Invalid",
+            &tok_gc,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, r3) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/resolved-record-retention/projects-reached",
+            &tok_gc,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(r3["projectsReached"], 1);
+
+        // Setup checklist choice (invalid, valid set, clear null) & hide/unhide
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/setup-checklist/choice",
+            &tok_gc,
+            Some(json!({"check": "sms-and-calls", "choice": "bogus"})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/setup-checklist/choice",
+            &tok_gc,
+            Some(json!({"check": "sms-and-calls", "choice": "skipped"})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/setup-checklist/choice",
+            &tok_gc,
+            Some(json!({"check": "sms-and-calls", "choice": null})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/setup-checklist/hide",
+            &tok_gc,
+            Some(json!({"hidden": true})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/setup-checklist/hide",
+            &tok_gc,
+            Some(json!({"hidden": false})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        // Server alert destinations: add projectOnThisServer (missing -> 400, valid -> 200), list, test, remove
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/server-alerts/destinations",
+            &tok_gc,
+            Some(json!({"destination": {"kind": "projectOnThisServer", "name": "Missing", "projectId": Uuid::new_v4()}})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, added) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/server-alerts/destinations",
+            &tok_gc,
+            Some(json!({"destination": {"kind": "projectOnThisServer", "name": "Ops", "projectId": pid}})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{added}");
+        let dest_id = added["destinations"][0]["id"]
+            .as_str()
+            .ok_or("dest id")?
+            .to_string();
+        assert_eq!(added["destinations"][0]["target"], "Alert Target Proj");
+
+        let (st, _) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/server-alerts/destinations",
+            &tok_gc,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/server-alerts/destinations/test",
+            &tok_gc,
+            Some(json!({"id": dest_id})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, rm) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/server-alerts/destinations/remove",
+            &tok_gc,
+            Some(json!({"id": dest_id})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(rm["removed"], true);
+
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/server-alerts/destinations/test",
+            &tok_gc,
+            Some(json!({"id": dest_id})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
         Ok(())
     }
 }

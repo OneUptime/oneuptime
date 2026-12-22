@@ -1897,4 +1897,124 @@ mod tests {
             .any(|m| m.block.as_deref() == Some("unreadable")));
         Ok(())
     }
+
+    #[tokio::test]
+    async fn published_metrics_coverage_push_settings_errors_and_db_loading(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. validate_azure_app_settings, read_error_to_domain, read_string_attributes
+        let mut s_az = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "azure".into(),
+            config: Map::from_iter([("cloud".into(), json!("china"))]),
+            secrets: Map::new(),
+        };
+        assert!(validate_azure_app_settings(&s_az).is_err());
+        s_az.config.insert("cloud".into(), json!("usgov"));
+        s_az.config.insert("clientId".into(), json!("not-guid"));
+        assert!(validate_azure_app_settings(&s_az).is_err());
+        s_az.config.insert(
+            "clientId".into(),
+            json!("11111111-1111-1111-1111-111111111111"),
+        );
+        assert!(validate_azure_app_settings(&s_az)?);
+        s_az.config.remove("cloud");
+        assert!(!validate_azure_app_settings(&s_az)?);
+
+        assert!(matches!(
+            read_error_to_domain(ReadError::BudgetSpent),
+            DomainError::BadData(_)
+        ));
+        assert!(matches!(
+            read_error_to_domain(ReadError::Cloud(CloudError::settings("bad"))),
+            DomainError::BadData(_)
+        ));
+        let attrs = read_string_attributes(Some(&json!({"": "skip", "a": "  ", "k": "v", "n": 5})));
+        assert_eq!(attrs.get("k").map(String::as_str), Some("v"));
+        assert_eq!(attrs.len(), 1);
+
+        // 2. load_connection_for_resource with real PG (missing conn, wrong provider, disabled, enabled)
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let cid_dis = Uuid::new_v4();
+        let cid_ok = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'PubMet', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("pub-met-{pid}"))
+        .execute(&pool)
+        .await?;
+        for (cid, prov, en) in [(cid_dis, "aws", false), (cid_ok, "aws", true)] {
+            sqlx::query(
+                r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "config", "secrets", "isEnabled", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, 'c', $3, '{}'::jsonb, '{}', $4, 1, NOW(), NOW())"#,
+            )
+            .bind(cid)
+            .bind(pid)
+            .bind(prov)
+            .bind(en)
+            .execute(&pool)
+            .await?;
+        }
+        let mk_ctx = |conn: Option<String>, prov: &str| CloudResourceMetricsContext {
+            resource_id: Uuid::new_v4().to_string(),
+            project_id: pid.to_string(),
+            name: "vm-1".to_string(),
+            provider: prov.to_string(),
+            resource_type: "AWS::EC2::Instance".to_string(),
+            provider_resource_id: Some("i-1".to_string()),
+            account_id: Some("123456789012".to_string()),
+            region: Some("us-east-1".to_string()),
+            telemetry_attributes: None,
+            connection_id: conn,
+            read_interval_in_minutes: 5,
+            added_metrics: Vec::new(),
+            sibling_resources: Vec::new(),
+        };
+        assert!(
+            load_connection_for_resource(&pool, &pid.to_string(), &mk_ctx(None, "aws"))
+                .await
+                .is_err()
+        );
+        assert!(load_connection_for_resource(
+            &pool,
+            "bad-uuid",
+            &mk_ctx(Some(cid_ok.to_string()), "aws")
+        )
+        .await
+        .is_err());
+        assert!(load_connection_for_resource(
+            &pool,
+            &pid.to_string(),
+            &mk_ctx(Some(Uuid::new_v4().to_string()), "aws")
+        )
+        .await
+        .is_err());
+        assert!(load_connection_for_resource(
+            &pool,
+            &pid.to_string(),
+            &mk_ctx(Some(cid_ok.to_string()), "gcp")
+        )
+        .await
+        .is_err());
+        assert!(load_connection_for_resource(
+            &pool,
+            &pid.to_string(),
+            &mk_ctx(Some(cid_dis.to_string()), "aws")
+        )
+        .await
+        .is_err());
+        let loaded = load_connection_for_resource(
+            &pool,
+            &pid.to_string(),
+            &mk_ctx(Some(cid_ok.to_string()), "aws"),
+        )
+        .await?;
+        assert_eq!(loaded.id, cid_ok);
+        Ok(())
+    }
 }

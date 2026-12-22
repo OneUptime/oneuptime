@@ -983,6 +983,7 @@ pub fn service_of(pool: &PgPool) -> Arc<PgService> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_cache::LocalCacheBackend;
     use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 
     fn props_with(rows: Vec<UserPermission>, user: &str) -> InteractionProps {
@@ -1040,5 +1041,291 @@ mod tests {
         assert!(json["skipped"][0].get("detail").is_none());
         assert!(json.get("start").is_none());
         assert_eq!(json["groupSections"], 0);
+    }
+
+    #[test]
+    fn coverage_push_person_who_and_channel_counting() {
+        let named = Person {
+            id: "u1".to_string(),
+            name: "Alice".to_string(),
+            email: "alice@example.com".to_string(),
+        };
+        assert_eq!(named.who(), "Alice");
+        let email_only = Person {
+            id: "u2".to_string(),
+            name: String::new(),
+            email: "bob@example.com".to_string(),
+        };
+        assert_eq!(email_only.who(), "bob@example.com");
+        let id_only = Person {
+            id: "u3".to_string(),
+            name: String::new(),
+            email: String::new(),
+        };
+        assert_eq!(id_only.who(), "u3");
+
+        let mut res = SendResult::new(Utc::now());
+        res.count_channel(ChannelResult {
+            channel_name: "#ops".to_string(),
+            channel_id: Some("C1".to_string()),
+            thread_id: None,
+            is_posted: true,
+            reason: None,
+        });
+        res.count_channel(ChannelResult {
+            channel_name: "#priv".to_string(),
+            channel_id: None,
+            thread_id: None,
+            is_posted: false,
+            reason: Some("not_in_channel".to_string()),
+        });
+        assert_eq!(res.channels, 1);
+        assert_eq!(res.skipped.len(), 1);
+        assert_eq!(res.skipped[0].reason, SkipReason::NotPosted);
+    }
+
+    #[tokio::test]
+    async fn coverage_push_report_sender_pg_ch_paths() -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let Some((_ch_db, ch)) =
+            ou_db_ch::testing::fresh_clickhouse_tables(&["CloudCostV1"]).await?
+        else {
+            return Ok(());
+        };
+        let svc = service_of(&pool);
+        let deps_no_ch = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&svc),
+            Arc::new(LocalCacheBackend::new(64)),
+        );
+        assert!(ReportSender::from_executor_deps(&deps_no_ch).is_err());
+
+        let mut deps = deps_no_ch;
+        deps.clickhouse = Some(ch.clone());
+        let sender = ReportSender::from_executor_deps(&deps)?;
+        assert!(format!("{sender:?}").contains("ReportSender"));
+        let _ = sender.pool();
+
+        let project_id = Uuid::new_v4();
+        let owner_user_id = Uuid::new_v4();
+        let viewer_user_id = Uuid::new_v4();
+        let non_member_user_id = Uuid::new_v4();
+        let owner_team_id = Uuid::new_v4();
+        let group_team_id = Uuid::new_v4();
+        let view_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        let shared_group_id = Uuid::new_v4();
+        let report_id = Uuid::new_v4();
+        let report_no_setter_id = Uuid::new_v4();
+        let report_unauth_setter_id = Uuid::new_v4();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'CostRepProj', $2, 1)"#)
+            .bind(project_id)
+            .bind(format!("cost-rep-{project_id}"))
+            .execute(&pool)
+            .await?;
+        for (uid, name, email) in [
+            (
+                owner_user_id,
+                "Owner",
+                format!("owner-{owner_user_id}@example.com"),
+            ),
+            (
+                viewer_user_id,
+                "Viewer",
+                format!("viewer-{viewer_user_id}@example.com"),
+            ),
+            (
+                non_member_user_id,
+                "Outsider",
+                format!("outsider-{non_member_user_id}@example.com"),
+            ),
+        ] {
+            sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, $2, $3, $4, 1)"#)
+                .bind(uid)
+                .bind(email)
+                .bind(name)
+                .bind(format!("user-{uid}"))
+                .execute(&pool)
+                .await?;
+        }
+        for (tid, name) in [(owner_team_id, "Owners"), (group_team_id, "GroupTeam")] {
+            sqlx::query(r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, $3, $4, 1)"#)
+                .bind(tid)
+                .bind(project_id)
+                .bind(name)
+                .bind(format!("team-{tid}"))
+                .execute(&pool)
+                .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "version")
+               VALUES ($1, $2, $3, $4, TRUE, 1), ($5, $2, $6, $7, TRUE, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(owner_team_id)
+        .bind(owner_user_id)
+        .bind(Uuid::new_v4())
+        .bind(group_team_id)
+        .bind(viewer_user_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "projectId", "teamId", "permission", "version")
+               VALUES ($1, $2, $3, 'ProjectOwner', 1), ($4, $2, $5, 'ProjectMember', 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(owner_team_id)
+        .bind(Uuid::new_v4())
+        .bind(group_team_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "CloudCostView" ("_id", "projectId", "name", "version") VALUES ($1, $2, 'EngView', 1)"#)
+            .bind(view_id)
+            .bind(project_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostGroup" ("_id", "projectId", "cloudCostViewId", "name", "order", "teamId", "isShared", "version")
+               VALUES ($1, $2, $3, 'Core', 1, $4, FALSE, 1), ($5, $2, $3, 'Shared', 2, $4, TRUE, 1)"#,
+        )
+        .bind(group_id)
+        .bind(project_id)
+        .bind(view_id)
+        .bind(group_team_id)
+        .bind(shared_group_id)
+        .execute(&pool)
+        .await?;
+
+        // Report 1: CostView + isSentToGroupTeams + email + slack + teams channels + authorized setter
+        sqlx::query(
+            r##"INSERT INTO "CloudCostReport" ("_id", "projectId", "name", "isEnabled", "scope", "cloudCostViewId", "period", "recurringInterval", "isSentToGroupTeams", "emailAddresses", "slackChannelNames", "microsoftTeamsChannelNames", "microsoftTeamsTeamName", "outsideRecipientsSetByUserId", "version")
+               VALUES ($1, $2, 'Weekly Cost', TRUE, 'CostView', $3, 'LastWeek', '{"intervalType":"Weeks","intervalCount":1}'::jsonb, TRUE, '["ext@example.com"]'::jsonb, '["#finops"]'::jsonb, '["General"]'::jsonb, 'MissingTeam', $4, 1)"##,
+        )
+        .bind(report_id)
+        .bind(project_id)
+        .bind(view_id)
+        .bind(owner_user_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostReportUser" ("cloudCostReportId", "userId") VALUES ($1, $2), ($1, $3)"#,
+        )
+        .bind(report_id)
+        .bind(owner_user_id)
+        .bind(non_member_user_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostReportTeam" ("cloudCostReportId", "teamId") VALUES ($1, $2)"#,
+        )
+        .bind(report_id)
+        .bind(owner_team_id)
+        .execute(&pool)
+        .await?;
+
+        // Report 2: outside recipients with NO setter -> NoOutsideSetter
+        sqlx::query(
+            r#"INSERT INTO "CloudCostReport" ("_id", "projectId", "name", "isEnabled", "scope", "period", "recurringInterval", "emailAddresses", "version")
+               VALUES ($1, $2, 'NoSetter', TRUE, 'AllAccounts', 'LastWeek', '{"intervalType":"Weeks","intervalCount":1}'::jsonb, '["ext2@example.com"]'::jsonb, 1)"#,
+        )
+        .bind(report_no_setter_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        // Report 3: outside recipients with unauthorized setter -> OutsideSetterMayNot
+        sqlx::query(
+            r#"INSERT INTO "CloudCostReport" ("_id", "projectId", "name", "isEnabled", "scope", "period", "recurringInterval", "emailAddresses", "outsideRecipientsSetByUserId", "version")
+               VALUES ($1, $2, 'UnauthSetter', TRUE, 'AllAccounts', 'LastWeek', '{"intervalType":"Weeks","intervalCount":1}'::jsonb, '["ext3@example.com"]'::jsonb, $3, 1)"#,
+        )
+        .bind(report_unauth_setter_id)
+        .bind(project_id)
+        .bind(non_member_user_id)
+        .execute(&pool)
+        .await?;
+
+        let now = Utc::now();
+        // Missing report
+        let missing = sender.send(&Uuid::new_v4().to_string(), now, None).await?;
+        assert_eq!(missing.errors, vec![WHAT_REPORT_NOT_FOUND_SAYS.to_string()]);
+
+        // Report 1 full send (hits audiences, team members, group sections, MayNotRead, send_to_person, send_outside, email, Slack & Teams channels)
+        let r1 = sender.send(&report_id.to_string(), now, None).await?;
+        assert!(r1.start.is_some());
+        assert!(r1
+            .skipped
+            .iter()
+            .any(|s| s.reason == SkipReason::MayNotRead));
+
+        // Report 1 only_to_user_id
+        let _r1_only = sender
+            .send(
+                &report_id.to_string(),
+                now,
+                Some(&owner_user_id.to_string()),
+            )
+            .await?;
+
+        // Report 2 -> NoOutsideSetter
+        let r2 = sender
+            .send(&report_no_setter_id.to_string(), now, None)
+            .await?;
+        assert!(r2
+            .skipped
+            .iter()
+            .any(|s| s.reason == SkipReason::NoOutsideSetter));
+
+        // Report 3 -> OutsideSetterMayNot
+        let r3 = sender
+            .send(&report_unauth_setter_id.to_string(), now, None)
+            .await?;
+        assert!(r3
+            .skipped
+            .iter()
+            .any(|s| s.reason == SkipReason::OutsideSetterMayNot));
+
+        // ReportReader & send_copy edge paths
+        let reader = ReportReader::new(pool.clone(), ch, "https://example.test/dashboard");
+        assert_eq!(reader.project_name("not-a-uuid").await?, "");
+        assert!(reader
+            .read_for(
+                &Uuid::new_v4().to_string(),
+                &InteractionProps::root(),
+                &project_id.to_string(),
+                now
+            )
+            .await
+            .is_err());
+        let mail = deps.effective_mail_service();
+        assert!(send_copy(
+            &reader,
+            &mail,
+            &report_id.to_string(),
+            "not-a-uuid",
+            &InteractionProps::root(),
+            &project_id.to_string(),
+            now
+        )
+        .await
+        .is_err());
+        let _ = send_copy(
+            &reader,
+            &mail,
+            &report_id.to_string(),
+            &owner_user_id.to_string(),
+            &InteractionProps::root(),
+            &project_id.to_string(),
+            now,
+        )
+        .await;
+        let _ = language_of(&pool, "not-a-uuid").await;
+        let _ = sender.people(&["not-a-uuid".to_string()]).await?;
+        assert!(sender.members_of(&[]).await?.is_empty());
+        Ok(())
     }
 }

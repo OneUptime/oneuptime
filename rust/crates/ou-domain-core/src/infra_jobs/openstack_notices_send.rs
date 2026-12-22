@@ -1410,4 +1410,657 @@ mod tests {
         assert_eq!(closing_event_of("Incident Opened"), "Incident Resolved");
         assert_eq!(closing_event_of("Maintenance Planned"), "Maintenance Ended");
     }
+
+    #[tokio::test]
+    async fn openstack_notices_send_states_and_ssrf_target_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. over_states & resolved_states with built-in and custom intermediate/trailing states
+        let sm_rows = vec![
+            StateListRow {
+                id: "s-sched".into(),
+                name: "Scheduled".into(),
+                order: Some(1.0),
+                created_at: None,
+                flags: vec!["isScheduledState"],
+            },
+            StateListRow {
+                id: "s-pre".into(),
+                name: "Prep".into(),
+                order: Some(2.0),
+                created_at: None,
+                flags: Vec::new(),
+            },
+            StateListRow {
+                id: "s-on".into(),
+                name: "Ongoing".into(),
+                order: Some(3.0),
+                created_at: None,
+                flags: vec!["isOngoingState"],
+            },
+            StateListRow {
+                id: "s-custom-on".into(),
+                name: "InWork".into(),
+                order: Some(4.0),
+                created_at: None,
+                flags: Vec::new(),
+            },
+            StateListRow {
+                id: "s-end".into(),
+                name: "Ended".into(),
+                order: Some(5.0),
+                created_at: None,
+                flags: vec!["isEndedState"],
+            },
+            StateListRow {
+                id: "s-post".into(),
+                name: "Archived".into(),
+                order: Some(6.0),
+                created_at: None,
+                flags: Vec::new(),
+            },
+        ];
+        let over = over_states(&sm_rows);
+        assert!(over.contains("s-end"));
+        assert!(over.contains("s-post"));
+        assert!(!over.contains("s-sched"));
+        assert!(!over.contains("s-on"));
+        assert!(!over.contains("s-custom-on"));
+
+        let inc_rows = vec![
+            StateListRow {
+                id: "i-open".into(),
+                name: "Open".into(),
+                order: Some(1.0),
+                created_at: None,
+                flags: vec!["isCreatedState"],
+            },
+            StateListRow {
+                id: "i-res".into(),
+                name: "Resolved".into(),
+                order: Some(2.0),
+                created_at: None,
+                flags: vec!["isResolvedState"],
+            },
+            StateListRow {
+                id: "i-closed".into(),
+                name: "Closed".into(),
+                order: Some(3.0),
+                created_at: None,
+                flags: Vec::new(),
+            },
+        ];
+        let resolved = resolved_states(&inc_rows);
+        assert!(resolved.contains("i-res"));
+        assert!(resolved.contains("i-closed"));
+        assert!(!resolved.contains("i-open"));
+
+        // 2. resolve_target across URL errors, schemes, private/forbidden/loopback/public IPs, domains
+        let strict = SsrfPolicy::default();
+        assert!(resolve_target(&strict, "not-a-url").await.is_err());
+        assert!(resolve_target(&strict, "ftp://example.com/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "https://10.0.0.1/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "https://127.0.0.1/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "https://[::1]/hook").await.is_err());
+        assert!(
+            resolve_target(&strict, "https://metadata.google.internal/hook")
+                .await
+                .is_err()
+        );
+        assert!(resolve_target(&strict, "https://svc.local/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "https://nonexistent.invalid/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "https://93.184.216.34/hook")
+            .await
+            .is_ok());
+
+        // 3. is_project_blocked on closed pool returns false safely, and request_error formats transport errors
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        assert!(!is_project_blocked(&closed, Uuid::new_v4()).await);
+
+        let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+            .timeout(Duration::from_millis(200))
+            .build()?;
+        if let Err(err) = client.get("http://127.0.0.1:1/hook").send().await {
+            assert!(!request_error(&err, Duration::from_secs(5)).is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn openstack_notices_send_pg_end_to_end_closes_retries_status_page_and_webhooks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let mut cfg = ou_db_pg::PgServiceConfig::default();
+        ou_model_hooks::register_model_hooks(
+            &mut cfg.hooks,
+            &ou_model_hooks::ModelHookDeps::default().with_postgres(pool.clone()),
+        )?;
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            cfg,
+        ));
+
+        // Local webhook server with 200, 429 retryable, 400 permanent fail, and >16KB oversized response
+        let app = axum::Router::new()
+            .route(
+                "/ok",
+                axum::routing::post(|| async { (axum::http::StatusCode::OK, "accepted") }),
+            )
+            .route(
+                "/retry",
+                axum::routing::post(|| async {
+                    (axum::http::StatusCode::TOO_MANY_REQUESTS, "slow down")
+                }),
+            )
+            .route(
+                "/fail",
+                axum::routing::post(|| async { (axum::http::StatusCode::BAD_REQUEST, "bad") }),
+            )
+            .route(
+                "/huge",
+                axum::routing::post(|| async {
+                    (
+                        axum::http::StatusCode::OK,
+                        "x".repeat(WEBHOOK_MAX_RESPONSE_BYTES + 64),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let env = ou_config::EnvSource::from_pairs([
+            ("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true"),
+            ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
+            ("ENCRYPTION_SECRET", ""),
+        ]);
+        let mut deps = ExecutorDeps::new(
+            pool.clone(),
+            service,
+            Arc::new(ou_cache::LocalCacheBackend::new(1000)),
+        );
+        deps.env = Arc::new(env);
+
+        // Seed Project, OpenStackCloud, OpenStackProject, MonitorStatus, Monitor, StatusPage, IncidentState, Incident
+        let pid = Uuid::new_v4();
+        let cloud_id = Uuid::new_v4();
+        let os_proj_id = "os-proj-1";
+        let mon_id = Uuid::new_v4();
+        let ms_op = Uuid::new_v4();
+        let ms_off = Uuid::new_v4();
+        let sp_id = Uuid::new_v4();
+        let is_open = Uuid::new_v4();
+        let is_res = Uuid::new_v4();
+        let sev_id = Uuid::new_v4();
+        let inc_resolved = Uuid::new_v4();
+        let inc_open = Uuid::new_v4();
+        let sm_ended_state = Uuid::new_v4();
+        let sm_ended = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'OS Notice Proj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("os-n-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "OpenStackCloud" ("_id", "projectId", "name", "slug", "authUrl", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Cloud 1', 'cloud-1', 'https://keystone.example/v3', NOW(), NOW(), 1)"#,
+        )
+        .bind(cloud_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "OpenStackResource" ("_id", "projectId", "openStackCloudId", "kind", "externalId", "name", "lastSeenAt", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, 'Project', $4, 'Tenant A', NOW(), NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(cloud_id)
+        .bind(os_proj_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "isOperationalState", "isOfflineState", "priority", "createdAt", "updatedAt", "version")
+               VALUES ($1, $3, 'Operational', 'op', '#00aa00', TRUE, FALSE, 1, NOW(), NOW(), 1),
+                      ($2, $3, 'Offline', 'off', '#cc0000', FALSE, TRUE, 2, NOW(), NOW(), 1)"#,
+        )
+        .bind(ms_op)
+        .bind(ms_off)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Compute Row', 'compute-row', 'Manual', $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(mon_id)
+        .bind(pid)
+        .bind(ms_op)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Tenant Status', 'tenant-status', NOW(), NOW(), 1)"#,
+        )
+        .bind(sp_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Critical', 'critical', '#ff0000', 1, NOW(), NOW(), 1)"#,
+        )
+        .bind(sev_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState", "createdAt", "updatedAt", "version")
+               VALUES ($1, $3, 'Investigating', 'inv', '#ff0000', 1, TRUE, FALSE, NOW(), NOW(), 1),
+                      ($2, $3, 'Resolved', 'res', '#00aa00', 2, FALSE, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(is_open)
+        .bind(is_res)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "declaredAt", "createdAt", "updatedAt", "version")
+               VALUES ($1, $3, 'Resolved Inc', 'res-inc', $4, $6, NOW(), NOW(), NOW(), 1),
+                      ($2, $3, 'Open Inc', 'open-inc', $5, $6, NOW(), NOW(), NOW(), 1)"#,
+        )
+        .bind(inc_resolved)
+        .bind(inc_open)
+        .bind(pid)
+        .bind(is_res)
+        .bind(is_open)
+        .bind(sev_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "projectId", "name", "slug", "color", "order", "isEndedState", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Ended', 'ended', '#00aa00', 2, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(sm_ended_state)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance" ("_id", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Ended Maint', 'ended-m', $3, NOW() - INTERVAL '2 hours', NOW() - INTERVAL '1 hour', NOW(), NOW(), 1)"#,
+        )
+        .bind(sm_ended)
+        .bind(pid)
+        .bind(sm_ended_state)
+        .execute(&pool)
+        .await?;
+
+        // Notices: status page, webhook ok/retry/fail/huge, email, and disarmed notice
+        let n_sp = Uuid::new_v4();
+        let n_wh_ok = Uuid::new_v4();
+        let n_wh_retry = Uuid::new_v4();
+        let n_wh_fail = Uuid::new_v4();
+        let n_wh_huge = Uuid::new_v4();
+        let n_email = Uuid::new_v4();
+        let n_off = Uuid::new_v4();
+
+        let sp_rows = json!([{ "monitorId": mon_id.to_string(), "service": "Compute", "regionName": "RegionOne" }]);
+        let wh_ok_url = format!("{base}/ok");
+        let wh_retry_url = format!("{base}/retry");
+        let wh_fail_url = format!("{base}/fail");
+        let wh_huge_url = format!("{base}/huge");
+
+        for (nid, email, wh, sp, rows, enabled, preview_rec) in [
+            (
+                n_sp,
+                None,
+                None,
+                Some(sp_id),
+                Some(sp_rows.clone()),
+                true,
+                format!("statusPage:{sp_id}"),
+            ),
+            (
+                n_wh_ok,
+                None,
+                Some(wh_ok_url.as_str()),
+                None,
+                None,
+                true,
+                format!("webhook:{wh_ok_url}"),
+            ),
+            (
+                n_wh_retry,
+                None,
+                Some(wh_retry_url.as_str()),
+                None,
+                None,
+                true,
+                format!("webhook:{wh_retry_url}"),
+            ),
+            (
+                n_wh_fail,
+                None,
+                Some(wh_fail_url.as_str()),
+                None,
+                None,
+                true,
+                format!("webhook:{wh_fail_url}"),
+            ),
+            (
+                n_wh_huge,
+                None,
+                Some(wh_huge_url.as_str()),
+                None,
+                None,
+                true,
+                format!("webhook:{wh_huge_url}"),
+            ),
+            (
+                n_email,
+                Some("tenant@example.com"),
+                None,
+                None,
+                None,
+                true,
+                "email:tenant@example.com".to_string(),
+            ),
+            (
+                n_off,
+                Some("off@example.com"),
+                None,
+                None,
+                None,
+                false,
+                "email:off@example.com".to_string(),
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "OpenStackProjectNotice" (
+                       "_id", "projectId", "openStackCloudId", "openStackProjectId",
+                       "email", "webhookUrl", "statusPageId", "statusPageRows",
+                       "isEnabled", "previewedRecipient", "previewSeenAt",
+                       "createdAt", "updatedAt", "version"
+                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW(), NOW(), 1)"#,
+            )
+            .bind(nid)
+            .bind(pid)
+            .bind(cloud_id)
+            .bind(os_proj_id)
+            .bind(email)
+            .bind(wh)
+            .bind(sp)
+            .bind(rows)
+            .bind(enabled)
+            .bind(preview_rec)
+            .execute(&pool)
+            .await?;
+        }
+
+        let facts_open = json!({
+            "event": "Incident Opened",
+            "cloudName": "Cloud 1",
+            "projectName": "Tenant A",
+            "service": "Compute",
+            "regionName": "RegionOne",
+            "title": "Hypervisor down",
+            "occurredAt": "2026-12-18T10:00:00.000Z"
+        });
+        let facts_maint = json!({
+            "event": "Maintenance Planned",
+            "cloudName": "Cloud 1",
+            "projectName": "Tenant A",
+            "service": "Compute",
+            "regionName": "RegionOne",
+            "title": "Kernel upgrade",
+            "occurredAt": "2026-12-18T08:00:00.000Z"
+        });
+
+        // Seed deliveries:
+        // 1) Sent opening for resolved incident (triggers close_what_is_over + tell_it_is_over -> Incident Resolved!)
+        // 2) Sent opening for ended maintenance (triggers Maintenance Ended!)
+        // 3) Stale Sending delivery (triggers give_up_on_lost_sends!)
+        // 4) Pending deliveries for status page, webhook ok/retry/fail/huge, email, disarmed, missing os project, already closed
+        let insert_delivery = |id: Uuid,
+                               notice_id: Uuid,
+                               os_p: &str,
+                               event: &str,
+                               status: &str,
+                               dedupe: &str,
+                               part: &str,
+                               inc: Option<Uuid>,
+                               sm: Option<Uuid>,
+                               facts: Value| {
+            sqlx::query(
+                r#"INSERT INTO "OpenStackProjectNoticeDelivery" (
+                       "_id", "projectId", "openStackCloudId", "openStackProjectNoticeId",
+                       "openStackProjectId", "event", "status", "dedupeKey", "partKey",
+                       "incidentId", "scheduledMaintenanceId", "facts", "attempts",
+                       "createdAt", "updatedAt", "version"
+                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, NOW() - INTERVAL '5 minutes', NOW() - INTERVAL '5 minutes', 1)"#,
+            )
+            .bind(id)
+            .bind(pid)
+            .bind(cloud_id)
+            .bind(notice_id)
+            .bind(os_p)
+            .bind(event)
+            .bind(status)
+            .bind(dedupe)
+            .bind(part)
+            .bind(inc)
+            .bind(sm)
+            .bind(facts)
+        };
+
+        // Already-sent openings whose subjects are now over -> close_what_is_over creates closing notices
+        insert_delivery(
+            Uuid::new_v4(),
+            n_sp,
+            os_proj_id,
+            "Incident Opened",
+            "Sent",
+            "dk-sp-open",
+            "part-sp",
+            Some(inc_resolved),
+            None,
+            facts_open.clone(),
+        )
+        .execute(&pool)
+        .await?;
+        insert_delivery(
+            Uuid::new_v4(),
+            n_wh_ok,
+            os_proj_id,
+            "Maintenance Planned",
+            "Sent",
+            "dk-m-open",
+            "part-m",
+            None,
+            Some(sm_ended),
+            facts_maint.clone(),
+        )
+        .execute(&pool)
+        .await?;
+        // Stale Sending delivery -> give_up_on_lost_sends
+        let lost_id = Uuid::new_v4();
+        insert_delivery(
+            lost_id,
+            n_wh_ok,
+            os_proj_id,
+            "Incident Opened",
+            "Sending",
+            "dk-lost",
+            "part-lost",
+            Some(inc_open),
+            None,
+            facts_open.clone(),
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"UPDATE "OpenStackProjectNoticeDelivery" SET "updatedAt" = NOW() - INTERVAL '30 minutes' WHERE "_id" = $1"#)
+            .bind(lost_id)
+            .execute(&pool)
+            .await?;
+        // Pending deliveries to send now
+        insert_delivery(
+            Uuid::new_v4(),
+            n_sp,
+            os_proj_id,
+            "Incident Opened",
+            "Pending",
+            "dk-sp-new",
+            "part-sp-2",
+            Some(inc_open),
+            None,
+            facts_open.clone(),
+        )
+        .execute(&pool)
+        .await?;
+        insert_delivery(
+            Uuid::new_v4(),
+            n_wh_ok,
+            os_proj_id,
+            "Incident Opened",
+            "Pending",
+            "dk-wh-ok",
+            "part-wh-1",
+            Some(inc_open),
+            None,
+            facts_open.clone(),
+        )
+        .execute(&pool)
+        .await?;
+        insert_delivery(
+            Uuid::new_v4(),
+            n_wh_retry,
+            os_proj_id,
+            "Incident Opened",
+            "Pending",
+            "dk-wh-retry",
+            "part-wh-2",
+            Some(inc_open),
+            None,
+            facts_open.clone(),
+        )
+        .execute(&pool)
+        .await?;
+        insert_delivery(
+            Uuid::new_v4(),
+            n_wh_fail,
+            os_proj_id,
+            "Incident Opened",
+            "Pending",
+            "dk-wh-fail",
+            "part-wh-3",
+            Some(inc_open),
+            None,
+            facts_open.clone(),
+        )
+        .execute(&pool)
+        .await?;
+        insert_delivery(
+            Uuid::new_v4(),
+            n_wh_huge,
+            os_proj_id,
+            "Incident Opened",
+            "Pending",
+            "dk-wh-huge",
+            "part-wh-4",
+            Some(inc_open),
+            None,
+            facts_open.clone(),
+        )
+        .execute(&pool)
+        .await?;
+        insert_delivery(
+            Uuid::new_v4(),
+            n_email,
+            os_proj_id,
+            "Incident Opened",
+            "Pending",
+            "dk-email",
+            "part-email",
+            Some(inc_open),
+            None,
+            facts_open.clone(),
+        )
+        .execute(&pool)
+        .await?;
+        // Skipped cases (why_not_to_send): disarmed notice, missing OpenStack project
+        insert_delivery(
+            Uuid::new_v4(),
+            n_off,
+            os_proj_id,
+            "Incident Opened",
+            "Pending",
+            "dk-off",
+            "part-off",
+            Some(inc_open),
+            None,
+            facts_open.clone(),
+        )
+        .execute(&pool)
+        .await?;
+        insert_delivery(
+            Uuid::new_v4(),
+            n_wh_ok,
+            "os-proj-gone",
+            "Incident Opened",
+            "Pending",
+            "dk-gone",
+            "part-gone",
+            Some(inc_open),
+            None,
+            facts_open.clone(),
+        )
+        .execute(&pool)
+        .await?;
+
+        let summary = run_send_project_notices(&deps, Utc::now).await?;
+        assert!(summary.closed >= 2);
+        assert_eq!(summary.lost, 1);
+        assert!(summary.sent >= 1);
+        assert!(summary.not_sent >= 4);
+        assert!(summary.summary().contains("OpenStack project notice"));
+
+        // Direct checks of resolve_target error branches (invalid URL, scheme, private, loopback)
+        let strict = ssrf_policy_from_webhook_env(None, None);
+        assert!(resolve_target(&strict, "not a url").await.is_err());
+        assert!(resolve_target(&strict, "ftp://example.com/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "http://10.0.0.1/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "http://127.0.0.1/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "http://localhost/hook")
+            .await
+            .is_err());
+
+        srv.abort();
+        Ok(())
+    }
 }

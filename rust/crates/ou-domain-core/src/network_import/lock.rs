@@ -146,3 +146,53 @@ impl AdvisoryLock {
         }
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn network_import_advisory_lock_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let name = format!("cov-lock-{}", uuid::Uuid::new_v4());
+        // try_hold succeeds, second try_hold & wait_for timeout return None, release frees it
+        let held = AdvisoryLock::try_hold(&pool, LockSpace::ProjectImports, &name)
+            .await?
+            .ok_or("expected lock")?;
+        assert!(format!("{held:?}").contains("AdvisoryLock"));
+        assert!(
+            AdvisoryLock::try_hold(&pool, LockSpace::ProjectImports, &name)
+                .await?
+                .is_none()
+        );
+        assert!(AdvisoryLock::wait_for(
+            &pool,
+            LockSpace::ProjectImports,
+            &name,
+            Duration::from_millis(120)
+        )
+        .await?
+        .is_none());
+        held.release().await;
+
+        // wait_for succeeds on DeviceMonitors and AutoImportSweep spaces
+        let w1 = AdvisoryLock::wait_for(
+            &pool,
+            LockSpace::DeviceMonitors,
+            &name,
+            Duration::from_millis(200),
+        )
+        .await?
+        .ok_or("expected device lock")?;
+        w1.release().await;
+
+        let w2 = AdvisoryLock::try_hold(&pool, LockSpace::AutoImportSweep, &name)
+            .await?
+            .ok_or("expected sweep lock")?;
+        w2.release().await;
+        Ok(())
+    }
+}

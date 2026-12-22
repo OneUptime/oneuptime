@@ -280,6 +280,90 @@ mod tests {
         state.insert(INVENTORY_LISTED_AT.to_string(), Value::from("not a time"));
         assert!(is_inventory_due(&state, now));
     }
+
+    #[tokio::test]
+    async fn cloud_reads_lanes_inventory_guard_and_error_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let clouds = Clouds::local(
+            "http://127.0.0.1:1",
+            crate::cloud_savings::aws::AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "sec".into(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "unknown".into(),
+            config: Map::new(),
+            secrets: Map::new(),
+        };
+        let now = Utc::now();
+
+        // 1. Short deadline -> skipped
+        let short_ask = LaneAsk {
+            pool: &closed,
+            clouds: &clouds,
+            settings: &settings,
+            provider: "aws",
+            project_id: settings.project_id,
+            connection_id: settings.connection_id,
+            now,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        assert!(
+            !run_inventory(&short_ask, &mut Map::new())
+                .await
+                .map_err(|e| e.message)?
+                .ran
+        );
+
+        // 2. Not due -> skipped
+        let mut fresh_state =
+            Map::from_iter([(INVENTORY_LISTED_AT.to_string(), Value::from(iso(now)))]);
+        let long_ask = LaneAsk {
+            deadline: Instant::now() + Duration::from_secs(120),
+            ..short_ask
+        };
+        assert!(
+            !run_inventory(&long_ask, &mut fresh_state)
+                .await
+                .map_err(|e| e.message)?
+                .ran
+        );
+
+        // 3. Unsupported provider -> skipped
+        let unknown_ask = LaneAsk {
+            provider: "openstack",
+            ..long_ask
+        };
+        assert!(
+            !run_inventory(&unknown_ask, &mut Map::new())
+                .await
+                .map_err(|e| e.message)?
+                .ran
+        );
+
+        // 4. Non-auth settings error on azure -> ran=true with warning and inventoryListedAt updated
+        let az_ask = LaneAsk {
+            provider: "azure",
+            ..long_ask
+        };
+        let mut az_state = Map::new();
+        let az_out = run_inventory(&az_ask, &mut az_state)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(az_out.ran);
+        assert!(!az_out.warnings.is_empty());
+        assert!(az_state.contains_key(INVENTORY_LISTED_AT));
+        Ok(())
+    }
 }
 
 /// What reading the accounts' changes and health events may take, each read
@@ -469,4 +553,199 @@ pub async fn run_changes_with_audit(
         recorded: outcome.recorded,
         security_events_stored,
     })
+}
+
+#[cfg(test)]
+mod changes_and_audit_lane_tests {
+    use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::Router;
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    #[derive(Debug)]
+    struct StubAuditSink {
+        source: Option<Uuid>,
+        store_result: Result<CloudAuditStoreOutcome, String>,
+    }
+
+    #[async_trait]
+    impl CloudAuditSink for StubAuditSink {
+        async fn find_enabled_source(&self, _project_id: Uuid) -> Option<Uuid> {
+            self.source
+        }
+
+        async fn store(
+            &self,
+            _request: StoreAuditRecords,
+        ) -> Result<CloudAuditStoreOutcome, String> {
+            self.store_result.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn run_changes_with_audit_covers_guards_providers_audit_ok_err_and_auth_failures(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+
+        let app = Router::new()
+            .route(
+                "/aws/sts/{region}/",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>111122223333</Account><Arn>arn:aws:iam::111122223333:user/u</Arn><UserId>AIDA</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>",
+                    )
+                }),
+            )
+            .route(
+                "/aws/{service}/{region}/",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "Events": [{
+                                "EventId": "ev-lane-1",
+                                "EventName": "RunInstances",
+                                "EventSource": "ec2.amazonaws.com",
+                                "EventTime": 1797588389.0,
+                                "Username": "alice",
+                                "Resources": [],
+                                "CloudTrailEvent": json!({
+                                    "eventID": "ev-lane-1",
+                                    "awsRegion": "us-east-1"
+                                }).to_string()
+                            }]
+                        })
+                        .to_string(),
+                    )
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "AKIA1234567890123456".into(),
+                secret_access_key: "sec".into(),
+                session_token: None,
+            },
+        )?;
+        let aws_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "aws".into(),
+            config: Map::from_iter([
+                ("authMethod".into(), json!("aws-access-key")),
+                ("regions".into(), json!("us-east-1")),
+            ]),
+            secrets: Map::from_iter([
+                ("accessKeyId".into(), json!("AKIA1234567890123456")),
+                ("secretAccessKey".into(), json!("sec")),
+            ]),
+        };
+        let sink = ChangeSink {
+            pool: &closed,
+            claims: None,
+            cache: None,
+            clickhouse: None,
+        };
+        let now = Utc::now();
+
+        // 1. Short deadline -> skipped
+        let short_ask = LaneAsk {
+            pool: &closed,
+            clouds: &clouds,
+            settings: &aws_settings,
+            provider: "aws",
+            project_id: aws_settings.project_id,
+            connection_id: aws_settings.connection_id,
+            now,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        assert!(
+            !run_changes(&short_ask, &sink, &mut Map::new())
+                .await
+                .map_err(|e| e.message)?
+                .ran
+        );
+
+        // 2. Unsupported provider -> skipped
+        let long_ask = LaneAsk {
+            deadline: Instant::now() + Duration::from_secs(120),
+            ..short_ask
+        };
+        let unknown_ask = LaneAsk {
+            provider: "openstack",
+            ..long_ask
+        };
+        assert!(
+            !run_changes(&unknown_ask, &sink, &mut Map::new())
+                .await
+                .map_err(|e| e.message)?
+                .ran
+        );
+
+        // 3. Azure & GCP missing creds -> non-auth CloudError -> ran=true + warning + window restored
+        let bad_settings = ConnectionSettings {
+            config: Map::new(),
+            secrets: Map::new(),
+            ..aws_settings.clone()
+        };
+        for prov in ["azure", "gcp"] {
+            let ask = LaneAsk {
+                provider: prov,
+                settings: &bad_settings,
+                ..long_ask
+            };
+            let out = run_changes(&ask, &sink, &mut Map::new())
+                .await
+                .map_err(|e| e.message)?;
+            assert!(out.ran);
+            assert!(!out.warnings.is_empty());
+        }
+
+        // 4. AWS read succeeds, audit sink Ok stores security events, and unwritten changes warning triggers (no ClickHouse/closed PG)
+        let ok_audit = StubAuditSink {
+            source: Some(Uuid::new_v4()),
+            store_result: Ok(CloudAuditStoreOutcome {
+                records_read: 1,
+                events_found: 3,
+                by_format: BTreeMap::new(),
+            }),
+        };
+        let mut st1 = Map::new();
+        let out_ok = run_changes_with_audit(&long_ask, &sink, Some(&ok_audit), &mut st1)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(out_ok.ran);
+        assert_eq!(out_ok.security_events_stored, Some(3));
+
+        // 5. Audit sink Err restores window and appends AUDIT_RECORDS_NOT_SAVED_WARNING
+        let err_audit = StubAuditSink {
+            source: Some(Uuid::new_v4()),
+            store_result: Err("sink down".into()),
+        };
+        let mut st2 = Map::new();
+        let out_err = run_changes_with_audit(&long_ask, &sink, Some(&err_audit), &mut st2)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(out_err.ran);
+        assert!(out_err
+            .warnings
+            .iter()
+            .any(|w| w.contains(AUDIT_RECORDS_NOT_SAVED_WARNING)));
+
+        srv.abort();
+        Ok(())
+    }
 }

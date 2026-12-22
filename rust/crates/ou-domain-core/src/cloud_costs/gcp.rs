@@ -1159,4 +1159,213 @@ mod tests {
 
         Ok(())
     }
+
+    #[tokio::test]
+    async fn gcp_costs_coverage_push_key_validation_token_and_request_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. read_key validation errors & default token_uri
+        let key_rsa = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let der: Pkcs8V1Der<'static> = key_rsa.as_der()?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+        );
+        assert!(read_key(&settings(json!({}), json!({}))).is_err());
+        assert!(read_key(&settings(
+            json!({}),
+            json!({"serviceAccountJson": "not-json"})
+        ))
+        .is_err());
+        assert!(read_key(&settings(
+            json!({}),
+            json!({"serviceAccountJson": r#"{"client_email":"","private_key":""}"#})
+        ))
+        .is_err());
+        assert!(read_key(&settings(
+            json!({}),
+            json!({"serviceAccountJson": json!({"client_email":"a@b","private_key":pem,"token_uri":"https://evil.example/tok"}).to_string()})
+        ))
+        .is_err());
+        let valid_default = read_key(&settings(
+            json!({}),
+            json!({"serviceAccountJson": json!({"client_email":"a@b","private_key":pem,"project_id":"p1"}).to_string()}),
+        ))
+        .map_err(|e| e.message)?;
+        assert_eq!(valid_default.project_id(), "p1");
+
+        // 2. classify disabled API vs permission 403
+        let disabled = classify(
+            CloudError::from_status("off", 403, "API has not been used in project".into()),
+            "bigquery.googleapis.com",
+        );
+        assert_eq!(disabled.kind, FailureKind::Settings);
+        assert!(disabled
+            .message
+            .contains("gcloud services enable bigquery.googleapis.com"));
+        let perm = classify(
+            CloudError::from_status("denied", 403, "missing role".into()),
+            "bigquery.googleapis.com",
+        );
+        assert_eq!(perm.kind, FailureKind::Permission);
+
+        // 3. sign_in errors (400, empty token, unreachable) + request errors (non-JSON-object 200, 503 retry -> 403, unreachable, budget spent)
+        let queue =
+            std::sync::Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::from([
+                (
+                    StatusCode::BAD_REQUEST,
+                    r#"{"error_description":"revoked"}"#.to_string(),
+                ),
+                (StatusCode::OK, r#"{"access_token":""}"#.to_string()),
+                (StatusCode::OK, "[]".to_string()),
+                (StatusCode::SERVICE_UNAVAILABLE, "busy".to_string()),
+                (
+                    StatusCode::FORBIDDEN,
+                    r#"{"error":{"message":"permission denied"}}"#.to_string(),
+                ),
+            ])));
+        let queue_srv = std::sync::Arc::clone(&queue);
+        let app = Router::new().fallback(any(move || {
+            let queue_srv = std::sync::Arc::clone(&queue_srv);
+            async move {
+                queue_srv
+                    .lock()
+                    .pop_front()
+                    .unwrap_or((StatusCode::OK, "{}".to_string()))
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &format!("http://{addr}"),
+            AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "SECRET".into(),
+                session_token: None,
+            },
+        )?;
+        let dead = Clouds::local(
+            "http://127.0.0.1:1",
+            AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "SECRET".into(),
+                session_token: None,
+            },
+        )?;
+        let conn = settings(
+            json!({}),
+            json!({"serviceAccountJson": json!({"client_email":"a@b","private_key":pem,"project_id":"p1"}).to_string()}),
+        );
+        assert!(sign_in(&clouds, &conn, &valid_default).await.is_err());
+        assert!(sign_in(&clouds, &conn, &valid_default).await.is_err());
+        assert!(sign_in(&dead, &conn, &valid_default).await.is_err());
+
+        let budget = ReadBudget::new(10, Duration::from_secs(10));
+        // Non-JSON-object 200 ("[]")
+        assert!(request(
+            &clouds,
+            "tok",
+            &format!("http://{addr}/arr"),
+            None,
+            "q",
+            "bq",
+            &budget
+        )
+        .await
+        .is_err());
+        // 503 retry -> 403 error with POST body
+        assert!(request(
+            &clouds,
+            "tok",
+            &format!("http://{addr}/post"),
+            Some(&json!({"q":1})),
+            "q",
+            "bq",
+            &budget
+        )
+        .await
+        .is_err());
+        // Unreachable
+        assert!(request(
+            &dead,
+            "tok",
+            "http://127.0.0.1:1/dead",
+            None,
+            "q",
+            "bq",
+            &budget
+        )
+        .await
+        .is_err());
+        // Exhausted budget
+        let zero = ReadBudget::new(0, Duration::from_secs(10));
+        assert!(matches!(
+            request(
+                &clouds,
+                "tok",
+                &format!("http://{addr}/x"),
+                None,
+                "q",
+                "bq",
+                &zero
+            )
+            .await,
+            Err(ReadError::BudgetSpent)
+        ));
+
+        // describe_cost_failure: 403 empty query_project, 403 named query_project, 500 Failed
+        let (st_own, msg_own) = describe_cost_failure(
+            &ReadError::Cloud(CloudError::from_status("denied", 403, String::new())),
+            "p.ds.tbl",
+            "",
+        );
+        assert_eq!(st_own, CostState::NotAllowed);
+        assert!(msg_own.contains("its own project"));
+        let (st_500, _) = describe_cost_failure(
+            &ReadError::Cloud(CloudError::from_status("boom", 500, String::new())),
+            "p.ds.tbl",
+            "p",
+        );
+        assert_eq!(st_500, CostState::Failed);
+
+        // read_costs: missing billing export table, invalid table format, and failed query
+        let now = DateTime::parse_from_rfc3339("2026-12-18T12:00:00Z")?.with_timezone(&Utc);
+        let win = Window {
+            start: chrono::NaiveDate::from_ymd_opt(2026, 12, 1).ok_or("d1")?,
+            end: chrono::NaiveDate::from_ymd_opt(2026, 12, 18).ok_or("d2")?,
+        };
+        let conn_no_tbl = settings(
+            json!({"projectId": "p1"}),
+            json!({"serviceAccountJson": json!({"client_email":"a@b","private_key":pem,"project_id":"p1"}).to_string()}),
+        );
+        let r_no_tbl = read_costs(&clouds, &conn_no_tbl, &mut Map::new(), win, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(r_no_tbl.accounts[0].state, CostState::NotSetUp);
+
+        let conn_bad_tbl = settings(
+            json!({"projectId": "p1", "billingExportTable": "not_three_parts"}),
+            json!({"serviceAccountJson": json!({"client_email":"a@b","private_key":pem,"project_id":"p1"}).to_string()}),
+        );
+        let r_bad_tbl = read_costs(&clouds, &conn_bad_tbl, &mut Map::new(), win, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(r_bad_tbl.accounts[0].state, CostState::NotSetUp);
+
+        let conn_fail_tbl = settings(
+            json!({"projectId": "shop-prod", "billingExportTable": "shop-prod.billing.gcp_billing_export_v1_012345_6789AB_CDEF01"}),
+            json!({"serviceAccountJson": json!({"client_email":"a@b","private_key":pem,"project_id":"shop-prod"}).to_string()}),
+        );
+        let r_fail = read_costs(&dead, &conn_fail_tbl, &mut Map::new(), win, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(r_fail.accounts[0].state, CostState::Failed);
+        assert!(!r_fail.warnings.is_empty());
+
+        srv.abort();
+        Ok(())
+    }
 }

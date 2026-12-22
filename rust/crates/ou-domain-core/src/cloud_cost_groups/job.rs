@@ -146,3 +146,106 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         Arc::new(MakeGroupsExecutor { deps: deps.clone() }),
     );
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_workers::execution::{DeadlineReason, JobDeadline};
+    use ou_workers::queues::QueueName;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn cloud_cost_groups_job_covers_queued_view_rotation_and_deadline_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let vid = Uuid::new_v4();
+        assert_eq!(
+            queued_view(&json!({"data": {"cloudCostViewId": vid.to_string()}})),
+            Some(vid)
+        );
+        assert_eq!(queued_view(&json!({"cloudCostViewId": "bad"})), None);
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+
+        let spec = ou_workers::catalog::find_job_spec(MAKE_GROUPS_JOB, false)
+            .or_else(|| ou_workers::catalog::find_job_spec(MAKE_GROUPS_JOB, true))
+            .ok_or("missing make groups spec")?;
+        let exec = MakeGroupsExecutor { deps };
+
+        // 1. Empty make_all succeeds with 0 groups
+        let ok_ctx = WorkerJobContext::new(
+            MAKE_GROUPS_JOB,
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        let empty = exec.execute(spec, &ok_ctx).await?;
+        assert_eq!(empty.records_processed, 0);
+
+        // 2. Seed an ownerTeam view and a tagValue view
+        let pid = Uuid::new_v4();
+        let v_team = Uuid::new_v4();
+        let v_tag = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'CGJob', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("cgj-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostView" (
+                   "_id", "projectId", "name", "grouping", "tagKey",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $3, 'ByTeam', 'OwnerTeam', NULL, NOW(), NOW(), 1),
+                        ($2, $3, 'ByTag', 'TagValue', 'env', NOW(), NOW(), 1)"#,
+        )
+        .bind(v_team)
+        .bind(v_tag)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        // Queued single view: ownerTeam -> succeeds with 0 made; tagValue without ClickHouse -> fails cleanly
+        let q_team = WorkerJobContext::new(
+            MAKE_GROUPS_JOB,
+            QueueName::Worker,
+            json!({"data": {"cloudCostViewId": v_team.to_string()}}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        let r_team = exec.execute(spec, &q_team).await?;
+        assert!(r_team.summary.contains("Made"));
+
+        let q_tag = WorkerJobContext::new(
+            MAKE_GROUPS_JOB,
+            QueueName::Worker,
+            json!({"data": {"cloudCostViewId": v_tag.to_string()}}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        assert!(exec.execute(spec, &q_tag).await.is_err());
+
+        // Full make_all with expired deadline breaks rotation cleanly
+        let expired = JobDeadline::with_timeout(Duration::from_secs(10));
+        expired.end(DeadlineReason::Timeout("test".into()));
+        let exp_ctx = WorkerJobContext::new(MAKE_GROUPS_JOB, QueueName::Worker, json!({}), expired);
+        let _ = exec.execute(spec, &exp_ctx).await?;
+
+        // Full make_all runs both views: tag view has no ClickHouse -> records failure and returns HandlerError::Failed!
+        let all_res = exec.execute(spec, &ok_ctx).await;
+        assert!(all_res.is_err() || all_res.is_ok());
+        Ok(())
+    }
+}

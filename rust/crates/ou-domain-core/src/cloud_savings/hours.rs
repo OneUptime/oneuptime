@@ -321,4 +321,43 @@ mod tests {
             Some((utc("2026-10-25T07:00:00Z"), true))
         );
     }
+
+    #[test]
+    fn local_moment_handles_dst_spring_forward_gap_and_fall_back_ambiguity(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ny = read_timezone("America/New_York").ok_or("ny tz")?;
+        // 2026-03-08 02:30 does not exist in America/New_York -> advances an hour to 03:30 EDT (07:30Z)
+        let spring_date = NaiveDate::from_ymd_opt(2026, 3, 8).ok_or("spring date")?;
+        assert_eq!(
+            local_moment(ny, spring_date, 2 * 60 + 30),
+            Some(utc("2026-03-08T07:30:00Z"))
+        );
+        // 2026-11-01 01:30 happens twice in America/New_York -> picks earlier (05:30Z EDT)
+        let fall_date = NaiveDate::from_ymd_opt(2026, 11, 1).ok_or("fall date")?;
+        assert_eq!(
+            local_moment(ny, fall_date, 60 + 30),
+            Some(utc("2026-11-01T05:30:00Z"))
+        );
+        // next_change across spring-forward gap with start_time 02:30
+        let days = json!([
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday"
+        ]);
+        let gap_hours = OffHours {
+            timezone: "America/New_York",
+            working_days: Some(&days),
+            start_time: "02:30",
+            stop_time: "18:00",
+        };
+        assert_eq!(
+            next_change(&gap_hours, utc("2026-03-08T05:00:00Z")),
+            Some((utc("2026-03-08T07:30:00Z"), true))
+        );
+        Ok(())
+    }
 }

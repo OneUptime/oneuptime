@@ -971,3 +971,461 @@ async fn openstack_notice_maintenance_covering(
         "events": rows.into_iter().map(|(id, title)| json!({ "id": id.to_string(), "title": title })).collect::<Vec<_>>()
     })))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::pg_store::PgCoreStore;
+    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore, OpenStackNoticeRecord};
+    use crate::NetworkInventoryStore;
+    use axum::http::HeaderValue;
+    use ou_base_api::{
+        AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
+    };
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn auth_headers(
+        token: &str,
+        project_id: &str,
+    ) -> Result<HeaderMap, Box<dyn std::error::Error>> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}"))?,
+        );
+        headers.insert(HEADER_PROJECT_ID, HeaderValue::from_str(project_id)?);
+        Ok(headers)
+    }
+
+    fn make_resolver_and_token(
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<(Arc<InMemoryAuthResolver>, String), Box<dyn std::error::Error>> {
+        let resolver = Arc::new(InMemoryAuthResolver::new("test-signing-key"));
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_global_permissions(
+            user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            user_id,
+            project_id,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![Uuid::new_v4().to_string()],
+        );
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: Some("sess-1".to_string()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        Ok((resolver, token))
+    }
+
+    #[tokio::test]
+    async fn coverage_push_in_memory_and_pg_openstack_notices() -> TestResult {
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let cloud_id = Uuid::new_v4();
+        let notice_id = Uuid::new_v4();
+        let (resolver, token) =
+            make_resolver_and_token(&project_id.to_string(), &user_id.to_string())?;
+        let headers = auth_headers(&token, &project_id.to_string())?;
+
+        // 1. In-memory store paths
+        let mem_store = Arc::new(InMemoryCoreStore::new());
+        mem_store
+            .upsert_openstack_notice(OpenStackNoticeRecord {
+                id: notice_id.to_string(),
+                project_id: project_id.to_string(),
+                cloud_id: cloud_id.to_string(),
+                title: "Tenant A".to_string(),
+                enabled: false,
+            })
+            .await?;
+        let mut mem_state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            Arc::clone(&resolver) as Arc<dyn AuthResolver>,
+            Arc::clone(&mem_store) as Arc<dyn CoreStore>,
+        );
+        mem_state.cache = Some(Arc::new(LocalCacheBackend::new(1_000)));
+        let mem_state = Arc::new(mem_state);
+
+        let Json(prev) = openstack_notice_preview(
+            State(Arc::clone(&mem_state)),
+            Path(notice_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        let tok = prev["previewToken"].as_str().unwrap_or("").to_string();
+        assert!(!tok.is_empty());
+
+        // Wrong token -> BadData, right token -> OK, turn off -> OK
+        assert!(openstack_notice_turn_on(
+            State(Arc::clone(&mem_state)),
+            Path(notice_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"previewToken": "wrong"}).to_string()),
+        )
+        .await
+        .is_err());
+        let _ = openstack_notice_turn_on(
+            State(Arc::clone(&mem_state)),
+            Path(notice_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"previewToken": tok}).to_string()),
+        )
+        .await?;
+        let _ = openstack_notice_turn_off(
+            State(Arc::clone(&mem_state)),
+            Path(notice_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        // In-memory cloud actions: read returns empty plan, write returns BadData
+        let Json(plan_mem) = handle_openstack_notice_cloud_action(
+            Arc::clone(&mem_state),
+            "status-page-plan",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        assert_eq!(plan_mem["planKey"], "");
+        assert!(handle_openstack_notice_cloud_action(
+            Arc::clone(&mem_state),
+            "make-status-page",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await
+        .is_err());
+
+        // 2. Real PostgreSQL paths
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let sfx = project_id.simple().to_string();
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'CloudCo', $2, 1)"#)
+            .bind(project_id).bind(format!("cc-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, 'ops@acme.test', 'Ops', $2, 1)"#)
+            .bind(user_id).bind(format!("ops-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "OpenStackCloud" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'ProdCloud', $3, 1)"#)
+            .bind(cloud_id).bind(project_id).bind(format!("pc-{sfx}")).execute(&pool).await?;
+        // Seed OpenStack resources: Project, Host, Instance, Api
+        for (kind, ext_id, name, reg, hyp, os_proj) in [
+            (
+                "Project",
+                "os-proj-1",
+                "Billing",
+                "RegionOne",
+                None,
+                Some("os-proj-1"),
+            ),
+            (
+                "Host",
+                "compute-01",
+                "compute-01",
+                "RegionOne",
+                Some("compute-01"),
+                None,
+            ),
+            (
+                "Instance",
+                "inst-1",
+                "web-1",
+                "RegionOne",
+                Some("compute-01"),
+                Some("os-proj-1"),
+            ),
+            (
+                "Instance",
+                "inst-2",
+                "web-2",
+                "RegionOne",
+                Some("compute-01"),
+                Some("os-proj-2"),
+            ),
+            ("Api", "api-nova", "nova", "RegionOne", None, None),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "OpenStackResource"
+                   ("_id", "projectId", "openStackCloudId", "kind", "externalId", "name",
+                    "regionName", "hypervisorName", "openStackProjectId", "lastSeenAt", "version")
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(cloud_id)
+            .bind(kind)
+            .bind(ext_id)
+            .bind(name)
+            .bind(reg)
+            .bind(hyp)
+            .bind(os_proj)
+            .execute(&pool)
+            .await?;
+        }
+        // Seed notices: email notice + bad-webhook notice + missing-recipient notice
+        let pg_notice_id = Uuid::new_v4();
+        let bad_hook_notice_id = Uuid::new_v4();
+        let empty_notice_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "OpenStackProjectNotice"
+               ("_id", "projectId", "openStackCloudId", "openStackProjectId", "email", "isEnabled", "version")
+               VALUES ($1, $2, $3, 'os-proj-1', 'tenant@acme.test', FALSE, 1)"#,
+        )
+        .bind(pg_notice_id).bind(project_id).bind(cloud_id).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "OpenStackProjectNotice"
+               ("_id", "projectId", "openStackCloudId", "openStackProjectId", "webhookUrl", "previewToken", "isEnabled", "version")
+               VALUES ($1, $2, $3, 'os-proj-1', 'http://127.0.0.1/hook', 'tok-hook', FALSE, 1)"#,
+        )
+        .bind(bad_hook_notice_id).bind(project_id).bind(cloud_id).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "OpenStackProjectNotice"
+               ("_id", "projectId", "openStackCloudId", "openStackProjectId", "previewToken", "isEnabled", "version")
+               VALUES ($1, $2, $3, 'os-proj-missing', 'tok-empty', FALSE, 1)"#,
+        )
+        .bind(empty_notice_id).bind(project_id).bind(cloud_id).execute(&pool).await?;
+
+        let pg_store = Arc::new(PgCoreStore::new(pool.clone()));
+        let pg_state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig {
+                encryption_secret: "secret-key-for-openstack-notices-123456".to_string(),
+                ..CoreDomainConfig::default()
+            },
+            Arc::clone(&resolver) as Arc<dyn AuthResolver>,
+            pg_store as Arc<dyn CoreStore>,
+        ));
+
+        // Preview + turn_on errors (wrong token, missing recipient, SSRF webhook) + valid turn_on + turn_off
+        let Json(pg_prev) = openstack_notice_preview(
+            State(Arc::clone(&pg_state)),
+            Path(pg_notice_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        let pg_tok = pg_prev["previewToken"].as_str().unwrap_or("").to_string();
+        assert_eq!(pg_prev["instanceCount"], 1);
+        assert!(openstack_notice_turn_on(
+            State(Arc::clone(&pg_state)),
+            Path(pg_notice_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"previewToken": "bad"}).to_string()),
+        )
+        .await
+        .is_err());
+        assert!(openstack_notice_turn_on(
+            State(Arc::clone(&pg_state)),
+            Path(empty_notice_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"previewToken": "tok-empty"}).to_string()),
+        )
+        .await
+        .is_err());
+        assert!(openstack_notice_turn_on(
+            State(Arc::clone(&pg_state)),
+            Path(bad_hook_notice_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"previewToken": "tok-hook"}).to_string()),
+        )
+        .await
+        .is_err());
+        let _ = openstack_notice_turn_on(
+            State(Arc::clone(&pg_state)),
+            Path(pg_notice_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"previewToken": pg_tok}).to_string()),
+        )
+        .await?;
+
+        // Cloud actions: status-page-plan, make-status-page (stale + valid), make-objectives, project-page-plan, make-project-page, who-would-be-told, maintenance-covering, unsupported
+        let Json(sp_plan) = handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "status-page-plan",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        let plan_key = sp_plan["planKey"].as_str().unwrap_or("").to_string();
+        assert!(handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "make-status-page",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"planKey": "stale"}).to_string()),
+        )
+        .await
+        .is_err());
+        let _ = handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "make-status-page",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"planKey": plan_key}).to_string()),
+        )
+        .await?;
+        assert!(handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "make-objectives",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"planKey": "stale"}).to_string()),
+        )
+        .await
+        .is_err());
+        let _ = handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "make-objectives",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"planKey": plan_key}).to_string()),
+        )
+        .await?;
+        let _ = handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "project-page-plan",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"openStackProjectId": "os-proj-1"}).to_string()),
+        )
+        .await?;
+        let _ = handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "make-project-page",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"openStackProjectId": "os-proj-1"}).to_string()),
+        )
+        .await?;
+
+        // who-would-be-told: empty parts, valid parts, missing kind/ext, not-found part, valid Host part
+        assert!(handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "who-would-be-told",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"parts": []}).to_string()),
+        )
+        .await
+        .is_err());
+        let _ = handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "who-would-be-told",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"parts": [{"openStackCloudId": cloud_id.to_string(), "kind": "Hypervisor", "name": "compute-01"}]}).to_string()),
+        ).await?;
+        assert!(handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "who-would-be-told",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({}).to_string()),
+        )
+        .await
+        .is_err());
+        assert!(handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "who-would-be-told",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"kind": "Host", "externalId": "missing"}).to_string()),
+        )
+        .await
+        .is_err());
+        let Json(who) = handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "who-would-be-told",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"kind": "Host", "externalId": "compute-01"}).to_string()),
+        )
+        .await?;
+        assert!(who["told"].is_array());
+
+        // maintenance-covering + unsupported action + turn_off (valid + missing)
+        let _ = handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "maintenance-covering",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"hostName": "compute-01"}).to_string()),
+        )
+        .await?;
+        assert!(handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "unknown-action",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await
+        .is_err());
+        let _ = openstack_notice_turn_off(
+            State(Arc::clone(&pg_state)),
+            Path(pg_notice_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        assert!(openstack_notice_turn_off(
+            State(Arc::clone(&pg_state)),
+            Path(Uuid::new_v4().to_string()),
+            headers,
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await
+        .is_err());
+
+        Ok(())
+    }
+}

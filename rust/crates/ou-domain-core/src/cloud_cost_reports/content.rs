@@ -1391,4 +1391,166 @@ mod tests {
         let alloc_req = figs.allocation_request(figs.window, Extras::NONE);
         assert_eq!(alloc_req.currency.as_deref(), Some("USD"));
     }
+
+    #[tokio::test]
+    async fn cloud_cost_reports_content_pg_coverage_push() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        assert!(StoredReport::load(&pool, "not-a-uuid").await?.is_none());
+        assert!(StoredReport::load(&pool, &Uuid::new_v4().to_string())
+            .await?
+            .is_none());
+
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let tid = Uuid::new_v4();
+        let rid = Uuid::new_v4();
+        let aid = Uuid::new_v4();
+        let bid = Uuid::new_v4();
+        let recid = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'CostRep', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("cost-rep-{pid}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Rep User', $3, 1, NOW(), NOW())"#,
+        )
+        .bind(uid)
+        .bind(format!("rep-{uid}@example.com"))
+        .bind(format!("rep-{uid}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'FinOps', $3, 1, NOW(), NOW())"#,
+        )
+        .bind(tid)
+        .bind(pid)
+        .bind(format!("finops-{tid}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "costSummary", "savingsSummary", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Main AWS', 'aws', '123456789012',
+                       '{"state":"reading","currency":"USD"}'::jsonb,
+                       '{"state":"reading","count":1,"monthlySavings":125.0,"currency":"USD"}'::jsonb,
+                       1, NOW(), NOW())"#,
+        )
+        .bind(aid)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostRecommendation" ("_id", "projectId", "cloudAccountId", "provider", "source", "recommendationId", "resourceId", "resourceName", "kind", "action", "monthlySavings", "currency", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 'aws', 'aws-compute-optimizer', 'rec-1', 'i-1', 'web-1', 'idle', 'stop', 125.0, 'USD', 1, NOW(), NOW())"#,
+        )
+        .bind(recid)
+        .bind(pid)
+        .bind(aid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudBudget" ("_id", "projectId", "name", "isEnabled", "scope", "cloudAccountId", "monthlyAmount", "currency", "costBasis", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Monthly Cap', TRUE, 'AllAccounts', NULL, 1000.0, 'USD', 'Amortized', 1, NOW(), NOW())"#,
+        )
+        .bind(bid)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r##"INSERT INTO "CloudCostReport" ("_id", "projectId", "name", "isEnabled", "scope", "period", "costBasis", "recurringInterval", "emailAddresses", "slackChannelNames", "microsoftTeamsChannelNames", "timezone", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Weekly FinOps', TRUE, 'AllAccounts', 'LastWeek', 'Amortized', '{"_type":"Recurring","value":{"intervalType":"Week","intervalCount":1}}'::jsonb, '["finops@example.com"]'::jsonb, '["#cloud-costs"]'::jsonb, '["FinOps"]'::jsonb, 'UTC', 1, NOW(), NOW())"##,
+        )
+        .bind(rid)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostReportUser" ("cloudCostReportId", "userId") VALUES ($1, $2)"#,
+        )
+        .bind(rid)
+        .bind(uid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostReportTeam" ("cloudCostReportId", "teamId") VALUES ($1, $2)"#,
+        )
+        .bind(rid)
+        .bind(tid)
+        .execute(&pool)
+        .await?;
+
+        let loaded = StoredReport::load(&pool, &rid.to_string())
+            .await?
+            .ok_or("missing report")?;
+        assert_eq!(loaded.scope(), "AllAccounts");
+        assert_eq!(loaded.period(), "LastWeek");
+        assert_eq!(loaded.recipient_user_ids.len(), 1);
+        assert_eq!(loaded.recipient_team_ids.len(), 1);
+        assert_eq!(loaded.email_addresses, vec!["finops@example.com"]);
+
+        // Exercise read_savings with real PG recommendation + mismatched currency branch
+        let accts = vec![CostAccount {
+            id: aid.to_string(),
+            name: "Main AWS".into(),
+            provider: "aws".into(),
+            account_id: "123456789012".into(),
+            provider_account_name: "Main AWS".into(),
+            cloud_connection_id: None,
+            cost_summary: Some(json!({"state": "reading", "currency": "USD"})),
+            savings_summary: Some(json!({
+                "state": "reading",
+                "count": 1,
+                "monthlySavings": 125.0,
+                "currency": "USD"
+            })),
+        }];
+        let props = InteractionProps::root();
+        assert!(read_savings(&pool, &props, &pid.to_string(), &[], "USD")
+            .await?
+            .is_none());
+        let sav = read_savings(&pool, &props, &pid.to_string(), &accts, "USD").await?;
+        assert!(sav
+            .as_ref()
+            .is_some_and(|s| s.count == 1 && s.top.len() == 1));
+
+        // Exercise read_budgets & read_unusual_days against real ClickHouse when available
+        if let Some((_ch_db, ch)) =
+            ou_db_ch::testing::fresh_clickhouse_tables(&["CloudCostV1"]).await?
+        {
+            let scoped_props = InteractionProps {
+                tenant_id: Some(pid.to_string()),
+                ..InteractionProps::root()
+            };
+            let caller = caller_reading_as(&scoped_props, &pool).await?;
+            let reader = CloudCostReader::new(&ch, &caller);
+            let window = CostWindow {
+                start: day("2026-12-01"),
+                last_day: day("2026-12-07"),
+            };
+            let budgets =
+                read_budgets(&pool, &reader, &scoped_props, &loaded, window, "USD").await?;
+            assert_eq!(budgets.len(), 1);
+            let scope = CostScope {
+                cloud_account_ids: Some(vec![aid.to_string()]),
+                resource_id: None,
+                services: None,
+                currency: "USD".to_string(),
+                start: day_start(window.start),
+                end: window.end_at(),
+                basis: Basis::Amortized,
+            };
+            let unusual = read_unusual_days(&reader, &scope, window, &accts).await?;
+            assert!(unusual.is_empty());
+        }
+        Ok(())
+    }
 }

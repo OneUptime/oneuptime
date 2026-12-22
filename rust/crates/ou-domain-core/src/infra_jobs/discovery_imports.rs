@@ -119,3 +119,77 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         Arc::new(SweepDiscoveryImports { deps: deps.clone() }),
     );
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_workers::execution::JobDeadline;
+    use ou_workers::queues::QueueName;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn discovery_imports_executors_pg_coverage_push() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let pid = Uuid::new_v4();
+        assert_eq!(
+            project_of(&json!({"projectId": pid.to_string()})),
+            Some(pid)
+        );
+        assert_eq!(
+            project_of(&json!({"data": {"projectId": pid.to_string()}})),
+            Some(pid)
+        );
+        assert_eq!(project_of(&json!({})), None);
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool, service, cache);
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+
+        let run_spec = ou_workers::catalog::find_job_spec(RUN_DISCOVERY_IMPORTS, false)
+            .or_else(|| ou_workers::catalog::find_job_spec(RUN_DISCOVERY_IMPORTS, true))
+            .ok_or("missing run spec")?;
+        let sweep_spec = ou_workers::catalog::find_job_spec(SWEEP_DISCOVERY_IMPORTS, false)
+            .or_else(|| ou_workers::catalog::find_job_spec(SWEEP_DISCOVERY_IMPORTS, true))
+            .ok_or("missing sweep spec")?;
+
+        let run_exec = RunDiscoveryImports { deps: deps.clone() };
+        let drop_ctx = WorkerJobContext::new(
+            RUN_DISCOVERY_IMPORTS,
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        let dropped = run_exec.execute(run_spec, &drop_ctx).await?;
+        assert!(dropped.summary.contains("dropped"));
+
+        let run_ctx = WorkerJobContext::new(
+            RUN_DISCOVERY_IMPORTS,
+            QueueName::Worker,
+            json!({"data": {"projectId": pid.to_string()}}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        let ran = run_exec.execute(run_spec, &run_ctx).await?;
+        assert_eq!(ran.records_processed, 0);
+
+        let sweep_exec = SweepDiscoveryImports { deps };
+        let sweep_ctx = WorkerJobContext::new(
+            SWEEP_DISCOVERY_IMPORTS,
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        let swept = sweep_exec.execute(sweep_spec, &sweep_ctx).await?;
+        assert!(swept.summary.contains("Picked up"));
+        Ok(())
+    }
+}

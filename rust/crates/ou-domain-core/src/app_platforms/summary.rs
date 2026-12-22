@@ -682,4 +682,34 @@ mod tests {
             })
         );
     }
+
+    #[tokio::test]
+    async fn app_platforms_count_environments_one_by_one_and_summary_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = ou_db_pg::PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool, None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let root = InteractionProps::root();
+        let counted = count_environments_one_by_one(&service, &root).await?;
+        assert_eq!(counted.total, 0);
+        assert_eq!(counted.connected, 0);
+        assert_eq!(counted.by_provider.len(), CLOUD_PROVIDERS.len());
+
+        let summary = read_app_platforms_summary(
+            &service,
+            &root,
+            AppPlatformsSummaryWindows {
+                live_window_minutes: APP_PLATFORMS_SUMMARY_LIVE_WINDOW_MINUTES,
+                deploys_window_hours: APP_PLATFORMS_SUMMARY_DEPLOYS_WINDOW_HOURS,
+            },
+            Utc::now(),
+        )
+        .await?;
+        assert_eq!(summary.environments.environments, 0);
+        Ok(())
+    }
 }

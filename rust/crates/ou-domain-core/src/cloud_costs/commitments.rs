@@ -802,6 +802,10 @@ pub fn describe_gcp_commitment_failure(
 mod tests {
     use super::super::savings::tests_fixture;
     use super::*;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::any;
+    use axum::Router;
+    use tokio::net::TcpListener;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -958,6 +962,114 @@ mod tests {
             Value::Object(summary(CostState::Reading, None, "USD", true, &kinds, now)),
             *read
         );
+        // describe_gcp_commitment_failure covers lines 793-799
+        let (st, msg) = describe_gcp_commitment_failure(
+            &ReadError::Cloud(CloudError::from_status("denied", 403, String::new())),
+            "proj.ds.tbl",
+            "proj",
+        );
+        assert_eq!(st, CostState::NotAllowed);
+        assert!(!msg.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn azure_query_cost_rows_and_aws_coverages_by_time_fallback_coverage_push() -> TestResult
+    {
+        let app = Router::new().route(
+            "/{*rest}",
+            any(|headers: HeaderMap| async move {
+                let target = headers
+                    .get("x-amz-target")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default();
+                let mut h = HeaderMap::new();
+                if let Ok(v) = "0".parse() {
+                    h.insert("x-ms-ratelimit-microsoft.costmanagement-qpu-consumed", v);
+                }
+                if target.contains("GetReservationCoverage") {
+                    return (
+                        StatusCode::OK,
+                        h,
+                        json!({
+                            "CoveragesByTime": [{
+                                "Total": { "CoverageCost": { "OnDemandCost": "12.50" } }
+                            }]
+                        })
+                        .to_string(),
+                    );
+                }
+                if target.contains("GetReservationUtilization") {
+                    return (
+                        StatusCode::OK,
+                        h,
+                        json!({
+                            "Total": { "AmortizedRecurringFee": "10.00", "UnusedAmortizedFee": "1.00" }
+                        })
+                        .to_string(),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    h,
+                    json!({
+                        "properties": {
+                            "columns": [{"name": "Cost"}, {"name": "PricingModel"}],
+                            "rows": [[45.5, "Reservation"]]
+                        }
+                    })
+                    .to_string(),
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let keys = crate::cloud_savings::aws::AwsKeys {
+            access_key_id: "AKIA1234567890123456".into(),
+            secret_access_key: "secret".into(),
+            session_token: None,
+        };
+        let clouds = Clouds::local(&base, keys.clone())?;
+        let budget = ReadBudget::new(30, std::time::Duration::from_secs(10));
+        let win = (
+            NaiveDate::from_ymd_opt(2026, 11, 1).ok_or("d1")?,
+            NaiveDate::from_ymd_opt(2026, 12, 1).ok_or("d2")?,
+        );
+
+        // 1. query_cost_rows covers lines 457-464
+        let costs = CostReader::new(
+            &clouds,
+            crate::cloud_costs::azure_pacing::Management {
+                base: base.clone(),
+                token: "tok".into(),
+                secret: "sec".into(),
+                tenant_key: format!("cmt-{}", uuid::Uuid::new_v4()),
+            },
+            &budget,
+        );
+        let rows = query_cost_rows(&costs, "sub-1", &json!({}), win, "commitments")
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(row_amount(&rows[0]), 45.5);
+
+        // 2. read_aws_reservations with CoveragesByTime (no top-level Total) covers lines 294-299
+        let call = AwsCommitmentCall {
+            clouds: &clouds,
+            keys: &keys,
+            region: "us-east-1",
+            budget: &budget,
+        };
+        let res = read_aws_reservations(call, win)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(res.on_demand_spend, 12.5);
+
+        srv.abort();
         Ok(())
     }
 }

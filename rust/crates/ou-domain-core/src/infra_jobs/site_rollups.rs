@@ -373,3 +373,165 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         Arc::new(DueRollups { deps: deps.clone() }),
     );
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_workers::queues::QueueName;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration as StdDuration;
+
+    #[tokio::test]
+    async fn site_rollups_locks_sweeps_due_jobs_and_executors_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+
+        let pid1 = Uuid::new_v4();
+        let pid2 = Uuid::new_v4();
+        let site1 = Uuid::new_v4();
+        let site2 = Uuid::new_v4();
+
+        for (pid, name, slug) in [
+            (pid1, "SiteRollup1", format!("sr1-{}", pid1.simple())),
+            (pid2, "SiteRollup2", format!("sr2-{}", pid2.simple())),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, NOW(), NOW(), 1)"#,
+            )
+            .bind(pid)
+            .bind(name)
+            .bind(slug)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Empty sweep succeeds with 0 due
+        let deadline = JobDeadline::with_timeout(StdDuration::from_secs(30));
+        let empty = sweep_stale_rollups(&deps, &deadline, &Utc::now).await?;
+        assert_eq!(empty.due, 0);
+
+        // Seed two due sites in different projects
+        for (sid, pid, name, slug) in [
+            (site1, pid1, "HQ", format!("hq-{}", site1.simple())),
+            (site2, pid2, "Branch", format!("br-{}", site2.simple())),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "NetworkSite" (
+                       "_id", "projectId", "name", "slug", "depth", "nextRollupDueAt",
+                       "createdAt", "updatedAt", "version"
+                   ) VALUES ($1, $2, $3, $4, 0, NOW() - INTERVAL '10 minutes', NOW(), NOW(), 1)"#,
+            )
+            .bind(sid)
+            .bind(pid)
+            .bind(name)
+            .bind(slug)
+            .execute(&pool)
+            .await?;
+        }
+
+        // 1. Advisory lock contention & Debug impl
+        let held = ProjectRollupLock::try_acquire(&pool, pid1)
+            .await?
+            .ok_or("expected lock")?;
+        assert!(format!("{held:?}").contains("ProjectRollupLock"));
+        assert!(ProjectRollupLock::try_acquire(&pool, pid1).await?.is_none());
+
+        // While pid1 is locked: recompute_due_rollups returns Ok(None), sweep skips pid1 (left >= 1) and rolls up pid2
+        assert!(recompute_due_rollups(&deps, pid1, &deadline, &Utc::now)
+            .await?
+            .is_none());
+        let sweep_contended = sweep_stale_rollups(&deps, &deadline, &Utc::now).await?;
+        assert!(sweep_contended.left >= 1);
+        assert!(sweep_contended.rolled_up >= 1);
+
+        // DueRollups executor while locked reports running message; missing projectId drops cleanly
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+        let stale_spec = ou_workers::catalog::find_job_spec(RECOMPUTE_STALE_ROLLUPS, false)
+            .or_else(|| ou_workers::catalog::find_job_spec(RECOMPUTE_STALE_ROLLUPS, true))
+            .ok_or("stale spec")?;
+        let due_spec = ou_workers::catalog::find_job_spec(RECOMPUTE_DUE_ROLLUPS, false)
+            .or_else(|| ou_workers::catalog::find_job_spec(RECOMPUTE_DUE_ROLLUPS, true))
+            .ok_or("due spec")?;
+
+        let due_exec = DueRollups { deps: deps.clone() };
+        let drop_ctx = WorkerJobContext::new(
+            RECOMPUTE_DUE_ROLLUPS,
+            QueueName::Worker,
+            json!({}),
+            deadline.clone(),
+        );
+        let dropped = due_exec.execute(due_spec, &drop_ctx).await?;
+        assert_eq!(dropped.records_processed, 0);
+
+        let locked_ctx = WorkerJobContext::new(
+            RECOMPUTE_DUE_ROLLUPS,
+            QueueName::Worker,
+            json!({"data": {"projectId": pid1.to_string()}}),
+            deadline.clone(),
+        );
+        let locked_res = due_exec.execute(due_spec, &locked_ctx).await?;
+        assert!(locked_res.summary.contains("was running"));
+
+        held.release().await;
+
+        // 2. Expired deadline leaves sites in not_reached / left
+        let expired = JobDeadline::with_timeout(StdDuration::from_secs(10));
+        expired.end(ou_workers::execution::DeadlineReason::Timeout(
+            "test".to_string(),
+        ));
+        let due_expired = recompute_due_rollups(&deps, pid1, &expired, &Utc::now)
+            .await?
+            .ok_or("expected run")?;
+        assert!(!due_expired.not_reached.is_empty());
+
+        let stale_expired = sweep_stale_rollups(&deps, &expired, &Utc::now).await?;
+        assert!(stale_expired.left >= 1);
+
+        // 3. Soft budget exhaustion stops sweep cleanly
+        let first_tick = AtomicBool::new(true);
+        let base_time = Utc::now();
+        let jumping_clock = || {
+            if first_tick.swap(false, Ordering::SeqCst) {
+                base_time
+            } else {
+                base_time + Duration::minutes(SWEEP_TIMEOUT_MINUTES + 1)
+            }
+        };
+        let soft_stopped = sweep_stale_rollups(&deps, &deadline, &jumping_clock).await?;
+        assert!(soft_stopped.left >= 1);
+
+        // 4. Normal DueRollups & StaleRollups executors run to completion
+        let due_ok = due_exec.execute(due_spec, &locked_ctx).await?;
+        assert!(due_ok.records_processed >= 1);
+
+        let stale_exec = StaleRollups { deps: deps.clone() };
+        let stale_ctx = WorkerJobContext::new(
+            RECOMPUTE_STALE_ROLLUPS,
+            QueueName::Worker,
+            json!({}),
+            deadline,
+        );
+        let stale_ok = stale_exec.execute(stale_spec, &stale_ctx).await?;
+        assert!(stale_ok.summary.contains("Rolled up"));
+
+        // project_of helper
+        assert_eq!(
+            project_of(&json!({"projectId": pid1.to_string()})),
+            Some(pid1)
+        );
+        assert_eq!(project_of(&json!({"data": {"projectId": "bad"}})), None);
+        Ok(())
+    }
+}

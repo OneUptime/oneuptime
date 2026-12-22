@@ -1272,3 +1272,199 @@ pub fn register_connection_and_credential_hooks(
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cloud_parity_notification_hooks_and_mod_helpers_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. cloud_parity/mod.rs pure helpers
+        assert_eq!(normalize_cloud_provider("Amazon"), Some("aws"));
+        assert_eq!(normalize_cloud_provider("AZURE"), Some("azure"));
+        assert_eq!(normalize_cloud_provider("google_cloud"), Some("gcp"));
+        assert_eq!(normalize_cloud_provider("other"), None);
+        assert!(iso_millis(1_700_000_000_000).ends_with('Z'));
+        let (key, hash) = generate_cloud_stream_key("ABCDEF01-2345");
+        assert!(key.starts_with("oucs_abcdef01-2345_"));
+        assert!(is_lower_sha256_hex(&hash));
+        assert!(!is_lower_sha256_hex("SHORT"));
+        assert!(is_gcp_project_id("my-proj-123"));
+        assert!(is_gcp_project_id("example.com:my-proj-123"));
+        assert!(!is_gcp_project_id(":my-proj-123"));
+        assert!(!is_gcp_project_id("bad_domain:my-proj-123"));
+        assert!(!is_gcp_project_id("short"));
+        assert!(!is_gcp_project_id("1starts-with-digit"));
+        assert!(!is_gcp_project_id("ends-with-dash-"));
+        assert_eq!(get_cloud_stream_suffix("AB-cd-1234-5678"), "abcd1234");
+
+        // 2. validate_call_sms_provider edge cases
+        let mut cfg = Map::from_iter([
+            ("authenticationType".into(), json!("IAM Role")),
+            ("accessKeyId".into(), json!("AKIA")),
+        ]);
+        let mut sec = Map::from_iter([
+            ("accessKeyId".into(), json!("AKIA")),
+            ("secretAccessKey".into(), json!("sec")),
+        ]);
+        assert!(validate_call_sms_provider("Amazon SNS", "Invalid", &mut cfg, &mut sec).is_err());
+        validate_call_sms_provider("Amazon SNS", "SMS", &mut cfg, &mut sec)?;
+        assert!(!sec.contains_key("secretAccessKey"));
+        assert!(!cfg.contains_key("accessKeyId"));
+
+        let mut gw_cfg = Map::from_iter([("url".into(), json!("https://sms.example.com/send"))]);
+        let mut gw_sec = Map::new();
+        validate_call_sms_provider("Gateway", "Calls and SMS", &mut gw_cfg, &mut gw_sec)?;
+        assert_eq!(
+            gw_sec.get("secret").and_then(Value::as_str).map(str::len),
+            Some(64)
+        );
+
+        // 3. settle_project_call_sms_defaults & repair_project_call_sms_defaults via real PG
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let c1 = Uuid::new_v4();
+        let c2 = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'NotifHooks', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("nh-{pid}"))
+        .execute(&pool)
+        .await?;
+        for (cid, name, used_for, is_def, sms, calls) in [
+            (c1, "cfg-1", "Calls and SMS", true, false, false),
+            (c2, "cfg-2", "SMS", true, false, false),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ProjectCallSMSConfig" ("_id", "projectId", "name", "slug", "usedFor", "isProjectDefault", "isProjectDefaultForSms", "isProjectDefaultForCalls", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, NOW(), NOW())"#,
+            )
+            .bind(cid)
+            .bind(pid)
+            .bind(name)
+            .bind(format!("slug-{cid}"))
+            .bind(used_for)
+            .bind(is_def)
+            .bind(sms)
+            .bind(calls)
+            .execute(&pool)
+            .await?;
+        }
+        let repaired = repair_project_call_sms_defaults(&pool).await?;
+        assert!(repaired >= 1);
+        sqlx::query(
+            r#"UPDATE "ProjectCallSMSConfig" SET "isProjectDefault" = TRUE WHERE "_id" = $1"#,
+        )
+        .bind(c2)
+        .execute(&pool)
+        .await?;
+        settle_project_call_sms_defaults(&pool, pid, &[c2]).await?;
+        let sms_c2: bool = sqlx::query_scalar(
+            r#"SELECT "isProjectDefaultForSms" FROM "ProjectCallSMSConfig" WHERE "_id" = $1"#,
+        )
+        .bind(c2)
+        .fetch_one(&pool)
+        .await?;
+        assert!(sms_c2);
+
+        // 4. apply_amazon_ses_rules (SMTP skip, invalid auth, IAM role bad ARN/missing region/valid)
+        let mut smtp_only = Map::from_iter([("transportType".into(), json!("SMTP"))]);
+        apply_amazon_ses_rules(&mut smtp_only, None)?;
+        let mut bad_auth = Map::from_iter([
+            ("transportType".into(), json!("Amazon SES")),
+            ("amazonSesAuthenticationType".into(), json!("Magic")),
+        ]);
+        assert!(apply_amazon_ses_rules(&mut bad_auth, None).is_err());
+        let mut bad_arn = Map::from_iter([
+            ("transportType".into(), json!("Amazon SES")),
+            ("amazonSesAuthenticationType".into(), json!("IAM Role")),
+            ("amazonSesRoleArn".into(), json!("not-an-arn")),
+        ]);
+        assert!(apply_amazon_ses_rules(&mut bad_arn, None).is_err());
+        let mut no_reg = Map::from_iter([
+            ("transportType".into(), json!("Amazon SES")),
+            ("amazonSesAuthenticationType".into(), json!("IAM Role")),
+            (
+                "amazonSesRoleArn".into(),
+                json!("arn:aws:iam::123456789012:role/SesSend"),
+            ),
+        ]);
+        assert!(apply_amazon_ses_rules(&mut no_reg, None).is_err());
+        let mut ok_ses = Map::from_iter([
+            ("transportType".into(), json!("Amazon SES")),
+            ("amazonSesAuthenticationType".into(), json!("IAM Role")),
+            (
+                "amazonSesRoleArn".into(),
+                json!("arn:aws:iam::123456789012:role/SesSend"),
+            ),
+            ("amazonSesRegion".into(), json!("us-east-1")),
+            ("amazonSesAccessKeyId".into(), json!("AKIA")),
+        ]);
+        apply_amazon_ses_rules(&mut ok_ses, None)?;
+        assert_eq!(ok_ses.get("amazonSesAccessKeyId"), Some(&Value::Null));
+
+        // 5. validate_custom_channel_transport (bad transport, http ok/bad, mqtt broker/topic/qos/tls/ok)
+        let mut bad_tr = Map::from_iter([("transport".into(), json!("carrier-pigeon"))]);
+        assert!(validate_custom_channel_transport(&mut bad_tr, None).is_err());
+        let mut ok_http = Map::from_iter([
+            ("transport".into(), json!("http")),
+            ("webhookUrl".into(), json!("https://hooks.example.com/a")),
+        ]);
+        validate_custom_channel_transport(&mut ok_http, None)?;
+        let mut bad_mqtt_url = Map::from_iter([
+            ("transport".into(), json!("mqtt")),
+            ("mqttBrokerUrl".into(), json!("http://broker.example.com")),
+        ]);
+        assert!(validate_custom_channel_transport(&mut bad_mqtt_url, None).is_err());
+        let mut bad_mqtt_topic = Map::from_iter([
+            ("transport".into(), json!("mqtt")),
+            (
+                "mqttBrokerUrl".into(),
+                json!("mqtts://broker.example.com:8883"),
+            ),
+        ]);
+        assert!(validate_custom_channel_transport(&mut bad_mqtt_topic, None).is_err());
+        let mut bad_mqtt_qos = Map::from_iter([
+            ("transport".into(), json!("mqtt")),
+            (
+                "mqttBrokerUrl".into(),
+                json!("mqtts://broker.example.com:8883"),
+            ),
+            ("mqttTopicTemplate".into(), json!("alerts/{{id}}")),
+            ("mqttQos".into(), json!(9)),
+        ]);
+        assert!(validate_custom_channel_transport(&mut bad_mqtt_qos, None).is_err());
+        let mut bad_mqtt_tls = Map::from_iter([
+            ("transport".into(), json!("mqtt")),
+            (
+                "mqttBrokerUrl".into(),
+                json!("mqtts://broker.example.com:8883"),
+            ),
+            ("mqttTopicTemplate".into(), json!("alerts/{{id}}")),
+            ("mqttClientCertPem".into(), json!("CERT")),
+        ]);
+        assert!(validate_custom_channel_transport(&mut bad_mqtt_tls, None).is_err());
+        let mut ok_mqtt = Map::from_iter([
+            ("transport".into(), json!("mqtt")),
+            (
+                "mqttBrokerUrl".into(),
+                json!("mqtts://broker.example.com:8883"),
+            ),
+            ("mqttTopicTemplate".into(), json!("alerts/{{id}}")),
+            ("mqttQos".into(), json!(1)),
+            ("mqttClientCertPem".into(), json!("CERT")),
+            ("mqttClientKeyPem".into(), json!("KEY")),
+        ]);
+        validate_custom_channel_transport(&mut ok_mqtt, None)?;
+
+        // 6. repair_host_credential_profile_flags & enqueue_add_channel_to_rules via PG
+        let _ = repair_host_credential_profile_flags(&pool).await?;
+        enqueue_add_channel_to_rules(&pool, Uuid::new_v4()).await;
+        Ok(())
+    }
+}

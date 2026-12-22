@@ -1169,3 +1169,710 @@ async fn aws_rest_json_s3_and_caller_identity_cover_streaming_retries_and_partit
     assert!(caller_identity(&clouds, &keys, "us-east-1").await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn aws_coverage_push_all_error_retry_and_dispatch_paths() -> AnyResult {
+    // 1. Pure helpers: AwsKeys Debug, role_session_name empty fallback, is_role_arn edge cases, error_code/error_message JSON & invalid JSON, role_for_account, AwsCall getters, expect_type
+    let k = server_keys();
+    assert!(format!("{k:?}").contains("AwsKeys"));
+    assert_eq!(role_session_name("---"), "OneUptime-test");
+    assert!(!is_role_arn("not-an-arn"));
+    assert!(!is_role_arn("arn:aws-bad:iam::123456789012:role/r"));
+    assert!(!is_role_arn("arn:aws:iam:us-east-1:123456789012:role/r"));
+    assert!(!is_role_arn("arn:aws:iam::123456789012:user/u"));
+    assert!(!is_role_arn("arn:aws:iam::123456789012:role/bad/"));
+    assert_eq!(error_code("{invalid"), "");
+    assert_eq!(
+        error_code(r#"{"__type":"com.amazon#ThrottlingException"}"#),
+        "ThrottlingException"
+    );
+    assert_eq!(error_code(r#"{"code":"PlainCode"}"#), "PlainCode");
+    assert_eq!(error_message(r#"{"Message":"  hello  "}"#), "hello");
+    assert_eq!(role_for_account("not-a-role", "111122223333"), "not-a-role");
+    assert_eq!(
+        role_for_account("arn:aws:iam::123456789012:role/R", "123456789012"),
+        "arn:aws:iam::123456789012:role/R"
+    );
+    assert_eq!(
+        role_for_account("arn:aws:iam::123456789012:role/R", "999988887777"),
+        "arn:aws:iam::999988887777:role/R"
+    );
+    assert_eq!(gp3_performance(100), (3000, 125));
+    assert_eq!(gp3_performance(2000), (6000, 250));
+
+    let mock = Arc::new(AwsMock::default());
+    let (base, srv) = start_aws_mock(mock.clone()).await?;
+    let clouds = Clouds::local(&base, server_keys()).map_err(|e| e.to_string())?;
+    let dead = Clouds::local("http://127.0.0.1:1", server_keys()).map_err(|e| e.to_string())?;
+    let settings = access_key_settings();
+
+    // 2. sign_in errors: org + access key, missing key/secret, bad roleArn, describe_role_failure variants, cached TakesAnyExternalId, empty STS creds
+    let mut org_ak = settings.clone();
+    org_ak
+        .config
+        .insert("readScope".into(), json!("organization"));
+    assert!(sign_in(&clouds, &org_ak, "us-east-1", "123456789012")
+        .await
+        .is_err());
+    let mut no_ak = settings.clone();
+    no_ak.secrets.remove("accessKeyId");
+    assert!(sign_in(&clouds, &no_ak, "us-east-1", "123456789012")
+        .await
+        .is_err());
+    let mut no_sk = settings.clone();
+    no_sk.secrets.remove("secretAccessKey");
+    assert!(sign_in(&clouds, &no_sk, "us-east-1", "123456789012")
+        .await
+        .is_err());
+    let mut bad_role = role_settings("us-east-1");
+    bad_role.config.insert("roleArn".into(), json!("bad-arn"));
+    assert!(sign_in(&clouds, &bad_role, "us-east-1", "123456789012")
+        .await
+        .is_err());
+
+    // Role check failures: RateLimited, Authentication, Permission, Other, Unavailable
+    let rset = role_settings("us-east-1");
+    for (status, body) in [
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            "<Error><Code>Throttling</Code><Message>slow</Message></Error>",
+        ),
+        (
+            StatusCode::FORBIDDEN,
+            "<Error><Code>InvalidClientTokenId</Code><Message>bad</Message></Error>",
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            "<Error><Code>MalformedPolicyDocument</Code><Message>bad</Message></Error>",
+        ),
+    ] {
+        for _ in 0..4 {
+            mock.push(status, vec![], body);
+        }
+        assert!(sign_in(&clouds, &rset, "us-east-1", "123456789012")
+            .await
+            .is_err());
+        mock.responses.lock().clear();
+    }
+    assert!(sign_in(&dead, &rset, "us-east-1", "123456789012")
+        .await
+        .is_err());
+
+    // Role check passes (AccessDenied on probe) -> sign-in fails with RateLimited / Permission / Auth / Other / Empty creds
+    for (status, body) in [
+        (StatusCode::FORBIDDEN, "<Error><Code>AccessDenied</Code><Message>no</Message></Error>"),
+        (StatusCode::FORBIDDEN, "<Error><Code>InvalidClientTokenId</Code><Message>bad</Message></Error>"),
+        (StatusCode::BAD_REQUEST, "<Error><Code>MalformedPolicyDocument</Code><Message>bad</Message></Error>"),
+        (StatusCode::OK, "<AssumeRoleResponse><AssumeRoleResult><Credentials/></AssumeRoleResult></AssumeRoleResponse>"),
+    ] {
+        mock.push(StatusCode::FORBIDDEN, vec![], "<Error><Code>AccessDenied</Code></Error>");
+        mock.push(status, vec![], body);
+        assert!(sign_in(&clouds, &rset, "us-east-1", "123456789012").await.is_err());
+    }
+    // Role probe returns 200 -> cached TakesAnyExternalId, second call hits cache
+    let rset_open = role_settings("us-east-1");
+    mock.push(StatusCode::OK, vec![], "<AssumeRoleResponse/>");
+    assert!(sign_in(&clouds, &rset_open, "us-east-1", "123456789012")
+        .await
+        .is_err());
+    assert!(sign_in(&clouds, &rset_open, "us-east-1", "123456789012")
+        .await
+        .is_err());
+
+    // Valid org role sign_in + session reuse + AwsCall::keys/subject
+    let mut org_role = role_settings("us-east-1");
+    org_role
+        .config
+        .insert("readScope".into(), json!("organization"));
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>AccessDenied</Code></Error>",
+    );
+    mock.push(
+        StatusCode::OK,
+        vec![],
+        "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIA1</AccessKeyId><SecretAccessKey>sec1</SecretAccessKey><SessionToken>tok1</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>",
+    );
+    let call_ok = sign_in(&clouds, &org_role, "us-east-1", "999988887777")
+        .await
+        .map_err(|e| e.message)?;
+    assert_eq!(call_ok.keys().access_key_id, "ASIA1");
+    assert_eq!(call_ok.subject(), "The role");
+    // Session cache hit
+    let call_cached = sign_in(&clouds, &org_role, "us-east-1", "999988887777")
+        .await
+        .map_err(|e| e.message)?;
+    assert_eq!(call_cached.keys().access_key_id, "ASIA1");
+
+    // 3. send_json_1_1, send_aws_json, send_aws_rest, read_s3_rest unreachable & empty-body & error paths
+    assert!(send_json_1_1(
+        &dead,
+        &settings,
+        "123456789012",
+        "wafv2",
+        "us-east-1",
+        "T",
+        &json!({}),
+        "s",
+        "WAF",
+        true
+    )
+    .await
+    .is_err());
+    assert!(send_json_1_1(
+        &dead,
+        &settings,
+        "123456789012",
+        "wafv2",
+        "us-east-1",
+        "T",
+        &json!({}),
+        "s",
+        "WAF",
+        false
+    )
+    .await
+    .is_err());
+    mock.push(StatusCode::OK, vec![], "   ");
+    assert!(send_json_1_1(
+        &clouds,
+        &settings,
+        "123456789012",
+        "wafv2",
+        "us-east-1",
+        "T",
+        &json!({}),
+        "s",
+        "WAF",
+        true
+    )
+    .await
+    .is_ok());
+    mock.push(StatusCode::FORBIDDEN, vec![], "plain denied");
+    assert!(send_json_1_1(
+        &clouds,
+        &settings,
+        "123456789012",
+        "wafv2",
+        "us-east-1",
+        "T",
+        &json!({}),
+        "s",
+        "WAF",
+        false
+    )
+    .await
+    .is_err());
+    assert!(send_aws_json(
+        &dead,
+        &k,
+        "logs",
+        "us-east-1",
+        None,
+        "T",
+        "1.1",
+        &json!({}),
+        "s",
+        true
+    )
+    .await
+    .is_err());
+    assert!(send_aws_rest(
+        &dead,
+        &k,
+        "s3",
+        "us-east-1",
+        None,
+        reqwest::Method::GET,
+        "/a",
+        &[],
+        &[],
+        b"",
+        "s",
+        None,
+        true
+    )
+    .await
+    .is_err());
+    assert!(read_s3_rest(
+        &dead,
+        &settings,
+        "us-east-1",
+        "123456789012",
+        "/a",
+        &[],
+        10,
+        "s"
+    )
+    .await
+    .is_err());
+
+    // 4. compute_database & storage_dispatch error/edge branches via apply/undo
+    let empty = Map::new();
+    let t_inst = aws_target(TYPE_INSTANCE, "i-1");
+    let t_db = aws_target(TYPE_DATABASE, "db-1");
+    let t_vol = aws_target(TYPE_VOLUME, "vol-1");
+    let t_snap = aws_target(TYPE_SNAPSHOT, "snap-1");
+    let t_addr = aws_target(TYPE_ADDRESS, "eipalloc-1");
+
+    // expect_type mismatch + unsupported kind + undo unsupported
+    assert!(apply(
+        &clouds,
+        &settings,
+        &Run {
+            action_id: "x",
+            kind: STOP_INSTANCE,
+            target: &t_vol,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty
+        }
+    )
+    .await
+    .is_err());
+    assert!(apply(
+        &clouds,
+        &settings,
+        &Run {
+            action_id: "x",
+            kind: "unknown",
+            target: &t_inst,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty
+        }
+    )
+    .await
+    .is_err());
+    assert!(undo(
+        &clouds,
+        &settings,
+        &Run {
+            action_id: "x",
+            kind: DELETE_SNAPSHOT,
+            target: &t_snap,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty
+        }
+    )
+    .await
+    .is_err());
+
+    // Instance: describe 403, empty set, stop UnsupportedOperation/403, start gone/stopping/403, resize gone/already/stopping/wait-stopped gone+still-stopping/modify 403 + rollback/unknown step
+    let run_stop_i = Run {
+        action_id: "si",
+        kind: STOP_INSTANCE,
+        target: &t_inst,
+        to: None,
+        final_snapshot: false,
+        progress: &empty,
+        applied: &empty,
+    };
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code><Message>no</Message></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_stop_i).await.is_err());
+    mock.push(
+        StatusCode::OK,
+        vec![],
+        "<DescribeInstancesResponse><reservationSet/></DescribeInstancesResponse>",
+    );
+    assert!(apply(&clouds, &settings, &run_stop_i).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DescribeInstancesResponse><instancesSet><item><instanceState><name>running</name></instanceState><instanceType>t3.small</instanceType></item></instancesSet></DescribeInstancesResponse>");
+    mock.push(
+        StatusCode::BAD_REQUEST,
+        vec![],
+        "<Error><Code>UnsupportedOperation</Code><Message>spot</Message></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_stop_i).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DescribeInstancesResponse><instancesSet><item><instanceState><name>running</name></instanceState><instanceType>t3.small</instanceType></item></instancesSet></DescribeInstancesResponse>");
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code><Message>no</Message></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_stop_i).await.is_err());
+
+    // start_instance: gone, stopping (waiting), 403
+    mock.push(
+        StatusCode::BAD_REQUEST,
+        vec![],
+        "<Error><Code>InvalidInstanceID.NotFound</Code></Error>",
+    );
+    assert!(undo(&clouds, &settings, &run_stop_i).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DescribeInstancesResponse><instancesSet><item><instanceState><name>stopping</name></instanceState><instanceType>t3.small</instanceType></item></instancesSet></DescribeInstancesResponse>");
+    assert!(undo(&clouds, &settings, &run_stop_i)
+        .await
+        .is_ok_and(|r| !r.done));
+
+    // resize_instance: gone, already target, stopping -> wait-stopped -> gone/still-stopping, modify 403 with wasRunning rollback, unknown step fallback
+    let run_res_i = Run {
+        action_id: "ri",
+        kind: RESIZE_INSTANCE,
+        target: &t_inst,
+        to: Some("t3.medium"),
+        final_snapshot: false,
+        progress: &empty,
+        applied: &empty,
+    };
+    mock.push(
+        StatusCode::BAD_REQUEST,
+        vec![],
+        "<Error><Code>InvalidInstanceID.NotFound</Code></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_res_i).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DescribeInstancesResponse><instancesSet><item><instanceState><name>stopped</name></instanceState><instanceType>t3.medium</instanceType></item></instancesSet></DescribeInstancesResponse>");
+    assert!(apply(&clouds, &settings, &run_res_i)
+        .await
+        .is_ok_and(|r| r.done && !r.changed));
+    mock.push(StatusCode::OK, vec![], "<DescribeInstancesResponse><instancesSet><item><instanceState><name>stopping</name></instanceState><instanceType>t3.small</instanceType></item></instancesSet></DescribeInstancesResponse>");
+    mock.push(StatusCode::OK, vec![], "<DescribeInstancesResponse><instancesSet><item><instanceState><name>stopping</name></instanceState><instanceType>t3.small</instanceType></item></instancesSet></DescribeInstancesResponse>");
+    assert!(apply(&clouds, &settings, &run_res_i)
+        .await
+        .is_ok_and(|r| !r.done));
+    let mut p_wait_stop = Map::new();
+    p_wait_stop.insert("step".into(), json!("wait-stopped"));
+    mock.push(
+        StatusCode::BAD_REQUEST,
+        vec![],
+        "<Error><Code>InvalidInstanceID.NotFound</Code></Error>",
+    );
+    assert!(apply(
+        &clouds,
+        &settings,
+        &Run {
+            progress: &p_wait_stop,
+            ..run_res_i
+        }
+    )
+    .await
+    .is_err());
+    let mut p_mod = Map::new();
+    p_mod.insert("step".into(), json!("modify"));
+    p_mod.insert("wasRunning".into(), json!(true));
+    p_mod.insert("previous".into(), json!("t3.small"));
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code><Message>no</Message></Error>",
+    );
+    mock.push(StatusCode::OK, vec![], "<StartInstancesResponse/>");
+    assert!(apply(
+        &clouds,
+        &settings,
+        &Run {
+            progress: &p_mod,
+            ..run_res_i
+        }
+    )
+    .await
+    .is_err());
+    let mut p_other = Map::new();
+    p_other.insert("step".into(), json!("done-unknown"));
+    assert!(apply(
+        &clouds,
+        &settings,
+        &Run {
+            progress: &p_other,
+            ..run_res_i
+        }
+    )
+    .await
+    .is_ok_and(|r| r.done));
+
+    // RDS: describe 403/empty, stop non-available/InvalidDBInstanceState/403, start gone/stopping/already-available, resize gone/already/non-available/InvalidParameterValue/403
+    let run_stop_db = Run {
+        action_id: "sdb",
+        kind: STOP_DATABASE,
+        target: &t_db,
+        to: None,
+        final_snapshot: false,
+        progress: &empty,
+        applied: &empty,
+    };
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>AccessDenied</Code><Message>no</Message></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_stop_db).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DescribeDBInstancesResponse/>");
+    assert!(apply(&clouds, &settings, &run_stop_db).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DBInstance><DBInstanceStatus>backing-up</DBInstanceStatus><DBInstanceClass>db.t3.small</DBInstanceClass></DBInstance>");
+    assert!(apply(&clouds, &settings, &run_stop_db).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DBInstance><DBInstanceStatus>available</DBInstanceStatus><DBInstanceClass>db.t3.small</DBInstanceClass></DBInstance>");
+    mock.push(
+        StatusCode::BAD_REQUEST,
+        vec![],
+        "<Error><Code>InvalidDBInstanceState</Code><Message>busy</Message></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_stop_db).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DBInstance><DBInstanceStatus>available</DBInstanceStatus><DBInstanceClass>db.t3.small</DBInstanceClass></DBInstance>");
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>AccessDenied</Code><Message>no</Message></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_stop_db).await.is_err());
+    mock.push(
+        StatusCode::BAD_REQUEST,
+        vec![],
+        "<Error><Code>DBInstanceNotFound</Code></Error>",
+    );
+    assert!(undo(&clouds, &settings, &run_stop_db).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DBInstance><DBInstanceStatus>stopping</DBInstanceStatus><DBInstanceClass>db.t3.small</DBInstanceClass></DBInstance>");
+    assert!(undo(&clouds, &settings, &run_stop_db)
+        .await
+        .is_ok_and(|r| !r.done));
+    mock.push(StatusCode::OK, vec![], "<DBInstance><DBInstanceStatus>available</DBInstanceStatus><DBInstanceClass>db.t3.small</DBInstanceClass></DBInstance>");
+    assert!(undo(&clouds, &settings, &run_stop_db)
+        .await
+        .is_ok_and(|r| r.done && !r.changed));
+
+    let run_res_db = Run {
+        action_id: "rdb",
+        kind: RESIZE_DATABASE,
+        target: &t_db,
+        to: Some("db.t3.medium"),
+        final_snapshot: false,
+        progress: &empty,
+        applied: &empty,
+    };
+    mock.push(
+        StatusCode::BAD_REQUEST,
+        vec![],
+        "<Error><Code>DBInstanceNotFound</Code></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_res_db).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DBInstance><DBInstanceStatus>available</DBInstanceStatus><DBInstanceClass>db.t3.medium</DBInstanceClass></DBInstance>");
+    assert!(apply(&clouds, &settings, &run_res_db)
+        .await
+        .is_ok_and(|r| r.done && !r.changed));
+    mock.push(StatusCode::OK, vec![], "<DBInstance><DBInstanceStatus>modifying</DBInstanceStatus><DBInstanceClass>db.t3.small</DBInstanceClass></DBInstance>");
+    assert!(apply(&clouds, &settings, &run_res_db).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DBInstance><DBInstanceStatus>available</DBInstanceStatus><DBInstanceClass>db.t3.small</DBInstanceClass></DBInstance>");
+    mock.push(
+        StatusCode::BAD_REQUEST,
+        vec![],
+        "<Error><Code>InvalidParameterValue</Code><Message>bad class</Message></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_res_db).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DBInstance><DBInstanceStatus>available</DBInstanceStatus><DBInstanceClass>db.t3.small</DBInstanceClass></DBInstance>");
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>AccessDenied</Code><Message>no</Message></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_res_db).await.is_err());
+
+    // Storage dispatch: describe_volume 403/empty, modify_volume_type ModificationRate/IncorrectModificationState/403, delete_volume 403/non-available/empty snapshotId/wait-snapshot error/DELETE NotFound/VolumeInUse/403, restore_volume empty zone/403, delete_snapshot 403/InUse/403, release_address 403/empty/associated/403
+    let run_cvt = Run {
+        action_id: "cvt",
+        kind: CHANGE_VOLUME_TYPE,
+        target: &t_vol,
+        to: Some("gp3"),
+        final_snapshot: false,
+        progress: &empty,
+        applied: &empty,
+    };
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code><Message>no</Message></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_cvt).await.is_err());
+    mock.push(
+        StatusCode::OK,
+        vec![],
+        "<DescribeVolumesResponse><volumeSet/></DescribeVolumesResponse>",
+    );
+    assert!(apply(&clouds, &settings, &run_cvt).await.is_err());
+    let vol_gp2 = "<DescribeVolumesResponse><volumeSet><item><status>available</status><volumeType>gp2</volumeType><size>50</size><availabilityZone>us-east-1a</availabilityZone></item></volumeSet></DescribeVolumesResponse>";
+    for (st, err_xml) in [
+        (StatusCode::BAD_REQUEST, "<Error><Code>VolumeModificationRateExceeded</Code><Message>within 6 hours</Message></Error>"),
+        (StatusCode::BAD_REQUEST, "<Error><Code>IncorrectModificationState</Code><Message>modifying</Message></Error>"),
+        (StatusCode::FORBIDDEN, "<Error><Code>UnauthorizedOperation</Code><Message>no</Message></Error>"),
+    ] {
+        mock.push(StatusCode::OK, vec![], vol_gp2);
+        mock.push(st, vec![], err_xml);
+        assert!(apply(&clouds, &settings, &run_cvt).await.is_err());
+    }
+
+    let run_del_v = Run {
+        action_id: "dv",
+        kind: DELETE_VOLUME,
+        target: &t_vol,
+        to: None,
+        final_snapshot: true,
+        progress: &empty,
+        applied: &empty,
+    };
+    mock.push(StatusCode::OK, vec![], "<DescribeVolumesResponse><volumeSet><item><status>creating</status></item></volumeSet></DescribeVolumesResponse>");
+    assert!(apply(&clouds, &settings, &run_del_v).await.is_err());
+    mock.push(StatusCode::OK, vec![], vol_gp2);
+    mock.push(StatusCode::OK, vec![], "<CreateSnapshotResponse/>");
+    assert!(apply(&clouds, &settings, &run_del_v).await.is_err());
+    mock.push(StatusCode::OK, vec![], vol_gp2);
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_del_v).await.is_err());
+    let mut p_vs = Map::new();
+    p_vs.insert("step".into(), json!("wait-snapshot"));
+    p_vs.insert("snapshotId".into(), json!("snap-1"));
+    mock.push(StatusCode::OK, vec![], "<DescribeSnapshotsResponse><snapshotSet><item><status>error</status></item></snapshotSet></DescribeSnapshotsResponse>");
+    assert!(apply(
+        &clouds,
+        &settings,
+        &Run {
+            progress: &p_vs,
+            ..run_del_v
+        }
+    )
+    .await
+    .is_err());
+    let mut p_vd = Map::new();
+    p_vd.insert("step".into(), json!("delete"));
+    mock.push(
+        StatusCode::BAD_REQUEST,
+        vec![],
+        "<Error><Code>InvalidVolume.NotFound</Code></Error>",
+    );
+    assert!(apply(
+        &clouds,
+        &settings,
+        &Run {
+            progress: &p_vd,
+            ..run_del_v
+        }
+    )
+    .await
+    .is_ok_and(|r| !r.changed));
+    mock.push(
+        StatusCode::BAD_REQUEST,
+        vec![],
+        "<Error><Code>VolumeInUse</Code></Error>",
+    );
+    assert!(apply(
+        &clouds,
+        &settings,
+        &Run {
+            progress: &p_vd,
+            ..run_del_v
+        }
+    )
+    .await
+    .is_err());
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code></Error>",
+    );
+    assert!(apply(
+        &clouds,
+        &settings,
+        &Run {
+            progress: &p_vd,
+            ..run_del_v
+        }
+    )
+    .await
+    .is_err());
+
+    let mut applied_v = Map::new();
+    applied_v.insert("snapshotId".into(), json!("snap-1"));
+    applied_v.insert(
+        "disk".into(),
+        json!({"zone": "", "volumeType": "", "tags": ["not-json", "[\"k\",\"v\"]"]}),
+    );
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code></Error>",
+    );
+    assert!(undo(
+        &clouds,
+        &settings,
+        &Run {
+            applied: &applied_v,
+            ..run_del_v
+        }
+    )
+    .await
+    .is_err());
+
+    let run_ds = Run {
+        action_id: "ds",
+        kind: DELETE_SNAPSHOT,
+        target: &t_snap,
+        to: None,
+        final_snapshot: false,
+        progress: &empty,
+        applied: &empty,
+    };
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_ds).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DescribeSnapshotsResponse><snapshotSet><item><status>completed</status></item></snapshotSet></DescribeSnapshotsResponse>");
+    mock.push(
+        StatusCode::BAD_REQUEST,
+        vec![],
+        "<Error><Code>InvalidSnapshot.InUse</Code><Message>ami-1</Message></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_ds).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DescribeSnapshotsResponse><snapshotSet><item><status>completed</status></item></snapshotSet></DescribeSnapshotsResponse>");
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_ds).await.is_err());
+
+    let run_ra = Run {
+        action_id: "ra",
+        kind: RELEASE_ADDRESS,
+        target: &t_addr,
+        to: None,
+        final_snapshot: false,
+        progress: &empty,
+        applied: &empty,
+    };
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_ra).await.is_err());
+    mock.push(
+        StatusCode::OK,
+        vec![],
+        "<DescribeAddressesResponse><addressesSet/></DescribeAddressesResponse>",
+    );
+    assert!(apply(&clouds, &settings, &run_ra)
+        .await
+        .is_ok_and(|r| !r.changed));
+    mock.push(StatusCode::OK, vec![], "<DescribeAddressesResponse><addressesSet><item><associationId>eipassoc-1</associationId></item></addressesSet></DescribeAddressesResponse>");
+    assert!(apply(&clouds, &settings, &run_ra).await.is_err());
+    mock.push(StatusCode::OK, vec![], "<DescribeAddressesResponse><addressesSet><item><publicIp>1.2.3.4</publicIp></item></addressesSet></DescribeAddressesResponse>");
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code></Error>",
+    );
+    assert!(apply(&clouds, &settings, &run_ra).await.is_err());
+
+    srv.abort();
+    Ok(())
+}

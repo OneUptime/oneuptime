@@ -534,5 +534,55 @@ mod tests {
         // Fewer than 7 days of history: nothing is judged.
         let short: DailyServiceTotals = totals.split_off(10);
         assert!(day_anomalies(&short, day("2026-11-15")).is_empty());
+
+        // Cover read_optional_amount, read_savings_summary, total_savings (with tie-break & filtering), and saving_kind_label
+        assert_eq!(read_optional_amount(None), None);
+        assert_eq!(read_optional_amount(Some(&json!(null))), None);
+        assert_eq!(read_optional_amount(Some(&json!(""))), None);
+        assert_eq!(read_optional_amount(Some(&json!(" 42.5 "))), Some(42.5));
+        assert_eq!(read_optional_amount(Some(&json!("nope"))), None);
+        assert_eq!(read_optional_amount(Some(&json!(12.25))), Some(12.25));
+        assert_eq!(read_optional_amount(Some(&json!(true))), Some(1.0));
+        assert_eq!(read_optional_amount(Some(&json!(false))), Some(0.0));
+        assert_eq!(read_optional_amount(Some(&json!([]))), None);
+
+        assert!(read_savings_summary(None).is_none());
+        assert!(read_savings_summary(Some(&json!({"state": "unknown"}))).is_none());
+        let s_usd = read_savings_summary(Some(&json!({
+            "state": "reading",
+            "count": 3,
+            "monthlySavings": 150.25,
+            "currency": "USD"
+        })));
+        let s_eur = read_savings_summary(Some(&json!({
+            "state": "failed",
+            "count": 2,
+            "monthlySavings": 80.0,
+            "currency": "EUR"
+        })));
+        let s_eur2 = read_savings_summary(Some(&json!({
+            "state": "reading",
+            "count": 1,
+            "monthlySavings": 20.0,
+            "currency": "EUR"
+        })));
+        let tot_auto = total_savings(&[s_usd.clone(), s_eur.clone(), s_eur2], None);
+        assert_eq!(tot_auto.currency, "EUR");
+        assert_eq!(tot_auto.count, 3);
+        assert_eq!(tot_auto.monthly_savings, 100.0);
+        let tot_usd = total_savings(&[s_usd, s_eur], Some("usd"));
+        assert_eq!(tot_usd.currency, "USD");
+        assert_eq!(tot_usd.count, 3);
+        assert_eq!(total_savings(&[], None).currency, "USD");
+
+        for (kind, expected) in [
+            (Some("rightsize"), "Rightsize"),
+            (Some("idle"), "Stop or delete"),
+            (Some("upgrade"), "Upgrade"),
+            (Some("commitment"), "Commit to use"),
+            (None, "Other"),
+        ] {
+            assert_eq!(saving_kind_label(kind), expected);
+        }
     }
 }

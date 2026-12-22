@@ -509,4 +509,146 @@ mod tests {
         );
         assert_eq!(nothing, None);
     }
+
+    #[tokio::test]
+    async fn network_controller_topology_pg_coverage_push() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+        let sw_id = Uuid::new_v4();
+        let stale_id = Uuid::new_v4();
+        let client_dev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'Topo', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("topo-{pid}"))
+        .execute(&pool)
+        .await?;
+        for (did, name, ip, mac) in [
+            (sw_id, "sw-1", "10.0.0.1", "00:11:22:33:44:01"),
+            (stale_id, "sw-old", "10.0.0.2", "00:11:22:33:44:02"),
+            (client_dev_id, "laptop-1", "10.0.0.50", "00:11:22:33:44:50"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "slug", "hostname", "macAddress", "isArchived", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, FALSE, 1, NOW(), NOW())"#,
+            )
+            .bind(did)
+            .bind(pid)
+            .bind(name)
+            .bind(format!("{name}-{did}"))
+            .bind(ip)
+            .bind(mac)
+            .execute(&pool)
+            .await?;
+        }
+
+        let sw_dev = ControllerDevice {
+            serial: "Q2SW-1".into(),
+            mac: "00:11:22:33:44:01".into(),
+            name: "sw-1".into(),
+            lan_ip: "10.0.0.1".into(),
+            controller_network_id: "N_1".into(),
+            ..ControllerDevice::default()
+        };
+        let read = ControllerRead {
+            devices: vec![sw_dev.clone()],
+            links: vec![ControllerLink {
+                ends: [
+                    LinkEnd {
+                        serial: "Q2SW-1".into(),
+                        port: "Port 1".into(),
+                        name: "sw-1".into(),
+                        mac: "00:11:22:33:44:01".into(),
+                        ip: "10.0.0.1".into(),
+                        platform: "MS120".into(),
+                    },
+                    LinkEnd {
+                        serial: "Q2GW-1".into(),
+                        port: "Port 2".into(),
+                        name: "gw-1".into(),
+                        mac: "00:11:22:33:44:99".into(),
+                        ip: "10.0.0.254".into(),
+                        platform: "MX68".into(),
+                    },
+                ],
+                protocols: vec!["lldp"],
+            }],
+            clients: vec![
+                ControllerClient {
+                    mac: "00:11:22:33:44:50".into(),
+                    ip: "10.0.0.50".into(),
+                    name: "laptop-1".into(),
+                    device_serial: "Q2SW-1".into(),
+                    port: "Port 4".into(),
+                    is_wireless: true,
+                    manufacturer: "Apple".into(),
+                    ..ControllerClient::default()
+                },
+                ControllerClient {
+                    mac: "00:11:22:33:44:77".into(),
+                    ip: "10.0.0.77".into(),
+                    name: "printer".into(),
+                    device_serial: "Q2SW-1".into(),
+                    port: "Port 5".into(),
+                    is_wireless: false,
+                    ..ControllerClient::default()
+                },
+            ],
+            link_network_ids: vec!["N_1".into()],
+            is_device_list_complete: true,
+            ..ControllerRead::default()
+        };
+        let candidates = vec![
+            InventoryCandidate {
+                id: sw_id.to_string(),
+                hostname: Some("10.0.0.1".into()),
+                mac_address: Some("00:11:22:33:44:01".into()),
+                serial_number: Some("Q2SW-1".into()),
+                ..InventoryCandidate::default()
+            },
+            InventoryCandidate {
+                id: stale_id.to_string(),
+                hostname: Some("10.0.0.2".into()),
+                mac_address: Some("00:11:22:33:44:02".into()),
+                discovered_details: Some(json!({
+                    CONTROLLER_LINKS_KEY: {
+                        "readBy": { "id": conn_id.to_string() },
+                        "readAt": "2026-01-01T00:00:00Z",
+                        "links": []
+                    }
+                })),
+                ..InventoryCandidate::default()
+            },
+        ];
+        let mut matches = HashMap::new();
+        matches.insert(
+            sw_id.to_string(),
+            DeviceMatch {
+                device: &read.devices[0],
+                rule: MatchRule::SerialNumber,
+            },
+        );
+        let inventory = InventoryOutcome {
+            candidates,
+            matches,
+            device_count: 1,
+            described_device_count: 1,
+        };
+        let read_by = ReadBy {
+            project_id: pid,
+            connection_id: conn_id,
+            name: "HQ Meraki",
+            read_at: chrono::Utc::now(),
+        };
+        let outcome = record_topology(&pool, read_by, &read, &inventory).await?;
+        assert_eq!(outcome.linked_device_count, 1);
+        assert_eq!(outcome.placed_client_count, 2);
+        Ok(())
+    }
 }

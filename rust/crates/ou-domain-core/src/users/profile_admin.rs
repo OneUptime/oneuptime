@@ -1642,3 +1642,529 @@ pub(super) async fn admin_clear_local_sign_in(
         "sessionsEnded": person.sessions_ended,
     })))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::state::{
+        CoreDomainConfig, CoreStore, GlobalConfigState, GlobalConfigStore, InMemoryCoreStore,
+        ProjectRecord, TeamMemberRecord, TeamRecord,
+    };
+    use ou_auth::account_mail::{
+        AccountMail, AccountMailError, AccountMailer, AccountSecurityMail,
+    };
+    use ou_auth::request_origin::RequestOriginEmailVars;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
+    use ou_cache::LocalCacheBackend;
+
+    #[test]
+    fn profile_admin_csv_import_parser_coverage_push() {
+        // Empty CSV
+        assert!(parse_user_profile_import_csv("").fatal_error.is_some());
+        // Missing email header
+        assert!(parse_user_profile_import_csv("name,phone\nAlice,123\n")
+            .fatal_error
+            .is_some());
+        // Too many rows
+        let mut big = String::from("email\n");
+        for i in 0..=MAX_BULK_USER_PROFILE_ROWS {
+            big.push_str(&format!("u{i}@example.com\n"));
+        }
+        assert!(parse_user_profile_import_csv(&big).fatal_error.is_some());
+
+        // Valid CSV with aliases, missing email row, first+last name join, phone/tz/lang
+        let parsed = parse_user_profile_import_csv(
+            "email_address,first_name,last_name,work_phone,tz,locale\n\
+             alice@example.com,Alice,Smith,+15551112222,UTC,en\n\
+             ,Missing,Email,,,\n\
+             bob@example.com,Bob,,,,fr\n",
+        );
+        assert!(parsed.fatal_error.is_none());
+        assert_eq!(parsed.rows.len(), 2);
+        assert_eq!(parsed.errors.len(), 1);
+        assert_eq!(parsed.rows[0].name.as_deref(), Some("Alice Smith"));
+        assert_eq!(parsed.rows[1].name.as_deref(), Some("Bob"));
+    }
+
+    #[tokio::test]
+    async fn profile_admin_routes_and_bulk_import_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Debug)]
+        struct StubMailer {
+            configured: Option<bool>,
+            fail: std::sync::atomic::AtomicBool,
+        }
+        #[async_trait::async_trait]
+        impl AccountMailer for StubMailer {
+            async fn send(&self, _mail: AccountMail) {}
+            async fn send_asked_from(&self, _mail: AccountMail, _origin: RequestOriginEmailVars) {}
+            async fn send_security(&self, _mail: AccountSecurityMail) {}
+            async fn is_email_configured(&self) -> Option<bool> {
+                self.configured
+            }
+            async fn try_send(&self, _mail: AccountMail) -> Result<(), AccountMailError> {
+                if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(AccountMailError::DeliveryFailed("smtp refused".into()));
+                }
+                Ok(())
+            }
+        }
+
+        let store = Arc::new(InMemoryCoreStore::new());
+        let auth = Arc::new(InMemoryAuthResolver::new("pa-cov-jwt"));
+        let cache = Arc::new(LocalCacheBackend::new(1000));
+
+        let admin_id = Uuid::new_v4().to_string();
+        let member_id = Uuid::new_v4().to_string();
+        let other_id = Uuid::new_v4().to_string();
+        let pid_sso = Uuid::new_v4().to_string();
+        let pid_local = Uuid::new_v4().to_string();
+
+        let mut admin_user = UserRecord::new(&admin_id, "admin@example.com", "Master Admin");
+        admin_user.is_master_admin = true;
+        store.insert_user(admin_user);
+
+        let mut member_user = UserRecord::new(&member_id, "member@example.com", "Member One");
+        member_user.profile_picture_bytes = Some(vec![0x89, b'P', b'N', b'G']);
+        member_user.profile_picture_mime = Some("image/png".into());
+        store.insert_user(member_user);
+
+        let other_user = UserRecord::new(&other_id, "other@example.com", "Other User");
+        store.insert_user(other_user);
+
+        let mut proj_sso = ProjectRecord::new(&pid_sso, "SSO Project");
+        proj_sso.require_sso_for_login = true;
+        proj_sso.manage_sign_in_with_sso = true;
+        proj_sso.sso_providers = vec![json!({"name": "Okta", "isEnabled": true})];
+        proj_sso.oidc_providers = vec![json!({"name": "Google OIDC", "isEnabled": true})];
+        store.insert_project(proj_sso);
+
+        let proj_local = ProjectRecord::new(&pid_local, "Local Project");
+        store.insert_project(proj_local);
+
+        store.insert_team(TeamRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: pid_sso.clone(),
+            name: "Eng".into(),
+            should_have_at_least_one_member: false,
+        });
+        let tm1 = TeamMemberRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: pid_sso.clone(),
+            team_id: String::new(),
+            user_id: Some(member_id.clone()),
+            email: "member@example.com".into(),
+            name: "Member One".into(),
+            has_accepted_invitation: true,
+            has_signed_up: true,
+            invitation_email_sent: true,
+            invitation_token: String::new(),
+        };
+        let tm2 = TeamMemberRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: pid_local.clone(),
+            team_id: String::new(),
+            user_id: Some(member_id.clone()),
+            email: "member@example.com".into(),
+            name: "Member One".into(),
+            has_accepted_invitation: false,
+            has_signed_up: true,
+            invitation_email_sent: true,
+            invitation_token: String::new(),
+        };
+        store.insert_team_member(tm1);
+        store.insert_team_member(tm2);
+
+        let tok_admin = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: admin_id.clone(),
+            session_id: Some("sess-admin".into()),
+            is_master_admin: true,
+            exp: None,
+        })?;
+        let tok_member = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: member_id.clone(),
+            session_id: Some("sess-member".into()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let tok_other = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: other_id.clone(),
+            session_id: Some("sess-other".into()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+
+        let stub_mailer = Arc::new(StubMailer {
+            configured: Some(true),
+            fail: std::sync::atomic::AtomicBool::new(false),
+        });
+        let mut state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            Arc::clone(&auth) as Arc<dyn AuthResolver>,
+            Arc::clone(&store) as Arc<dyn CoreStore>,
+        );
+        state.cache = Some(cache.clone());
+        state.atomic_cache = Some(cache.clone());
+        state.account_mailer = stub_mailer.clone();
+        let state = Arc::new(state);
+
+        let mut h_admin = HeaderMap::new();
+        h_admin.insert("authorization", format!("Bearer {tok_admin}").parse()?);
+        let mut h_member = HeaderMap::new();
+        h_member.insert("authorization", format!("Bearer {tok_member}").parse()?);
+        let mut h_other = HeaderMap::new();
+        h_other.insert("authorization", format!("Bearer {tok_other}").parse()?);
+
+        // 1. sign_in_management across master admin, member with SSO+local projects, and server-wide SSO
+        let r_adm =
+            sign_in_management(State(state.clone()), h_admin.clone(), Query(HashMap::new()))
+                .await?;
+        assert_eq!(r_adm.status(), StatusCode::OK);
+        let r_mem = sign_in_management(
+            State(state.clone()),
+            h_member.clone(),
+            Query(HashMap::new()),
+        )
+        .await?;
+        assert_eq!(r_mem.status(), StatusCode::OK);
+
+        store
+            .set_global_config(GlobalConfigState {
+                require_sso_for_login: true,
+                ..GlobalConfigState::default()
+            })
+            .await?;
+        let r_srv_sso = sign_in_management(
+            State(state.clone()),
+            h_member.clone(),
+            Query(HashMap::new()),
+        )
+        .await?;
+        assert_eq!(r_srv_sso.status(), StatusCode::OK);
+        store
+            .set_global_config(GlobalConfigState::default())
+            .await?;
+
+        // 2. two_factor_auth_status + clear_two_factor_wrong_codes
+        let r_2fa = two_factor_auth_status(
+            State(state.clone()),
+            h_member.clone(),
+            Query(HashMap::new()),
+        )
+        .await?;
+        assert_eq!(r_2fa.status(), StatusCode::OK);
+        clear_two_factor_wrong_codes(&state, &member_id).await;
+
+        // 3. profile_picture: invalid UUID, unauth, self (real bytes), master admin (real bytes), stranger (blank SVG)
+        let pic_bad = profile_picture(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path("not-uuid".into()),
+        )
+        .await;
+        assert_eq!(pic_bad.status(), StatusCode::OK);
+        let pic_unauth = profile_picture(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path(member_id.clone()),
+        )
+        .await;
+        assert_eq!(pic_unauth.status(), StatusCode::OK);
+        let pic_self = profile_picture(
+            State(state.clone()),
+            h_member.clone(),
+            Path(member_id.clone()),
+        )
+        .await;
+        assert_eq!(pic_self.status(), StatusCode::OK);
+        let pic_stranger = profile_picture(
+            State(state.clone()),
+            h_other.clone(),
+            Path(member_id.clone()),
+        )
+        .await;
+        assert_eq!(pic_stranger.status(), StatusCode::OK);
+
+        // 4. admin_user_projects + admin_remove_user_from_project + admin_authentication_status
+        let projects_res = admin_user_projects(
+            State(state.clone()),
+            Path(member_id.clone()),
+            h_admin.clone(),
+            Query(HashMap::from([
+                ("skip".into(), "0".into()),
+                ("limit".into(), "10".into()),
+            ])),
+        )
+        .await?;
+        assert_eq!(projects_res.0["count"], 2);
+
+        let auth_st = admin_authentication_status(
+            State(state.clone()),
+            Path(member_id.clone()),
+            h_admin.clone(),
+            Query(HashMap::new()),
+        )
+        .await?;
+        assert_eq!(auth_st.status(), StatusCode::OK);
+
+        let rm_res = admin_remove_user_from_project(
+            State(state.clone()),
+            Path(member_id.clone()),
+            h_admin.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"projectId": pid_local}).to_string()),
+        )
+        .await?;
+        assert_eq!(rm_res.0["numberOfMembershipsDeleted"], 1);
+
+        // 5. admin_send_password_reset_link (success + delivery failure rollback + empty email error)
+        let send_ok = admin_send_password_reset_link(
+            State(state.clone()),
+            Path(member_id.clone()),
+            h_admin.clone(),
+            Query(HashMap::new()),
+        )
+        .await?;
+        assert_eq!(send_ok.0["email"], "member@example.com");
+
+        stub_mailer
+            .fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(admin_send_password_reset_link(
+            State(state.clone()),
+            Path(member_id.clone()),
+            h_admin.clone(),
+            Query(HashMap::new()),
+        )
+        .await
+        .is_err());
+
+        // 6. apply_bulk_profile_row_store (update, skip unchanged, create missing vs skip missing)
+        let actor_desc = describe_bulk_actor(&state, Some(&admin_id)).await;
+        assert!(actor_desc.contains("Master Admin"));
+        let mut outcome = BulkProfileImportOutcome {
+            updated_count: 0,
+            created_count: 0,
+            skipped_count: 0,
+            failed: Vec::new(),
+        };
+        let row_upd = CsvProfileRow {
+            row_number: 2,
+            email: "member@example.com".into(),
+            name: Some("Member Renamed".into()),
+            phone: Some("+15550001111".into()),
+            timezone: Some("UTC".into()),
+            language: Some("en".into()),
+        };
+        apply_bulk_profile_row_store(
+            &state,
+            &row_upd,
+            "member@example.com",
+            Some("en"),
+            false,
+            Some(&admin_id),
+            &actor_desc,
+            &mut outcome,
+        )
+        .await?;
+        assert_eq!(outcome.updated_count, 1);
+
+        let row_same = CsvProfileRow {
+            row_number: 3,
+            email: "member@example.com".into(),
+            name: Some("Member Renamed".into()),
+            phone: None,
+            timezone: Some("UTC".into()),
+            language: None,
+        };
+        apply_bulk_profile_row_store(
+            &state,
+            &row_same,
+            "member@example.com",
+            None,
+            false,
+            Some(&admin_id),
+            &actor_desc,
+            &mut outcome,
+        )
+        .await?;
+        assert_eq!(outcome.skipped_count, 1);
+
+        let row_new = CsvProfileRow {
+            row_number: 4,
+            email: "brandnew@example.com".into(),
+            name: Some("Brand New".into()),
+            phone: None,
+            timezone: Some("UTC".into()),
+            language: None,
+        };
+        apply_bulk_profile_row_store(
+            &state,
+            &row_new,
+            "brandnew@example.com",
+            None,
+            false,
+            Some(&admin_id),
+            &actor_desc,
+            &mut outcome,
+        )
+        .await?;
+        assert_eq!(outcome.skipped_count, 2);
+        apply_bulk_profile_row_store(
+            &state,
+            &row_new,
+            "brandnew@example.com",
+            None,
+            true,
+            Some(&admin_id),
+            &actor_desc,
+            &mut outcome,
+        )
+        .await?;
+        assert_eq!(outcome.created_count, 1);
+
+        // 7. PG-backed admin_user_projects + apply_bulk_profile_row_pg
+        if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+            let pg_pid = Uuid::new_v4();
+            let pg_uid = Uuid::new_v4();
+            let pg_team = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, 'PG Profile Proj', $2, NOW(), NOW(), 1)"#,
+            )
+            .bind(pg_pid)
+            .bind(format!("pp-{}", pg_pid.simple()))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, 'pguser@example.com', 'PG User', 'pg-user', NOW(), NOW(), 1)"#,
+            )
+            .bind(pg_uid)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, 'Core', 'core', NOW(), NOW(), 1)"#,
+            )
+            .bind(pg_team)
+            .bind(pg_pid)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pg_pid)
+            .bind(pg_team)
+            .bind(pg_uid)
+            .execute(&pool)
+            .await?;
+
+            let pg_auth = Arc::new(InMemoryAuthResolver::new("pa-pg-jwt"));
+            let tok_pg = pg_auth.sign_user_jwt(&UserSessionClaims {
+                user_id: admin_id.clone(),
+                session_id: Some("sess-pg-admin".into()),
+                is_master_admin: true,
+                exp: None,
+            })?;
+            let pg_state = Arc::new(CoreDomainState::with_in_memory_providers(
+                CoreDomainConfig::default(),
+                Arc::clone(&pg_auth) as Arc<dyn AuthResolver>,
+                Arc::new(crate::PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>,
+            ));
+            let mut h_pg = HeaderMap::new();
+            h_pg.insert("authorization", format!("Bearer {tok_pg}").parse()?);
+
+            let pg_proj_res = admin_user_projects(
+                State(pg_state.clone()),
+                Path(pg_uid.to_string()),
+                h_pg,
+                Query(HashMap::new()),
+            )
+            .await?;
+            assert_eq!(pg_proj_res.0["count"], 1);
+
+            let mut pg_out = BulkProfileImportOutcome {
+                updated_count: 0,
+                created_count: 0,
+                skipped_count: 0,
+                failed: Vec::new(),
+            };
+            let pg_row_upd = CsvProfileRow {
+                row_number: 2,
+                email: "pguser@example.com".into(),
+                name: Some("PG User Updated".into()),
+                phone: Some("+15552223333".into()),
+                timezone: Some("UTC".into()),
+                language: Some("en".into()),
+            };
+            apply_bulk_profile_row_pg(
+                &pg_state,
+                &pool,
+                &pg_row_upd,
+                "pguser@example.com",
+                Some("en"),
+                true,
+                None,
+                "Admin",
+                &mut pg_out,
+            )
+            .await?;
+            assert_eq!(pg_out.updated_count, 1);
+
+            // Second apply with identical values skips
+            apply_bulk_profile_row_pg(
+                &pg_state,
+                &pool,
+                &pg_row_upd,
+                "pguser@example.com",
+                Some("en"),
+                false,
+                None,
+                "Admin",
+                &mut pg_out,
+            )
+            .await?;
+            assert_eq!(pg_out.skipped_count, 1);
+
+            // Missing user create vs skip
+            let pg_row_new = CsvProfileRow {
+                row_number: 3,
+                email: "created-pg@example.com".into(),
+                name: Some("Created PG".into()),
+                phone: None,
+                timezone: None,
+                language: None,
+            };
+            apply_bulk_profile_row_pg(
+                &pg_state,
+                &pool,
+                &pg_row_new,
+                "created-pg@example.com",
+                None,
+                false,
+                None,
+                "Admin",
+                &mut pg_out,
+            )
+            .await?;
+            assert_eq!(pg_out.skipped_count, 2);
+            apply_bulk_profile_row_pg(
+                &pg_state,
+                &pool,
+                &pg_row_new,
+                "created-pg@example.com",
+                None,
+                true,
+                None,
+                "Admin",
+                &mut pg_out,
+            )
+            .await?;
+            assert_eq!(pg_out.created_count, 1);
+        }
+        Ok(())
+    }
+}

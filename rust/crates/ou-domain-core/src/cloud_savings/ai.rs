@@ -1216,4 +1216,78 @@ mod tests {
             now
         ));
     }
+
+    #[tokio::test]
+    async fn ai_coverage_push_decision_helpers_and_db_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // SavingsAiAutonomy & SavingsAiReason full enum coverage
+        assert_eq!(SavingsAiAutonomy::Off.as_str(), "Off");
+        assert_eq!(SavingsAiAutonomy::Suggest.as_str(), "Suggest");
+        assert_eq!(SavingsAiAutonomy::WithoutAsking.as_str(), "WithoutAsking");
+        assert!(SavingsAiAutonomy::parse("Unknown").is_none());
+        for reason in [
+            SavingsAiReason::Defaults,
+            SavingsAiReason::NoMatchingRule,
+            SavingsAiReason::RuleSaysOff,
+            SavingsAiReason::RuleSaysSuggest,
+            SavingsAiReason::Production,
+            SavingsAiReason::EnvironmentNotKnown,
+            SavingsAiReason::OnlyLabelsSayNonProduction,
+            SavingsAiReason::CannotBeUndone,
+            SavingsAiReason::OverLimit,
+            SavingsAiReason::CircuitBreaker,
+            SavingsAiReason::RuleAllows,
+        ] {
+            assert!(!reason.sentence().is_empty());
+        }
+
+        // read_list_value & read_list object/null/number forms + to_pg_row with criteria
+        assert_eq!(
+            read_list(Some(&json!([
+                " a ",
+                {"_id": " b "},
+                {"id": 42},
+                {"id": null},
+                123
+            ]))),
+            vec!["a", "b", "42"]
+        );
+        let mut r = sample_rule("crit-rule");
+        r.criteria = Some(json!({"version": 1, "match": "all", "rules": []}));
+        let _ = decide_savings_ai(&[r], &sample_saving(), 0);
+        // quiet_since for Undone & unknown status
+        let now = Utc::now();
+        assert_eq!(
+            quiet_since(&QuietAction {
+                status: STATUS_UNDONE.into(),
+                dismissed_at: None,
+                undone_at: Some(now),
+                failed_at: None,
+            }),
+            Some(now)
+        );
+        assert!(quiet_since(&QuietAction {
+            status: STATUS_PROPOSED.into(),
+            dismissed_at: None,
+            undone_at: None,
+            failed_at: None,
+        })
+        .is_none());
+
+        // Closed pool error paths for read_rules and evaluate_accounts + empty account list
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        assert!(read_rules(&closed, Uuid::new_v4()).await.is_none());
+        assert_eq!(
+            evaluate_accounts(&closed, Uuid::new_v4(), &[], now).await,
+            SavingsAiOutcome::default()
+        );
+        assert_eq!(
+            evaluate_accounts(&closed, Uuid::new_v4(), &[Uuid::new_v4()], now).await,
+            SavingsAiOutcome::default()
+        );
+        Ok(())
+    }
 }

@@ -2076,4 +2076,281 @@ mod tests {
             Some(1)
         );
     }
+
+    #[tokio::test]
+    async fn metric_readers_coverage_push_counts_hidden_chains_and_pg_queries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. MetricOutputReaders::count + merge_outputs duplicate merging + hidden_references + unchecked kind
+        let id_u = |n: u128| uuid::Uuid::from_u128(0x2000_0000 + n).to_string();
+        let m1_id = id_u(1);
+        let d1_id = id_u(2);
+        let slo_id = id_u(3);
+        let r1_id = id_u(4);
+        let r2_id = id_u(5);
+        let r3_id = id_u(6);
+
+        let source = ProjectMetricReaderRecords {
+            monitors: Some(vec![MonitorSourceRecord {
+                id: m1_id.clone(),
+                name: "Downstream Mon".into(),
+                monitor_steps: Some(json!({
+                    "value": {
+                        "monitorStepsInstanceArray": [{
+                            "value": {
+                                "metricMonitor": {
+                                    "metricViewConfig": {
+                                        "queryConfigs": [metric_query("out_shared", None)]
+                                    }
+                                }
+                            }
+                        }]
+                    }
+                })),
+            }]),
+            dashboards: Some(vec![DashboardSourceRecord {
+                id: d1_id.clone(),
+                name: "Ops Dash".into(),
+                dashboard_view_config: Some(json!({
+                    "components": [chart_of("CPU", "out_shared", &id_u(99))]
+                })),
+            }]),
+            slos: Some(vec![SloSourceRecord {
+                id: slo_id.clone(),
+                name: "Latency SLO".into(),
+                sli_type: SLI_TYPE_METRIC.into(),
+                metric_query_config: Some(json!({
+                    "metricName": "base_m",
+                    "filter": "env = prod"
+                })),
+                service_ids: vec![CHECKOUT.into()],
+            }]),
+            recording_rules: Some(vec![
+                RecordingRuleSourceRecord {
+                    id: r1_id.clone(),
+                    name: "Hidden Rule 1".into(),
+                    output_metric_name: "out_shared".into(),
+                    definition: Some(json!({
+                        "sources": [{ "alias": "A", "metricName": "base_m" }]
+                    })),
+                },
+                RecordingRuleSourceRecord {
+                    id: r2_id.clone(),
+                    name: "Hidden Rule 2".into(),
+                    output_metric_name: "out_shared".into(),
+                    definition: Some(json!({
+                        "sources": [{ "alias": "A", "metricName": "base_m" }]
+                    })),
+                },
+                RecordingRuleSourceRecord {
+                    id: r3_id.clone(),
+                    name: "Visible Rule 3".into(),
+                    output_metric_name: "out_leaf".into(),
+                    definition: Some(json!({
+                        "sources": [{ "alias": "A", "metricName": "out_shared" }]
+                    })),
+                },
+            ]),
+        };
+
+        let found = find_metric_readers_in_records(
+            &source,
+            |r| r.metric_name == "base_m",
+            FindMetricReadersOptions {
+                keeps_references: true,
+                follows_output_metrics: true,
+            },
+            |_| VisibleReaderIds {
+                monitor: Some(HashSet::from([m1_id.clone()])),
+                dashboard: Some(HashSet::from([d1_id.clone()])),
+                service_level_objective: Some(HashSet::new()),
+                metric_recording_rule: Some(HashSet::from([r3_id.clone()])),
+            },
+        );
+        assert!(found.get(MetricReaderKind::Monitor).is_checked);
+        assert_eq!(
+            found
+                .get(MetricReaderKind::ServiceLevelObjective)
+                .hidden_count,
+            1
+        );
+        assert!(found
+            .get(MetricReaderKind::ServiceLevelObjective)
+            .hidden_references
+            .as_ref()
+            .is_some_and(|refs| !refs.is_empty()));
+        assert_eq!(
+            found
+                .get(MetricReaderKind::MetricRecordingRule)
+                .hidden_count,
+            2
+        );
+        let hidden_out = found
+            .metric_recording_rule
+            .hidden_output_readers
+            .as_ref()
+            .ok_or("expected hidden output readers")?;
+        assert!(hidden_out.count() >= 2);
+        assert!(!hidden_out.is_empty());
+
+        // Unchecked kinds when source has None
+        let unchecked = find_metric_readers_in_records(
+            &ProjectMetricReaderRecords::default(),
+            |_| true,
+            FindMetricReadersOptions::default(),
+            |_| VisibleReaderIds::default(),
+        );
+        assert!(!unchecked.monitor.is_checked);
+        assert!(!unchecked.dashboard.is_checked);
+        assert!(!unchecked.service_level_objective.is_checked);
+        assert!(!unchecked.metric_recording_rule.is_checked);
+
+        // 2. Real PostgreSQL test of find_metric_readers_pg (all 4 tables + root vs unauthorized caller)
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = ou_db_pg::PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let pid = Uuid::new_v4();
+        let mon_id = Uuid::new_v4();
+        let dash_id = Uuid::new_v4();
+        let svc_id = Uuid::new_v4();
+        let slo_pg_id = Uuid::new_v4();
+        let rule_pg_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'MR Proj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("mr-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        let ms_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "isOperationalState", "priority", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Operational', 'op', '#00aa00', TRUE, 1, NOW(), NOW(), 1)"#,
+        )
+        .bind(ms_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'CPU Mon', 'cpu-mon', 'Metrics', $3, $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(mon_id)
+        .bind(pid)
+        .bind(ms_id)
+        .bind(json!({
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "value": {
+                        "metricMonitor": {
+                            "metricViewConfig": {
+                                "queryConfigs": [metric_query("sys.cpu.util", None)]
+                            }
+                        }
+                    }
+                }]
+            }
+        }))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Dashboard" ("_id", "projectId", "name", "slug", "dashboardViewConfig", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'CPU Dash', 'cpu-dash', $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(dash_id)
+        .bind(pid)
+        .bind(json!({
+            "components": [chart_of("CPU Chart", "sys.cpu.derived", &Uuid::new_v4().to_string())]
+        }))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'API Svc', 'api-svc', NOW(), NOW(), 1)"#,
+        )
+        .bind(svc_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjective" (
+                   "_id", "projectId", "name", "slug", "sliType", "metricQueryConfig",
+                   "targetPercentage", "atRiskThresholdPercentage", "windowDays", "windowType",
+                   "multiMonitorMode", "sloStatus", "deploymentsAllowed", "isEnabled", "isArchived",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'CPU SLO', 'cpu-slo', $3, $4, 99.9, 99.5, 30, 'Rolling', 'All', 'Healthy', TRUE, TRUE, FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(slo_pg_id)
+        .bind(pid)
+        .bind(SLI_TYPE_METRIC)
+        .bind(json!({ "metricName": "sys.cpu.util" }))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveService" ("serviceLevelObjectiveId", "serviceId") VALUES ($1, $2)"#,
+        )
+        .bind(slo_pg_id)
+        .bind(svc_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MetricRecordingRule" (
+                   "_id", "projectId", "name", "outputMetricName", "definition", "isEnabled", "sortOrder", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'CPU Rollup', 'sys.cpu.derived', $3, TRUE, 1, NOW(), NOW(), 1)"#,
+        )
+        .bind(rule_pg_id)
+        .bind(pid)
+        .bind(json!({ "sources": [{ "alias": "A", "metricName": "sys.cpu.util" }] }))
+        .execute(&pool)
+        .await?;
+
+        let root_res = find_metric_readers_pg(
+            &pool,
+            &service,
+            pid,
+            &InteractionProps::root(),
+            FindMetricReadersOptions {
+                keeps_references: true,
+                follows_output_metrics: true,
+            },
+            |r| r.metric_name == "sys.cpu.util",
+        )
+        .await;
+        assert_eq!(root_res.monitor.readers.len(), 1);
+        assert_eq!(root_res.service_level_objective.readers.len(), 1);
+        assert_eq!(root_res.metric_recording_rule.readers.len(), 1);
+        assert_eq!(
+            root_res.metric_recording_rule.readers[0]
+                .output_readers
+                .as_ref()
+                .map(|o| o.dashboards.readers.len()),
+            Some(1)
+        );
+
+        // Unauthorized caller triggers is_permission_refusal -> all readers become hidden_count
+        let unauth = InteractionProps {
+            tenant_id: Some(pid.to_string()),
+            ..Default::default()
+        };
+        let hidden_res = find_metric_readers_pg(
+            &pool,
+            &service,
+            pid,
+            &unauth,
+            FindMetricReadersOptions {
+                keeps_references: false,
+                follows_output_metrics: true,
+            },
+            |r| r.metric_name == "sys.cpu.util",
+        )
+        .await;
+        assert_eq!(hidden_res.monitor.hidden_count, 1);
+        assert_eq!(hidden_res.monitor.readers.len(), 0);
+        Ok(())
+    }
 }

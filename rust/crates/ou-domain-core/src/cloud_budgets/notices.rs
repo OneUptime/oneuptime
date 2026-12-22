@@ -754,4 +754,84 @@ mod tests {
             Some(&json!("80%"))
         );
     }
+
+    #[tokio::test]
+    async fn cloud_budgets_notices_plan_tell_give_up_and_errors_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let bid = Uuid::new_v4();
+        let now = Utc::now();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'BudNot', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("bn-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'budnot@example.test', 'Bud User', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(uid)
+        .bind(format!("bnu-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Empty owners -> empty plan
+        assert!(plan(&pool, pid, bid, "2026-11", 80.0, &[], now)
+            .await
+            .to_tell
+            .is_empty());
+
+        // Real plan + tell (seeds UserNotificationSetting + transitions Pending -> Sending -> Sent/Failed)
+        let delivery = plan(&pool, pid, bid, "2026-11", 80.0, &[uid, uid], now).await;
+        assert_eq!(delivery.to_tell.len(), 1);
+        let service = std::sync::Arc::new(ou_db_pg::PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: std::sync::Arc<dyn ou_cache::CacheBackend> =
+            std::sync::Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+        let facts = NoticeFacts {
+            budget_id: bid,
+            project_id: pid,
+            budget_name: "Prod".into(),
+            project_name: "BudNot".into(),
+            threshold: "80".into(),
+            title: "Budget passed 80%".into(),
+            description: "High spend".into(),
+            root_cause: Some("EC2".into()),
+            budget_link: budget_link("https://oneuptime.test", pid, bid),
+        };
+        let _ = tell(&deps, &delivery, &facts).await;
+        // Calling tell again skips already-taken row (start_telling returns Ok(false))
+        assert_eq!(tell(&deps, &delivery, &facts).await, 0);
+
+        // Second occurrence planned then given up via give_up() + empty give_up_telling
+        let delivery2 = plan(&pool, pid, bid, "2026-11", 90.0, &[uid], now).await;
+        give_up(&pool, &delivery2, "budget deleted", now).await?;
+        give_up_telling(&pool, &[], now).await?;
+
+        // Closed pool covers plan & tell error logging arms cleanly
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let fallback = plan(&closed, pid, bid, "2026-12", 80.0, &[uid], now).await;
+        assert_eq!(fallback.to_tell, vec![(None, uid)]);
+        let closed_deps = ExecutorDeps::new(
+            closed,
+            std::sync::Arc::clone(&deps.service),
+            std::sync::Arc::clone(&deps.cache),
+        );
+        assert_eq!(tell(&closed_deps, &delivery, &facts).await, 0);
+        assert_eq!(tell(&closed_deps, &fallback, &facts).await, 0);
+        Ok(())
+    }
 }

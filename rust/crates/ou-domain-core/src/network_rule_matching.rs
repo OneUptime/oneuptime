@@ -820,4 +820,232 @@ mod tests {
             &host("10.1.2.3", None, None)
         ));
     }
+
+    #[test]
+    fn rule_matching_patterns_cidrs_operators_and_validation_edge_cases() {
+        assert!(is_valid_rule_regex("^core-[0-9]+$"));
+        assert!(!is_valid_rule_regex("[unclosed"));
+        assert!(is_glob_pattern("core-*"));
+        assert!(is_supported_pattern(""));
+        assert!(is_supported_pattern("core-*"));
+        assert!(!is_supported_pattern("[unclosed"));
+
+        // Wildcard edge cases: too long, trailing stars, backtracking
+        let too_long = "a".repeat(MAX_HOSTNAME_PATTERN_LENGTH + 1);
+        assert!(!hostname_matches_wildcard("a", &too_long));
+        assert!(hostname_matches_wildcard("router-01", "router-*01***"));
+        assert!(!hostname_matches_wildcard("router-02", "router-*01"));
+        assert!(rule_pattern_matches(Some("Core-Switch"), Some("core*")));
+        assert!(!rule_pattern_matches(None, Some("core*")));
+
+        // OID patterns: None, leading dot, wildcard, boundary check
+        assert!(!matches_oid_pattern(None, "1.3.6.1"));
+        assert!(!matches_oid_pattern(Some("   "), "1.3.6.1"));
+        assert!(matches_oid_pattern(
+            Some(".1.3.6.1.4.1.9.1"),
+            ".1.3.6.1.4.1.9"
+        ));
+        assert!(!matches_oid_pattern(
+            Some("1.3.6.1.4.1.94.1"),
+            "1.3.6.1.4.1.9"
+        ));
+        assert!(matches_oid_pattern(Some("1.3.6.1.4.1.9.9"), "1.3.6.*.9"));
+
+        // scan_target_contains: /0, /32, octet ranges, malformed inputs
+        assert!(scan_target_contains("0.0.0.0/0", "203.0.113.5"));
+        assert!(scan_target_contains("10.16-22.0-255.51-66", "10.18.100.60"));
+        assert!(!scan_target_contains(
+            "10.16-22.0-255.51-66",
+            "10.23.100.60"
+        ));
+        for bad_target in [
+            "",
+            &"1".repeat(1001),
+            "10.0.0/24",
+            "256.0.0.0/24",
+            "10.0.0.0/33",
+            "10.0.0",
+            "10.20-10.0.1",
+            "10.abc.0.1",
+        ] {
+            assert!(
+                !scan_target_contains(bad_target, "10.0.0.1"),
+                "{bad_target}"
+            );
+        }
+        assert!(!scan_target_contains("10.0.0.0/24", "not-an-ip"));
+
+        // RuleCriteriaOperator::parse all 11 + unknown
+        for (name, op) in [
+            ("Equals", RuleCriteriaOperator::Equals),
+            ("NotEquals", RuleCriteriaOperator::NotEquals),
+            ("Contains", RuleCriteriaOperator::Contains),
+            ("DoesNotContain", RuleCriteriaOperator::DoesNotContain),
+            ("StartsWith", RuleCriteriaOperator::StartsWith),
+            ("EndsWith", RuleCriteriaOperator::EndsWith),
+            ("MatchesPattern", RuleCriteriaOperator::MatchesPattern),
+            (
+                "DoesNotMatchPattern",
+                RuleCriteriaOperator::DoesNotMatchPattern,
+            ),
+            ("HasAnyOf", RuleCriteriaOperator::HasAnyOf),
+            ("HasAllOf", RuleCriteriaOperator::HasAllOf),
+            ("HasNoneOf", RuleCriteriaOperator::HasNoneOf),
+        ] {
+            assert_eq!(RuleCriteriaOperator::parse(name), Some(op));
+        }
+        assert_eq!(RuleCriteriaOperator::parse("Unknown"), None);
+
+        // RuleCriteriaFilter::value_text all types
+        for (val, expected) in [
+            (json!("hi"), "hi"),
+            (json!(true), "true"),
+            (json!(42), "42"),
+            (json!(["a"]), "[\"a\"]"),
+        ] {
+            let f = RuleCriteriaFilter {
+                field: "f".into(),
+                operator: RuleCriteriaOperator::Equals,
+                value: val,
+            };
+            assert_eq!(f.value_text(), expected);
+        }
+
+        // parse_rule_criteria rejections & empty_result
+        for bad in [
+            json!("not-obj"),
+            json!({"schemaVersion": 1, "filterCondition": "Xor", "filters": []}),
+            json!({"schemaVersion": 1, "filterCondition": "All", "filters": [], "extra": 1}),
+            json!({"schemaVersion": 1, "filterCondition": "All", "filters": [], "isEnabled": "yes"}),
+            json!({"schemaVersion": 1, "filterCondition": "All", "filters": [{"field": "a", "operator": "Equals"}]}),
+            json!({"schemaVersion": 1, "filterCondition": "All", "filters": [{"field": "  ", "operator": "Equals", "value": "x"}]}),
+            json!({"schemaVersion": 1, "filterCondition": "All", "filters": [{"field": "a", "operator": "Equals", "value": ["x"]}]}),
+            json!({"schemaVersion": 1, "filterCondition": "All", "filters": [{"field": "a", "operator": "HasAnyOf", "value": "x"}]}),
+            json!({"schemaVersion": 1, "filterCondition": "All", "filters": [{"field": "a", "operator": "HasAnyOf", "value": []}]}),
+            json!({"schemaVersion": 1, "filterCondition": "All", "filters": [{"field": "a", "operator": "Equals", "value": null}]}),
+            json!({"schemaVersion": 1, "filterCondition": "All", "filters": [{"field": "a", "operator": "MatchesPattern", "value": "[bad"}]}),
+        ] {
+            assert!(parse_rule_criteria(&bad).is_none(), "{bad}");
+        }
+        let many: Vec<Value> = (0..=RULE_CRITERIA_MAX_FILTERS)
+            .map(|_| json!({"field": "a", "operator": "Equals", "value": "x"}))
+            .collect();
+        assert!(parse_rule_criteria(&json!({
+            "schemaVersion": 1, "filterCondition": "All", "filters": many
+        }))
+        .is_none());
+
+        let valid_empty =
+            json!({"schemaVersion": 1, "filterCondition": "All", "filters": [], "isEnabled": true});
+        assert!(criteria_matches(&valid_empty, true, |_| false));
+        assert!(!criteria_matches(&valid_empty, false, |_| true));
+        let valid_num_bool = json!({
+            "schemaVersion": 1,
+            "filterCondition": "All",
+            "filters": [
+                {"field": "n", "operator": "Equals", "value": 5},
+                {"field": "b", "operator": "Equals", "value": true},
+                {"field": "r", "operator": "HasAnyOf", "value": ["id-1"]}
+            ]
+        });
+        assert!(parse_rule_criteria(&valid_num_bool).is_some());
+
+        // matches_text_operator all text operators
+        assert!(matches_text_operator(
+            Some("Core-1"),
+            "core-1",
+            RuleCriteriaOperator::Equals,
+            |_, _| false
+        ));
+        assert!(matches_text_operator(
+            Some("Core-1"),
+            "edge",
+            RuleCriteriaOperator::NotEquals,
+            |_, _| false
+        ));
+        assert!(matches_text_operator(
+            Some("Core-1"),
+            "ore",
+            RuleCriteriaOperator::Contains,
+            |_, _| false
+        ));
+        assert!(matches_text_operator(
+            Some("Core-1"),
+            "xyz",
+            RuleCriteriaOperator::DoesNotContain,
+            |_, _| false
+        ));
+        assert!(matches_text_operator(
+            Some("Core-1"),
+            "core",
+            RuleCriteriaOperator::StartsWith,
+            |_, _| false
+        ));
+        assert!(matches_text_operator(
+            Some("Core-1"),
+            "-1",
+            RuleCriteriaOperator::EndsWith,
+            |_, _| false
+        ));
+        assert!(matches_text_operator(
+            Some("Core-1"),
+            "core*",
+            RuleCriteriaOperator::MatchesPattern,
+            |a, p| rule_pattern_matches(a, Some(p))
+        ));
+        assert!(matches_text_operator(
+            Some("Core-1"),
+            "edge*",
+            RuleCriteriaOperator::DoesNotMatchPattern,
+            |a, p| rule_pattern_matches(a, Some(p))
+        ));
+        assert!(!matches_text_operator(
+            Some("Core-1"),
+            "x",
+            RuleCriteriaOperator::HasAnyOf,
+            |_, _| true
+        ));
+
+        // auto_import_filter_matches across all 4 fields + unknown + legacy sys_name/sys_descr/sys_object_id mismatches
+        let host = DiscoveredHostFacts {
+            ip_address: Some("10.20.0.5".into()),
+            sys_name: Some("core-sw-1".into()),
+            sys_descr: Some("Cisco IOS XE".into()),
+            sys_object_id: Some("1.3.6.1.4.1.9.1.1".into()),
+            ..DiscoveredHostFacts::default()
+        };
+        for (field, val, expected) in [
+            ("ipMatchTarget", "10.20.0.0/24", true),
+            ("sysNamePattern", "core-*", true),
+            ("sysDescrPattern", "*Cisco*", true),
+            ("sysObjectIdPattern", "1.3.6.1.4.1.9.*", true),
+            ("unknownField", "x", false),
+        ] {
+            let filter = RuleCriteriaFilter {
+                field: field.into(),
+                operator: RuleCriteriaOperator::MatchesPattern,
+                value: json!(val),
+            };
+            assert_eq!(
+                auto_import_filter_matches(&filter, &host),
+                expected,
+                "{field}"
+            );
+        }
+        let legacy_bad_name = AutoImportRuleCandidate {
+            sys_name_pattern: Some("edge-*".into()),
+            ..AutoImportRuleCandidate::default()
+        };
+        assert!(!auto_import_rule_matches_host(&legacy_bad_name, &host));
+        let legacy_bad_descr = AutoImportRuleCandidate {
+            sys_descr_pattern: Some("*Juniper*".into()),
+            ..AutoImportRuleCandidate::default()
+        };
+        assert!(!auto_import_rule_matches_host(&legacy_bad_descr, &host));
+        let legacy_bad_oid = AutoImportRuleCandidate {
+            sys_object_id_pattern: Some("1.3.6.1.4.1.2636.*".into()),
+            ..AutoImportRuleCandidate::default()
+        };
+        assert!(!auto_import_rule_matches_host(&legacy_bad_oid, &host));
+    }
 }

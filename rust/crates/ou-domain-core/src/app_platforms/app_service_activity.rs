@@ -940,4 +940,45 @@ mod tests {
             AppServiceSiteReadError::Failed
         );
     }
+
+    #[tokio::test]
+    async fn read_site_sign_in_failure_returns_failed_parts(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let clouds = Clouds::local(
+            "http://127.0.0.1:1",
+            crate::cloud_savings::aws::AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let set = ConnectionSettings {
+            project_id: uuid::Uuid::nil(),
+            connection_id: uuid::Uuid::nil(),
+            provider: "azure".into(),
+            config: Map::from_iter([
+                (
+                    "tenantId".into(),
+                    serde_json::json!("11111111-2222-3333-4444-555555555555"),
+                ),
+                (
+                    "clientId".into(),
+                    serde_json::json!("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+                ),
+            ]),
+            secrets: Map::from_iter([("clientSecret".into(), serde_json::json!("sec"))]),
+        };
+        let act = read_site(
+            &clouds,
+            &set,
+            false,
+            "/subscriptions/s/sites/web",
+            1_766_000_000_000,
+        )
+        .await;
+        assert!(act.image.is_none());
+        assert_eq!(act.instances.error, Some(AppServiceSiteReadError::Failed));
+        assert_eq!(act.deployments.error, Some(AppServiceSiteReadError::Failed));
+        Ok(())
+    }
 }

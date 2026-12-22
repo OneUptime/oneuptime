@@ -1139,3 +1139,134 @@ mod tests {
         assert_eq!(normalize_options(&json!([])), Value::Null);
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{find_table, PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn coverage_push_host_collection_create_update_and_after_write_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let ssh_prof = Uuid::new_v4();
+        let snmp_prof = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'HostCo', $2, 1)"#)
+            .bind(pid).bind(format!("hc-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version") VALUES ($1, $2, 'P1', $3, $3, '1.0', FALSE, 1)"#)
+            .bind(probe_id).bind(pid).bind(format!("hp-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "HostCredentialProfile" ("_id", "projectId", "name", "protocol", "authMethod", "version") VALUES ($1, $2, 'SSH Prof', 'SSH', 'Password', 1)"#)
+            .bind(ssh_prof).bind(pid).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "HostCredentialProfile" ("_id", "projectId", "name", "protocol", "authMethod", "version") VALUES ($1, $2, 'SNMP Prof', 'SNMP', 'SnmpV2c', 1)"#)
+            .bind(snmp_prof).bind(pid).execute(&pool).await?;
+
+        let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+        let hooks = HostHooks::new(Some(cache));
+        assert!(format!("{hooks:?}").contains("HostHooks"));
+
+        let mut cfg = PgServiceConfig::default();
+        cfg.hooks.register("Host", Arc::new(hooks))?;
+        let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+        let table = find_table("Host").ok_or("Host table")?;
+        let mut props = ou_db_pg::InteractionProps::root();
+        props.tenant_id = Some(pid.to_string());
+
+        // 1. Collector host create -> succeeds without probe/profile; invalid method -> Err
+        let mut bad_method = PgRow::new();
+        bad_method.insert("projectId".to_string(), json!(pid.to_string()));
+        bad_method.insert("name".to_string(), json!("bad-m"));
+        bad_method.insert("hostIdentifier".to_string(), json!("bad-m"));
+        bad_method.insert("collectionMethod".to_string(), json!("Magic"));
+        assert!(service
+            .create(table, bad_method, &props, vec![])
+            .await
+            .is_err());
+
+        // 2. Probe host create missing probe/profile or wrong protocol profile -> Err
+        let mut bad_prof = PgRow::new();
+        bad_prof.insert("projectId".to_string(), json!(pid.to_string()));
+        bad_prof.insert("name".to_string(), json!("ssh-wrong"));
+        bad_prof.insert("collectionMethod".to_string(), json!("Probe"));
+        bad_prof.insert("collectionProtocol".to_string(), json!("SSH"));
+        bad_prof.insert("collectionAddress".to_string(), json!("10.20.0.1"));
+        bad_prof.insert("collectionProbeId".to_string(), json!(probe_id.to_string()));
+        bad_prof.insert(
+            "hostCredentialProfileId".to_string(),
+            json!(snmp_prof.to_string()),
+        );
+        assert!(service
+            .create(table, bad_prof, &props, vec![])
+            .await
+            .is_err());
+
+        // 3. Valid Probe host create (auto-fills hostIdentifier from address, normalizes options & identity!)
+        let mut probe_host = PgRow::new();
+        probe_host.insert("projectId".to_string(), json!(pid.to_string()));
+        probe_host.insert("name".to_string(), json!("ssh-1"));
+        probe_host.insert("collectionMethod".to_string(), json!("Probe"));
+        probe_host.insert("collectionProtocol".to_string(), json!("SSH"));
+        probe_host.insert("collectionAddress".to_string(), json!("10.20.0.2"));
+        probe_host.insert("collectionProbeId".to_string(), json!(probe_id.to_string()));
+        probe_host.insert(
+            "hostCredentialProfileId".to_string(),
+            json!(ssh_prof.to_string()),
+        );
+        probe_host.insert(
+            "collectionOptions".to_string(),
+            json!({"collectProcesses": true}),
+        );
+        probe_host.insert(
+            "trustedIdentityFingerprint".to_string(),
+            json!("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+        );
+        let created = service.create(table, probe_host, &props, vec![]).await?;
+        let host_id = created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or("missing created host id")?;
+
+        // 4. Update: invalid protocol -> Err; address change -> clears trustedIdentityFingerprint & presentedIdentity!
+        let mut bad_upd = PgRow::new();
+        bad_upd.insert("collectionProtocol".to_string(), json!("Telnet"));
+        assert!(service
+            .update_one_by_id(table, host_id, bad_upd, None, &props)
+            .await
+            .is_err());
+
+        let mut move_upd = PgRow::new();
+        move_upd.insert("collectionAddress".to_string(), json!("10.20.0.99"));
+        move_upd.insert("collectionIntervalInMinutes".to_string(), json!(5));
+        let _ = service
+            .update_one_by_id(table, host_id, move_upd, None, &props)
+            .await?;
+
+        // 5. Switch from Probe back to Collector -> Change::Leave clears collectionStatus/presentedIdentity/nextCollectionAt!
+        let mut leave_upd = PgRow::new();
+        leave_upd.insert("collectionMethod".to_string(), json!("Collector"));
+        let _ = service
+            .update_one_by_id(table, host_id, leave_upd, None, &props)
+            .await?;
+
+        // 6. Also cover credential profile validation edge cases (Redfish/WinRM)
+        let creds = json!({"username": "u", "password": "p"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(check_credentials(Protocol::WinRm, "WinRmBasic", &creds, |_| false).is_ok());
+        assert!(check_credentials(Protocol::Redfish, "RedfishBasic", &creds, |_| false).is_ok());
+
+        Ok(())
+    }
+}

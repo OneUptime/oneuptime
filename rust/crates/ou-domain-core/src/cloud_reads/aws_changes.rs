@@ -821,6 +821,14 @@ pub async fn read_changes(
 mod tests {
     use super::super::changes::json::or_null;
     use super::*;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::any;
+    use axum::Router;
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -892,6 +900,188 @@ mod tests {
             Some("arn:aws:iam::123456789012:user/alice")
         );
         assert!(user_change.actor_session.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn aws_read_changes_covers_cloudtrail_health_pagination_org_and_errors() -> TestResult {
+        let paged = Arc::new(AtomicBool::new(false));
+        let paged_srv = Arc::clone(&paged);
+        let health_mode = Arc::new(AtomicU8::new(0));
+        let health_srv = Arc::clone(&health_mode);
+        let trail_err = Arc::new(AtomicU8::new(0));
+        let trail_srv = Arc::clone(&trail_err);
+
+        let app = Router::new()
+            .route(
+                "/aws/sts/{region}/",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>111122223333</Account><Arn>arn:aws:iam::111122223333:user/u</Arn><UserId>AIDA</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>",
+                    )
+                }),
+            )
+            .route(
+                "/aws/{service}/{region}/",
+                any(move |headers: HeaderMap, body: String| {
+                    let paged_srv = Arc::clone(&paged_srv);
+                    let health_srv = Arc::clone(&health_srv);
+                    let trail_srv = Arc::clone(&trail_srv);
+                    async move {
+                        let target = headers
+                            .get("x-amz-target")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default();
+                        if target.contains("LookupEvents") {
+                            let te = trail_srv.load(Ordering::SeqCst);
+                            if te == 1 {
+                                return (
+                                    StatusCode::FORBIDDEN,
+                                    json!({"__type": "AccessDeniedException", "message": "denied"}).to_string(),
+                                );
+                            }
+                            if !body.contains("NextToken")
+                                && !paged_srv.swap(true, Ordering::SeqCst)
+                            {
+                                return (
+                                    StatusCode::OK,
+                                    json!({
+                                        "Events": [{
+                                            "EventId": "ct-1",
+                                            "EventName": "RunInstances",
+                                            "EventSource": "ec2.amazonaws.com",
+                                            "EventTime": 1797588389.0,
+                                            "Username": "alice",
+                                            "Resources": [],
+                                            "CloudTrailEvent": json!({
+                                                "eventID": "ct-1",
+                                                "awsRegion": "us-east-1"
+                                            }).to_string()
+                                        }],
+                                        "NextToken": "tok-2"
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                            return (StatusCode::OK, json!({ "Events": [] }).to_string());
+                        }
+                        if target.contains("DescribeEvents") {
+                            if health_srv.load(Ordering::SeqCst) == 1 {
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    json!({"__type": "SubscriptionRequiredException", "message": "sub req"}).to_string(),
+                                );
+                            }
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "events": [{
+                                        "arn": "arn:aws:health:us-east-1::event/EC2/AWS_EC2_OPERATIONAL_ISSUE/1",
+                                        "eventTypeCode": "AWS_EC2_OPERATIONAL_ISSUE",
+                                        "statusCode": "open",
+                                        "region": "global",
+                                        "lastUpdatedTime": 1797588389.0
+                                    }]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if target.contains("DescribeEventDetails") {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "successfulSet": [{
+                                        "event": { "arn": "arn:aws:health:us-east-1::event/EC2/AWS_EC2_OPERATIONAL_ISSUE/1" },
+                                        "eventDescription": { "latestDescription": "Investigating elevated errors." }
+                                    }]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        (StatusCode::OK, json!({}).to_string())
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let keys = AwsKeys {
+            access_key_id: "AKIA1234567890123456".into(),
+            secret_access_key: "secret".into(),
+            session_token: None,
+        };
+        let clouds = Clouds::local(&base, keys.clone())?;
+        let now = DateTime::parse_from_rfc3339("2026-12-18T10:05:00Z")?.with_timezone(&Utc);
+        let budget = ReadBudget::new(100, Duration::from_secs(10));
+
+        // 1. Single account with caller_identity fallback + paginated CloudTrail + AWS Health + details
+        let single_settings = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "aws".into(),
+            config: Map::from_iter([
+                ("authMethod".into(), json!("aws-access-key")),
+                ("regions".into(), json!("us-east-1")),
+            ]),
+            secrets: Map::from_iter([
+                ("accessKeyId".into(), json!("AKIA1234567890123456")),
+                ("secretAccessKey".into(), json!("secret")),
+            ]),
+        };
+        let mut state = Map::new();
+        let r1 = read_changes(&clouds, &single_settings, &mut state, now, &budget, true)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(r1.complete);
+        assert_eq!(r1.audit_records.len(), 1);
+        assert!(r1.changes.iter().any(|c| c.kind == ChangeKind::Health));
+
+        // 2. SubscriptionRequiredException returns Ok(None) for health events
+        health_mode.store(1, Ordering::SeqCst);
+        let no_health = read_aws_health_events(&clouds, &keys, "111122223333", "", now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(no_health.is_none());
+
+        // 3. Trail AccessDenied records refused warning
+        trail_err.store(1, Ordering::SeqCst);
+        let r2 = read_changes(&clouds, &single_settings, &mut state, now, &budget, false)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!r2.complete);
+        assert!(!r2.warnings.is_empty());
+
+        // 4. Organization helper + mark_changes_read + zero budget stops immediately
+        let org_settings = ConnectionSettings {
+            config: Map::from_iter([
+                ("scope".into(), json!("organization")),
+                (
+                    "roleArn".into(),
+                    json!("arn:aws:iam::111122223333:role/Read"),
+                ),
+            ]),
+            ..single_settings.clone()
+        };
+        let mut org_state = Map::from_iter([
+            (
+                "organizationAccounts".into(),
+                json!([{"id": "111122223333", "name": "Prod"}]),
+            ),
+            ("accountStates".into(), json!({"111122223333": {}})),
+        ]);
+        mark_changes_read(&mut org_state, "111122223333", now);
+        assert!(changes_read_at(&org_state, "111122223333").is_some());
+        let zero = ReadBudget::new(0, Duration::from_secs(10));
+        let r_zero = read_changes(&clouds, &org_settings, &mut org_state, now, &zero, false)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!r_zero.complete);
+
+        srv.abort();
         Ok(())
     }
 }

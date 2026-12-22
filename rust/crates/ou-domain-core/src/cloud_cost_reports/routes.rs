@@ -197,3 +197,235 @@ async fn send_copy_route(
     .map_err(domain_error)?;
     Ok(Json(json!({ "sentTo": sent_to })))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_cache::LocalCacheBackend;
+    use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+    use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+    use ou_notifications::email_service::ProviderMailTransports;
+    use ou_notifications::email_settings::read_server_email_environment;
+    use ou_notifications::email_store::PgEmailStore;
+    use ou_notifications::email_templates::EmailRenderSettings;
+    use ou_notifications::smtp_egress::EgressPolicy;
+    use std::collections::BTreeMap;
+    use tower::ServiceExt;
+
+    #[test]
+    fn cloud_cost_reports_routes_domain_error_coverage_push() {
+        assert!(matches!(
+            domain_error(AnalyticsApiError::BadData("b".into())),
+            DomainError::BadData(_)
+        ));
+        assert!(matches!(
+            domain_error(AnalyticsApiError::NotAuthenticated("a".into())),
+            DomainError::NotAuthenticated(_)
+        ));
+        assert!(matches!(
+            domain_error(AnalyticsApiError::NotFound("n".into())),
+            DomainError::NotFound(_)
+        ));
+        assert!(matches!(
+            domain_error(AnalyticsApiError::NotAuthorized("z".into())),
+            DomainError::NotAuthorized(_)
+        ));
+        assert!(matches!(
+            domain_error(AnalyticsApiError::Timeout("t".into())),
+            DomainError::QueryTimeout(_)
+        ));
+        assert!(matches!(
+            domain_error(AnalyticsApiError::Internal("i".into())),
+            DomainError::Internal(_)
+        ));
+        for code in [
+            ExceptionCode::NotAuthenticatedException,
+            ExceptionCode::PaymentRequiredException,
+            ExceptionCode::ForbiddenException,
+            ExceptionCode::NotFoundException,
+            ExceptionCode::TenantNotFoundException,
+            ExceptionCode::SsoAuthorizationException,
+            ExceptionCode::ConflictException,
+            ExceptionCode::NotAuthorizedException,
+            ExceptionCode::TooManyRequestsException,
+            ExceptionCode::ServiceUnavailableException,
+            ExceptionCode::QueryTimeoutException,
+            ExceptionCode::ServerException,
+            ExceptionCode::BadDataException,
+        ] {
+            let _ = domain_error(AnalyticsApiError::Refused(code, "m".into()));
+        }
+    }
+
+    #[tokio::test]
+    async fn cloud_cost_reports_routes_http_preview_and_send_copy_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let report_id = Uuid::new_v4();
+        let api_key_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'RepCo', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("rep-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'rep@example.test', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(uid)
+        .bind(format!("ru-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostReport" (
+                   "_id", "projectId", "name", "scope", "period", "recurringInterval",
+                   "isEnabled", "isSentToGroupTeams", "createdAt", "updatedAt", "version"
+               ) VALUES (
+                   $1, $2, 'Weekly', 'Project', 'Last7Days',
+                   '{"_type":"Recurring","value":{"intervalType":"Week","intervalCount":1}}'::jsonb,
+                   TRUE, FALSE, NOW(), NOW(), 1
+               )"#,
+        )
+        .bind(report_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let auth = Arc::new(InMemoryAuthResolver::new("rep-secret"));
+        auth.add_project(ProjectAuthState {
+            project_id: pid.to_string(),
+            current_plan: None,
+            is_subscription_unpaid: false,
+            is_blocked: false,
+            requires_sso: false,
+        });
+        auth.set_user_tenant_permissions(
+            uid.to_string(),
+            pid.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let api_key_secret = Uuid::new_v4();
+        auth.add_project_api_key(
+            api_key_secret,
+            pid.to_string(),
+            api_key_id.to_string(),
+            "rep-key",
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            false,
+        );
+        let tok = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.to_string(),
+            session_id: Some(Uuid::new_v4().to_string()),
+            is_master_admin: true,
+            exp: Some((Utc::now() + chrono::Duration::hours(1)).timestamp()),
+        })?;
+
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let products = Arc::new(ServerProducts::new(Arc::clone(&service), "", false));
+        let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        let reader = ReportReader::new(pool, ch, "https://oneuptime.test");
+        let mail = Arc::new(MailService::new(
+            Arc::new(PgEmailStore::new(service)),
+            Arc::new(ProviderMailTransports::new(
+                Arc::new(LocalCacheBackend::new(16)),
+                EgressPolicy::new(false),
+            )),
+            read_server_email_environment(&BTreeMap::new()),
+            EmailRenderSettings {
+                branding: None,
+                is_billing_enabled: false,
+                server_support_email: None,
+                year: None,
+            },
+            "https://oneuptime.test/admin".to_string(),
+        ));
+        let state = Arc::new(ReportRoutesState {
+            auth,
+            reader,
+            mail,
+            products,
+        });
+        assert!(format!("{state:?}").contains("ReportRoutesState"));
+        let app = routes(state);
+
+        // 1. Invalid UUID -> 400
+        let bad_req = Request::builder()
+            .method("POST")
+            .uri("/cloud-cost-report/not-a-uuid/preview")
+            .header("authorization", format!("Bearer {tok}"))
+            .header("tenantid", pid.to_string())
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?;
+        assert_eq!(
+            app.clone().oneshot(bad_req).await?.status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // 2. Missing report -> 404
+        let miss_req = Request::builder()
+            .method("POST")
+            .uri(format!("/cloud-cost-report/{}/preview", Uuid::new_v4()))
+            .header("authorization", format!("Bearer {tok}"))
+            .header("tenantid", pid.to_string())
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?;
+        assert_eq!(
+            app.clone().oneshot(miss_req).await?.status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // 3. Valid report preview -> exercises preview() through reader.read_for
+        let prev_req = Request::builder()
+            .method("POST")
+            .uri(format!("/cloud-cost-report/{report_id}/preview"))
+            .header("authorization", format!("Bearer {tok}"))
+            .header("tenantid", pid.to_string())
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?;
+        let _ = app.clone().oneshot(prev_req).await?;
+
+        // 4. API key caller on send-copy -> 400 COPY_NEEDS_A_PERSON
+        let key_req = Request::builder()
+            .method("POST")
+            .uri(format!("/cloud-cost-report/{report_id}/send-copy"))
+            .header("apikey", api_key_secret.to_string())
+            .header("tenantid", pid.to_string())
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?;
+        assert_eq!(
+            app.clone().oneshot(key_req).await?.status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // 5. User caller on send-copy -> exercises send_copy_route through send_copy()
+        let send_req = Request::builder()
+            .method("POST")
+            .uri(format!("/cloud-cost-report/{report_id}/send-copy"))
+            .header("authorization", format!("Bearer {tok}"))
+            .header("tenantid", pid.to_string())
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?;
+        let _ = app.oneshot(send_req).await?;
+        Ok(())
+    }
+}

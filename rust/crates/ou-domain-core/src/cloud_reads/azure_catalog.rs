@@ -166,4 +166,34 @@ mod tests {
         );
         assert!(key_metrics("Microsoft.Unknown/things").is_none());
     }
+
+    #[test]
+    fn azure_catalog_coverage_push_helpers() {
+        assert!(key_metric_split_top() > 0);
+        assert!(max_split_series_per_metric() > 0);
+        assert!(!all_types().is_empty());
+        assert!(!is_five_minute_key_metric(
+            "Microsoft.Unknown/things",
+            "Cpu"
+        ));
+        // Exercise both true/false paths on catalog entries
+        let mut saw_five_min = false;
+        let mut saw_split = false;
+        for entry in all_types() {
+            for metric in &entry.metrics {
+                if metric.grain.as_deref() == Some(AZURE_FIVE_MINUTE_GRAIN) && !saw_five_min {
+                    assert!(is_five_minute_key_metric(
+                        &entry.resource_type,
+                        &metric.name
+                    ));
+                    saw_five_min = true;
+                }
+                if metric.split_by.is_some() && !saw_split {
+                    assert!(key_metric_split(&entry.resource_type, &metric.name).is_some());
+                    saw_split = true;
+                }
+            }
+        }
+        assert!(key_metric_split("Microsoft.Unknown/things", "Cpu").is_none());
+    }
 }

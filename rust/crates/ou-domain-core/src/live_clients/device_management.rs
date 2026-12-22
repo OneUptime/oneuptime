@@ -349,3 +349,149 @@ pub async fn enqueue_device_management_read_now(
         "jobId": job_id,
     }))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::device_management::transport::{Answer, Request, Unsent};
+    use async_trait::async_trait;
+    use sqlx::postgres::PgPoolOptions;
+
+    #[derive(Debug)]
+    struct StaticTransport {
+        status: u16,
+    }
+
+    #[async_trait]
+    impl Transport for StaticTransport {
+        async fn send(&self, _req: Request) -> Result<Answer, Unsent> {
+            Ok(Answer {
+                status: self.status,
+                headers: BTreeMap::new(),
+                text: "{}".to_string(),
+                json: Some(json!({})),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn device_management_live_client_helpers_and_error_paths_cover_all_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. failure_kind_str all arms
+        assert_eq!(
+            failure_kind_str(FailureKind::Authentication),
+            "authentication"
+        );
+        assert_eq!(failure_kind_str(FailureKind::Permission), "permission");
+        assert_eq!(failure_kind_str(FailureKind::Settings), "settings");
+        assert_eq!(failure_kind_str(FailureKind::RateLimited), "rate-limited");
+        assert_eq!(failure_kind_str(FailureKind::Unavailable), "unavailable");
+        assert_eq!(failure_kind_str(FailureKind::Other), "other");
+
+        // 2. pass_result all 4 providers with count=1, count=2, and None
+        let now = Instant::now();
+        for prov in [
+            Provider::Esper,
+            Provider::Intune,
+            Provider::WorkspaceOne,
+            Provider::Soti,
+        ] {
+            let p_none = pass_result(prov, "t1", None, None, now);
+            assert_eq!(p_none["status"], "pass");
+            let p_one = pass_result(prov, "t1", Some(1), Some("admin".to_string()), now);
+            assert_eq!(p_one["deviceCount"], 1);
+            assert_eq!(p_one["role"], "admin");
+            let p_two = pass_result(prov, "t1", Some(2), None, now);
+            assert_eq!(p_two["deviceCount"], 2);
+            let s_budget = stop_result(prov, "t1", Stop::BudgetSpent, now);
+            assert_eq!(s_budget["failureKind"], "rate-limited");
+        }
+
+        // 3. resolve_device_management_inputs & test_device_management_connection error paths
+        let tr: Arc<dyn Transport> = Arc::new(StaticTransport { status: 401 });
+        let pid = Uuid::new_v4().to_string();
+        let cid = Uuid::new_v4().to_string();
+
+        // Bad connectionId / bad projectId / missing pool
+        assert!(test_device_management_connection(
+            None,
+            &pid,
+            &json!({"connectionId": "bad-uuid"}),
+            None,
+            None,
+            tr.clone(),
+        )
+        .await
+        .is_err());
+        assert!(test_device_management_connection(
+            None,
+            "bad-pid",
+            &json!({"connectionId": cid}),
+            None,
+            None,
+            tr.clone(),
+        )
+        .await
+        .is_err());
+        assert!(test_device_management_connection(
+            None,
+            &pid,
+            &json!({"connectionId": cid}),
+            None,
+            None,
+            tr.clone(),
+        )
+        .await
+        .is_err());
+
+        // Closed pool triggers ServiceUnavailable in resolve_device_management_inputs & enqueue_device_management_read_now
+        let closed = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        assert!(test_device_management_connection(
+            Some(&closed),
+            &pid,
+            &json!({"connectionId": cid}),
+            None,
+            None,
+            tr.clone(),
+        )
+        .await
+        .is_err());
+        assert!(enqueue_device_management_read_now(&closed, "bad", &cid)
+            .await
+            .is_err());
+        assert!(enqueue_device_management_read_now(&closed, &pid, "bad")
+            .await
+            .is_err());
+        assert!(enqueue_device_management_read_now(&closed, &pid, &cid)
+            .await
+            .is_err());
+
+        // Blank provider defaults to esper (fails settings validation), unknown provider fails settings
+        let blank_res = test_device_management_connection(
+            None,
+            &pid,
+            &json!({"provider": ""}),
+            None,
+            None,
+            tr.clone(),
+        )
+        .await?;
+        assert_eq!(blank_res["provider"], "esper");
+        assert_eq!(blank_res["status"], "fail");
+
+        let unknown_res = test_device_management_connection(
+            None,
+            &pid,
+            &json!({"provider": "unknown-mdm"}),
+            None,
+            None,
+            tr,
+        )
+        .await?;
+        assert_eq!(unknown_res["failureKind"], "settings");
+        Ok(())
+    }
+}

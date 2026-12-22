@@ -1127,4 +1127,144 @@ mod tests {
             "Custom Webhook Gateway"
         );
     }
+
+    #[tokio::test]
+    async fn pg_global_config_coverage_push_all_providers_choices_and_pg_roundtrip(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. All call_and_sms_provider catalog arms + email_sent_through variants
+        for name in [
+            "Twilio",
+            "Gateway",
+            "HTTP Template",
+            "SMPP",
+            "SNPP",
+            "AWS End User Messaging",
+            "Amazon SNS",
+            "Telnyx",
+            "Vonage",
+            "Plivo",
+            "Azure Communication Services",
+            "Sinch",
+            "SIP Voice Gateway",
+        ] {
+            assert!(call_and_sms_provider(name).is_some(), "{name}");
+        }
+        assert!(call_and_sms_provider("Unknown").is_none());
+
+        // 2. setup_choices_to_json & parse_alert_destinations_json
+        let mut cfg = GlobalConfigState::default();
+        assert!(setup_choices_to_json(&cfg).is_none());
+        cfg.setup_checklist_choices
+            .insert("smtp".into(), "done".into());
+        cfg.setup_checklist_hidden = true;
+        let encoded = setup_choices_to_json(&cfg).ok_or("expected encoded choices")?;
+        let (decoded_choices, decoded_hidden) = parse_setup_choices_json(Some(&encoded));
+        assert_eq!(
+            decoded_choices.get("smtp").map(String::as_str),
+            Some("done")
+        );
+        assert!(decoded_hidden);
+        cfg.server_setup_choices_raw = Some(json!({"choices": {"x": "skip"}, "hidden": true}));
+        assert!(setup_choices_to_json(&cfg).is_some());
+
+        assert!(parse_alert_destinations_json("not-json").is_empty());
+        let dests = parse_alert_destinations_json(
+            r#"[123, {"id":"","kind":"email"}, {"id":"d1","kind":""}, {"id":"d1","kind":"email","name":"Ops","target":"ops@example.com","isEnabled":true}]"#,
+        );
+        assert_eq!(dests.len(), 1);
+
+        // 3. PgDomainCoreStore::get_global_config (missing row & real populated row)
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let store = PgCoreStore::new(pool.clone());
+        sqlx::query(r#"DELETE FROM "GlobalConfig" WHERE "_id" = $1"#)
+            .bind(Uuid::nil())
+            .execute(&pool)
+            .await?;
+        let empty = store.get_global_config().await?;
+        assert!(!empty.twilio_configured);
+
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "createdAt", "updatedAt",
+                   "isMasterApiKeyEnabled", "disableUserProjectCreation", "disablePushNotifications",
+                   "letProjectsChooseCallVoice", "requireSsoForLogin", "disableSignup",
+                   "allowUnverifiedAdminPhoneNotifications", "disableMagicLinkLogin",
+                   "requireTwoFactorAuthForMasterAdmins", "suggestServerAccountsWhenInviting",
+                   "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail",
+                   "callAndSmsProvider", "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber")
+               VALUES ($1, 1, NOW(), NOW(), TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE,
+                       FALSE, TRUE, 'Custom SMTP', 'smtp.example.com', 587, 'ops@example.com',
+                       'Twilio', 'AC123', 'tok123', '+15551234567')"#,
+        )
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+
+        let loaded = store.get_global_config().await?;
+        assert!(loaded.is_master_api_key_enabled);
+        assert!(loaded.let_projects_choose_call_voice);
+        assert_eq!(
+            loaded.email_sent_through.as_deref(),
+            Some("smtp.example.com")
+        );
+
+        // 4. Exercise SMS/Call provider branches: Custom Gateway (missing/present URL), Twilio without creds,
+        //    third-party provider with/without config, and serverSendingHealth failingSince without lastWorkedAt
+        for (sms_p, call_p, gw, sms_cfg, call_cfg, health) in [
+            ("Custom Gateway", "Custom Gateway", None, None, None, None),
+            (
+                "Gateway",
+                "Gateway",
+                Some("https://gw.example.test"),
+                None,
+                None,
+                Some(json!({
+                    "sms": {"failingSince": "2026-12-18T10:00:00Z"},
+                    "call": {"failingSince": "2026-12-18T10:00:00Z", "lastWorkedAt": "2026-12-18T09:00:00Z"}
+                })),
+            ),
+            (
+                "Vonage",
+                "Vonage",
+                None,
+                Some(json!({"apiKey": "v"})),
+                Some(json!({"apiKey": "v"})),
+                None,
+            ),
+            ("Vonage", "Vonage", None, None, None, None),
+        ] {
+            sqlx::query(
+                r#"UPDATE "GlobalConfig"
+                   SET "smsProvider" = $2, "callProvider" = $3,
+                       "callAndSmsGatewayUrl" = $4,
+                       "smsProviderConfig" = $5, "callProviderConfig" = $6,
+                       "serverSendingHealth" = $7
+                   WHERE "_id" = $1"#,
+            )
+            .bind(Uuid::nil())
+            .bind(sms_p)
+            .bind(call_p)
+            .bind(gw)
+            .bind(sms_cfg)
+            .bind(call_cfg)
+            .bind(health)
+            .execute(&pool)
+            .await?;
+            let _ = store.get_global_config().await?;
+        }
+
+        // parse_setup_choices_json with object {"kind": ...} and hiddenBy map
+        let (parsed_c, parsed_h) = parse_setup_choices_json(Some(&json!({
+            "choices": {
+                "email": {"kind": "done"},
+                "sms": "skipped"
+            },
+            "hiddenBy": {"u1": "2026-12-18T10:00:00Z"}
+        })));
+        assert_eq!(parsed_c.get("email").map(String::as_str), Some("done"));
+        assert_eq!(parsed_c.get("sms").map(String::as_str), Some("skipped"));
+        assert!(parsed_h);
+        Ok(())
+    }
 }

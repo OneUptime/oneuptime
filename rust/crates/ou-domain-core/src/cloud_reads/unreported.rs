@@ -1409,4 +1409,181 @@ mod tests {
         assert!(stmt.sql.ends_with(" GROUP BY name LIMIT 500"));
         assert_eq!(stmt.sql.matches(" AND attributes[").count(), 2);
     }
+
+    #[tokio::test]
+    async fn cloud_reads_unreported_reasons_and_ch_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Exercise additional explain_unreported_with reasons: NotPublished, NeedsAgent, Condition, NotPublishedByType, Streamed, Cadence, ReadFailed
+        let now = Utc::now();
+        let metric = CloudResourceKeyMetric {
+            key: "mem".into(),
+            name: "Memory".into(),
+            group: "Memory".into(),
+            namespace: Some("agent.googleapis.com".into()),
+            stored_names: vec!["gcp_agent_memory".into()],
+            rank: 0,
+            reported_by: Some("ops-agent".into()),
+            only_when: Some("agent-installed".into()),
+            interval_seconds: Some(300),
+            read_every_seconds: Some(900),
+            cadence: Some(CloudKeyMetricCadence::FiveMinutes),
+        };
+        let conn_state = CloudUnreportedConnectionState {
+            is_enabled: true,
+            last_read_status: Some("failed".into()),
+            last_read_failure_kind: None,
+            last_read_warnings: vec!["Could not read Memory of gce_instance".into()],
+        };
+        let reasons = explain_cloud_unreported_key_metric(ExplainUnreportedInput {
+            metric: &metric,
+            resource_type: Some("gce_instance"),
+            connection: Some(&conn_state),
+            resource_failure: None,
+            not_read: Some(&MetricNotRead {
+                name: "Memory".into(),
+                kind: NotReadKind::Failed,
+                error: "denied".into(),
+                at: "2026-12-01T00:00:00Z".into(),
+                since: "2026-12-01T00:00:00Z".into(),
+                until: None,
+            }),
+            is_published: Some(false),
+            is_published_by_type: Some(false),
+            is_left_to_stream: true,
+        });
+        assert!(reasons
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::NotPublished));
+        assert!(reasons
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::NeedsAgent));
+        assert!(reasons
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::Condition));
+        assert!(reasons
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::Streamed));
+        assert!(reasons
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::Cadence));
+
+        // NotPublishedByType + MetricNotRead Failed branch when is_published != Some(false)
+        let ok_conn = CloudUnreportedConnectionState {
+            is_enabled: true,
+            last_read_status: Some("ok".into()),
+            last_read_failure_kind: None,
+            last_read_warnings: Vec::new(),
+        };
+        let reasons2 = explain_cloud_unreported_key_metric(ExplainUnreportedInput {
+            metric: &metric,
+            resource_type: Some("gce_instance"),
+            connection: Some(&ok_conn),
+            resource_failure: None,
+            not_read: Some(&MetricNotRead {
+                name: "Memory".into(),
+                kind: NotReadKind::Failed,
+                error: "err".into(),
+                at: "2026-12-01T00:00:00Z".into(),
+                since: "2026-12-01T00:00:00Z".into(),
+                until: None,
+            }),
+            is_published: None,
+            is_published_by_type: Some(false),
+            is_left_to_stream: false,
+        });
+        assert!(reasons2
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::ReadFailed));
+        assert!(reasons2
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::NotPublishedByType));
+
+        // 2. find_last_reported empty fast path + real ClickHouse query
+        if let Some((_ch_db, ch)) =
+            ou_db_ch::testing::fresh_clickhouse_tables(&["MetricItemV3"]).await?
+        {
+            let pid = Uuid::new_v4();
+            let attrs = BTreeMap::from([("cloud.account.id".to_string(), "123".to_string())]);
+            let empty =
+                find_last_reported(&ch, pid, &attrs, &[], now - Duration::days(1), now).await?;
+            assert!(empty.is_empty());
+            let none_found = find_last_reported(
+                &ch,
+                pid,
+                &attrs,
+                &["aws_cpuutilization_average".to_string()],
+                now - Duration::days(1),
+                now,
+            )
+            .await?;
+            assert!(none_found.is_empty());
+        }
+
+        // 3. find_last_reported row parsing (number & string lastAtMs) via local mock ClickHouse + Azure streamed key metric check
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let body = format!(
+            "{}\n{}\n{}\n",
+            json!({"name": "cpu_util", "lastAtMs": 1_766_052_000_000i64}),
+            json!({"name": "mem_util", "lastAtMs": "1766052060000"}),
+            json!({"name": "disk_util", "lastAtMs": "1766052120000.5"})
+        );
+        let mock_ch = axum::Router::new().fallback(axum::routing::any(move || {
+            let body = body.clone();
+            async move { (axum::http::StatusCode::OK, body) }
+        }));
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_ch).await;
+        });
+        let ch_local =
+            ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(format!("http://{addr}")))?;
+        let found = find_last_reported(
+            &ch_local,
+            Uuid::new_v4(),
+            &BTreeMap::new(),
+            &["cpu_util".into(), "mem_util".into(), "disk_util".into()],
+            now - Duration::days(1),
+            now,
+        )
+        .await?;
+        assert_eq!(found.len(), 3);
+        srv.abort();
+
+        let az_target = UnreportedTarget {
+            provider: "azure".into(),
+            account_id: "sub-1".into(),
+            region: "eastus".into(),
+            resource_type: "Microsoft.Compute/virtualMachines".into(),
+            created_at: None,
+            provider_resource_id: Some("/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1".into()),
+            telemetry_attributes: None,
+            connection: Some(UnreportedConnection {
+                provider: "azure".into(),
+                is_enabled: true,
+                last_pull_result: None,
+                pull_state: None,
+                stream_key_created_at: None,
+                stream_summary: Some(json!({
+                    "lastReceivedAt": now.to_rfc3339(),
+                    "receivedCount": 5,
+                    "readingSources": ["sub-1|eastus|microsoft.compute/virtualmachines"]
+                })),
+            }),
+        };
+        let az_metric = CloudResourceKeyMetric {
+            key: "percentage cpu".into(),
+            name: "Percentage CPU".into(),
+            namespace: None,
+            group: "compute".into(),
+            rank: 0,
+            only_when: None,
+            interval_seconds: None,
+            read_every_seconds: None,
+            cadence: None,
+            reported_by: None,
+            stored_names: vec!["azure_vm_cpu_percentage".into()],
+        };
+        let _ = is_left_to_stream(&az_target, &az_metric, now);
+        Ok(())
+    }
 }

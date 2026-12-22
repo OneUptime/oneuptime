@@ -1291,3 +1291,294 @@ pub(super) async fn iot_device_summary(
 ) -> Result<Json<Value>, DomainError> {
     infra_inventory_summary(st, InventoryPlatform::IoT, id, headers, qp, body).await
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::pg_store::PgCoreStore;
+    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore};
+    use crate::NetworkInventoryStore;
+    use axum::http::HeaderValue;
+    use ou_base_api::{
+        AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
+    };
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn make_state(
+        project_id: &str,
+        user_id: &str,
+        store: Arc<dyn CoreStore>,
+    ) -> Result<(Arc<CoreDomainState>, HeaderMap), Box<dyn std::error::Error>> {
+        let resolver = Arc::new(InMemoryAuthResolver::new("hk-test-key"));
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_global_permissions(
+            user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            user_id,
+            project_id,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![Uuid::new_v4().to_string()],
+        );
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: Some("sess-hk".to_string()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}"))?,
+        );
+        headers.insert(HEADER_PROJECT_ID, HeaderValue::from_str(project_id)?);
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            resolver as Arc<dyn AuthResolver>,
+            store,
+        ));
+        Ok((state, headers))
+    }
+
+    #[test]
+    fn coverage_push_ai_agent_gaps_and_key_rotation() {
+        let g1 = build_ai_agent_gaps(false, false, Some("bad token"), None);
+        assert_eq!(g1.len(), 2);
+        let g2 = build_ai_agent_gaps(true, false, None, None);
+        assert_eq!(g2.len(), 2);
+        let g3 = build_ai_agent_gaps(true, true, None, Some(&json!({"caps": []})));
+        assert!(g3.is_empty());
+
+        let (k, h) = mint_cloud_ai_agent_key("ACC-1");
+        assert!(k.starts_with("ouca_acc-1_"));
+        let mut keys =
+            append_pending_cloud_ai_agent_key(None, &h, Some("u-1"), "2026-12-01T00:00:00Z");
+        for i in 0..7 {
+            keys = append_pending_cloud_ai_agent_key(
+                Some(&keys),
+                &format!("h-{i}"),
+                None,
+                "2026-12-01T00:00:00Z",
+            );
+        }
+        assert_eq!(
+            keys["pending"].as_array().map(Vec::len),
+            Some(CLOUD_AI_AGENT_MAX_PENDING_KEYS)
+        );
+    }
+
+    #[tokio::test]
+    async fn coverage_push_k8s_ai_access_cloud_key_and_logs_insights_pg() -> TestResult {
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let cid = Uuid::new_v4();
+        let acct_id = Uuid::new_v4();
+        let res_id = Uuid::new_v4();
+
+        // In-memory k8s_ai_access_* paths
+        let mem = Arc::new(InMemoryCoreStore::new());
+        mem.upsert_resource_ai_agent(ResourceAiAgentRecord {
+            project_id: pid.to_string(),
+            resource_type: "kubernetes-cluster".to_string(),
+            resource_id: cid.to_string(),
+            connected: true,
+            agent_key_hash: Some("hash".to_string()),
+            agent_key_hint: Some("hint".to_string()),
+            reset_count: 0,
+        })
+        .await?;
+        let (mem_state, headers) = make_state(
+            &pid.to_string(),
+            &uid.to_string(),
+            mem as Arc<dyn CoreStore>,
+        )?;
+        let body = Bytes::from(json!({"clusterId": cid.to_string()}).to_string());
+        let Json(st_mem) = k8s_ai_access_status(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(st_mem["status"], "connected");
+        let _ = k8s_ai_access_logs(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        let _ = k8s_ai_access_insights(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        let Json(rst) = k8s_ai_access_reset_agent(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(rst["resetCount"], 1);
+
+        // Real PG paths
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let sfx = pid.simple().to_string();
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'HkCo', $2, 1)"#)
+            .bind(pid).bind(format!("hk-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "KubernetesCluster" ("_id", "projectId", "name", "slug", "clusterIdentifier", "version") VALUES ($1, $2, 'prod-k8s', $3, 'prod-k8s', 1)"#)
+            .bind(cid).bind(pid).bind(format!("pk-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "version") VALUES ($1, $2, 'AWS', 'aws', '123456789012', 1)"#)
+            .bind(acct_id).bind(pid).execute(&pool).await?;
+
+        // persist_cloud_account_agent_key (missing -> false, existing -> true)
+        assert!(
+            !persist_cloud_account_agent_key(
+                &pool,
+                pid,
+                Uuid::new_v4(),
+                "h0",
+                Some(&uid.to_string())
+            )
+            .await?
+        );
+        assert!(
+            persist_cloud_account_agent_key(&pool, pid, acct_id, "h1", Some(&uid.to_string()))
+                .await?
+        );
+
+        // Seed KubernetesAiAgent, RunnerJob (investigation + remediation fix), AutoRemediationSuggestion
+        sqlx::query(
+            r#"INSERT INTO "KubernetesAiAgent"
+               ("_id", "projectId", "kubernetesClusterId", "agentVersion", "connectionStatus", "lastAliveAt", "lastRegisteredAt", "posture", "version")
+               VALUES ($1, $2, $3, '1.2.3', 'connected', NOW(), NOW(), '{"readOnly": true}'::jsonb, 1)"#,
+        )
+        .bind(Uuid::new_v4()).bind(pid).bind(cid).execute(&pool).await?;
+        for (k_cid, r_id, r_type, origin) in [
+            (Some(cid), None, None, "investigation"),
+            (Some(cid), None, None, "remediation-fix"),
+            (None, Some(res_id), Some("host"), "fix"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "RunnerJob"
+                   ("_id", "projectId", "kubernetesClusterId", "resourceId", "resourceType",
+                    "stepId", "stepType", "script", "timeoutInMs", "claimDeadlineAt", "status", "origin", "version")
+                   VALUES ($1, $2, $3, $4, $5, 's1', 'shell', 'echo hi', 5000, NOW() + interval '5 minutes', 'Completed', $6, 1)"#,
+            )
+            .bind(Uuid::new_v4()).bind(pid).bind(k_cid).bind(r_id).bind(r_type).bind(origin)
+            .execute(&pool).await?;
+        }
+        for (k_cid, r_id, r_type) in [(Some(cid), None, None), (None, Some(res_id), Some("host"))] {
+            sqlx::query(
+                r#"INSERT INTO "AutoRemediationSuggestion"
+                   ("_id", "projectId", "kubernetesClusterId", "resourceId", "resourceType",
+                    "executionMode", "status", "suggestionType", "ruleNameSnapshot", "version")
+                   VALUES ($1, $2, $3, $4, $5, 'Manual', 'Proposed', 'Restart', 'OOM Rule', 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(k_cid)
+            .bind(r_id)
+            .bind(r_type)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Direct query_ai_logs_for_target & query_ai_insights_for_target (resource & none branches)
+        let (inv_r, fix_r) =
+            query_ai_logs_for_target(&pool, pid, None, Some("host"), Some(res_id)).await?;
+        assert_eq!((inv_r.len(), fix_r.len()), (0, 1));
+        assert_eq!(
+            query_ai_logs_for_target(&pool, pid, None, None, None).await?,
+            (vec![], vec![])
+        );
+        assert_eq!(
+            query_ai_insights_for_target(&pool, pid, None, Some("host"), Some(res_id))
+                .await?
+                .len(),
+            1
+        );
+        assert!(query_ai_insights_for_target(&pool, pid, None, None, None)
+            .await?
+            .is_empty());
+
+        let pg_store = Arc::new(PgCoreStore::new(pool));
+        let (pg_state, _) = make_state(
+            &pid.to_string(),
+            &uid.to_string(),
+            pg_store as Arc<dyn CoreStore>,
+        )?;
+        let Json(st_pg) = k8s_ai_access_status(
+            State(Arc::clone(&pg_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(st_pg["status"], "connected");
+        let Json(logs_pg) = k8s_ai_access_logs(
+            State(Arc::clone(&pg_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(logs_pg["investigations"].as_array().map(Vec::len), Some(1));
+        assert_eq!(logs_pg["fixes"].as_array().map(Vec::len), Some(1));
+        let Json(ins_pg) = k8s_ai_access_insights(
+            State(Arc::clone(&pg_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(ins_pg["insights"].as_array().map(Vec::len), Some(1));
+        let _ = inventory_overview(
+            State(Arc::clone(&pg_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+
+        // k8s_ai_access_reset_agent updates KubernetesCluster.aiAgentResetAt on PG & refuses unknown cluster
+        let Json(reset_pg) = k8s_ai_access_reset_agent(
+            State(Arc::clone(&pg_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body,
+        )
+        .await?;
+        assert_eq!(reset_pg["reset"], true);
+        let missing_reset = k8s_ai_access_reset_agent(
+            State(Arc::clone(&pg_state)),
+            headers,
+            Query(HashMap::new()),
+            Bytes::from(json!({"clusterId": Uuid::new_v4().to_string()}).to_string()),
+        )
+        .await;
+        assert!(missing_reset.is_err());
+
+        Ok(())
+    }
+}

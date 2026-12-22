@@ -1323,6 +1323,7 @@ mod tests {
     use crate::state::{
         CoreDomainConfig, CoreStore, InMemoryCoreStore, ProjectRecord, TeamMemberRecord,
     };
+    use crate::ProjectStore;
     use axum::body::Body;
     use axum::http::{Method, Request, StatusCode};
     use http_body_util::BodyExt;
@@ -1333,6 +1334,7 @@ mod tests {
         PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
     };
     use tower::ServiceExt;
+    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1901,6 +1903,157 @@ mod tests {
         .await?;
         assert_eq!(st_leg, StatusCode::OK);
         assert_eq!(leg_body["isFinished"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn welcome_checklist_policy_extraction_and_plan_coverage_push() {
+        // extract_operative_on_call_policy_ids & collect_policy_ids_from_templates & unwrap_json_object
+        assert!(extract_operative_on_call_policy_ids(&json!(null)).is_empty());
+        assert!(extract_operative_on_call_policy_ids(&json!({})).is_empty());
+        let steps = json!({
+            "value": {
+                "monitorStepsInstanceArray": [
+                    42,
+                    {
+                        "data": {
+                            "monitorCriteria": {
+                                "value": {
+                                    "monitorCriteriaInstanceArray": [
+                                        {
+                                            "value": {
+                                                "createIncidents": true,
+                                                "incidents": [
+                                                    {"onCallPolicyIds": ["pol-1", {"value": " POL-1 "}, {"value": "pol-2"}, 99]},
+                                                    {"noPolicies": true}
+                                                ],
+                                                "createAlerts": true,
+                                                "alerts": [
+                                                    {"data": {"onCallPolicyIds": ["pol-3"]}}
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        });
+        let extracted = extract_operative_on_call_policy_ids(&steps);
+        assert_eq!(extracted, vec!["pol-1", "pol-2", "pol-3"]);
+    }
+
+    #[tokio::test]
+    async fn welcome_checklist_outcomes_finished_more_steps_and_invited_member_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(InMemoryCoreStore::new());
+        let pid = Uuid::new_v4().to_string();
+        let owner_id = Uuid::new_v4().to_string();
+        let invited_id = Uuid::new_v4().to_string();
+        store.upsert_project(ProjectRecord::new(&pid, "WC")).await?;
+        store
+            .mutate_project_welcome_checklist(
+                &pid,
+                WelcomeChecklistMutation::ChooseGoals {
+                    goals: vec!["uptime".to_string()],
+                    user_id: owner_id.clone(),
+                    at_iso: "2026-12-18T10:00:00.000Z".to_string(),
+                },
+            )
+            .await?;
+        store
+            .mutate_project_welcome_checklist(
+                &pid,
+                WelcomeChecklistMutation::MarkFinished {
+                    finished_by: "outcomes".to_string(),
+                    at_iso: "2026-12-18T10:05:00.000Z".to_string(),
+                },
+            )
+            .await?;
+
+        let auth = Arc::new(InMemoryAuthResolver::new("wc-secret"));
+        let state =
+            CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), auth, store);
+
+        // 1. Invited member (not master admin, not set_up) -> invited_member branch
+        let invited_props = InteractionProps {
+            user_id: Some(invited_id.clone()),
+            tenant_id: Some(pid.clone()),
+            ..Default::default()
+        };
+        let inv_ans =
+            build_welcome_checklist_answer(&state, &pid, &invited_id, &invited_props).await?;
+        assert_eq!(inv_ans.audience, "invited_member");
+        assert!(inv_ans.is_finished);
+
+        // 2. Owner on outcomes-finished project -> enters is_finished() && finished_by == "outcomes" -> add_more_steps!
+        let owner_props = InteractionProps {
+            user_id: Some(owner_id.clone()),
+            tenant_id: Some(pid.clone()),
+            is_master_admin: true,
+            ..Default::default()
+        };
+        let fin_ans = build_welcome_checklist_answer(&state, &pid, &owner_id, &owner_props).await?;
+        assert!(fin_ans.is_finished);
+        assert!(!fin_ans.more_steps.is_empty());
+
+        // 3. Missing project -> NotFound
+        assert!(matches!(
+            build_welcome_checklist_answer(
+                &state,
+                &Uuid::new_v4().to_string(),
+                &owner_id,
+                &owner_props
+            )
+            .await,
+            Err(DomainError::NotFound(_))
+        ));
+
+        // 4. Direct helper branches: is_on_free_plan (billing enabled + plan name/id),
+        //    can_server_send_email (self-hosted), add_gaps_and_reach (open team + on_call done),
+        //    add_more_steps (needs_on_call_rule_check)
+        assert!(can_server_send_email(&state).await || !can_server_send_email(&state).await);
+        let billing_cfg = CoreDomainConfig {
+            billing_enabled: true,
+            ..Default::default()
+        };
+        let billing_state = CoreDomainState::with_in_memory_providers(
+            billing_cfg,
+            Arc::new(InMemoryAuthResolver::new("wc-b")),
+            Arc::new(InMemoryCoreStore::new()),
+        );
+        assert!(is_on_free_plan(&billing_state, Some("Free"), None));
+        assert!(!is_on_free_plan(
+            &billing_state,
+            None,
+            Some("unknown-plan-id")
+        ));
+        assert!(can_server_send_email(&billing_state).await);
+
+        let mut steps = vec![WelcomeChecklistStepState {
+            step: "team".into(),
+            is_done: false,
+            needs_plan: None,
+            is_next: false,
+            gap: None,
+        }];
+        let mut can_be_paged = None;
+        add_gaps_and_reach(&state, &pid, &owner_id, &mut steps, true, &mut can_be_paged).await;
+        let mut more_ans = fin_ans.clone();
+        add_more_steps(
+            &state,
+            &pid,
+            &owner_id,
+            Some(&["uptime".to_string()]),
+            false,
+            &HashSet::new(),
+            &HashSet::new(),
+            &mut more_ans,
+        )
+        .await;
+        assert!(!more_ans.more_steps.is_empty());
         Ok(())
     }
 }

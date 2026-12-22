@@ -577,3 +577,17 @@ pub async fn write_commitments(
 
     Ok(result)
 }
+
+#[cfg(test)]
+mod read_date_coverage_tests {
+    use super::*;
+
+    #[test]
+    fn read_date_str_parses_rfc3339_naive_datetime_date_only_and_rejects_invalid() {
+        assert!(read_date_str("2026-12-01T10:20:30Z").is_some());
+        assert!(read_date_str("2026-12-01T10:20:30.500").is_some());
+        assert!(read_date_str("2026-12-01").is_some());
+        assert!(read_date_str("   ").is_none());
+        assert!(read_date_str("not-a-date").is_none());
+    }
+}

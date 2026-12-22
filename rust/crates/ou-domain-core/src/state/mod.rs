@@ -930,5 +930,51 @@ mod tests {
         assert!(ctx_dbg.contains("[REDACTED]"));
         assert!(!ctx_dbg.contains("primary-secret-value"));
         assert!(!ctx_dbg.contains("previous-secret-value"));
+
+        // GitHubAppConfig Debug redaction & from_env + CoreDomainState::from_env branches
+        let mut env = EnvSource::new();
+        env.set("GITHUB_APP_ID", "12345");
+        env.set("GITHUB_APP_NAME", "ou-app");
+        env.set("GITHUB_APP_CLIENT_ID", "cid-1");
+        env.set("GITHUB_APP_CLIENT_SECRET", "gh-super-secret");
+        env.set("GITHUB_APP_PRIVATE_KEY", "pem-private-secret");
+        env.set("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE", "true");
+        let gh = GitHubAppConfig::from_env(&env);
+        let gh_dbg = format!("{gh:?}");
+        assert!(gh_dbg.contains("<redacted>"));
+        assert!(!gh_dbg.contains("gh-super-secret"));
+        assert!(!gh_dbg.contains("pem-private-secret"));
+
+        let auth = Arc::new(ou_base_api::InMemoryAuthResolver::new("st-sec"));
+        let store: Arc<dyn CoreStore> = Arc::new(InMemoryCoreStore::new());
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(16));
+        let st_true = CoreDomainState::with_refusing_providers(
+            CoreDomainConfig::default(),
+            Arc::clone(&auth) as Arc<dyn AuthResolver>,
+            Arc::clone(&store),
+            Arc::clone(&cache),
+            &env,
+        );
+        assert_eq!(st_true.env_let_projects_choose_call_voice, Some(true));
+
+        env.set("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE", "false");
+        let st_false = CoreDomainState::with_refusing_providers(
+            CoreDomainConfig::default(),
+            Arc::clone(&auth) as Arc<dyn AuthResolver>,
+            Arc::clone(&store),
+            Arc::clone(&cache),
+            &env,
+        );
+        assert_eq!(st_false.env_let_projects_choose_call_voice, Some(false));
+
+        env.set("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE", "maybe");
+        let st_none = CoreDomainState::with_refusing_providers(
+            CoreDomainConfig::default(),
+            auth,
+            store,
+            cache,
+            &env,
+        );
+        assert_eq!(st_none.env_let_projects_choose_call_voice, None);
     }
 }

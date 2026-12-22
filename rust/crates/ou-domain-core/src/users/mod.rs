@@ -1130,3 +1130,212 @@ pub(crate) fn iso_millis(ms: i64) -> Option<String> {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::pg_store::PgCoreStore;
+    use crate::state::{
+        CoreDomainConfig, CoreStore, GlobalConfigState, GlobalConfigStore, InMemoryCoreStore,
+        ProjectRecord, ProjectStore,
+    };
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver};
+    use ou_cache::LocalCacheBackend;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn channel(
+        kind: VerificationChannelKind,
+        project_id: &str,
+        address: &str,
+        verified: bool,
+    ) -> NotificationChannelRecord {
+        NotificationChannelRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            user_id: Uuid::new_v4().to_string(),
+            kind,
+            address: address.to_string(),
+            is_verified: verified,
+            verification_code_digest: None,
+            verification_code_sent_at_ms: None,
+            verification_code_expires_at_ms: None,
+            verification_failed_attempts: 0,
+            is_added_by_admin: false,
+            last_send_error: None,
+            referenced_by_rules_count: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn coverage_push_cannot_send_reasons_and_dispatcher() -> TestResult {
+        let pid = Uuid::new_v4().to_string();
+        let store = Arc::new(InMemoryCoreStore::new());
+        let auth: Arc<dyn AuthResolver> = Arc::new(InMemoryAuthResolver::new("u-mod-key"));
+        let state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig {
+                billing_enabled: true,
+                encryption_secret: "enc-sec-0123456789".to_string(),
+                previous_encryption_secret: Some("prev-sec-0123456789".to_string()),
+                ..CoreDomainConfig::default()
+            },
+            Arc::clone(&auth),
+            Arc::clone(&store) as Arc<dyn CoreStore>,
+        );
+
+        // Verified & Email -> None; missing project -> Project not found
+        assert!(compute_cannot_send_reason(
+            &state,
+            &channel(VerificationChannelKind::Sms, &pid, "+15551234567", true)
+        )
+        .await?
+        .is_none());
+        assert!(compute_cannot_send_reason(
+            &state,
+            &channel(VerificationChannelKind::Email, &pid, "a@b.test", false)
+        )
+        .await?
+        .is_none());
+        assert_eq!(
+            compute_cannot_send_reason(
+                &state,
+                &channel(VerificationChannelKind::Sms, &pid, "+15551234567", false)
+            )
+            .await?
+            .as_deref(),
+            Some("Project not found")
+        );
+
+        // Project with all channels off
+        let mut proj = ProjectRecord::new(&pid, "Acme");
+        proj.enable_sms_notifications = false;
+        proj.enable_call_notifications = false;
+        proj.enable_whatsapp_notifications = false;
+        proj.sms_or_call_balance_cents = 50;
+        proj.project_twilio_can_send_sms = false;
+        proj.project_twilio_can_send_call = false;
+        store.upsert_project(proj.clone()).await?;
+        for kind in [
+            VerificationChannelKind::Sms,
+            VerificationChannelKind::Call,
+            VerificationChannelKind::WhatsApp,
+            VerificationChannelKind::IncomingCallNumber,
+        ] {
+            let reason =
+                compute_cannot_send_reason(&state, &channel(kind, &pid, "+15551234567", false))
+                    .await?;
+            assert!(reason.is_some());
+        }
+
+        // Turn channels on, balance low (50 <= 100) -> low balance reasons
+        proj.enable_sms_notifications = true;
+        proj.enable_call_notifications = true;
+        proj.enable_whatsapp_notifications = true;
+        store.upsert_project(proj.clone()).await?;
+        for kind in [
+            VerificationChannelKind::Sms,
+            VerificationChannelKind::Call,
+            VerificationChannelKind::WhatsApp,
+            VerificationChannelKind::IncomingCallNumber,
+        ] {
+            let reason =
+                compute_cannot_send_reason(&state, &channel(kind, &pid, "+15551234567", false))
+                    .await?;
+            assert!(reason.is_some_and(|r| r.contains("balance")));
+        }
+
+        // Raise balance above 100, Twilio not configured -> no Twilio reasons (WhatsApp -> None)
+        store
+            .set_global_config(GlobalConfigState {
+                twilio_configured: false,
+                ..GlobalConfigState::default()
+            })
+            .await?;
+        proj.sms_or_call_balance_cents = 500;
+        store.upsert_project(proj.clone()).await?;
+        for kind in [
+            VerificationChannelKind::Sms,
+            VerificationChannelKind::Call,
+            VerificationChannelKind::IncomingCallNumber,
+        ] {
+            let reason =
+                compute_cannot_send_reason(&state, &channel(kind, &pid, "+15551234567", false))
+                    .await?;
+            assert!(reason.is_some_and(|r| r.contains("Twilio")));
+        }
+        assert!(compute_cannot_send_reason(
+            &state,
+            &channel(
+                VerificationChannelKind::WhatsApp,
+                &pid,
+                "+15551234567",
+                false
+            )
+        )
+        .await?
+        .is_none());
+
+        // Configure global Twilio -> all return None
+        store
+            .set_global_config(GlobalConfigState {
+                twilio_configured: true,
+                ..GlobalConfigState::default()
+            })
+            .await?;
+        for kind in [
+            VerificationChannelKind::Sms,
+            VerificationChannelKind::Call,
+            VerificationChannelKind::IncomingCallNumber,
+        ] {
+            assert!(compute_cannot_send_reason(
+                &state,
+                &channel(kind, &pid, "+15551234567", false)
+            )
+            .await?
+            .is_none());
+        }
+
+        // dispatch_channel_verification_code without PG returns early; with PG dispatches all 5 kinds!
+        dispatch_channel_verification_code(
+            &state,
+            &channel(VerificationChannelKind::Email, &pid, "a@b.test", false),
+            "123456",
+        )
+        .await;
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let mut pg_state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig {
+                encryption_secret: "enc-sec-0123456789".to_string(),
+                previous_encryption_secret: Some("prev-sec-0123456789".to_string()),
+                ..CoreDomainConfig::default()
+            },
+            auth,
+            Arc::new(PgCoreStore::new(pool)) as Arc<dyn CoreStore>,
+        );
+        pg_state.cache = Some(Arc::new(LocalCacheBackend::new(64)));
+        // Empty destination returns early
+        dispatch_channel_verification_code(
+            &pg_state,
+            &channel(VerificationChannelKind::Email, &pid, "  ", false),
+            "123456",
+        )
+        .await;
+        // All 4 channel dispatch match arms (gracefully log warning when no SMTP/Twilio configured)
+        for (kind, dest) in [
+            (VerificationChannelKind::Email, "ops@acme.test"),
+            (VerificationChannelKind::Sms, "+15551234567"),
+            (VerificationChannelKind::Call, "+15551234567"),
+            (VerificationChannelKind::WhatsApp, "+15551234567"),
+        ] {
+            dispatch_channel_verification_code(
+                &pg_state,
+                &channel(kind, &pid, dest, false),
+                "654321",
+            )
+            .await;
+        }
+        Ok(())
+    }
+}

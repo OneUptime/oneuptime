@@ -1589,3 +1589,216 @@ mod tests {
         let _ = down;
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn coverage_push_site_rollup_alerts_maintenance_and_ancestors_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let op_status = Uuid::new_v4();
+        let off_status = Uuid::new_v4();
+        let sev_id = Uuid::new_v4();
+        let created_alert_state = Uuid::new_v4();
+        let resolved_alert_state = Uuid::new_v4();
+        let parent_site = Uuid::new_v4();
+        let child_site = Uuid::new_v4();
+        let maint_site = Uuid::new_v4();
+        let maint_state = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'RollCo', $2, 1)"#)
+            .bind(pid).bind(format!("rc-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, 'r@acme.test', 'R', $2, 1)"#)
+            .bind(uid).bind(format!("ru-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'NetOps', $3, 1)"#)
+            .bind(team_id).bind(pid).bind(format!("rt-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version") VALUES ($1, $2, 'P', $3, $3, '1.0', FALSE, 1)"#)
+            .bind(probe_id).bind(pid).bind(format!("rp-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState", "version") VALUES ($1, $2, 'Operational', $3, '#00ff00', 1, TRUE, FALSE, 1)"#)
+            .bind(op_status).bind(pid).bind(format!("op-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState", "version") VALUES ($1, $2, 'Offline', $3, '#ff0000', 2, FALSE, TRUE, 1)"#)
+            .bind(off_status).bind(pid).bind(format!("off-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "isArchived", "version") VALUES ($1, $2, 'Crit', $3, '#ff0000', 1, FALSE, 1)"#)
+            .bind(sev_id).bind(pid).bind(format!("sev-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState", "version") VALUES ($1, $2, 'Triggered', '#ff0000', 1, TRUE, FALSE, 1)"#)
+            .bind(created_alert_state).bind(pid).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState", "version") VALUES ($1, $2, 'Resolved', '#00ff00', 2, FALSE, TRUE, 1)"#)
+            .bind(resolved_alert_state).bind(pid).execute(&pool).await?;
+
+        // Sites: parent -> child, plus maint_site under ongoing maintenance
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "shouldAlertWhenUnhealthy", "version")
+               VALUES ($1, $2, 'HQ', $3, TRUE, 1)"#,
+        )
+        .bind(parent_site).bind(pid).bind(format!("hq-{sfx}")).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "projectId", "parentSiteId", "name", "slug", "shouldAlertWhenUnhealthy", "version")
+               VALUES ($1, $2, $3, 'Floor1', $4, TRUE, 1)"#,
+        )
+        .bind(child_site).bind(pid).bind(parent_site).bind(format!("f1-{sfx}")).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "projectId", "parentSiteId", "name", "slug", "version")
+               VALUES ($1, $2, $3, 'LabMaint', $4, 1)"#,
+        )
+        .bind(maint_site).bind(pid).bind(parent_site).bind(format!("lm-{sfx}")).execute(&pool).await?;
+
+        // Site owners on child_site so site_owners_misc populates ownerUsers & ownerTeams
+        sqlx::query(r#"INSERT INTO "NetworkSiteOwnerUser" ("_id", "projectId", "networkSiteId", "userId", "version") VALUES ($1, $2, $3, $4, 1)"#)
+            .bind(Uuid::new_v4()).bind(pid).bind(child_site).bind(uid).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkSiteOwnerTeam" ("_id", "projectId", "networkSiteId", "teamId", "version") VALUES ($1, $2, $3, $4, 1)"#)
+            .bind(Uuid::new_v4()).bind(pid).bind(child_site).bind(team_id).execute(&pool).await?;
+
+        // Ongoing maintenance covering maint_site
+        sqlx::query(r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "projectId", "name", "slug", "color", "order", "isOngoingState", "version") VALUES ($1, $2, 'Ongoing', $3, '#0000ff', 1, TRUE, 1)"#)
+            .bind(maint_state).bind(pid).bind(format!("ong-{sfx}")).execute(&pool).await?;
+        let maint_id = Uuid::new_v4();
+        let now = Utc::now();
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance" ("_id", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt", "version")
+               VALUES ($1, $2, 'Lab Maint', $3, $4, $5, $6, 1)"#,
+        )
+        .bind(maint_id).bind(pid).bind(format!("m-{sfx}")).bind(maint_state)
+        .bind(now - Duration::minutes(10)).bind(now + Duration::hours(1))
+        .execute(&pool).await?;
+        let _ = sqlx::query(r#"INSERT INTO "ScheduledMaintenanceNetworkSite" ("scheduledMaintenanceId", "networkSiteId") VALUES ($1, $2)"#)
+            .bind(maint_id).bind(maint_site).execute(&pool).await;
+
+        // Offline device at child_site + offline device at maint_site (suppressed for parent_site!)
+        let dev_child = Uuid::new_v4();
+        let dev_maint = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice"
+               ("_id", "projectId", "probeId", "siteId", "name", "slug", "hostname",
+                "monitoringMethod", "isReachable", "lastSnmpSeenAt", "isArchived", "version")
+               VALUES ($1, $2, $3, $4, 'sw-c', $5, '10.90.0.1', 'Probe', FALSE, $6, FALSE, 1)"#,
+        )
+        .bind(dev_child)
+        .bind(pid)
+        .bind(probe_id)
+        .bind(child_site)
+        .bind(format!("sc-{sfx}"))
+        .bind(now)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice"
+               ("_id", "projectId", "probeId", "siteId", "name", "slug", "hostname",
+                "monitoringMethod", "isReachable", "lastSnmpSeenAt", "isArchived", "version")
+               VALUES ($1, $2, $3, $4, 'sw-m', $5, '10.90.0.2', 'Probe', FALSE, $6, FALSE, 1)"#,
+        )
+        .bind(dev_maint)
+        .bind(pid)
+        .bind(probe_id)
+        .bind(maint_site)
+        .bind(format!("sm-{sfx}"))
+        .bind(now)
+        .execute(&pool)
+        .await?;
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let writer = SiteRollupWriter {
+            service: &service,
+            pool: &pool,
+            alerts_disabled: false,
+        };
+        assert!(format!("{writer:?}").contains("SiteRollupWriter"));
+        let _ = db(sqlx::Error::RowNotFound);
+
+        // Missing site -> NoSite
+        assert_eq!(
+            recompute_rollup_for_site(&writer, Uuid::new_v4(), now).await?,
+            SiteRollupOutcome::NoSite
+        );
+
+        // Empty request_rollups + real request_rollups
+        request_rollups_for_sites_and_ancestors(&pool, pid, &[]).await;
+        request_rollups_for_sites_and_ancestors(&pool, pid, &[child_site]).await;
+
+        // Roll up child + ancestors (opens site alert on Offline transition!)
+        let run1 =
+            recompute_rollups(&writer, &[child_site, child_site], true, &|| now, &|| false).await;
+        assert_eq!(run1.rolled_up, 2);
+
+        // Make device stop reporting (NULL isReachable & NULL lastSnmpSeenAt) -> Cleared + resolves alert!
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "isReachable" = NULL, "lastSnmpSeenAt" = NULL, "lastPolledAt" = NULL WHERE "_id" = $1"#)
+            .bind(dev_child).execute(&pool).await?;
+        let cleared =
+            recompute_rollup_for_site(&writer, child_site, now + Duration::minutes(1)).await?;
+        assert_eq!(cleared, SiteRollupOutcome::Cleared);
+
+        // Back to Offline -> opens alert, then Operational -> resolves alert via sync_site_alert!
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "isReachable" = FALSE, "lastSnmpSeenAt" = $2 WHERE "_id" = $1"#)
+            .bind(dev_child).bind(now + Duration::minutes(2)).execute(&pool).await?;
+        assert_eq!(
+            recompute_rollup_for_site(&writer, child_site, now + Duration::minutes(2)).await?,
+            SiteRollupOutcome::Changed(off_status)
+        );
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "isReachable" = TRUE, "lastSnmpSeenAt" = $2 WHERE "_id" = $1"#)
+            .bind(dev_child).bind(now + Duration::minutes(3)).execute(&pool).await?;
+        assert_eq!(
+            recompute_rollup_for_site(&writer, child_site, now + Duration::minutes(3)).await?,
+            SiteRollupOutcome::Changed(op_status)
+        );
+
+        // Unchanged on immediate second rollup + out_of_time returns not_reached
+        assert_eq!(
+            recompute_rollup_for_site(&writer, child_site, now + Duration::minutes(3)).await?,
+            SiteRollupOutcome::Unchanged
+        );
+        let cut = recompute_rollups(&writer, &[child_site], false, &|| now, &|| true).await;
+        assert_eq!(cut.not_reached, vec![child_site]);
+
+        // find_sites_due_for_rollup + mark_rollup_due_now + resolve_site_alert on deleted alert
+        mark_rollup_due_now(&pool, child_site).await;
+        assert!(
+            !find_sites_due_for_rollup(&pool, 10, now + Duration::hours(1))
+                .await?
+                .is_empty()
+        );
+        resolve_site_alert(&writer, pid, Uuid::new_v4(), "gone").await?;
+
+        // device_health_share with monitor-backed operational & non-operational states (lines 421-427)
+        let mb_states = vec![
+            DeviceHealthState {
+                monitoring_method: Some("monitor".into()),
+                monitor_status_id: Some(op_status),
+                monitor_status_priority: Some(1),
+                monitor_status_is_operational: Some(true),
+                is_reachable: None,
+                last_polled_at: None,
+                last_seen_at: None,
+                device_count: 2,
+            },
+            DeviceHealthState {
+                monitoring_method: Some("monitor".into()),
+                monitor_status_id: Some(off_status),
+                monitor_status_priority: Some(2),
+                monitor_status_is_operational: Some(false),
+                is_reachable: None,
+                last_polled_at: None,
+                last_seen_at: None,
+                device_count: 1,
+            },
+        ];
+        let share = device_health_share(&mb_states, 0, now);
+        assert_eq!(share.reporting_device_count, 3);
+        assert_eq!(share.non_operational_device_count, 1);
+
+        Ok(())
+    }
+}

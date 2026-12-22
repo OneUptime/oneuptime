@@ -1551,3 +1551,545 @@ mod tests {
         assert_eq!(targets.form, "oneuptime.acme.test");
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::custom_domain_certificates::orders::{
+        CertificateAuthority, CertificateOrderError, CertificateOrderFailureCause,
+    };
+    use crate::custom_domains::{DnsLookupAnswer, DnsLookupFailure};
+    use chrono::TimeZone;
+    use ou_cache::redis_semaphore::Semaphore;
+    use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use ou_workers::execution::DeadlineReason;
+    use sqlx::PgPool;
+    use std::collections::HashMap;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[derive(Debug)]
+    struct StubCa {
+        pool: PgPool,
+        fail_domain: Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl CertificateAuthority for StubCa {
+        fn is_lets_encrypt(&self) -> bool {
+            true
+        }
+
+        async fn order_and_store(&self, domain: &str) -> Result<(), CertificateOrderError> {
+            if self.fail_domain.lock().as_deref() == Some(domain) {
+                return Err(CertificateOrderError {
+                    message: "CAA denied".to_string(),
+                    cause: CertificateOrderFailureCause::Caa,
+                });
+            }
+            let now = Utc::now();
+            let _ = sqlx::query(
+                r#"INSERT INTO "AcmeCertificate" ("_id", "domain", "certificate", "certificateKey", "issuedAt", "expiresAt", "version")
+                   VALUES ($1, $2, 'cert', 'key', $3, $4, 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(domain)
+            .bind(now)
+            .bind(now + ChronoDuration::days(90))
+            .execute(&self.pool)
+            .await;
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct StubReach {
+        ok_urls: Mutex<HashMap<String, u16>>,
+    }
+
+    #[async_trait]
+    impl DomainReach for StubReach {
+        async fn get(&self, url: &str, _target_label: &str) -> Result<u16, String> {
+            self.ok_urls
+                .lock()
+                .get(url)
+                .copied()
+                .ok_or_else(|| "refused".to_string())
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct StubDns {
+        cnames: Mutex<HashMap<String, String>>,
+    }
+
+    #[async_trait]
+    impl DnsLookup for StubDns {
+        async fn resolve_cname(&self, name: &str) -> DnsLookupAnswer {
+            match self.cnames.lock().get(name) {
+                Some(v) => DnsLookupAnswer {
+                    values: vec![v.clone()],
+                    failure: None,
+                    error_code: None,
+                },
+                None => DnsLookupAnswer {
+                    values: Vec::new(),
+                    failure: Some(DnsLookupFailure::NameNotFound),
+                    error_code: Some("NXDOMAIN".to_string()),
+                },
+            }
+        }
+
+        async fn resolve_addresses(&self, _name: &str) -> DnsLookupAnswer {
+            DnsLookupAnswer {
+                values: Vec::new(),
+                failure: Some(DnsLookupFailure::NameNotFound),
+                error_code: Some("NXDOMAIN".to_string()),
+            }
+        }
+    }
+
+    #[test]
+    fn coverage_push_pure_schedule_and_helpers() {
+        let mut env = EnvSource::new();
+        env.set("HOST", "oneuptime.acme.test");
+        env.set("FORM_CNAME_RECORD", "forms.acme.test");
+        let targets = CnameTargets::from_env(&env);
+        assert_eq!(targets.of(CustomDomainKind::Form), "forms.acme.test");
+        assert_eq!(
+            egress_label(CustomDomainKind::Dashboard),
+            "Dashboard domain"
+        );
+        assert_eq!(sweep_budget(CustomDomainKind::Form), "FormDomainSweeps");
+        assert_eq!(
+            renew_max_per_run(CustomDomainKind::StatusPage),
+            RENEW_MAX_PER_RUN
+        );
+        assert_eq!(renew_max_per_run(CustomDomainKind::Form), ORDER_MAX_PER_RUN);
+        assert_eq!(job_folder(CustomDomainKind::Dashboard), "DashboardCerts");
+
+        let first = Utc
+            .with_ymd_and_hms(2026, 12, 1, 10, 5, 0)
+            .single()
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let later = Utc
+            .with_ymd_and_hms(2026, 12, 1, 10, 30, 0)
+            .single()
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        assert!(cname_check_due_on(first).hourly.is_some());
+        assert!(cname_check_due_on(later).hourly.is_none());
+
+        let mut sc = SweepCount::default();
+        sc.count(CertificateOrderOutcome::Ordered);
+        sc.count(CertificateOrderOutcome::AlreadyIssued);
+        sc.count(CertificateOrderOutcome::NotOrderedNow);
+        sc.count(CertificateOrderOutcome::LimitReached);
+        assert_eq!(
+            (sc.ordered, sc.already_issued, sc.not_ordered_now),
+            (1, 1, 2)
+        );
+        assert!(object(Value::Null).is_empty());
+    }
+
+    #[tokio::test]
+    async fn coverage_push_domains_sweeps_and_renewals_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let apex_id = Uuid::new_v4();
+        let sp_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'CertCo', $2, 1)"#)
+            .bind(pid).bind(format!("certco-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "domainVerificationText", "isVerified", "slug", "version") VALUES ($1, $2, 'certco.test', $3, TRUE, $4, 1)"#)
+            .bind(apex_id).bind(pid).bind(format!("v-{sfx}")).bind(format!("d-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'SP', $3, 1)"#)
+            .bind(sp_id).bind(pid).bind(format!("sp-{sfx}")).execute(&pool).await?;
+
+        let cache = Arc::new(LocalCacheBackend::new(10_000));
+        let ca = Arc::new(StubCa {
+            pool: pool.clone(),
+            fail_domain: Mutex::new(None),
+        });
+        let reach = Arc::new(StubReach::default());
+        let dns = Arc::new(StubDns::default());
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let orders = CertificateOrders::new(
+            pool.clone(),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
+            Semaphore::in_process(),
+            Arc::clone(&ca) as Arc<dyn CertificateAuthority>,
+        );
+        let certs = CustomDomainCertificates::new(
+            orders,
+            service,
+            Arc::clone(&reach) as Arc<dyn DomainReach>,
+            Arc::clone(&dns) as Arc<dyn DnsLookup>,
+            CnameTargets {
+                status_page: "cname.acme.test".to_string(),
+                dashboard: String::new(),
+                form: "cname.acme.test".to_string(),
+            },
+        );
+        assert!(format!("{certs:?}").contains("CustomDomainCertificates"));
+        let sp_domains = certs.of(CustomDomainKind::StatusPage);
+        assert!(format!("{sp_domains:?}").contains("Domains"));
+        assert!(sp_domains.are_on());
+        assert!(!certs.of(CustomDomainKind::Dashboard).are_on());
+        assert!(certs.of(CustomDomainKind::Form).are_on());
+        assert!(sp_domains.find_all(&[]).await?.is_empty());
+
+        // Seed 4 StatusPageDomain rows covering all states
+        let d_unverified = Uuid::new_v4();
+        let d_custom = Uuid::new_v4();
+        let d_missing_cert = Uuid::new_v4();
+        let d_expiring = Uuid::new_v4();
+        let d_expired = Uuid::new_v4();
+        for (id, sub, full, tok, ver, custom, ordered, prov) in [
+            (
+                d_unverified,
+                "s1",
+                "s1.certco.test",
+                "tok1",
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                d_custom,
+                "s2",
+                "s2.certco.test",
+                "tok2",
+                true,
+                true,
+                false,
+                false,
+            ),
+            (
+                d_missing_cert,
+                "s3",
+                "s3.certco.test",
+                "tok3",
+                true,
+                false,
+                true,
+                false,
+            ),
+            (
+                d_expiring,
+                "s4",
+                "s4.certco.test",
+                "tok4",
+                true,
+                false,
+                true,
+                true,
+            ),
+            (
+                d_expired,
+                "s5",
+                "s5.certco.test",
+                "tok5",
+                true,
+                false,
+                true,
+                true,
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "StatusPageDomain"
+                   ("_id", "projectId", "domainId", "statusPageId", "subdomain", "fullDomain",
+                    "cnameVerificationToken", "isCnameVerified", "isCustomCertificate",
+                    "isSslOrdered", "isSslProvisioned", "version")
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1)"#,
+            )
+            .bind(id)
+            .bind(pid)
+            .bind(apex_id)
+            .bind(sp_id)
+            .bind(sub)
+            .bind(full)
+            .bind(tok)
+            .bind(ver)
+            .bind(custom)
+            .bind(ordered)
+            .bind(prov)
+            .execute(&pool)
+            .await?;
+        }
+
+        // find, find_all, check_cname on unknown domain -> NotFound
+        assert!(sp_domains.find(d_unverified).await?.is_some());
+        let all_rows = sp_domains
+            .find_all(&[d_unverified, d_custom, d_missing_cert])
+            .await?;
+        assert_eq!(all_rows.len(), 3);
+        let not_found = sp_domains
+            .check_cname("unknown.certco.test", CnameCheckOptions::default())
+            .await;
+        assert_eq!(not_found.outcome, DnsRecordCheckOutcome::NotFound);
+
+        // order_cert_if_missing on custom cert -> NotEligible
+        let custom_row = sp_domains.find(d_custom).await?.ok_or("missing custom")?;
+        assert!(matches!(
+            sp_domains
+                .order_cert_if_missing(&custom_row, FirstOrderOptions::default())
+                .await,
+            Err(OrderFailure::NotEligible(_))
+        ));
+
+        // verify_cname_whose_cname_is_not_verified: point s1 CNAME & HTTP reach
+        dns.cnames
+            .lock()
+            .insert("s1.certco.test".to_string(), "cname.acme.test.".to_string());
+        reach.ok_urls.lock().insert(
+            verification_url(
+                CustomDomainKind::StatusPage,
+                "http",
+                "s1.certco.test",
+                "tok1",
+            ),
+            200,
+        );
+        let ver_sweep = sp_domains
+            .verify_cname_whose_cname_is_not_verified(None)
+            .await?;
+        assert_eq!(ver_sweep.verified, 1);
+        assert_eq!(ver_sweep.ordered, 1);
+
+        // check_order_status: s3 is marked ordered with no cert -> re-ordered (test failure + success)
+        *ca.fail_domain.lock() = Some("s3.certco.test".to_string());
+        dns.cnames
+            .lock()
+            .insert("s3.certco.test".to_string(), "cname.acme.test.".to_string());
+        reach.ok_urls.lock().insert(
+            verification_url(
+                CustomDomainKind::StatusPage,
+                "http",
+                "s3.certco.test",
+                "tok3",
+            ),
+            200,
+        );
+        let cos_fail = sp_domains.check_order_status(None).await?;
+        assert!(cos_fail.failed >= 1);
+
+        // certificate_states shows expiry for s1 and last_order_error for s3
+        let states = sp_domains.certificate_states(&all_rows).await?;
+        assert_eq!(states.len(), 3);
+
+        // order_for_verified_domains_without_one: empty & expired deadline
+        assert_eq!(
+            sp_domains
+                .order_for_verified_domains_without_one(vec![], false, None)
+                .await?
+                .found,
+            0
+        );
+        let expired_dl = JobDeadline::new(Some(Utc::now() - ChronoDuration::seconds(5)));
+        expired_dl.end(DeadlineReason::Timeout("done".to_string()));
+        let s3_row = sp_domains.find(d_missing_cert).await?.ok_or("missing s3")?;
+        let dl_sweep = sp_domains
+            .order_for_verified_domains_without_one(vec![s3_row.clone()], true, Some(&expired_dl))
+            .await?;
+        assert_eq!(dl_sweep.ordered, 0);
+        assert_eq!(
+            sp_domains
+                .check_order_status(Some(&expired_dl))
+                .await?
+                .ordered,
+            0
+        );
+        assert_eq!(
+            sp_domains
+                .verify_cname_whose_cname_is_not_verified(Some(&expired_dl))
+                .await?
+                .found,
+            0
+        );
+        assert_eq!(
+            sp_domains
+                .update_ssl_provisioning_status_for_all_domains(Some(&expired_dl))
+                .await?
+                .found,
+            0
+        );
+
+        // update_ssl_provisioning_status_for_all_domains: s1 provisioned over HTTPS, s3 not
+        reach.ok_urls.lock().insert(
+            verification_url(
+                CustomDomainKind::StatusPage,
+                "https",
+                "s1.certco.test",
+                "tok1",
+            ),
+            200,
+        );
+        let prov_sweep = sp_domains
+            .update_ssl_provisioning_status_for_all_domains(None)
+            .await?;
+        assert!(prov_sweep.verified >= 1);
+
+        // renew_certs_which_are_expiring_soon:
+        // - s4: due & valid CNAME -> renewed
+        // - s5: expired & invalid CNAME -> removed + notify_domain_removed
+        // - s3: still valid (due in 5d) & invalid CNAME -> kept + cname-removed failure recorded
+        let now = Utc::now();
+        *ca.fail_domain.lock() = None;
+        dns.cnames
+            .lock()
+            .insert("s4.certco.test".to_string(), "cname.acme.test.".to_string());
+        reach.ok_urls.lock().insert(
+            verification_url(
+                CustomDomainKind::StatusPage,
+                "http",
+                "s4.certco.test",
+                "tok4",
+            ),
+            200,
+        );
+        dns.cnames.lock().remove("s3.certco.test");
+        reach.ok_urls.lock().remove(&verification_url(
+            CustomDomainKind::StatusPage,
+            "http",
+            "s3.certco.test",
+            "tok3",
+        ));
+        for (dom, issued, exp) in [
+            (
+                "s4.certco.test",
+                now - ChronoDuration::days(80),
+                now + ChronoDuration::days(10),
+            ),
+            (
+                "s5.certco.test",
+                now - ChronoDuration::days(95),
+                now - ChronoDuration::days(5),
+            ),
+            (
+                "s3.certco.test",
+                now - ChronoDuration::days(85),
+                now + ChronoDuration::days(5),
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "AcmeCertificate" ("_id", "domain", "certificate", "certificateKey", "issuedAt", "expiresAt", "version")
+                   VALUES ($1, $2, 'cert', 'key', $3, $4, 1)"#,
+            )
+            .bind(Uuid::new_v4()).bind(dom).bind(issued).bind(exp).execute(&pool).await?;
+        }
+        // Clear s3 prior failure so renewal checks it
+        let _ = cache
+            .delete("CustomDomainCertificateOrderFailure-s3.certco.test")
+            .await;
+        let ren = sp_domains.renew_certs_which_are_expiring_soon(None).await?;
+        assert_eq!(ren.ordered, 1);
+
+        // Lock contention during renew_cert_for_domain -> false
+        if let Some(held) = certs.orders().try_lock("s4.certco.test").await {
+            assert!(
+                !sp_domains
+                    .renew_cert_for_domain("s4.certco.test", None)
+                    .await
+            );
+            certs.orders().release(held).await;
+        }
+        // Already renewed (not due) & missing cert -> Ok(None)
+        if let Some(held) = certs.orders().try_lock("s4.certco.test").await {
+            let _ = sp_domains
+                .renew_with_lock_held("s4.certco.test", &held, None)
+                .await?;
+            certs.orders().release(held).await;
+        }
+        if let Some(held) = certs.orders().try_lock("s5.certco.test").await {
+            let _ = sp_domains
+                .renew_with_lock_held("s5.certco.test", &held, None)
+                .await?;
+            certs.orders().release(held).await;
+        }
+        // order_cert_again & order_ssl_for_domains_which_are_not_ordered_yet
+        if let Some(held) = certs.orders().try_lock("s4.certco.test").await {
+            let s4_row = sp_domains.find(d_expiring).await?.ok_or("missing s4")?;
+            let _ = sp_domains.order_cert_again(&s4_row, &held).await;
+            certs.orders().release(held).await;
+        }
+        let _ = sp_domains
+            .order_ssl_for_domains_which_are_not_ordered_yet(None)
+            .await?;
+        let _ = sp_domains
+            .renew_certs_which_are_expiring_soon(Some(&expired_dl))
+            .await?;
+        let _ = certs.service();
+
+        // check_cname: NotFound for missing domain, is_cname_valid, record_certificates_as_ordered,
+        // and closed-pool error path with record_result = true
+        let not_found_chk = sp_domains
+            .check_cname(
+                "missing.certco.test",
+                CnameCheckOptions {
+                    record_result: true,
+                    look_up_dns_even_when_reached: false,
+                    ..CnameCheckOptions::default()
+                },
+            )
+            .await;
+        assert_eq!(not_found_chk.outcome, DnsRecordCheckOutcome::NotFound);
+        assert!(
+            !sp_domains
+                .is_cname_valid("missing.certco.test", CnameCheckOptions::default())
+                .await
+        );
+        sp_domains
+            .record_certificates_as_ordered(&[d_expiring])
+            .await?;
+
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let closed_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(closed.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let closed_orders = CertificateOrders::new(
+            closed,
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
+            Semaphore::in_process(),
+            Arc::clone(&ca) as Arc<dyn CertificateAuthority>,
+        );
+        let closed_certs = CustomDomainCertificates::new(
+            closed_orders,
+            closed_service,
+            Arc::clone(&reach) as Arc<dyn DomainReach>,
+            Arc::clone(&dns) as Arc<dyn DnsLookup>,
+            CnameTargets {
+                status_page: "cname.acme.test".to_string(),
+                dashboard: String::new(),
+                form: "cname.acme.test".to_string(),
+            },
+        );
+        let closed_domains = closed_certs.of(CustomDomainKind::StatusPage);
+        let err_chk = closed_domains
+            .check_cname(
+                "s4.certco.test",
+                CnameCheckOptions {
+                    record_result: true,
+                    look_up_dns_even_when_reached: false,
+                    ..CnameCheckOptions::default()
+                },
+            )
+            .await;
+        assert_eq!(err_chk.outcome, DnsRecordCheckOutcome::LookupFailed);
+
+        Ok(())
+    }
+}

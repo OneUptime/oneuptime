@@ -316,6 +316,162 @@ mod tests {
         let (start, last_day) = history_window(today, 400).ok_or("window")?;
         assert_eq!(start.to_string(), "2025-11-01");
         assert_eq!(last_day.to_string(), "2026-10-31");
+        // Kept days < 1 full month returns None
+        assert!(history_window(today, 5).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scope_read_validation_and_live_clickhouse_pg_paths_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let Some((_ch_guard, ch)) =
+            ou_db_ch::testing::fresh_clickhouse_tables(&["CloudCostV1"]).await?
+        else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let props = ou_db_pg::InteractionProps::root();
+        let reader = AllocationReader::new(&ch, &pool, &props, pid);
+        let today = from_day("2026-11-20").ok_or("day")?;
+        let start = from_day("2026-11-01").ok_or("start")?;
+
+        // 1. Over-limit day window returns Internal error
+        let all_scope = ScopeRead {
+            scope: BudgetScope::AllAccounts,
+            cloud_account_id: None,
+            cloud_cost_group_id: None,
+            rules: Vec::new(),
+            facts: Facts::default(),
+            currency: "USD".into(),
+            basis: CostBasis::Amortized,
+            today,
+        };
+        let too_wide_start = from_day("2024-01-01").ok_or("wide")?;
+        assert!(all_scope
+            .read_days(&reader, too_wide_start, today)
+            .await
+            .is_err());
+
+        // 2. Account scope without account ID -> NotFound
+        let missing_acct = ScopeRead {
+            scope: BudgetScope::Account,
+            ..all_scope.clone()
+        };
+        assert!(missing_acct.read_days(&reader, start, today).await.is_err());
+
+        // 3. CostGroup scope without group ID -> NotFound; with unknown group ID -> NotFound
+        let missing_grp = ScopeRead {
+            scope: BudgetScope::CostGroup,
+            ..all_scope.clone()
+        };
+        assert!(missing_grp.read_days(&reader, start, today).await.is_err());
+        let unknown_grp = ScopeRead {
+            scope: BudgetScope::CostGroup,
+            cloud_cost_group_id: Some(Uuid::new_v4()),
+            ..all_scope.clone()
+        };
+        assert!(unknown_grp
+            .read_days_by_service(&reader, start, today)
+            .await
+            .is_err());
+        assert!(unknown_grp
+            .read_top_services(&reader, start, today, 5)
+            .await
+            .is_err());
+
+        // 4. AllAccounts & Account & Filter scopes query ClickHouse cleanly (empty results for fresh pid)
+        let days = all_scope.read_days(&reader, start, today).await?;
+        assert!(days.is_empty());
+        let months = all_scope.read_months(&reader, start, today).await?;
+        assert!(months.is_empty());
+        let by_svc = all_scope
+            .read_days_by_service(&reader, start, today)
+            .await?;
+        assert!(by_svc.is_empty());
+        let top = all_scope
+            .read_top_services(&reader, start, today, 5)
+            .await?;
+        assert!(top.is_empty());
+
+        let acct_scope = ScopeRead {
+            scope: BudgetScope::Account,
+            cloud_account_id: Some(Uuid::new_v4()),
+            ..all_scope.clone()
+        };
+        assert!(acct_scope
+            .read_months(&reader, start, today)
+            .await?
+            .is_empty());
+
+        let filter_scope = ScopeRead {
+            scope: BudgetScope::Filter,
+            rules: Vec::new(),
+            ..all_scope
+        }
+        .with_facts(
+            &reader,
+            CostWindow {
+                start,
+                last_day: today,
+            },
+        )
+        .await?;
+        assert!(filter_scope
+            .read_days(&reader, start, today)
+            .await?
+            .is_empty());
+
+        // 5. Exceeding CLOUD_COST_MAX_DAYS_BY_DAY returns Internal error cleanly
+        let way_back = start - chrono::Duration::days(CLOUD_COST_MAX_DAYS_BY_DAY + 20);
+        assert!(filter_scope
+            .read_days(&reader, way_back, today)
+            .await
+            .is_err());
+
+        // 6. Real CloudCostView + CloudCostGroup exercises BudgetScope::CostGroup in parts() & read_days_by_service!
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'SpendProj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("sp-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        let view_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudCostView" ("_id", "projectId", "name", "grouping", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'SpendView', 'Manual', NOW(), NOW(), 1)"#,
+        )
+        .bind(view_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostGroup" (
+                   "_id", "projectId", "cloudCostViewId", "name", "order",
+                   "isShared", "sharedSplit", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, 'Platform', 1, FALSE, 'Proportional', NOW(), NOW(), 1)"#,
+        )
+        .bind(group_id)
+        .bind(pid)
+        .bind(view_id)
+        .execute(&pool)
+        .await?;
+        let grp_scope = ScopeRead {
+            scope: BudgetScope::CostGroup,
+            cloud_cost_group_id: Some(group_id),
+            ..filter_scope
+        };
+        let grp_days = grp_scope.read_days(&reader, start, today).await?;
+        assert!(grp_days.is_empty());
+        let grp_svc = grp_scope
+            .read_days_by_service(&reader, start, today)
+            .await?;
+        assert!(grp_svc.is_empty());
         Ok(())
     }
 }

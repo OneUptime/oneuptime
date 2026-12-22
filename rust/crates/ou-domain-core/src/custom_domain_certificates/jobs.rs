@@ -397,6 +397,153 @@ mod tests {
                 dashboard_url: Some("https://oneuptime.acme.test:8443/dashboard".to_string()),
             }
         );
+        // Invalid bool value triggers warning path
+        let mut bad_env = EnvSource::new();
+        bad_env.set("CUSTOM_DOMAIN_CERTIFICATE_EMAILS", "not-a-bool");
+        assert!(NoticeSettings::from_env(&bad_env).may_tell);
+    }
+
+    #[derive(Debug)]
+    struct NoopCa;
+
+    #[async_trait]
+    impl super::super::orders::CertificateAuthority for NoopCa {
+        fn is_lets_encrypt(&self) -> bool {
+            false
+        }
+        async fn order_and_store(
+            &self,
+            _domain: &str,
+        ) -> Result<(), super::super::orders::CertificateOrderError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct NoopReach;
+
+    #[async_trait]
+    impl super::super::reach::DomainReach for NoopReach {
+        async fn get(&self, _url: &str, _target_label: &str) -> Result<u16, String> {
+            Ok(200)
+        }
+    }
+
+    #[derive(Debug)]
+    struct NoopDns;
+
+    #[async_trait]
+    impl super::super::reach::DnsLookup for NoopDns {
+        async fn resolve_cname(&self, _name: &str) -> crate::custom_domains::DnsLookupAnswer {
+            crate::custom_domains::DnsLookupAnswer {
+                values: Vec::new(),
+                failure: Some(crate::custom_domains::DnsLookupFailure::NameNotFound),
+                error_code: Some("NXDOMAIN".to_string()),
+            }
+        }
+        async fn resolve_addresses(&self, _name: &str) -> crate::custom_domains::DnsLookupAnswer {
+            crate::custom_domains::DnsLookupAnswer {
+                values: Vec::new(),
+                failure: Some(crate::custom_domains::DnsLookupFailure::NameNotFound),
+                error_code: Some("NXDOMAIN".to_string()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn certificate_step_notify_and_primary_host_jobs_register_and_execute_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(64));
+        let orders = super::super::orders::CertificateOrders::new(
+            pool,
+            Arc::clone(&cache) as Arc<dyn ou_cache::CacheBackend>,
+            Some(Arc::clone(&cache) as Arc<dyn ou_cache::AtomicCacheBackend>),
+            ou_cache::redis_semaphore::Semaphore::in_process(),
+            Arc::new(NoopCa),
+        );
+        let certs = Arc::new(CustomDomainCertificates::new(
+            orders,
+            Arc::clone(&service),
+            Arc::new(NoopReach),
+            Arc::new(NoopDns),
+            super::super::domains::CnameTargets {
+                status_page: "sp.acme.test".to_string(),
+                dashboard: String::new(),
+                form: String::new(),
+            },
+        ));
+
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &certs);
+        register_notify_executor(
+            &mut reg,
+            &certs,
+            Arc::clone(&service),
+            None,
+            NoticeSettings::from_env(&EnvSource::new()),
+        );
+        register_primary_host_executor(
+            &mut reg,
+            &certs,
+            TlsCertificateSettings::from_env(&EnvSource::new()),
+        );
+
+        let ctx = WorkerJobContext::new(
+            "StatusPageCerts:OrderSSL",
+            ou_workers::queues::QueueName::Worker,
+            serde_json::json!({}),
+            ou_workers::execution::JobDeadline::with_timeout(std::time::Duration::from_secs(30)),
+        );
+        let spec = ou_workers::catalog::find_job_spec("StatusPageCerts:OrderSSL", false)
+            .or_else(|| ou_workers::catalog::find_job_spec("StatusPageCerts:OrderSSL", true))
+            .ok_or("missing cert spec")?;
+
+        // OFF kind (Form) -> skips via off_because
+        let off_job = CertificateStepJob {
+            certs: Arc::clone(&certs),
+            kind: CustomDomainKind::Form,
+            step: CertificateStep::OrderSsl,
+        };
+        assert!(format!("{off_job:?}").contains("CertificateStepJob"));
+        let off_res = off_job.execute(spec, &ctx).await?;
+        assert!(off_res.summary.contains("Skipping"));
+
+        // ON kind (StatusPage) -> executes all 5 steps against empty PG tables
+        for step in CertificateStep::ALL {
+            let job = CertificateStepJob {
+                certs: Arc::clone(&certs),
+                kind: CustomDomainKind::StatusPage,
+                step,
+            };
+            let res = job.execute(spec, &ctx).await?;
+            assert_eq!(res.records_processed, 0);
+        }
+
+        // NotifyOwnersJob + PrimaryHostJob
+        let notify_job = NotifyOwnersJob {
+            certs: Arc::clone(&certs),
+            service,
+            mail: None,
+            settings: NoticeSettings::from_env(&EnvSource::new()),
+        };
+        assert!(format!("{notify_job:?}").contains("NotifyOwnersJob"));
+        let n_res = notify_job.execute(spec, &ctx).await?;
+        assert_eq!(n_res.records_processed, 0);
+
+        let primary_job = PrimaryHostJob {
+            certs,
+            settings: TlsCertificateSettings::from_env(&EnvSource::new()),
+        };
+        assert!(format!("{primary_job:?}").contains("PrimaryHostJob"));
+        let _ = primary_job.execute(spec, &ctx).await?;
+        Ok(())
     }
 
     #[test]
@@ -406,5 +553,26 @@ mod tests {
         assert!(names.contains(&"StatusPageCerts:VerifyCnameWhoseCnameisNotVerified".to_string()));
         assert!(names.contains(&"DashboardCerts:CheckSslProvisioningStatus".to_string()));
         assert!(names.contains(&"FormCerts:RenewCerts".to_string()));
+
+        // Direct helpers: off_because, domains_words, summary (all 5 steps & all 3 kinds)
+        for kind in KINDS {
+            assert!(!domains_words(kind).is_empty());
+            assert!(off_because(kind, "Job").contains("Skipping"));
+            for step in CertificateStep::ALL {
+                let s = summary(
+                    step,
+                    kind,
+                    &SweepCount {
+                        found: 3,
+                        verified: 2,
+                        ordered: 1,
+                        already_issued: 1,
+                        not_ordered_now: 0,
+                        failed: 1,
+                    },
+                );
+                assert!(!s.is_empty());
+            }
+        }
     }
 }

@@ -631,3 +631,104 @@ impl<'a> AwsLiveRead<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod helper_coverage_push_tests {
+    use super::*;
+
+    #[test]
+    fn aws_live_read_helpers_cover_all_formatting_and_validation_branches() {
+        assert_eq!(quota_service_codes("ec2"), vec!["ec2"]);
+        assert_eq!(quota_service_codes("autoscaling"), vec!["ec2"]);
+        assert_eq!(quota_service_codes("ecs"), vec!["ecs", "fargate"]);
+        assert_eq!(quota_service_codes("lambda"), vec!["lambda"]);
+        assert_eq!(quota_service_codes("rds"), vec!["rds"]);
+        assert_eq!(
+            quota_service_codes("elasticloadbalancing"),
+            vec!["elasticloadbalancing"]
+        );
+        assert_eq!(quota_service_codes("sqs"), vec!["sqs"]);
+        assert_eq!(quota_service_codes("dynamodb"), vec!["dynamodb"]);
+
+        assert!(is_aws_region_name("us-east-1"));
+        assert!(is_aws_region_name("us-gov-west-1"));
+        assert!(is_aws_region_name("us-iso-east-1"));
+        assert!(is_aws_region_name("us-isob-east-1"));
+        assert!(!is_aws_region_name("us-fake-east-1"));
+        assert!(!is_aws_region_name("invalid"));
+
+        assert_eq!(aws_host("ec2", "us-east-1"), "ec2.us-east-1.amazonaws.com");
+        assert_eq!(
+            aws_host("ec2", "cn-north-1"),
+            "ec2.cn-north-1.amazonaws.com.cn"
+        );
+
+        assert!(is_log_group_name("/aws/lambda/my-fn_1.0#v1"));
+        assert!(!is_log_group_name(""));
+        assert!(!is_log_group_name("/bad space/group"));
+
+        assert!(is_hidden_property("task.Environment.SECRET_KEY"));
+        assert!(is_hidden_property("userData"));
+        assert!(!is_hidden_property("instanceType"));
+
+        assert_eq!(js_trim("\u{feff}  hi  "), "hi");
+        assert_eq!(js_round(2.5), 3.0);
+        assert_eq!(js_compare("a", "b"), Ordering::Less);
+
+        let mut map = Map::new();
+        map.insert("beta".into(), json!(1));
+        map.insert("10".into(), json!(2));
+        map.insert("2".into(), json!(3));
+        map.insert("0".into(), json!(4));
+        map.insert("01".into(), json!(5));
+        let keys = js_keys(&map);
+        assert_eq!(keys[0], "0");
+        assert_eq!(keys[1], "2");
+        assert_eq!(keys[2], "10");
+
+        assert!(read_object(None).is_empty());
+        assert!(read_array(None).is_empty());
+        assert_eq!(read_text(Some(&json!("  ok  "))), "ok");
+        assert_eq!(read_text(Some(&json!(1))), "");
+        assert_eq!(read_number(Some(&json!(3.5))), Some(3.5));
+        assert_eq!(read_number(Some(&json!(" 42 "))), Some(42.0));
+        assert_eq!(read_number(Some(&json!(" "))), None);
+
+        assert!(read_aws_timestamp(Some(&json!(1_700_000_000))).is_finite());
+        assert!(read_aws_timestamp(Some(&json!("2026-12-18T10:00:00Z"))).is_finite());
+        assert!(read_aws_timestamp(None).is_nan());
+        assert_eq!(live_time_ms(f64::NAN, false), "");
+        assert!(!live_time_ms(1_700_000_000_000.0, true).is_empty());
+
+        assert!(is_not_found_code("QueueDoesNotExist"));
+        assert!(is_not_found_code("ClusterNotFoundException"));
+        assert!(!is_not_found_code("AccessDenied"));
+
+        let nf = not_found_in("ECS service web".into());
+        let err_404 = CloudError::from_status("not found", 404, String::new());
+        assert!(nf(&err_404).is_some_and(|m| m.contains("AWS has no ECS service web")));
+        let err_code =
+            CloudError::from_status("gone", 400, r#"{"__type":"QueueDoesNotExist"}"#.into());
+        assert!(nf(&err_code).is_some_and(|m| m.contains("QueueDoesNotExist")));
+        let err_other = CloudError::from_status("denied", 403, String::new());
+        assert!(nf(&err_other).is_none());
+
+        assert_eq!(last_segment("arn:aws:ecs:us-east-1:1:task/web:4"), "web:4");
+        assert_eq!(last_segment("plain"), "plain");
+
+        assert!(parse_json_text(None, 100).is_empty());
+        assert!(parse_json_text(Some(&json!("too long text")), 4).is_empty());
+        assert!(parse_json_text(Some(&json!("[1,2]")), 100).is_empty());
+        assert!(parse_json_text(Some(&json!("{bad}")), 100).is_empty());
+        assert_eq!(
+            parse_json_text(Some(&json!(r#"{"maxReceiveCount": 3}"#)), 100).get("maxReceiveCount"),
+            Some(&json!(3))
+        );
+
+        assert_eq!(
+            to_aws_filter_pattern("ERR \"quote\" 500"),
+            "\"ERR quote 500\""
+        );
+        assert!(read_xml_answer("<broken", "DescribeInstances").is_err());
+    }
+}

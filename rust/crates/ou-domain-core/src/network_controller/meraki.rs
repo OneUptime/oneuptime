@@ -1295,4 +1295,113 @@ mod tests {
         assert_eq!(parsed.organization_id, "99");
         Ok(())
     }
+
+    #[tokio::test]
+    async fn coverage_push_meraki_edge_cases_and_errors() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Pure helpers: read_meraki_errors, read_retry_after_seconds, organization_path, read_organization_id, read_api_key
+        assert_eq!(read_meraki_errors(None, "plain body"), "plain body");
+        assert_eq!(
+            read_meraki_errors(Some(&json!({"errors": ["  ", "e1", "e2"]})), ""),
+            "e1 e2"
+        );
+        let now = DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z")?.with_timezone(&Utc);
+        assert_eq!(read_retry_after_seconds(Some("30"), now), Some(30));
+        assert!(read_retry_after_seconds(Some("Thu, 17 Dec 2026 10:01:00 GMT"), now).is_some());
+        assert_eq!(read_retry_after_seconds(Some("invalid"), now), None);
+        assert_eq!(read_organization_id(Some(&json!(12345))), "12345");
+        assert_eq!(read_organization_id(Some(&json!("bad/id!"))), "");
+        assert_eq!(read_organization_id(None), "");
+
+        let empty_org = MerakiSettings {
+            region: "global".to_string(),
+            organization_id: String::new(),
+            organization_name: String::new(),
+            api_key: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        };
+        assert!(organization_path(&empty_org).is_err());
+        assert!(read_api_key(Some(&json!(""))).is_err());
+        assert!(read_api_key(Some(&json!("short"))).is_err());
+        assert!(read_meraki_settings(None, None, &EnvSource::new()).is_err());
+
+        // Redirect without location + empty error body + read_organization + connection refused retry
+        let app = Router::new()
+            .route(
+                "/api/v1/bad-redir",
+                get(|| async { (StatusCode::FOUND, String::new()) }),
+            )
+            .route(
+                "/api/v1/empty-err",
+                get(|| async { (StatusCode::BAD_REQUEST, String::new()) }),
+            )
+            .route(
+                "/api/v1/organizations/1",
+                get(|| async { (StatusCode::OK, json!({"name": "OrgOne"}).to_string()) }),
+            )
+            .route(
+                "/api/v1/organizations/1/networks",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        json!([{"id": "N1", "name": "Main"}]).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/api/v1/organizations/1/devices",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        json!([{"serial": "S1", "name": "D1", "networkId": "N1"}]).to_string(),
+                    )
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let endpoint = MerakiEndpoint::fixed(&format!("http://{addr}"));
+        if let Ok(mut client) = MerakiClient::new(
+            endpoint,
+            "0123456789abcdef0123456789abcdef01234567",
+            MerakiBudget {
+                max_requests: 20,
+                max_duration: StdDuration::from_secs(10),
+            },
+        ) {
+            assert!(client.get("/bad-redir", "bad-redir").await.is_err());
+            assert!(client.get("/empty-err", "empty-err").await.is_err());
+            let org = read_organization(&mut client, "/organizations/1").await;
+            assert!(org.is_ok_and(|o| o.name == "OrgOne" && o.network_names().len() == 1));
+        }
+
+        // Non-fixed region endpoint initializes production pacing
+        assert!(MerakiClient::new(
+            MerakiEndpoint::of_region("eu"),
+            "0123456789abcdef0123456789abcdef01234567",
+            MerakiBudget {
+                max_requests: 1,
+                max_duration: StdDuration::from_secs(1),
+            },
+        )
+        .is_ok());
+
+        // Connection refused retries once then fails Unavailable
+        if let Ok(mut dead) = MerakiClient::new(
+            MerakiEndpoint::fixed("http://127.0.0.1:1"),
+            "0123456789abcdef0123456789abcdef01234567",
+            MerakiBudget {
+                max_requests: 5,
+                max_duration: StdDuration::from_secs(5),
+            },
+        ) {
+            assert!(matches!(
+                dead.get("/organizations/1", "dead").await,
+                Err(ListError::Provider(f)) if f.kind == FailureKind::Unavailable
+            ));
+        }
+        Ok(())
+    }
 }

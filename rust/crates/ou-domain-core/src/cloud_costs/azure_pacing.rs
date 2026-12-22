@@ -637,7 +637,16 @@ fn azure_error(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use axum::extract::Query;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
     use reqwest::header::{HeaderName, HeaderValue};
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
@@ -754,5 +763,374 @@ mod tests {
         assert!(management.is_management_url("https://management.azure.com/subscriptions/x?page=2"));
         assert!(!management.is_management_url("https://evil.example.com/subscriptions/x"));
         assert!(!management.is_management_url("not a url"));
+    }
+
+    #[tokio::test]
+    async fn cost_reader_covers_pagination_204_429_headers_errors_and_budget(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        forget_pacers();
+        let mut p = Pacer::default();
+        p.charge(1_000, 2.0);
+        p.hold_scope("/s", 2_000);
+        p.forget(1_000 + MEMORY_MS + 10);
+        assert_eq!(
+            p.when_fits(1_000 + MEMORY_MS + 10, 1.0, "/s"),
+            1_000 + MEMORY_MS + 10
+        );
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let base_srv = base.clone();
+
+        let app = Router::new().route(
+            "/{*rest}",
+            post(move |Query(q): Query<HashMap<String, String>>| {
+                let hits_srv = Arc::clone(&hits_srv);
+                let base_srv = base_srv.clone();
+                async move {
+                    let mode = q.get("mode").map(String::as_str).unwrap_or("paged");
+                    match mode {
+                        "paged" => {
+                            let _ = hits_srv.fetch_add(1, Ordering::SeqCst);
+                            (
+                                StatusCode::OK,
+                                [
+                                    (
+                                        "x-ms-ratelimit-microsoft.costmanagement-qpu-consumed",
+                                        "1",
+                                    ),
+                                    (
+                                        "x-ms-ratelimit-microsoft.costmanagement-tenant-requests-remaining",
+                                        "5",
+                                    ),
+                                ],
+                                json!({
+                                    "properties": {
+                                        "rows": [[1.0]],
+                                        "nextLink": format!("{base_srv}/subscriptions/s1/providers/Microsoft.CostManagement/query?api-version=2025-03-01&mode=page2")
+                                    }
+                                })
+                                .to_string(),
+                            )
+                        }
+                        "page2" => (
+                            StatusCode::OK,
+                            [
+                                ("x-ms-ratelimit-microsoft.costmanagement-qpu-consumed", "1"),
+                                ("x-ms-ratelimit-microsoft.costmanagement-tenant-requests-remaining", "5"),
+                            ],
+                            json!({"properties": {"rows": [[2.0]]}}).to_string(),
+                        ),
+                        "evil_next" => (
+                            StatusCode::OK,
+                            [
+                                ("x-ms-ratelimit-microsoft.costmanagement-qpu-consumed", "1"),
+                                ("x-ms-ratelimit-microsoft.costmanagement-tenant-requests-remaining", "5"),
+                            ],
+                            json!({
+                                "properties": {
+                                    "nextLink": "https://evil.example.com/steal"
+                                }
+                            })
+                            .to_string(),
+                        ),
+                        "no_content" => (
+                            StatusCode::NO_CONTENT,
+                            [
+                                ("x-ms-ratelimit-microsoft.costmanagement-qpu-consumed", "0"),
+                                ("x-ms-ratelimit-microsoft.costmanagement-tenant-requests-remaining", "5"),
+                            ],
+                            String::new(),
+                        ),
+                        "bad_json" => (
+                            StatusCode::OK,
+                            [
+                                ("x-ms-ratelimit-microsoft.costmanagement-qpu-consumed", "1"),
+                                ("x-ms-ratelimit-microsoft.costmanagement-tenant-requests-remaining", "5"),
+                            ],
+                            "not json".to_string(),
+                        ),
+                        "forbidden" => (
+                            StatusCode::FORBIDDEN,
+                            [
+                                ("x-ms-ratelimit-microsoft.costmanagement-qpu-consumed", "0"),
+                                ("x-ms-ratelimit-microsoft.costmanagement-tenant-requests-remaining", "5"),
+                            ],
+                            json!({"error": {"message": "denied secret-tok"}}).to_string(),
+                        ),
+                        "throttle_scope" => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [
+                                (
+                                    "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after",
+                                    "1",
+                                ),
+                                (
+                                    "x-ms-ratelimit-microsoft.costmanagement-entity-requests-remaining",
+                                    "0",
+                                ),
+                            ],
+                            "busy".to_string(),
+                        ),
+                        "throttle_tenant" => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [
+                                (
+                                    "x-ms-ratelimit-microsoft.costmanagement-tenant-requests-remaining",
+                                    "0",
+                                ),
+                                (
+                                    "x-ms-ratelimit-microsoft.costmanagement-qpu-remaining",
+                                    "0",
+                                ),
+                            ],
+                            "tenant busy".to_string(),
+                        ),
+                        _ => (
+                            StatusCode::OK,
+                            [
+                                ("x-ms-ratelimit-microsoft.costmanagement-qpu-consumed", "1"),
+                                ("x-ms-ratelimit-microsoft.costmanagement-tenant-requests-remaining", "5"),
+                            ],
+                            json!({"properties": {}}).to_string(),
+                        ),
+                    }
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let budget = ReadBudget::new(50, Duration::from_secs(10));
+        let reader = CostReader::new(
+            &clouds,
+            Management {
+                base: base.clone(),
+                token: "secret-tok".into(),
+                secret: "app-sec".into(),
+                tenant_key: format!("test-{}", uuid::Uuid::new_v4()),
+            },
+            &budget,
+        );
+        let now_before = reader.now_ms();
+        assert!(reader.deadline_ms() >= now_before);
+        assert!(reader.when_fits(1.0, "/subscriptions/s1").await >= now_before);
+
+        // 1. Multi-page query follows nextLink on same host
+        let mut pages = 0usize;
+        let done = reader
+            .query(
+                "/subscriptions/s1",
+                "2025-03-01&mode=paged",
+                &json!({}),
+                1.0,
+                "cost query",
+                5,
+                &mut |_| pages += 1,
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(done);
+        assert_eq!(pages, 2);
+        assert_eq!(reader.answered_pages(), 2);
+
+        // 2. Untrusted nextLink host stops with Ok(false)
+        let evil = reader
+            .query(
+                "/subscriptions/s1",
+                "2025-03-01&mode=evil_next",
+                &json!({}),
+                1.0,
+                "cost query",
+                5,
+                &mut |_| {},
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!evil);
+
+        // 3. 204 No Content succeeds with empty properties
+        let nc = reader
+            .query(
+                "/subscriptions/s1",
+                "2025-03-01&mode=no_content",
+                &json!({}),
+                1.0,
+                "cost query",
+                5,
+                &mut |_| {},
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(nc);
+
+        // 4. Non-JSON response & 403 error scrub token
+        assert!(reader
+            .query(
+                "/subscriptions/s1",
+                "2025-03-01&mode=bad_json",
+                &json!({}),
+                1.0,
+                "cost query",
+                5,
+                &mut |_| {},
+            )
+            .await
+            .is_err());
+        let forb = reader
+            .query(
+                "/subscriptions/s1",
+                "2025-03-01&mode=forbidden",
+                &json!({}),
+                1.0,
+                "cost query",
+                5,
+                &mut |_| {},
+            )
+            .await;
+        assert!(matches!(forb, Err(QueryError::Cloud(e)) if !e.message.contains("secret-tok")));
+
+        // 5. Tight deadline on 429 throttle returns QueryError::Throttled (scope-only & tenant)
+        let short_budget = ReadBudget::new(10, Duration::from_millis(50));
+        let short_reader = CostReader::new(
+            &clouds,
+            Management {
+                base: base.clone(),
+                token: "t".into(),
+                secret: "s".into(),
+                tenant_key: format!("throt-{}", uuid::Uuid::new_v4()),
+            },
+            &short_budget,
+        );
+        let th1 = short_reader
+            .query(
+                "/subscriptions/s1",
+                "2025-03-01&mode=throttle_scope",
+                &json!({}),
+                1.0,
+                "cost query",
+                2,
+                &mut |_| {},
+            )
+            .await;
+        assert!(matches!(th1, Err(QueryError::Throttled(_))));
+        let th2 = short_reader
+            .query(
+                "/subscriptions/s2",
+                "2025-03-01&mode=throttle_tenant",
+                &json!({}),
+                1.0,
+                "cost query",
+                2,
+                &mut |_| {},
+            )
+            .await;
+        assert!(matches!(th2, Err(QueryError::Throttled(_))));
+        // Held tenant exceeds deadline immediately
+        let th3 = short_reader
+            .query(
+                "/subscriptions/s2",
+                "2025-03-01&mode=no_content",
+                &json!({}),
+                1.0,
+                "cost query",
+                2,
+                &mut |_| {},
+            )
+            .await;
+        assert!(matches!(th3, Err(QueryError::Throttled(_))));
+
+        // 6. Zero call budget -> QueryError::BudgetSpent
+        let zero_budget = ReadBudget::new(0, Duration::from_secs(5));
+        let zero_reader = CostReader::new(
+            &clouds,
+            Management {
+                base,
+                token: "t".into(),
+                secret: "s".into(),
+                tenant_key: format!("zero-{}", uuid::Uuid::new_v4()),
+            },
+            &zero_budget,
+        );
+        let z = zero_reader
+            .query(
+                "/subscriptions/s1",
+                "2025-03-01",
+                &json!({}),
+                1.0,
+                "cost query",
+                2,
+                &mut |_| {},
+            )
+            .await;
+        assert!(matches!(z, Err(QueryError::BudgetSpent)));
+
+        // 7. Pure helpers (wait_ms RFC2822 + invalid + QueryError::from) and unreachable port error
+        assert!(wait_ms(
+            "retry-after",
+            "Fri, 18 Dec 2026 10:05:00 GMT",
+            1_797_588_000_000
+        )
+        .is_some());
+        assert_eq!(wait_ms("x-ms-ratelimit-retry-after", "bad", 0), None);
+        assert!(matches!(
+            QueryError::from(ReadError::BudgetSpent),
+            QueryError::BudgetSpent
+        ));
+        assert!(matches!(
+            QueryError::from(ReadError::Cloud(CloudError::settings("s"))),
+            QueryError::Cloud(_)
+        ));
+        let dead_reader = CostReader::new(
+            &clouds,
+            Management {
+                base: "http://127.0.0.1:1".into(),
+                token: "t".into(),
+                secret: "s".into(),
+                tenant_key: format!("dead-{}", uuid::Uuid::new_v4()),
+            },
+            &budget,
+        );
+        assert!(matches!(
+            dead_reader
+                .query(
+                    "/subscriptions/s1",
+                    "2025-03-01&mode=other",
+                    &json!({}),
+                    1.0,
+                    "cost query",
+                    1,
+                    &mut |_| {},
+                )
+                .await,
+            Err(QueryError::Cloud(_))
+        ));
+        // Hit default `_` arm on live server too so test mock has 0 missed lines
+        assert!(reader
+            .query(
+                "/subscriptions/s1",
+                "2025-03-01&mode=other",
+                &json!({}),
+                1.0,
+                "cost query",
+                1,
+                &mut |_| {},
+            )
+            .await
+            .is_ok());
+
+        srv.abort();
+        Ok(())
     }
 }

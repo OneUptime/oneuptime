@@ -1185,3 +1185,429 @@ pub async fn run_right_sizing(
         }
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn coverage_push_runner_pure_helpers() -> TestResult {
+        assert!(read_attributes(None).is_empty());
+        assert!(read_attributes(Some(&json!("not-object"))).is_empty());
+        let attrs = read_attributes(Some(&json!({"": "skip", "a": "  ", "k": "v", "n": 42})));
+        assert_eq!(attrs.get("k").map(String::as_str), Some("v"));
+        assert_eq!(attrs.len(), 1);
+
+        assert_eq!(read_ch_f64(Some(&json!("12.5"))), Some(12.5));
+        assert_eq!(read_ch_f64(Some(&json!("bad"))), None);
+        assert_eq!(read_ch_f64(None), None);
+        assert_eq!(read_ch_i64(Some(&json!(42.0))), Some(42));
+        assert_eq!(read_ch_i64(Some(&json!("100.5"))), Some(100));
+        assert_eq!(read_ch_i64(Some(&json!("bad"))), None);
+        assert_eq!(read_ch_i64(None), None);
+
+        // select_candidates filters out archived, covered, unknown profile, unknown size, burstable, empty telemetry
+        let covered_id = Uuid::new_v4();
+        let good_id = Uuid::new_v4();
+        let rows = vec![
+            ResourceRow {
+                id: Uuid::new_v4(),
+                name: "arch".into(),
+                provider: "aws".into(),
+                resource_type: "AWS::EC2::Instance".into(),
+                cloud_properties: Some(json!({"InstanceType": "m5.xlarge"})),
+                telemetry_attributes: Some(json!({"InstanceId": "i-arch"})),
+                provider_resource_id: "arn:1".into(),
+                cloud_account_id: "111".into(),
+                cloud_region: "us-east-1".into(),
+                is_archived: true,
+            },
+            ResourceRow {
+                id: covered_id,
+                name: "cov".into(),
+                provider: "aws".into(),
+                resource_type: "AWS::EC2::Instance".into(),
+                cloud_properties: Some(json!({"InstanceType": "m5.xlarge"})),
+                telemetry_attributes: Some(json!({"InstanceId": "i-cov"})),
+                provider_resource_id: "arn:2".into(),
+                cloud_account_id: "111".into(),
+                cloud_region: "us-east-1".into(),
+                is_archived: false,
+            },
+            ResourceRow {
+                id: Uuid::new_v4(),
+                name: "unk-prof".into(),
+                provider: "aws".into(),
+                resource_type: "AWS::Unknown::Thing".into(),
+                cloud_properties: None,
+                telemetry_attributes: Some(json!({"k": "v"})),
+                provider_resource_id: "arn:3".into(),
+                cloud_account_id: "111".into(),
+                cloud_region: "us-east-1".into(),
+                is_archived: false,
+            },
+            ResourceRow {
+                id: Uuid::new_v4(),
+                name: "no-size".into(),
+                provider: "aws".into(),
+                resource_type: "AWS::EC2::Instance".into(),
+                cloud_properties: Some(json!({})),
+                telemetry_attributes: Some(json!({"InstanceId": "i-nosize"})),
+                provider_resource_id: "arn:4".into(),
+                cloud_account_id: "111".into(),
+                cloud_region: "us-east-1".into(),
+                is_archived: false,
+            },
+            ResourceRow {
+                id: Uuid::new_v4(),
+                name: "burstable".into(),
+                provider: "aws".into(),
+                resource_type: "AWS::EC2::Instance".into(),
+                cloud_properties: Some(json!({"InstanceType": "t3.medium"})),
+                telemetry_attributes: Some(json!({"InstanceId": "i-burst"})),
+                provider_resource_id: "arn:5".into(),
+                cloud_account_id: "111".into(),
+                cloud_region: "us-east-1".into(),
+                is_archived: false,
+            },
+            ResourceRow {
+                id: good_id,
+                name: "good".into(),
+                provider: "aws".into(),
+                resource_type: "AWS::EC2::Instance".into(),
+                cloud_properties: Some(json!({"InstanceType": "m5.xlarge"})),
+                telemetry_attributes: Some(json!({"InstanceId": "i-good"})),
+                provider_resource_id: "arn:aws:ec2:us-east-1:111:instance/i-good".into(),
+                cloud_account_id: "111".into(),
+                cloud_region: "us-east-1".into(),
+                is_archived: false,
+            },
+        ];
+        let covered = HashSet::from([covered_id]);
+        let selected = select_candidates(&rows, &covered);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, good_id);
+
+        // to_record returns None for non-overprovisioned verdict
+        let ok_sizing = RightSizing {
+            verdict: RightSizingVerdict::RightSized,
+            current_size: Some("m5.xlarge".into()),
+            recommended_size: None,
+            factor: 1,
+            cpu_p95_percent: Some(40.0),
+            cpu_max_percent: Some(60.0),
+            memory_peak_percent: None,
+            memory_source: None,
+            memory_host: None,
+            observed_days: 14,
+            samples: 200,
+            monthly_cost: None,
+            currency: None,
+            monthly_savings: 0.0,
+            is_saving_upper_bound: false,
+        };
+        assert!(to_record(&selected[0], &ok_sizing).is_none());
+
+        // to_host_memory_readings edge cases
+        let now = Utc::now();
+        let hosts = vec![
+            LinkedHost {
+                id: "h-empty".into(),
+                host_identifier: "   ".into(),
+                name: "".into(),
+            },
+            LinkedHost {
+                id: "h-miss".into(),
+                host_identifier: "host-missing".into(),
+                name: "Missing".into(),
+            },
+            LinkedHost {
+                id: "h-nopeak".into(),
+                host_identifier: "host-nopeak".into(),
+                name: "".into(),
+            },
+            LinkedHost {
+                id: "h-ok".into(),
+                host_identifier: "host-ok".into(),
+                name: "".into(),
+            },
+        ];
+        let wrows = vec![
+            WindowGroupRow {
+                first_time_ms: (now - ChronoDuration::hours(12)).timestamp_millis(),
+                values: vec![None, Some(5.0)],
+                group_values: vec!["host-nopeak".into()],
+            },
+            WindowGroupRow {
+                first_time_ms: (now - ChronoDuration::hours(12)).timestamp_millis(),
+                values: vec![Some(0.45), Some(10.0)],
+                group_values: vec!["host-ok".into()],
+            },
+        ];
+        let mem = to_host_memory_readings(&hosts, &wrows, now);
+        assert_eq!(mem.len(), 1);
+        assert_eq!(
+            mem.get("h-ok")
+                .and_then(|r| r.host.as_ref())
+                .map(|h| h.name.as_str()),
+            Some("host-ok")
+        );
+
+        // read_daily_cost_rows picks highest currency & skips invalid rows
+        let cost_rows = vec![
+            json!({"resourceKey": "", "total": 100.0, "days": 5, "currencyCode": "USD"}),
+            json!({"resourceKey": "k1", "total": "bad", "days": 5}),
+            json!({"resourceKey": "k1", "total": 0.0, "days": 5}),
+            json!({"resourceKey": "k1", "total": 50.0, "days": 5, "currencyCode": "EUR"}),
+            json!({"resourceKey": "k1", "total": 200.0, "days": 10, "currencyCode": ""}),
+        ];
+        let daily = read_daily_cost_rows(&cost_rows);
+        assert_eq!(daily.get("k1").map(|c| c.currency.as_str()), Some("USD"));
+        assert_eq!(daily.get("k1").map(|c| c.amount), Some(20.0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn coverage_push_runner_pg_and_ch_end_to_end() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let Some((_ch_db, ch)) =
+            ou_db_ch::testing::fresh_clickhouse_tables(&[METRIC_TABLE, COST_TABLE]).await?
+        else {
+            return Ok(());
+        };
+        let now = Utc::now();
+        let project_id = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+        let account_row_id = Uuid::new_v4();
+        let res_id = Uuid::new_v4();
+        let stale_res_id = Uuid::new_v4();
+        let covered_res_id = Uuid::new_v4();
+        let host_id = Uuid::new_v4();
+
+        // None ClickHouse returns default immediately
+        let none_res = run_right_sizing(
+            &pool,
+            None,
+            project_id,
+            conn_id,
+            "aws",
+            &HashMap::new(),
+            now,
+        )
+        .await;
+        assert_eq!(none_res, RightSizingWriteResult::default());
+        assert!(load_resources(&pool, project_id, conn_id, "unknown-cloud")
+            .await?
+            .is_empty());
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'RsProj', $2, 1)"#)
+            .bind(project_id)
+            .bind(format!("rs-proj-{project_id}"))
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "secrets", "isEnabled", "version")
+               VALUES ($1, $2, 'AwsConn', 'aws', '{}', TRUE, 1)"#,
+        )
+        .bind(conn_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "version")
+               VALUES ($1, $2, 'Prod', 'aws', '123456789012', 1)"#,
+        )
+        .bind(account_row_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let provider_res_id = "arn:aws:ec2:us-east-1:123456789012:instance/i-0000000000000001";
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" ("_id", "projectId", "cloudConnectionId", "name", "slug", "resourceIdentifier", "cloudResourceKind", "cloudProvider", "cloudResourceType", "cloudProperties", "telemetryAttributes", "providerResourceId", "cloudAccountId", "cloudRegion", "isArchived", "version")
+               VALUES ($1, $2, $3, 'web-1', $4, $5, 'resource', 'aws', 'AWS::EC2::Instance', '{"InstanceType":"m5.xlarge"}'::jsonb, '{"InstanceId":"i-0000000000000001"}'::jsonb, $6, '123456789012', 'us-east-1', FALSE, 1),
+                      ($7, $2, $3, 'stale-1', $8, $9, 'resource', 'aws', 'AWS::EC2::Instance', '{"InstanceType":"m5.xlarge"}'::jsonb, '{"InstanceId":"i-stale"}'::jsonb, 'arn:aws:ec2:us-east-1:123456789012:instance/i-stale', '123456789012', 'us-east-1', FALSE, 1),
+                      ($10, $2, $3, 'cov-1', $11, $12, 'resource', 'aws', 'AWS::EC2::Instance', '{"InstanceType":"m5.xlarge"}'::jsonb, '{"InstanceId":"i-cov"}'::jsonb, 'arn:aws:ec2:us-east-1:123456789012:instance/i-cov', '123456789012', 'us-east-1', FALSE, 1)"#,
+        )
+        .bind(res_id)
+        .bind(project_id)
+        .bind(conn_id)
+        .bind(format!("web-1-{res_id}"))
+        .bind(format!("id-{res_id}"))
+        .bind(provider_res_id)
+        .bind(stale_res_id)
+        .bind(format!("stale-1-{stale_res_id}"))
+        .bind(format!("id-{stale_res_id}"))
+        .bind(covered_res_id)
+        .bind(format!("cov-1-{covered_res_id}"))
+        .bind(format!("id-{covered_res_id}"))
+        .execute(&pool)
+        .await?;
+
+        // Link a Host row to i-0000000000000001 so read_host_memory runs against ClickHouse
+        sqlx::query(
+            r#"INSERT INTO "Host" ("_id", "projectId", "name", "slug", "hostIdentifier", "hostId", "cloudProvider", "cloudAccountId", "cloudRegion", "version")
+               VALUES ($1, $2, 'web-1-host', $3, 'web-1.internal', 'i-0000000000000001', 'aws', '123456789012', 'us-east-1', 1)"#,
+        )
+        .bind(host_id)
+        .bind(project_id)
+        .bind(format!("web-1-host-{host_id}"))
+        .execute(&pool)
+        .await?;
+
+        // Insert a stale OneUptime recommendation, a cloud-recommender recommendation, and an orphaned recommendation
+        sqlx::query(
+            r#"INSERT INTO "CloudCostRecommendation" ("_id", "projectId", "provider", "recommendationId", "cloudAccountId", "cloudResourceId", "kind", "action", "monthlySavings", "currency", "source", "version")
+               VALUES ($1, $2, 'aws', $3, $4, $5, 'rightsize', 'Resize', 10, 'USD', 'OneUptime', 1),
+                      ($6, $2, 'aws', 'aws-co-1', $4, $7, 'rightsize', 'Resize', 15, 'USD', 'AWS Compute Optimizer', 1),
+                      ($8, $2, 'aws', 'oneuptime-rightsize:orphan', $4, NULL, 'rightsize', 'Resize', 5, 'USD', 'OneUptime', 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(right_sizing_recommendation_id(stale_res_id))
+        .bind(account_row_id)
+        .bind(stale_res_id)
+        .bind(Uuid::new_v4())
+        .bind(covered_res_id)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+
+        // Seed ClickHouse MetricItemV3 (CPU + host memory) & CloudCostV1 via JSONEachRow
+        let retention = (now + ChronoDuration::days(30))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let cpu_name = right_sizing_profiles()
+            .into_iter()
+            .find(|p| p.provider == "aws" && p.resource_type == "AWS::EC2::Instance")
+            .and_then(|p| p.cpu.names.into_iter().next())
+            .ok_or("ec2 profile")?;
+        let mut metric_lines = Vec::with_capacity(600);
+        for h in 0..300_i64 {
+            let at = now - ChronoDuration::hours(h) - ChronoDuration::minutes(10);
+            let ts = at.format("%Y-%m-%d %H:%M:%S").to_string();
+            let ns = (i128::from(at.timestamp_millis()) * 1_000_000).to_string();
+            metric_lines.push(
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": ts,
+                    "projectId": project_id.to_string(),
+                    "primaryEntityId": project_id.to_string(),
+                    "primaryEntityType": "Unknown",
+                    "name": cpu_name,
+                    "metricPointType": "Gauge",
+                    "time": ts,
+                    "timeUnixNano": ns,
+                    "attributes": {"InstanceId": "i-0000000000000001"},
+                    "attributeKeys": ["InstanceId"],
+                    "value": 3.5,
+                    "retentionDate": retention,
+                })
+                .to_string(),
+            );
+            metric_lines.push(
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": ts,
+                    "projectId": project_id.to_string(),
+                    "primaryEntityId": project_id.to_string(),
+                    "primaryEntityType": "Unknown",
+                    "name": CLOUD_HOST_MEMORY_METRIC,
+                    "metricPointType": "Gauge",
+                    "time": ts,
+                    "timeUnixNano": ns,
+                    "attributes": {
+                        CLOUD_HOST_MEMORY_STATE_ATTRIBUTE: CLOUD_HOST_MEMORY_STATE_USED,
+                        CLOUD_HOST_NAME_ATTRIBUTE: "web-1.internal"
+                    },
+                    "attributeKeys": [CLOUD_HOST_MEMORY_STATE_ATTRIBUTE, CLOUD_HOST_NAME_ATTRIBUTE],
+                    "value": 0.2,
+                    "retentionDate": retention,
+                })
+                .to_string(),
+            );
+        }
+        ch.insert_json_each_row_bytes(METRIC_TABLE, metric_lines.join("\n").as_bytes())
+            .await?;
+
+        let cost_day = (now - ChronoDuration::days(2))
+            .format("%Y-%m-%d 00:00:00")
+            .to_string();
+        let cost_key = resource_key("aws", provider_res_id);
+        let cost_line = json!({
+            "projectId": project_id.to_string(),
+            "cloudAccountId": account_row_id.to_string(),
+            "cloudConnectionId": conn_id.to_string(),
+            "provider": "aws",
+            "accountId": "123456789012",
+            "day": cost_day,
+            "resourceId": cost_key,
+            "service": "Amazon EC2",
+            "region": "us-east-1",
+            "currency": "USD",
+            "cost": 25.0,
+            "readAt": now.format("%Y-%m-%d %H:%M:%S").to_string(),
+        })
+        .to_string();
+        ch.insert_json_each_row_bytes(COST_TABLE, cost_line.as_bytes())
+            .await?;
+
+        let account_rows = HashMap::from([("123456789012".to_string(), account_row_id)]);
+        // First run: INSERTs recommendation, removes stale + orphan
+        let r1 = run_right_sizing(
+            &pool,
+            Some(&ch),
+            project_id,
+            conn_id,
+            "aws",
+            &account_rows,
+            now,
+        )
+        .await;
+        assert_eq!(r1.judged, 1);
+        assert_eq!(r1.sized_on_host_memory, 1);
+        assert_eq!(r1.kept, 1);
+        assert!(r1.removed >= 2);
+
+        // Second run: UPDATEs existing recommendation
+        let r2 = run_right_sizing(
+            &pool,
+            Some(&ch),
+            project_id,
+            conn_id,
+            "aws",
+            &account_rows,
+            now,
+        )
+        .await;
+        assert_eq!(r2.kept, 1);
+
+        // Broken ClickHouse exercises error branches in read_observations, read_host_memory, read_daily_costs
+        let mut bad_ch_cfg = ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1");
+        bad_ch_cfg.request_timeout = std::time::Duration::from_millis(200);
+        let bad_ch = ClickHouseClient::new(bad_ch_cfg)?;
+        let res_list = load_resources(&pool, project_id, conn_id, "aws").await?;
+        let cands = select_candidates(&res_list, &HashSet::new());
+        let cand_refs: Vec<&Candidate> = cands.iter().collect();
+        assert!(read_observations(&bad_ch, project_id, &cands, now)
+            .await
+            .is_empty());
+        assert!(
+            read_host_memory(&pool, &bad_ch, project_id, &cand_refs, now)
+                .await
+                .is_empty()
+        );
+        assert!(read_daily_costs(&bad_ch, project_id, &cand_refs, now)
+            .await
+            .is_empty());
+        assert!(read_daily_costs(&ch, project_id, &[], now).await.is_empty());
+        assert!(read_host_memory(&pool, &ch, project_id, &[], now)
+            .await
+            .is_empty());
+        Ok(())
+    }
+}

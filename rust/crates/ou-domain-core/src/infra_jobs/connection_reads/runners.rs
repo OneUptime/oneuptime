@@ -1132,3 +1132,315 @@ pub fn register_cloud_read_executor_with_audit(
     });
     registry.register_job(CLOUD_READ_ONE_JOB, exec);
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_workers::execution::JobDeadline;
+    use ou_workers::queues::QueueName;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn connection_reads_runners_helpers_enqueues_and_executors_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helpers: next_pull_at, store_failure, payload_connection_id, find_read_collector_queues
+        let now = DateTime::parse_from_rfc3339("2026-12-18T10:00:00Z")?.with_timezone(&Utc);
+        assert_eq!(
+            next_pull_at(now, 10, "partial", None),
+            now + ChronoDuration::minutes(CONTINUE_AFTER_MINUTES)
+        );
+        assert_eq!(
+            next_pull_at(now, 0, "success", None),
+            now + ChronoDuration::minutes(1)
+        );
+        assert_eq!(
+            next_pull_at(now, 5, "failed", Some("authentication")),
+            now + ChronoDuration::minutes(60)
+        );
+        assert_eq!(
+            next_pull_at(now, 5, "failed", Some("other")),
+            now + ChronoDuration::minutes(15)
+        );
+        let sf = store_failure("read", "io err");
+        assert_eq!(sf.kind, FailureKind::Other);
+        assert!(sf.message.contains("io err"));
+
+        let sample_id = Uuid::new_v4();
+        assert_eq!(
+            payload_connection_id(
+                &json!({"connectionId": sample_id.to_string()}),
+                "cloudConnectionId"
+            ),
+            Some(sample_id)
+        );
+        assert_eq!(
+            payload_connection_id(
+                &json!({"cloudConnectionId": sample_id.to_string()}),
+                "cloudConnectionId"
+            ),
+            Some(sample_id)
+        );
+        assert_eq!(payload_connection_id(&json!({}), "cloudConnectionId"), None);
+
+        // find_read_collector_queues: empty payloads -> no warning; messaging metric without CH -> warning
+        let (_, w_empty) = find_read_collector_queues(None, sample_id, &[], now).await;
+        assert!(w_empty.is_none());
+        let sb_payload = json!({
+            "resourceMetrics": [{
+                "scopeMetrics": [{
+                    "metrics": [{
+                        "name": "azure.servicebus.messages.active",
+                        "gauge": {
+                            "dataPoints": [{
+                                "attributes": [
+                                    {"key": "type", "value": {"stringValue": "Microsoft.ServiceBus/namespaces"}},
+                                    {"key": "name", "value": {"stringValue": "ns-orders"}},
+                                    {"key": "metadata_entityname", "value": {"stringValue": "orders"}}
+                                ]
+                            }]
+                        }
+                    }]
+                }]
+            }]
+        });
+        let (_, w_no_ch) = find_read_collector_queues(None, sample_id, &[sb_payload], now).await;
+        assert_eq!(w_no_ch.as_deref(), Some(COLLECTOR_QUEUES_UNKNOWN_WARNING));
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        ou_jobs::PgJobQueue::new(pool.clone())
+            .ensure_schema()
+            .await?;
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let local_cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(1000));
+
+        // Disabled telemetry ingestion env -> telemetry_allowed returns false
+        let mut deps_disabled =
+            ExecutorDeps::new(pool.clone(), Arc::clone(&service), Arc::clone(&local_cache));
+        deps_disabled.env = Arc::new(ou_config::EnvSource::from_pairs([(
+            "DISABLE_TELEMETRY_INGESTION",
+            "true",
+        )]));
+        assert!(!telemetry_allowed(&pool, &deps_disabled, sample_id).await);
+
+        let mut deps =
+            ExecutorDeps::new(pool.clone(), Arc::clone(&service), Arc::clone(&local_cache));
+        deps.env = Arc::new(ou_config::EnvSource::from_pairs([(
+            "ENCRYPTION_SECRET",
+            "",
+        )]));
+        let pid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'ConnRun Proj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("cr-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        assert!(telemetry_allowed(&pool, &deps, pid).await);
+        assert!(!telemetry_allowed(&pool, &deps, Uuid::new_v4()).await);
+
+        // Seed due CloudConnection (invalid provider config -> records failure cleanly), NetworkControllerConnection, DeviceManagementConnection
+        let cloud_cid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection" (
+                   "_id", "projectId", "name", "provider", "secrets", "isEnabled",
+                   "streamKeyCreatedAt", "nextPullAt", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'AWS Bad', 'aws', '{}'::jsonb, TRUE, NOW(), NOW() - INTERVAL '10 minutes', NOW(), NOW(), 1)"#,
+        )
+        .bind(cloud_cid)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+
+        #[derive(Debug)]
+        struct NoopAudit;
+        #[async_trait::async_trait]
+        impl CloudAuditSink for NoopAudit {
+            async fn find_enabled_source(&self, _project_id: Uuid) -> Option<Uuid> {
+                None
+            }
+            async fn store(
+                &self,
+                _request: crate::cloud_reads::lanes::StoreAuditRecords,
+            ) -> Result<crate::cloud_reads::lanes::CloudAuditStoreOutcome, String> {
+                Ok(crate::cloud_reads::lanes::CloudAuditStoreOutcome::default())
+            }
+        }
+        register_cloud_read_executor_with_audit(&mut reg, &deps, Arc::new(NoopAudit));
+
+        let ctx_of = |job: &str, payload: Value| {
+            WorkerJobContext::new(
+                job,
+                QueueName::Worker,
+                payload,
+                JobDeadline::with_timeout(Duration::from_secs(30)),
+            )
+        };
+        let exec = ConnectionReadsExecutor {
+            deps: deps.clone(),
+            costs: CloudReading::of(&deps),
+            audit: None,
+        };
+        let spec_of = |job: &str| {
+            ou_workers::catalog::find_job_spec(job, false)
+                .or_else(|| ou_workers::catalog::find_job_spec(job, true))
+                .ok_or_else(|| format!("missing job spec: {job}"))
+        };
+
+        // Exercise all due-job branches & missing-id / missing-importer branches
+        let r_cloud_due = exec
+            .execute(
+                spec_of(CLOUD_READ_DUE_JOB)?,
+                &ctx_of(CLOUD_READ_DUE_JOB, json!({})),
+            )
+            .await?;
+        assert!(r_cloud_due.records_processed >= 1);
+        let _ = exec
+            .execute(
+                spec_of(CONTROLLER_READ_DUE_JOB)?,
+                &ctx_of(CONTROLLER_READ_DUE_JOB, json!({})),
+            )
+            .await?;
+        let _ = exec
+            .execute(
+                spec_of(MDM_READ_DUE_JOB)?,
+                &ctx_of(MDM_READ_DUE_JOB, json!({})),
+            )
+            .await?;
+        let _ = exec
+            .execute(
+                spec_of(EVENT_HUBS_READ_DUE_JOB)?,
+                &ctx_of(EVENT_HUBS_READ_DUE_JOB, json!({})),
+            )
+            .await?;
+
+        // Missing connectionId skips cleanly for all 4 single-connection jobs + unhandled arm
+        for job in [
+            CLOUD_READ_ONE_JOB,
+            CONTROLLER_READ_ONE_JOB,
+            MDM_READ_ONE_JOB,
+            EVENT_HUBS_READ_ONE_JOB,
+            "NetworkSite:RecomputeStaleRollups",
+        ] {
+            let r = exec.execute(spec_of(job)?, &ctx_of(job, json!({}))).await?;
+            assert_eq!(r.records_processed, 0);
+        }
+
+        // CLOUD_READ_ONE_JOB without telemetry_importer falls back to connection probe; EVENT_HUBS_READ_ONE_JOB requires importer
+        let r_fallback = exec
+            .execute(
+                spec_of(CLOUD_READ_ONE_JOB)?,
+                &ctx_of(CLOUD_READ_ONE_JOB, json!({"connectionId": cloud_cid})),
+            )
+            .await?;
+        assert_eq!(r_fallback.records_processed, 1);
+        assert!(exec
+            .execute(
+                spec_of(EVENT_HUBS_READ_ONE_JOB)?,
+                &ctx_of(
+                    EVENT_HUBS_READ_ONE_JOB,
+                    json!({"cloudConnectionId": cloud_cid})
+                )
+            )
+            .await
+            .is_err());
+        // Controller & MDM single-connection jobs with nonexistent connectionId skip cleanly
+        let _ = exec
+            .execute(
+                spec_of(CONTROLLER_READ_ONE_JOB)?,
+                &ctx_of(
+                    CONTROLLER_READ_ONE_JOB,
+                    json!({"connectionId": Uuid::new_v4()}),
+                ),
+            )
+            .await?;
+        let _ = exec
+            .execute(
+                spec_of(MDM_READ_ONE_JOB)?,
+                &ctx_of(MDM_READ_ONE_JOB, json!({"connectionId": Uuid::new_v4()})),
+            )
+            .await?;
+
+        // With a NoopTelemetryImporter, CLOUD_READ_ONE_JOB runs read_resources_connection (and records failed read on unconfigured AWS creds)
+        #[derive(Debug)]
+        struct NoopImporter;
+        #[async_trait::async_trait]
+        impl ou_workers::TelemetryImporter for NoopImporter {
+            async fn admit(&self, _project_id: Uuid) -> Result<bool, String> {
+                Ok(true)
+            }
+            async fn import_metrics(
+                &self,
+                _project_id: Uuid,
+                _source: &str,
+                _payload: &Value,
+            ) -> Result<usize, String> {
+                Ok(0)
+            }
+            async fn import_logs(
+                &self,
+                _project_id: Uuid,
+                _source: &str,
+                _payload: &Value,
+            ) -> Result<usize, String> {
+                Ok(0)
+            }
+        }
+        let mut deps_imp = deps.clone();
+        deps_imp.telemetry_importer = Some(Arc::new(NoopImporter));
+        let exec_imp = ConnectionReadsExecutor {
+            deps: deps_imp.clone(),
+            costs: CloudReading::of(&deps_imp),
+            audit: None,
+        };
+        let r_one = exec_imp
+            .execute(
+                spec_of(CLOUD_READ_ONE_JOB)?,
+                &ctx_of(CLOUD_READ_ONE_JOB, json!({"connectionId": cloud_cid})),
+            )
+            .await?;
+        assert_eq!(r_one.records_processed, 1);
+        let r_eh = exec_imp
+            .execute(
+                spec_of(EVENT_HUBS_READ_ONE_JOB)?,
+                &ctx_of(
+                    EVENT_HUBS_READ_ONE_JOB,
+                    json!({"cloudConnectionId": cloud_cid}),
+                ),
+            )
+            .await?;
+        assert_eq!(r_eh.records_processed, 0);
+
+        // And with telemetry disabled, read_resources_connection marks READ_NOT_IN_PLAN_MESSAGE
+        let mut deps_imp_off = deps_disabled;
+        deps_imp_off.telemetry_importer = Some(Arc::new(NoopImporter));
+        let exec_off = ConnectionReadsExecutor {
+            deps: deps_imp_off.clone(),
+            costs: CloudReading::of(&deps_imp_off),
+            audit: None,
+        };
+        let _ = exec_off
+            .execute(
+                spec_of(CLOUD_READ_ONE_JOB)?,
+                &ctx_of(CLOUD_READ_ONE_JOB, json!({"connectionId": cloud_cid})),
+            )
+            .await?;
+        let last_err: Option<String> =
+            sqlx::query_scalar(r#"SELECT "lastError" FROM "CloudConnection" WHERE "_id" = $1"#)
+                .bind(cloud_cid)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(last_err.as_deref(), Some(READ_NOT_IN_PLAN_MESSAGE));
+        Ok(())
+    }
+}

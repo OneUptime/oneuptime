@@ -1114,3 +1114,438 @@ pub(super) async fn push_unverify(
 ) -> Result<Json<Value>, DomainError> {
     push_set_verified(st, id, headers, qp, false).await
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::state::{
+        ApiKeyRecord, CoreDomainConfig, CoreStore, GlobalConfigState, GlobalConfigStore,
+        InMemoryCoreStore, ProjectRecord, TeamMemberRecord, TelegramChannelRecord,
+        TestableChannelRecord,
+    };
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+
+    #[tokio::test]
+    async fn api_keys_telegram_channels_and_push_devices_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(InMemoryCoreStore::new());
+        let auth = Arc::new(InMemoryAuthResolver::new("ak-cov-jwt"));
+        let pid = Uuid::new_v4().to_string();
+        let uid = Uuid::new_v4().to_string();
+        let key_id = Uuid::new_v4().to_string();
+        let tg_id = Uuid::new_v4().to_string();
+        let ch_slack = Uuid::new_v4().to_string();
+        let ch_teams = Uuid::new_v4().to_string();
+        let ch_mm = Uuid::new_v4().to_string();
+        let ch_wh = Uuid::new_v4().to_string();
+
+        store.insert_project(ProjectRecord::new(&pid, "Ch Proj"));
+        store.insert_team_member(TeamMemberRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: pid.clone(),
+            team_id: String::new(),
+            user_id: Some(uid.clone()),
+            email: "user@example.com".into(),
+            name: "User".into(),
+            has_accepted_invitation: true,
+            has_signed_up: true,
+            invitation_email_sent: true,
+            invitation_token: String::new(),
+        });
+        store.insert_api_key(ApiKeyRecord {
+            id: key_id.clone(),
+            project_id: pid.clone(),
+            name: "Ops Key".into(),
+            key_hash: "old-hash".into(),
+            api_key_hint: "old".into(),
+            expires_at_ms: None,
+        });
+        store.insert_telegram_channel(TelegramChannelRecord {
+            id: tg_id.clone(),
+            project_id: pid.clone(),
+            user_id: uid.clone(),
+            chat_id: "12345".into(),
+            verification_token: "verify-tok-1".into(),
+            is_verified: false,
+        });
+        for (cid, kind, target) in [
+            (&ch_slack, "slack", "https://hooks.slack.com/services/T/B/X"),
+            (
+                &ch_teams,
+                "microsoft-teams",
+                "https://outlook.office.com/webhook/x",
+            ),
+            (&ch_mm, "mattermost", "https://mm.example.com/hooks/x"),
+            (&ch_wh, "webhook", "https://hook.example.com/notify"),
+        ] {
+            store.insert_testable_channel(TestableChannelRecord {
+                id: cid.clone(),
+                project_id: pid.clone(),
+                user_id: uid.clone(),
+                kind: kind.into(),
+                target: target.into(),
+            });
+        }
+
+        auth.add_project(ProjectAuthState {
+            project_id: pid.clone(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        auth.set_user_global_permissions(
+            &uid,
+            UserGlobalAccessPermission {
+                project_ids: vec![pid.clone()],
+                global_permissions: vec!["CurrentUser".into(), "User".into()],
+            },
+        );
+        auth.set_user_tenant_permissions(
+            &uid,
+            &pid,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![Uuid::new_v4().to_string()],
+        );
+        let tok_u = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.clone(),
+            session_id: Some("sess-u".into()),
+            is_master_admin: true,
+            exp: None,
+        })?;
+
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            Arc::clone(&auth) as Arc<dyn AuthResolver>,
+            Arc::clone(&store) as Arc<dyn CoreStore>,
+        ));
+        let mut h = HeaderMap::new();
+        h.insert("authorization", format!("Bearer {tok_u}").parse()?);
+        h.insert("tenantid", pid.parse()?);
+
+        // 1. reset_api_key
+        let rk = reset_api_key(
+            State(state.clone()),
+            Path(key_id.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+        )
+        .await?;
+        assert_eq!(rk.status(), StatusCode::OK);
+        assert!(reset_api_key(
+            State(state.clone()),
+            Path(Uuid::new_v4().to_string()),
+            h.clone(),
+            Query(HashMap::new()),
+        )
+        .await
+        .is_err());
+
+        // 2. telegram_verification_info + telegram_resend_verification_code
+        let tg_info = telegram_verification_info(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"itemId": tg_id}).to_string()),
+        )
+        .await?;
+        assert_eq!(tg_info.0["isVerified"], false);
+        assert!(telegram_verification_info(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from("{}"),
+        )
+        .await
+        .is_err());
+
+        let tg_resend = telegram_resend_verification_code(
+            State(state.clone()),
+            ClientPeer(None),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"itemId": tg_id}).to_string()),
+        )
+        .await?;
+        assert_eq!(tg_resend.0["sent"], true);
+
+        // 3. Testable channels: slack, teams, mattermost, webhook
+        assert_eq!(
+            test_slack_channel(
+                State(state.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+                Bytes::from(json!({"itemId": ch_slack}).to_string()),
+            )
+            .await?
+            .0["sent"],
+            true
+        );
+        assert_eq!(
+            test_microsoft_teams_channel(
+                State(state.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+                Bytes::from(json!({"itemId": ch_teams}).to_string()),
+            )
+            .await?
+            .0["sent"],
+            true
+        );
+        assert_eq!(
+            test_mattermost_channel(
+                State(state.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+                Bytes::from(json!({"itemId": ch_mm}).to_string()),
+            )
+            .await?
+            .0["sent"],
+            true
+        );
+        assert_eq!(
+            test_webhook_channel(
+                State(state.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+                Bytes::from(json!({"itemId": ch_wh}).to_string()),
+            )
+            .await?
+            .0["sent"],
+            true
+        );
+
+        // 4. Push register (disabled error, bad platform, new iOS device with sound/volume, dedupe, renewal via previousDeviceToken, web device)
+        store
+            .set_global_config(GlobalConfigState {
+                disable_push_notifications: true,
+                ..GlobalConfigState::default()
+            })
+            .await?;
+        assert!(push_register(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"deviceToken": "ExponentPushToken[abc]"}).to_string()),
+        )
+        .await
+        .is_err());
+        store
+            .set_global_config(GlobalConfigState::default())
+            .await?;
+
+        assert!(push_register(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"deviceToken": "tok-1", "deviceType": "pager"}).to_string()),
+        )
+        .await
+        .is_err());
+
+        let reg1 = push_register(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(
+                json!({
+                    "projectId": {"value": pid},
+                    "deviceToken": "ExponentPushToken[tok1]",
+                    "deviceType": "ios",
+                    "deviceName": "iPhone 16",
+                    "isCriticalAlertEnabled": "true",
+                    "criticalAlertSound": "siren",
+                    "criticalAlertVolume": 80
+                })
+                .to_string(),
+            ),
+        )
+        .await?;
+        let dev_id = reg1.0["deviceId"].as_str().ok_or("deviceId")?.to_string();
+        assert_eq!(reg1.0["alreadyRegistered"], false);
+
+        // Deduplicate existing token
+        let reg_dup = push_register(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(
+                json!({
+                    "deviceToken": "ExponentPushToken[tok1]",
+                    "deviceType": "ios",
+                    "isCriticalAlertEnabled": false
+                })
+                .to_string(),
+            ),
+        )
+        .await?;
+        assert_eq!(reg_dup.0["alreadyRegistered"], true);
+
+        // Renew via previousDeviceToken
+        let reg_renew = push_register(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(
+                json!({
+                    "deviceToken": "ExponentPushToken[tok2]",
+                    "previousDeviceToken": "ExponentPushToken[tok1]",
+                    "deviceType": "ios",
+                    "isCriticalAlertEnabled": true
+                })
+                .to_string(),
+            ),
+        )
+        .await?;
+        assert_eq!(reg_renew.0["deviceId"], dev_id);
+
+        // 5. push_subscription_change (by deviceId, by oldDeviceToken, error cases)
+        assert!(push_subscription_change(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"deviceId": dev_id}).to_string()),
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            push_subscription_change(
+                State(state.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+                Bytes::from(
+                    json!({"deviceId": dev_id, "newDeviceToken": "ExponentPushToken[tok3]"})
+                        .to_string()
+                ),
+            )
+            .await?
+            .0["updated"],
+            true
+        );
+        assert_eq!(
+            push_subscription_change(
+                State(state.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+                Bytes::from(
+                    json!({"oldDeviceToken": "ExponentPushToken[tok3]", "newDeviceToken": "ExponentPushToken[tok4]"})
+                        .to_string()
+                ),
+            )
+            .await?
+            .0["updated"],
+            true
+        );
+
+        // 6. push_test_notification, push_critical_alerts, push_critical_alert_preferences, push_unverify/verify, push_unregister
+        assert_eq!(
+            push_test_notification(
+                State(state.clone()),
+                Path(dev_id.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+            )
+            .await?
+            .0["sent"],
+            true
+        );
+        assert!(push_critical_alerts(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"isEnabled": 123}).to_string()),
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            push_critical_alerts(
+                State(state.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+                Bytes::from(
+                    json!({"isEnabled": true, "deviceToken": "ExponentPushToken[tok4]"})
+                        .to_string()
+                ),
+            )
+            .await?
+            .0["devicesUpdated"],
+            1
+        );
+        assert!(push_critical_alert_preferences(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"sound": "bogus"}).to_string()),
+        )
+        .await
+        .is_err());
+        assert!(push_critical_alert_preferences(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"volume": 5}).to_string()),
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            push_critical_alert_preferences(
+                State(state.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+                Bytes::from(
+                    json!({"sound": "klaxon", "volume": 90, "deviceId": dev_id}).to_string()
+                ),
+            )
+            .await?
+            .0["updated"],
+            true
+        );
+
+        assert_eq!(
+            push_unverify(
+                State(state.clone()),
+                Path(dev_id.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+            )
+            .await?
+            .0["isVerified"],
+            false
+        );
+        assert_eq!(
+            push_verify(
+                State(state.clone()),
+                Path(dev_id.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+            )
+            .await?
+            .0["isVerified"],
+            true
+        );
+        assert!(push_unregister(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from("{}"),
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            push_unregister(
+                State(state.clone()),
+                h.clone(),
+                Query(HashMap::new()),
+                Bytes::from(json!({"deviceToken": "ExponentPushToken[tok4]"}).to_string()),
+            )
+            .await?
+            .0["unregistered"],
+            true
+        );
+        Ok(())
+    }
+}

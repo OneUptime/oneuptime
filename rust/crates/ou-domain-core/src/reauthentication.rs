@@ -1159,6 +1159,8 @@ fn attempts_key(session: &Session) -> String {
 mod debug_redaction_tests {
     use super::*;
     use crate::state::UserTotpAuthenticator;
+    use crate::CoreDomainConfig;
+    use ou_base_api::InMemoryAuthResolver;
 
     #[test]
     fn proof_and_totp_debug_redact_secrets() {
@@ -1382,6 +1384,61 @@ mod debug_redaction_tests {
             sign_in_again_route(Some(&make(SignInMethod::Passkey, None, None, None))),
             (None, "SignInPage", None)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_live_session_row_pg_coverage_push() -> Result<(), Box<dyn std::error::Error>> {
+        // read_live_session_row against real PG (in-memory None, bad UUID None, PG UserSession row found)
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let uid = uuid::Uuid::new_v4();
+        let sid = uuid::Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'reauth@example.test', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(uid)
+        .bind(format!("ra-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "UserSession" (
+                   "_id", "userId", "isRevoked", "refreshToken", "refreshTokenExpiresAt",
+                   "additionalInfo", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, FALSE, 'rt-1', NOW() + INTERVAL '1 day', $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(sid)
+        .bind(uid)
+        .bind(json!({"signIn": {"method": "signInLink"}}))
+        .execute(&pool)
+        .await?;
+
+        let pg_store: Arc<dyn crate::CoreStore> = Arc::new(crate::pg_store::PgCoreStore::new(pool));
+        let pg_state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            Arc::new(InMemoryAuthResolver::new("reauth-sec")),
+            pg_store,
+        );
+        assert!(read_live_session_row(
+            &pg_state,
+            &Session {
+                user_id: "bad-uuid".into(),
+                session_id: "bad-uuid".into(),
+            }
+        )
+        .await?
+        .is_none());
+        let found_row = read_live_session_row(
+            &pg_state,
+            &Session {
+                user_id: uid.to_string(),
+                session_id: sid.to_string(),
+            },
+        )
+        .await?;
+        assert!(found_row.is_some());
         Ok(())
     }
 }

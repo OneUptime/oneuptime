@@ -381,4 +381,83 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn projects_served_again_pg_resume_covers_all_9_tables_and_early_exits(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let dev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "isBlocked", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'ServedAgain', $2, FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("sa-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "name", "slug", "key", "probeVersion", "isGlobalProbe", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'P1', $2, 'k', '1.0.0', TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(probe_id)
+        .bind(format!("p-{}", probe_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" (
+                   "_id", "projectId", "probeId", "name", "slug", "hostname",
+                   "nextPollAt", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, 'sw1', 'sw1', '10.0.0.1', NOW() + INTERVAL '5 minutes', NOW(), NOW(), 1)"#,
+        )
+        .bind(dev_id)
+        .bind(pid)
+        .bind(probe_id)
+        .execute(&pool)
+        .await?;
+
+        // 1. read_served_before with may_serve=false -> None; empty slice -> Some(empty); live pid -> Some({pid})
+        assert!(read_served_before(&pool, &[pid], false).await.is_none());
+        assert_eq!(read_served(&pool, &[]).await, Some(HashSet::new()));
+        let before = read_served_before(&pool, &[pid], true)
+            .await
+            .ok_or("expected set")?;
+        assert!(before.contains(&pid));
+
+        // 2. resume early exits: None served_before, already served before, unserved project
+        let cache = ou_cache::LocalCacheBackend::new(100);
+        resume(&pool, Some(&cache), &[pid], None).await;
+        resume(&pool, Some(&cache), &[pid], Some(&before)).await;
+        resume(
+            &pool,
+            Some(&cache),
+            &[Uuid::new_v4()],
+            Some(&HashSet::new()),
+        )
+        .await;
+
+        // 3. Full resume across all 9 tables with empty served_before -> makes NetworkDevice due now and marks probe pending!
+        resume(&pool, Some(&cache), &[pid], Some(&HashSet::new())).await;
+
+        // 4. Closed pool error paths (read_served -> None, resume_table logs error cleanly)
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        assert!(read_served(&closed, &[pid]).await.is_none());
+        let empty = resume_table(
+            &closed,
+            None,
+            &PROBE_WORK_TABLES[0],
+            &[pid],
+            Utc::now(),
+            Utc::now(),
+        )
+        .await;
+        assert!(empty.is_empty());
+        Ok(())
+    }
 }

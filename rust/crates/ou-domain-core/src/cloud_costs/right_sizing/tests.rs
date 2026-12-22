@@ -484,5 +484,63 @@ fn size_ladders_verdicts_and_memory_tiebreaks_cover_all_edge_branches() -> TestR
         "rightsize",
         &right_sizing_recommendation_id(Uuid::nil())
     ));
+
+    // Cover GCP custom VM ladders (n1, n2, n2d, e2) & Cloud SQL ladders (burstable, db-custom, db-n1-standard/highmem)
+    for (size, exp_small, exp_large) in [
+        (
+            "n1-custom-4-8192",
+            Some("n1-custom-2-4096"),
+            Some("n1-custom-8-16384"),
+        ),
+        (
+            "n2-custom-8-16384",
+            Some("n2-custom-4-8192"),
+            Some("n2-custom-16-32768"),
+        ),
+        (
+            "n2d-custom-4-4096",
+            Some("n2d-custom-2-2048"),
+            Some("n2d-custom-8-8192"),
+        ),
+        (
+            "e2-custom-4-8192",
+            Some("e2-custom-2-4096"),
+            Some("e2-custom-8-16384"),
+        ),
+    ] {
+        let steps = get_cloud_size_steps(SizeLadder::GcpMachine, Some(size));
+        assert!(steps.is_known, "{size}");
+        assert_eq!(steps.smaller.as_deref(), exp_small, "{size}");
+        assert_eq!(steps.larger.as_deref(), exp_large, "{size}");
+    }
+    assert!(!get_cloud_size_steps(SizeLadder::GcpMachine, Some("zz-custom-4-8192")).is_known);
+    assert!(get_cloud_size_steps(SizeLadder::GcpCloudSql, Some("db-f1-micro")).is_burstable);
+    let sql_custom = get_cloud_size_steps(SizeLadder::GcpCloudSql, Some("db-custom-4-8192"));
+    assert_eq!(sql_custom.smaller.as_deref(), Some("db-custom-2-4096"));
+    assert_eq!(sql_custom.larger.as_deref(), Some("db-custom-8-16384"));
+    let sql_n1 = get_cloud_size_steps(SizeLadder::GcpCloudSql, Some("db-n1-standard-4"));
+    assert_eq!(sql_n1.smaller.as_deref(), Some("db-n1-standard-2"));
+    assert_eq!(sql_n1.larger.as_deref(), Some("db-n1-standard-8"));
+    let sql_hm = get_cloud_size_steps(SizeLadder::GcpCloudSql, Some("db-n1-highmem-8"));
+    assert_eq!(sql_hm.smaller.as_deref(), Some("db-n1-highmem-4"));
+
+    // Cover with_memory_reading choosing None, Cloud, and Host
+    let base_obs = obs(20.0, 30.0, None);
+    assert!(with_memory_reading(&base_obs, None)
+        .memory_peak_percent
+        .is_none());
+    let host_mem = MemoryReading {
+        source: MemorySource::Host,
+        peak_percent: Some(42.0),
+        samples: 500,
+        observed_hours: 200.0,
+        host: Some(MemoryHost {
+            id: "h1".into(),
+            name: "web-1".into(),
+        }),
+    };
+    let merged_host = with_memory_reading(&base_obs, Some(&host_mem));
+    assert_eq!(merged_host.memory_source, Some(MemorySource::Host));
+    assert!(merged_host.memory_host.is_some());
     Ok(())
 }

@@ -1086,3 +1086,82 @@ pub(super) async fn load_custom_channel_person(
         email: String::new(),
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::pg_store::PgCoreStore;
+    use crate::state::{CoreDomainConfig, UserRecord};
+    use crate::{CoreStore, UserStore};
+    use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
+
+    #[tokio::test]
+    async fn two_factor_backup_codes_and_custom_channel_person_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let uid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Alice Sec', 'alice-sec@example.test', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(uid)
+        .bind(format!("as-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+
+        // load_custom_channel_person: found user, missing user, invalid UUID, None
+        let found = load_custom_channel_person(&pool, Some(&uid.to_string())).await;
+        assert_eq!(found.name, "Alice Sec");
+        assert_eq!(found.email, "alice-sec@example.test");
+        let missing = load_custom_channel_person(&pool, Some(&Uuid::new_v4().to_string())).await;
+        assert!(missing.email.is_empty());
+        let bad = load_custom_channel_person(&pool, Some("not-a-uuid")).await;
+        assert_eq!(bad.id, "not-a-uuid");
+        let none_p = load_custom_channel_person(&pool, None).await;
+        assert!(none_p.id.is_empty());
+
+        // PgCoreStore backed generate_user_backup_codes: create (0 replaced) + regenerate (all used -> >0 replaced) -> hits security email path!
+        let store = Arc::new(PgCoreStore::new(pool));
+        let mut u = UserRecord::new(uid.to_string(), "alice-sec@example.test", "Alice Sec");
+        u.enable_two_factor_auth = true;
+        store.upsert_user(u).await?;
+        let auth = Arc::new(InMemoryAuthResolver::new("sec-test-secret"));
+        let session_id = Uuid::new_v4().to_string();
+        let tok = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.to_string(),
+            session_id: Some(session_id),
+            is_master_admin: false,
+            exp: Some((chrono::Utc::now() + chrono::Duration::hours(1)).timestamp()),
+        })?;
+        let store_dyn: Arc<dyn CoreStore> = Arc::clone(&store) as _;
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            auth,
+            store_dyn,
+        ));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {tok}").parse()?,
+        );
+        // 1. Initial creation (replaced_code_count == 0)
+        let r1 = generate_user_backup_codes(
+            State(Arc::clone(&state)),
+            headers.clone(),
+            Query(HashMap::new()),
+        )
+        .await?;
+        assert_eq!(r1.status(), StatusCode::OK);
+        // 2. Mark existing codes used (backup_code_hashes empty, total_count > 0) so regeneration runs without reauth and hits Regenerated email branch
+        if let Some(mut u2) = store.get_user(&uid.to_string()).await? {
+            u2.backup_code_hashes.clear();
+            u2.backup_codes_total_count = 10;
+            store.upsert_user(u2).await?;
+        }
+        let r2 = generate_user_backup_codes(State(state), headers, Query(HashMap::new())).await?;
+        assert_eq!(r2.status(), StatusCode::OK);
+        Ok(())
+    }
+}

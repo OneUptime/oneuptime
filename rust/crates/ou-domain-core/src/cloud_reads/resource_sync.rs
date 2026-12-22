@@ -760,6 +760,8 @@ pub async fn sync_inventory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
+    use serde_json::Map;
 
     #[test]
     fn a_summary_names_the_most_first_then_by_name() {
@@ -786,5 +788,194 @@ mod tests {
         assert!(!has_more(500, 500, false));
         assert!(!has_more(501, 0, false));
         assert!(!has_more(900, 200, true));
+    }
+
+    #[tokio::test]
+    async fn resource_sync_and_sync_inventory_pg_lifecycle_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let conn1 = Uuid::new_v4();
+        let conn2 = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'ResSync', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("rs-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        for (cid, name) in [(conn1, "AWS 1"), (conn2, "AWS 2")] {
+            sqlx::query(
+                r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "secrets", "isEnabled", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, 'aws', '{}'::jsonb, TRUE, NOW(), NOW(), 1)"#,
+            )
+            .bind(cid)
+            .bind(pid)
+            .bind(name)
+            .execute(&pool)
+            .await?;
+        }
+
+        let make_res = |id: &str| {
+            let mut attrs = BTreeMap::new();
+            attrs.insert("resource.cloud.provider".into(), "aws".into());
+            attrs.insert("resource.cloud.account.id".into(), "111122223333".into());
+            attrs.insert("resource.cloud.region".into(), "us-east-1".into());
+            attrs.insert("Namespace".into(), "AWS/EC2".into());
+            attrs.insert("MetricName".into(), "CPUUtilization".into());
+            attrs.insert("Dimensions.InstanceId".into(), id.into());
+            MonitoredResource::of("amazonaws.com/AWS/EC2/CPUUtilization", &attrs)
+        };
+        let r1 = make_res("i-001").ok_or("r1")?;
+        let r2 = make_res("i-002").ok_or("r2")?;
+        let r3 = make_res("i-003").ok_or("r3")?;
+
+        // Seed an unheld row for r2 and another connection's row for r3
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" (
+                   "_id", "projectId", "cloudConnectionId", "name", "slug", "resourceIdentifier",
+                   "cloudProvider", "cloudResourceType", "cloudRegion", "cloudAccountId",
+                   "cloudResourceKind", "isArchived", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $3, NULL, 'i-002', $4, $5, 'aws', 'AWS::EC2::Instance', 'us-east-1', '111122223333', 'resource', FALSE, NOW(), NOW(), 1),
+                        ($2, $3, $6, 'i-003', $7, $8, 'aws', 'AWS::EC2::Instance', 'us-east-1', '111122223333', 'resource', FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(format!("unheld-{}", Uuid::new_v4().simple()))
+        .bind(r2.identifier())
+        .bind(conn2)
+        .bind(format!("other-{}", Uuid::new_v4().simple()))
+        .bind(r3.identifier())
+        .execute(&pool)
+        .await?;
+
+        // 1. sync: creates r1, links unheld r2, skips conn2's r3, deduplicates r1
+        let discovered = vec![
+            DiscoveredResource {
+                resource: r1.clone(),
+                display_name: Some("web-1".into()),
+            },
+            DiscoveredResource {
+                resource: r1.clone(),
+                display_name: None,
+            },
+            DiscoveredResource {
+                resource: r2.clone(),
+                display_name: None,
+            },
+            DiscoveredResource {
+                resource: r3.clone(),
+                display_name: None,
+            },
+        ];
+        let reported = HashSet::from([r1.identifier()]);
+        let s1 = sync(
+            &pool,
+            pid,
+            conn1,
+            &[],
+            &discovered,
+            &reported,
+            &["111122223333".to_string()],
+            &|_| true,
+        )
+        .await?;
+        assert_eq!(s1.new_resources, 2);
+        assert_eq!(s1.resource_count, 2);
+
+        // 2. sync_inventory: lists r1 with tags (changed -> record_listing), omits r2 -> archives r2!
+        let now = Utc::now();
+        let inv_item = InventoryItem {
+            resource: r1.clone(),
+            display_name: Some("web-1".into()),
+            tags: BTreeMap::from([("env".into(), "prod".into())]),
+            properties: Map::new(),
+            relationships: Vec::new(),
+            endpoints: Vec::new(),
+        };
+        let complete = vec![CompleteListing {
+            account_id: "111122223333".into(),
+            resource_types: vec!["AWS::EC2::Instance".into()],
+            regions: Some(vec!["us-east-1".into()]),
+        }];
+        let si1 = sync_inventory(
+            &pool,
+            pid,
+            conn1,
+            &[inv_item.clone(), inv_item.clone()],
+            &complete,
+            now,
+        )
+        .await?;
+        assert_eq!(si1.archived_resources, 1);
+
+        // 3. Second sync_inventory with identical item -> hits unchanged fingerprint path (mark_listed_unchanged)!
+        let si2 = sync_inventory(&pool, pid, conn1, &[inv_item], &complete, now).await?;
+        assert_eq!(si2.archived_resources, 0);
+        assert_eq!(si2.resource_count, 1);
+
+        // 4. Re-discover r2 through sync_inventory (already owned archived row -> linked_by_identifier branch) + new r4
+        let r4 = make_res("i-004").ok_or("r4")?;
+        let si3 = sync_inventory(
+            &pool,
+            pid,
+            conn1,
+            &[
+                InventoryItem {
+                    resource: r2.clone(),
+                    display_name: None,
+                    tags: BTreeMap::new(),
+                    properties: Map::new(),
+                    relationships: Vec::new(),
+                    endpoints: Vec::new(),
+                },
+                InventoryItem {
+                    resource: r4.clone(),
+                    display_name: Some("web-4".into()),
+                    tags: BTreeMap::new(),
+                    properties: Map::new(),
+                    relationships: Vec::new(),
+                    endpoints: Vec::new(),
+                },
+            ],
+            &[],
+            now,
+        )
+        .await?;
+        assert_eq!(si3.new_resources, 1);
+
+        // 5. sync archives r4 when only r1 is discovered & account completely listed
+        let held = load_linked(&pool, pid, conn1)
+            .await?
+            .into_iter()
+            .map(|row| HeldRow {
+                id: row.id,
+                resource_identifier: row.resource_identifier,
+                cloud_resource_type: row.cloud_resource_type,
+                cloud_account_id: row.cloud_account_id,
+                is_archived: row.is_archived,
+            })
+            .collect::<Vec<_>>();
+        let s2 = sync(
+            &pool,
+            pid,
+            conn1,
+            &held,
+            &[DiscoveredResource {
+                resource: r1,
+                display_name: None,
+            }],
+            &HashSet::new(),
+            &["111122223333".to_string()],
+            &|_| true,
+        )
+        .await?;
+        assert!(s2.archived_resources >= 1);
+        assert!(resource_budget_warning().contains("CLOUD_RESOURCE_AUTO_CREATE_BUDGET"));
+        Ok(())
     }
 }

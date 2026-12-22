@@ -1526,4 +1526,46 @@ mod tests {
         assert_eq!(reached["status"], "done");
         assert!(finished);
     }
+
+    #[tokio::test]
+    async fn setup_checklist_debug_failing_push_row_and_health_server_setup_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(crate::state::InMemoryCoreStore::new());
+        let auth = Arc::new(ou_base_api::InMemoryAuthResolver::new("sc-secret"));
+        let store_dyn: Arc<dyn crate::state::CoreStore> = Arc::clone(&store) as _;
+        let state =
+            CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), auth, store_dyn);
+        let checklist = state.setup_checklist();
+        assert!(format!("{checklist:?}").contains("SetupChecklist"));
+
+        // push_row with failing state & not-set-up state
+        let failing_push = json!({
+            "state": "failing",
+            "failingSince": "2026-12-18T09:00:00Z",
+            "lastFailure": "VAPID key mismatch",
+            "isUndelivered": true
+        });
+        let (fail_row, fail_done) = checklist.push_row(&failing_push, true, &Choices::default());
+        assert_eq!(fail_row["status"], "failing");
+        assert!(!fail_done);
+        assert!(fail_row["installKind"].is_string());
+
+        let ok_push = json!({"state": "working"});
+        let (ok_row, ok_done) = checklist.push_row(&ok_push, true, &Choices::default());
+        assert_eq!(ok_row["status"], "done");
+        assert!(ok_done);
+
+        // HealthServerSetup Debug + ServerSetupSource::checklist
+        let health = HealthServerSetup::new(
+            store,
+            state.config.clone(),
+            Arc::clone(&state.enterprise_features),
+            Arc::clone(&state.server_alert_tests),
+            "all",
+        );
+        assert!(format!("{health:?}").contains("HealthServerSetup"));
+        let ans = health.checklist().await?;
+        assert!(ans.get("checks").is_some());
+        Ok(())
+    }
 }

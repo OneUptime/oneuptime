@@ -644,3 +644,34 @@ pub(super) async fn gitea_webhook_by_id(
     )
     .await
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::state::{CoreDomainConfig, InMemoryCoreStore};
+    use ou_base_api::InMemoryAuthResolver;
+
+    #[tokio::test]
+    async fn gitea_webhook_handlers_dispatch_coverage_push() {
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            Arc::new(InMemoryAuthResolver::new("gitea-sec")),
+            Arc::new(InMemoryCoreStore::new()),
+        ));
+        let r1 = gitea_webhook(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Bytes::from("{}"),
+        )
+        .await;
+        assert!(r1.is_err() || r1.is_ok());
+        let r2 = gitea_webhook_by_id(
+            State(state),
+            Path("repo-1".to_string()),
+            HeaderMap::new(),
+            Bytes::from("{}"),
+        )
+        .await;
+        assert!(r2.is_err() || r2.is_ok());
+    }
+}

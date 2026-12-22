@@ -178,5 +178,19 @@ mod tests {
         );
         assert!(!is_valid("10.*.0.1"));
         assert!(!is_valid("10.0.0"));
+
+        // Additional edge branches: empty, too long, /0, /32, /31, out-of-range octet in CIDR & range
+        assert!(parse("   ").is_err());
+        assert!(parse(&"1".repeat(MAX_TARGET_LENGTH + 1)).is_err());
+        assert_eq!(
+            parse("0.0.0.0/0").map(|t| t.host_count()),
+            Ok((1u64 << 32) - 2)
+        );
+        assert_eq!(parse("10.0.0.1/32").map(|t| t.host_count()), Ok(1));
+        assert_eq!(parse("10.0.0.0/31").map(|t| t.host_count()), Ok(2));
+        assert!(parse("10.0.0/24").is_err());
+        assert!(parse("256.0.0.0/24").is_err());
+        assert!(parse("10.256.0.1").is_err());
+        assert!(parse("10.0-256.0.1").is_err());
     }
 }

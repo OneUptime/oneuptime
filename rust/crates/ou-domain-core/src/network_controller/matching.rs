@@ -712,5 +712,47 @@ mod tests {
             !matches.contains_key("d"),
             "an address with another name is no match"
         );
+
+        // MAC block helpers, contradiction checks, and NameAndMacBlock rule
+        assert!(is_in_mac_block("aa:bb:cc:00:00:00", "aa:bb:cc:00:00:05"));
+        assert!(!is_in_mac_block("aa:bb:cc:00:00:00", "ff:ff:ff:00:00:00"));
+        assert!(!is_in_mac_block("not-a-mac", "aa:bb:cc:00:00:00"));
+
+        let block_devices = vec![
+            device("Q10", "switch", "10.0.1.1", "aa:bb:cc:00:10:00", "HQ"),
+            device("Q11", "switch", "10.0.1.2", "aa:bb:cc:00:20:00", "HQ"),
+        ];
+        let block_candidates = vec![
+            // Unique name + MAC inside Q10's block (+3) -> NameAndMacBlock match!
+            InventoryCandidate {
+                id: "m-block".to_string(),
+                name: Some("DEV-Q10".to_string()),
+                mac_address: Some("aa:bb:cc:00:10:03".to_string()),
+                ..InventoryCandidate::default()
+            },
+            // Contradicted by different serial number -> rejected
+            InventoryCandidate {
+                id: "m-bad-serial".to_string(),
+                serial_number: Some("OTHER-SERIAL".to_string()),
+                name: Some("DEV-Q11".to_string()),
+                mac_address: Some("aa:bb:cc:00:20:01".to_string()),
+                ..InventoryCandidate::default()
+            },
+            // Contradicted by out-of-block MAC -> rejected
+            InventoryCandidate {
+                id: "m-bad-mac".to_string(),
+                name: Some("DEV-Q11".to_string()),
+                hostname: Some("10.0.1.2".to_string()),
+                mac_address: Some("11:22:33:44:55:66".to_string()),
+                ..InventoryCandidate::default()
+            },
+        ];
+        let block_matches = match_controller_devices(&block_devices, &block_candidates);
+        assert_eq!(
+            block_matches.get("m-block").map(|m| m.rule),
+            Some(MatchRule::NameAndMacBlock)
+        );
+        assert!(!block_matches.contains_key("m-bad-serial"));
+        assert!(!block_matches.contains_key("m-bad-mac"));
     }
 }

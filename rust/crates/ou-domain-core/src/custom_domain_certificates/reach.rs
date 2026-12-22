@@ -509,4 +509,98 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn reach_and_check_cname_edge_cases_cover_live_reach_loops_and_dns_failures(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // LiveDomainReach error branches: bad URL, private IP blocked vs allowed, empty/unresolvable host
+        let strict = LiveDomainReach::new(true);
+        assert!(strict.get("not-a-url", "Domain").await.is_err());
+        let priv_err = strict.get("http://10.0.0.1/v", "Domain").await;
+        assert!(priv_err.is_err_and(|m| m.contains("is not allowed")));
+
+        let no_host = Url::parse("mailto:a@b.test")?;
+        assert!(strict.allowed_addresses(&no_host, "Domain").await.is_err());
+        assert!(strict
+            .allowed_addresses(&Url::parse("http://93.184.216.34/")?, "Domain")
+            .await
+            .is_ok());
+        assert!(LiveDomainReach::new(false)
+            .allowed_addresses(&Url::parse("http://10.0.0.1/")?, "Domain")
+            .await
+            .is_ok());
+        assert!(strict
+            .allowed_addresses(
+                &Url::parse("http://nonexistent-host.invalid.example/")?,
+                "Domain"
+            )
+            .await
+            .is_err());
+        // Localhost resolves to loopback -> blocked by egress guard
+        assert!(strict
+            .allowed_addresses(&Url::parse("http://localhost/")?, "Domain")
+            .await
+            .is_err());
+
+        // LiveDnsResolver trait wrapper
+        let live_dns = LiveDnsResolver::from_system_resolv_conf();
+        let _ = DnsLookup::resolve_cname(&live_dns, "nonexistent.invalid").await;
+        let _ = DnsLookup::resolve_addresses(&live_dns, "nonexistent.invalid").await;
+
+        // check_cname: reached with empty target -> Found; reached with look_up_dns_even_when_reached -> checks DNS too
+        let mut reached = Answers::default();
+        reached
+            .statuses
+            .insert("https://status.acme.test/v/t".to_string(), Ok(200));
+        reached
+            .statuses
+            .insert("http://status.acme.test/v/t".to_string(), Ok(502));
+        let empty_target = check_cname(&reached, &reached, &request(""), Utc::now()).await;
+        assert_eq!(empty_target.outcome, DnsRecordCheckOutcome::Found);
+        assert_eq!(empty_target.reached_oneuptime, Some(true));
+
+        let mut req_also_dns = request("oneuptime.test");
+        req_also_dns.look_up_dns_even_when_reached = true;
+        reached
+            .cnames
+            .insert("status.acme.test".to_string(), cname("other.test"));
+        let also = check_cname(&reached, &reached, &req_also_dns, Utc::now()).await;
+        assert_eq!(also.outcome, DnsRecordCheckOutcome::Found);
+        assert_eq!(also.found_values, vec!["other.test"]);
+
+        // CNAME loop terminates without spinning
+        let mut loopy = Answers::default();
+        loopy
+            .cnames
+            .insert("status.acme.test".to_string(), cname("a.test"));
+        loopy
+            .cnames
+            .insert("a.test".to_string(), cname("status.acme.test"));
+        let (chain, hit, fail) =
+            follow_cname_chain(&loopy, "status.acme.test", "target.test").await;
+        assert!(!hit);
+        assert!(fail.is_none());
+        assert_eq!(chain, vec!["a.test", "status.acme.test"]);
+
+        // First-hop NoAnswer -> LookupFailed with lookup_error preserved
+        let mut timeout_dns = Answers::default();
+        timeout_dns.cnames.insert(
+            "status.acme.test".to_string(),
+            DnsLookupAnswer {
+                values: Vec::new(),
+                failure: Some(DnsLookupFailure::NoAnswer),
+                error_code: Some("SERVFAIL".to_string()),
+            },
+        );
+        let failed = check_cname(
+            &timeout_dns,
+            &timeout_dns,
+            &request("oneuptime.test"),
+            Utc::now(),
+        )
+        .await;
+        assert_eq!(failed.outcome, DnsRecordCheckOutcome::LookupFailed);
+        assert_eq!(failed.lookup_error.as_deref(), Some("SERVFAIL"));
+        Ok(())
+    }
 }

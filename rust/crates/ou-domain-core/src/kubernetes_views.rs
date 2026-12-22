@@ -807,3 +807,121 @@ fn part_answer(
         "isPodsTruncated": is_pods_truncated,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn kubernetes_views_part_and_needs_attention_pvc_owner_pod_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let cid = Uuid::new_v4();
+        let now = Utc::now();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'K8sViews', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("kv-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "KubernetesCluster"
+               ("_id", "projectId", "name", "slug", "clusterIdentifier", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'prod', $3, 'prod-1', NOW(), NOW(), 1)"#,
+        )
+        .bind(cid)
+        .bind(pid)
+        .bind(format!("kc-{}", cid.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Seed Namespace, ConfigMap (non-pod kind), Deployment, Pod, and flagged PVC owned by Pod
+        for (kind, ns, name, phase, severity, owners, spec) in [
+            (
+                "Namespace",
+                "",
+                "apps",
+                Some("Active"),
+                "healthy",
+                None,
+                None,
+            ),
+            ("ConfigMap", "apps", "app-cfg", None, "healthy", None, None),
+            ("Deployment", "apps", "web", None, "healthy", None, None),
+            (
+                "Pod",
+                "apps",
+                "web-0",
+                Some("CrashLoopBackOff"),
+                "critical",
+                Some(json!({"items": [{"kind": "Deployment", "name": "web"}]})),
+                Some(json!({"volumes": [{"persistentVolumeClaim": {"claimName": "data-vol"}}]})),
+            ),
+            (
+                "PersistentVolumeClaim",
+                "apps",
+                "ephemeral-vol",
+                Some("Pending"),
+                "warning",
+                Some(json!({"items": [{"kind": "Pod", "name": "web-0"}]})),
+                None,
+            ),
+            (
+                "PersistentVolumeClaim",
+                "apps",
+                "data-vol",
+                Some("Pending"),
+                "warning",
+                None,
+                None,
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "KubernetesResource" (
+                       "_id", "projectId", "kubernetesClusterId", "kind", "namespaceKey", "name",
+                       "phase", "healthSeverity", "ownerReferences", "spec", "lastSeenAt",
+                       "createdAt", "updatedAt", "version"
+                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(cid)
+            .bind(kind)
+            .bind(ns)
+            .bind(name)
+            .bind(phase)
+            .bind(severity)
+            .bind(owners)
+            .bind(spec)
+            .bind(now)
+            .execute(&pool)
+            .await?;
+        }
+
+        // 1. needs_attention covers PVC owner Pod lookup & volume-mount Pod lookup
+        let attn = needs_attention(&pool, pid, cid, now).await?;
+        assert!(attn.get("findings").and_then(Value::as_array).is_some());
+
+        // 2. part() for missing object -> null part
+        let missing = part(&pool, pid, cid, "Pod", "none", Some("apps")).await?;
+        assert!(missing["part"].is_null());
+
+        // 3. part() for Namespace -> part_namespace
+        let ns_part = part(&pool, pid, cid, "Namespace", "apps", None).await?;
+        assert_eq!(ns_part["part"]["name"], "apps");
+
+        // 4. part() for ConfigMap (not in KINDS_WITH_PODS) -> empty pods early return
+        let cm_part = part(&pool, pid, cid, "ConfigMap", "app-cfg", Some("apps")).await?;
+        assert_eq!(cm_part["pods"], json!([]));
+
+        // 5. part() for Deployment -> fetches pod candidates
+        let dep_part = part(&pool, pid, cid, "Deployment", "web", Some("apps")).await?;
+        assert_eq!(dep_part["part"]["name"], "web");
+        Ok(())
+    }
+}

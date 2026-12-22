@@ -1631,4 +1631,404 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn telemetry_budget_metrics_coverage_push_notices_and_live_sweep(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helpers: metric_description/unit across suffixes, notice variants (Team Warning/Exhausted, Total Warning, Project Warning/Exhausted, Key Warning)
+        assert!(!metric_description(metric::USED_BYTES).is_empty());
+        assert!(!metric_description(metric::USED_PERCENT).is_empty());
+        assert!(!metric_description(metric::DROPPED_BYTES).is_empty());
+        assert!(!metric_description(metric::THROTTLED_REQUESTS).is_empty());
+        assert_eq!(metric_unit(metric::USED_BYTES), "By");
+        assert_eq!(metric_unit(metric::USED_PERCENT), "%");
+        assert_eq!(metric_unit(metric::THROTTLED_REQUESTS), "{request}");
+
+        let resets = Utc
+            .with_ymd_and_hms(2026, 12, 18, 0, 0, 0)
+            .single()
+            .ok_or("resets")?;
+        let counted = DayCounters {
+            used_bytes: 850.0,
+            dropped_bytes: 10.0,
+            dropped_requests: 1.0,
+            throttled_requests: 2.0,
+            warning_crossed_at: Some(1_766_000_000_000),
+            exhausted_at: Some(1_766_001_000_000),
+            warning_notice_sent_at: None,
+            exhausted_notice_sent_at: None,
+        };
+        let team_scope = scope(
+            BudgetScope::Team,
+            Some(BudgetSignal::Metrics),
+            Some(1000.0),
+            Some(source::TEAM),
+        );
+        assert!(notice(
+            NoticeKind::Warning,
+            Some("Acme"),
+            &team_scope,
+            &counted,
+            80.0,
+            resets,
+            None
+        )
+        .is_some());
+        assert!(notice(
+            NoticeKind::Exhausted,
+            Some("Acme"),
+            &team_scope,
+            &counted,
+            80.0,
+            resets,
+            None
+        )
+        .is_some());
+        let total_scope = scope(
+            BudgetScope::Project,
+            None,
+            Some(1000.0),
+            Some(source::INSTANCE),
+        );
+        assert!(notice(
+            NoticeKind::Warning,
+            Some("Acme"),
+            &total_scope,
+            &counted,
+            80.0,
+            resets,
+            None
+        )
+        .is_some());
+        let proj_scope = scope(
+            BudgetScope::Project,
+            Some(BudgetSignal::Logs),
+            Some(1000.0),
+            Some(source::PROJECT),
+        );
+        assert!(notice(
+            NoticeKind::Warning,
+            Some("Acme"),
+            &proj_scope,
+            &counted,
+            80.0,
+            resets,
+            None
+        )
+        .is_some());
+        assert!(notice(
+            NoticeKind::Exhausted,
+            Some("Acme"),
+            &proj_scope,
+            &counted,
+            80.0,
+            resets,
+            None
+        )
+        .is_some());
+        let key_scope = scope(
+            BudgetScope::IngestionKey,
+            Some(BudgetSignal::Logs),
+            Some(1000.0),
+            Some(source::INGESTION_KEY),
+        );
+        assert!(notice(
+            NoticeKind::Warning,
+            Some("Acme"),
+            &key_scope,
+            &counted,
+            80.0,
+            resets,
+            None
+        )
+        .is_some());
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let Some((_ch_db, ch)) =
+            ou_db_ch::testing::fresh_clickhouse_tables(&["MetricItemV3"]).await?
+        else {
+            return Ok(());
+        };
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let local_cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(1000));
+
+        // usage_page_link variants (missing HOST, http, https)
+        let mut deps_https =
+            ExecutorDeps::new(pool.clone(), Arc::clone(&service), Arc::clone(&local_cache));
+        deps_https.env = Arc::new(ou_config::EnvSource::from_pairs([
+            ("HOST", "status.acme.test/"),
+            ("HTTP_PROTOCOL", "https"),
+        ]));
+        assert_eq!(
+            usage_page_link(&deps_https, "p1").as_deref(),
+            Some("https://status.acme.test/dashboard/p1/settings/usage-history")
+        );
+        let mut deps_http = deps_https.clone();
+        deps_http.env = Arc::new(ou_config::EnvSource::from_pairs([("HOST", "localhost")]));
+        assert_eq!(
+            usage_page_link(&deps_http, "p1").as_deref(),
+            Some("http://localhost/dashboard/p1/settings/usage-history")
+        );
+        let mut deps_no_host = deps_https.clone();
+        deps_no_host.env = Arc::new(ou_config::EnvSource::default());
+        assert!(usage_page_link(&deps_no_host, "p1").is_none());
+
+        // retention_days default & custom GlobalConfig value
+        assert_eq!(retention_days(&pool).await, DEFAULT_RETENTION_DAYS);
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "monitorMetricRetentionInDays", "createdAt", "updatedAt", "version")
+               VALUES ('00000000-0000-0000-0000-000000000000', 45, NOW(), NOW(), 1)
+               ON CONFLICT ("_id") DO UPDATE SET "monitorMetricRetentionInDays" = 45"#,
+        )
+        .execute(&pool)
+        .await?;
+        assert_eq!(retention_days(&pool).await, 45);
+
+        // Execute job without ClickHouse -> returns HandlerError::Failed
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps_no_host);
+        let spec =
+            ou_workers::catalog::find_job_spec(PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS, false)
+                .ok_or("missing budget metrics spec")?;
+        let ctx = WorkerJobContext::new(
+            PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS,
+            ou_workers::queues::QueueName::Worker,
+            json!({}),
+            ou_workers::execution::JobDeadline::with_timeout(std::time::Duration::from_secs(30)),
+        );
+        let exec_no_ch = PublishTelemetryIngestionBudgetMetrics::new(deps_no_host.clone());
+        assert!(exec_no_ch.execute(spec, &ctx).await.is_err());
+
+        // Without Valkey -> COUNTERS_UNAVAILABLE
+        let now = Utc::now();
+        let no_vk = publish_all(
+            &deps_no_host,
+            &ch,
+            now,
+            &|| true,
+            now + ChronoDuration::seconds(30),
+        )
+        .await;
+        assert_eq!(no_vk.stop_reason, stop::COUNTERS_UNAVAILABLE);
+
+        // Live Valkey + PG + ClickHouse sweep publishing MetricItemV3 rows and sending owner notices
+        let valkey_url = std::env::var("OU_TEST_VALKEY_URL")
+            .unwrap_or_else(|_| "redis://127.0.0.1:56379".to_string());
+        if let Ok(vk) = ValkeyCacheBackend::connect(&valkey_url).await {
+            let pid = Uuid::new_v4();
+            let uid = Uuid::new_v4();
+            let team_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "name", "slug", "logsDailyIngestionBudgetInGB", "createdAt", "updatedAt", "version")
+                   VALUES ($1, 'Budget Proj', $2, 1.0, NOW(), NOW(), 1)"#,
+            )
+            .bind(pid)
+            .bind(format!("bm-{}", pid.simple()))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, 'Budget Owner', $3, NOW(), NOW(), 1)"#,
+            )
+            .bind(uid)
+            .bind(format!("owner-{}@example.com", uid.simple()))
+            .bind(format!("owner-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, 'Owners', 'owners', NOW(), NOW(), 1)"#,
+            )
+            .bind(team_id)
+            .bind(pid)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TeamPermission" ("_id", "projectId", "teamId", "permission", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, 'ProjectOwner', NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(team_id)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(team_id)
+            .bind(uid)
+            .execute(&pool)
+            .await?;
+
+            let label_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, 'ProdLabel', 'prod-label', '#ff0000', NOW(), NOW(), 1)"#,
+            )
+            .bind(label_id)
+            .bind(pid)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TelemetryIngestionTeamLabelBudget" ("_id", "projectId", "teamId", "logsDailyIngestionBudgetInGB", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, 2.0, NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(team_id)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TelemetryIngestionTeamLabelBudget" ("_id", "projectId", "labelId", "logsDailyIngestionBudgetInGB", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, 3.0, NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(label_id)
+            .execute(&pool)
+            .await?;
+            let tl_members = vec![
+                ActiveMember {
+                    project_id: pid.to_string(),
+                    signal_slug: "logs".to_string(),
+                    scope: BudgetScope::Team,
+                    scope_id: team_id.to_string(),
+                },
+                ActiveMember {
+                    project_id: pid.to_string(),
+                    signal_slug: "logs".to_string(),
+                    scope: BudgetScope::Label,
+                    scope_id: label_id.to_string(),
+                },
+            ];
+            let tl_owners = read_team_and_label_budgets(&pool, &tl_members).await?;
+            assert_eq!(tl_owners.len(), 2);
+
+            // Write unique future budget day in Valkey so we never collide with parallel suites, then clean up!
+            let test_now = Utc
+                .with_ymd_and_hms(2039, 11, 20, 12, 0, 0)
+                .single()
+                .ok_or("test_now")?;
+            let day = compute_budget_day(test_now, None, None);
+            let active_key = budget_active_set_key(&day.id);
+            let member_warn = format!("{pid}|project|{pid}|logs");
+            let member_exh = format!("{pid}|project|{pid}|total");
+            let day_key_warn = budget_day_key(&day.id, "project", &pid.to_string(), "logs");
+            let day_key_exh = budget_day_key(&day.id, "project", &pid.to_string(), "total");
+
+            let client = vk.client().clone();
+            let _: i64 = client
+                .custom(
+                    CustomCommand::new_static("SADD", ClusterHash::FirstKey, false),
+                    vec![active_key.clone(), member_warn.clone(), member_exh.clone()],
+                )
+                .await?;
+            let _: i64 = client
+                .custom(
+                    CustomCommand::new_static("HSET", ClusterHash::FirstKey, false),
+                    vec![
+                        day_key_warn.clone(),
+                        "used".to_string(),
+                        "900000000".to_string(),
+                        "warnedAt".to_string(),
+                        "1766000000000".to_string(),
+                    ],
+                )
+                .await?;
+            let _: i64 = client
+                .custom(
+                    CustomCommand::new_static("HSET", ClusterHash::FirstKey, false),
+                    vec![
+                        day_key_exh.clone(),
+                        "used".to_string(),
+                        "2000000000".to_string(),
+                        "exhaustedAt".to_string(),
+                        "1766001000000".to_string(),
+                    ],
+                )
+                .await?;
+
+            let mut deps_live =
+                ExecutorDeps::new(pool.clone(), Arc::clone(&service), Arc::clone(&local_cache));
+            deps_live.env = Arc::new(ou_config::EnvSource::from_pairs([(
+                "HOST",
+                "status.acme.test",
+            )]));
+            deps_live.valkey = Some(Arc::new(vk));
+            deps_live.clickhouse = Some(ch.clone());
+
+            // 1) LOCK_LOST stop reason
+            let lost = publish_all(
+                &deps_live,
+                &ch,
+                test_now,
+                &|| false,
+                Utc::now() + ChronoDuration::seconds(30),
+            )
+            .await;
+            assert_eq!(lost.stop_reason, stop::LOCK_LOST);
+
+            // 2) DEADLINE stop reason
+            let expired = publish_all(
+                &deps_live,
+                &ch,
+                test_now,
+                &|| true,
+                Utc::now() - ChronoDuration::seconds(5),
+            )
+            .await;
+            assert_eq!(expired.stop_reason, stop::DEADLINE);
+
+            // 3) Full publish_all writing rows to ClickHouse & sending warning notice
+            let ok_sum = publish_all(
+                &deps_live,
+                &ch,
+                test_now,
+                &|| true,
+                Utc::now() + ChronoDuration::seconds(30),
+            )
+            .await;
+            assert_eq!(ok_sum.stop_reason, stop::DONE);
+            assert!(ok_sum.rows_written > 0);
+
+            // 4) Unreachable ClickHouse hits page failure branch
+            let mut bad_ch_cfg = ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1");
+            bad_ch_cfg.request_timeout = std::time::Duration::from_millis(200);
+            let bad_ch = ClickHouseClient::new(bad_ch_cfg)?;
+            let fail_sum = publish_all(
+                &deps_live,
+                &bad_ch,
+                test_now,
+                &|| true,
+                Utc::now() + ChronoDuration::seconds(30),
+            )
+            .await;
+            assert_eq!(fail_sum.pages_failed, 1);
+
+            // 5) Job executor execute() with ClickHouse present succeeds
+            let exec_live = PublishTelemetryIngestionBudgetMetrics::new(deps_live.clone());
+            let job_res = exec_live.execute(spec, &ctx).await?;
+            assert!(job_res
+                .summary
+                .contains(PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS));
+
+            // Clean up all Valkey keys we created
+            let _: i64 = client
+                .custom(
+                    CustomCommand::new_static("DEL", ClusterHash::FirstKey, false),
+                    vec![active_key, day_key_warn, day_key_exh],
+                )
+                .await?;
+        }
+        Ok(())
+    }
 }

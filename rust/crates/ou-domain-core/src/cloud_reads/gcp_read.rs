@@ -1410,6 +1410,11 @@ mod tests {
 
     #[test]
     fn a_filter_names_the_metric_and_its_labels_in_order() {
+        let mut custom = metric("custom.googleapis.com/demo/metric");
+        custom.metric_labels = [("env".to_string(), "prod".to_string())]
+            .into_iter()
+            .collect();
+        assert!(build_filter(&custom).contains("custom.googleapis.com/demo/metric"));
         let mut memory = metric("agent.googleapis.com/memory/percent_used");
         memory.metric_labels = [
             ("state".to_string(), "used".to_string()),
@@ -1521,14 +1526,11 @@ mod tests {
 
         let app = Router::new().route(
             "/{*rest}",
-            post(|Path(rest): Path<String>| async move {
-                if rest.contains("token") {
-                    return (
-                        StatusCode::OK,
-                        json!({"access_token": "gcp-read-tok", "expires_in": 3600}).to_string(),
-                    );
-                }
-                (StatusCode::OK, json!({"data": {"result": []}}).to_string())
+            post(|| async move {
+                (
+                    StatusCode::OK,
+                    json!({"access_token": "gcp-read-tok", "expires_in": 3600}).to_string(),
+                )
             })
             .get(
                 |Path(rest): Path<String>, Query(q): Query<HashMap<String, String>>| async move {
@@ -1640,7 +1642,7 @@ mod tests {
         let added = vec![CloudAddedMetric {
             key: "k-gcp-split".into(),
             provider: "gcp".into(),
-            scope: "resourceType".into(),
+            scope: "type".into(),
             resource_type: "gce_instance".into(),
             cloud_resource_id: None,
             azure_resource_id: None,
@@ -1660,10 +1662,14 @@ mod tests {
         }];
         let now = DateTime::parse_from_rfc3339("2026-12-18T10:05:00Z")?.with_timezone(&Utc);
         let budget = ReadBudget::new(400, std::time::Duration::from_secs(10));
+        let initial_state = Map::from_iter([(
+            "gcpResourceTypesSeen".to_string(),
+            json!({ "shop-prod": { "gce_instance": "2026-12-18T10:00:00Z" } }),
+        )]);
         let res = read_projects(GcpReadAsk {
             clouds: &clouds,
             settings: &settings,
-            state: &Map::new(),
+            state: &initial_state,
             service_name: "gcp-prod",
             connection_id: "conn-1",
             now,
@@ -1676,6 +1682,422 @@ mod tests {
         assert!(res.points_written >= 2);
         assert!(res.next_state.contains_key("gcpOpsAgentSeen"));
         assert!(res.next_state.contains_key("gcpSplitValues"));
+
+        // Zero-budget read_projects hits ReadError::BudgetSpent at sign_in/resolve_projects
+        let empty_budget = ReadBudget::new(0, std::time::Duration::from_secs(10));
+        let spent = read_projects(GcpReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &initial_state,
+            service_name: "gcp-prod",
+            connection_id: "conn-1",
+            now,
+            budget: &empty_budget,
+            added_metrics: &added,
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(!spent.complete);
+        assert!(spent.warnings.iter().any(|w| w == GCP_BUDGET_SPENT_WARNING));
+
+        // Dead server with fresh connection_id exercises sign_in ReadError::Cloud return (line 1131)
+        let dead_clouds = Clouds::local(
+            "http://127.0.0.1:1",
+            AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let fresh_settings = ConnectionSettings {
+            connection_id: Uuid::new_v4(),
+            ..settings.clone()
+        };
+        assert!(read_projects(GcpReadAsk {
+            clouds: &dead_clouds,
+            settings: &fresh_settings,
+            state: &initial_state,
+            service_name: "gcp-dead",
+            connection_id: "conn-dead",
+            now,
+            budget: &budget,
+            added_metrics: &added,
+        })
+        .await
+        .is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gcp_read_coverage_push_promql_unranked_404_org_warning_and_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let der: Pkcs8V1Der<'static> = key.as_der()?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+        );
+        let sa = json!({
+            "client_email": "reader@shop-prod.iam.gserviceaccount.com",
+            "private_key": pem
+        })
+        .to_string();
+
+        // Local mock covering: PromQL rank refusal (400 -> gcpSplitUnranked fallback to list_time_series_over),
+        // PromQL vector hit, 404 metric descriptor skip, partial 500 metric warning, nextPageToken pagination,
+        // and multi-pass resource type + Ops Agent discovery
+        let page_hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let page_hit_srv = std::sync::Arc::clone(&page_hit);
+        let app = Router::new().route(
+            "/{*rest}",
+            post(|Path(rest): Path<String>, body: String| async move {
+                if rest.contains("api/v1/query") {
+                    if body.contains("unranked_metric") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            json!({"error": {"message": "invalid PromQL expression"}}).to_string(),
+                        );
+                    }
+                    return (
+                        StatusCode::OK,
+                        json!({
+                            "status": "success",
+                            "data": {
+                                "resultType": "vector",
+                                "result": [{
+                                    "metric": {
+                                        "route": "/api/v1",
+                                        "instance_id": "1001",
+                                        "zone": "us-central1-a"
+                                    },
+                                    "value": [1766052000, "42"]
+                                }]
+                            }
+                        })
+                        .to_string(),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    json!({ "access_token": "gcp-tok-2", "expires_in": 3600 }).to_string(),
+                )
+            })
+            .get(
+                move |Path(rest): Path<String>, Query(q): Query<HashMap<String, String>>| {
+                    let page_hit_srv = std::sync::Arc::clone(&page_hit_srv);
+                    async move {
+                        if rest.contains("timeSeries") {
+                            let filter = q.get("filter").map(String::as_str).unwrap_or("");
+                            if filter.contains("compute.googleapis.com/instance/cpu/utilization") {
+                                if !q.contains_key("pageToken")
+                                    && !page_hit_srv.swap(true, std::sync::atomic::Ordering::SeqCst)
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        json!({
+                                            "timeSeries": [{
+                                                "metric": {
+                                                    "type": "compute.googleapis.com/instance/cpu/utilization",
+                                                    "labels": { "instance_name": "vm-alpha" }
+                                                },
+                                                "resource": {
+                                                    "type": "gce_instance",
+                                                    "labels": {
+                                                        "project_id": "shop-prod",
+                                                        "instance_id": "1001",
+                                                        "zone": "us-central1-a"
+                                                    }
+                                                },
+                                                "metadata": {
+                                                    "systemLabels": { "name": "vm-alpha" }
+                                                },
+                                                "points": [{
+                                                    "interval": { "endTime": "2026-12-18T10:00:00Z" },
+                                                    "value": { "doubleValue": 0.42 }
+                                                }]
+                                            }],
+                                            "nextPageToken": "page-2"
+                                        })
+                                        .to_string(),
+                                    );
+                                }
+                                return (
+                                    StatusCode::OK,
+                                    json!({
+                                        "timeSeries": [{
+                                            "metric": {
+                                                "type": "compute.googleapis.com/instance/cpu/utilization",
+                                                "labels": { "instance_name": "vm-beta" }
+                                            },
+                                            "resource": {
+                                                "type": "gce_instance",
+                                                "labels": {
+                                                    "project_id": "shop-prod",
+                                                    "instance_id": "1002",
+                                                    "zone": "us-central1-a"
+                                                }
+                                            },
+                                            "points": [{
+                                                "interval": { "endTime": "2026-12-18T10:00:00Z" },
+                                                "value": { "doubleValue": 0.55 }
+                                            }]
+                                        }]
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                            if filter.contains("compute.googleapis.com/instance/network/received_bytes_count") {
+                                // 404 metric descriptor not found -> treated as empty
+                                return (
+                                    StatusCode::NOT_FOUND,
+                                    json!({"error": {"message": "Cannot find metric"}}).to_string(),
+                                );
+                            }
+                            if filter.contains("compute.googleapis.com/instance/disk/read_bytes_count") {
+                                // 500 -> recorded as warning (not fatal since other metrics succeeded)
+                                return (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    json!({"error": {"message": "backend transient"}}).to_string(),
+                                );
+                            }
+                            if filter.contains("custom.googleapis.com/unranked_metric") {
+                                return (
+                                    StatusCode::OK,
+                                    json!({
+                                        "timeSeries": [{
+                                            "metric": {
+                                                "type": "custom.googleapis.com/unranked_metric",
+                                                "labels": { "code": "200" }
+                                            },
+                                            "resource": {
+                                                "type": "gce_instance",
+                                                "labels": {
+                                                    "project_id": "shop-prod",
+                                                    "instance_id": "1001",
+                                                    "zone": "us-central1-a"
+                                                }
+                                            },
+                                            "points": [{
+                                                "interval": { "endTime": "2026-12-18T10:00:00Z" },
+                                                "value": { "int64Value": "7" }
+                                            }]
+                                        }]
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                            if filter.contains("custom.googleapis.com/ranked_metric") {
+                                return (
+                                    StatusCode::OK,
+                                    json!({
+                                        "timeSeries": [{
+                                            "metric": {
+                                                "type": "custom.googleapis.com/ranked_metric",
+                                                "labels": { "route": "/api/v1" }
+                                            },
+                                            "resource": {
+                                                "type": "gce_instance",
+                                                "labels": {
+                                                    "project_id": "shop-prod",
+                                                    "instance_id": "1001",
+                                                    "zone": "us-central1-a"
+                                                }
+                                            },
+                                            "points": [{
+                                                "interval": { "endTime": "2026-12-18T10:00:00Z" },
+                                                "value": { "int64Value": "15" }
+                                            }]
+                                        }]
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                            return (StatusCode::OK, json!({ "timeSeries": [] }).to_string());
+                        }
+                        (StatusCode::OK, json!({}).to_string())
+                    }
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let now = DateTime::parse_from_rfc3339("2026-12-18T10:05:00Z")?.with_timezone(&Utc);
+        let settings = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "gcp".into(),
+            config: Map::from_iter([
+                ("readScope".into(), json!("organization")),
+                ("organizationId".into(), json!("123456789")),
+            ]),
+            secrets: Map::from_iter([("serviceAccountJson".into(), json!(sa))]),
+        };
+        let initial_state = Map::from_iter([
+            (
+                "organizationListedAt".into(),
+                json!("2026-12-18T09:00:00.000Z"),
+            ),
+            (
+                "organizationAccounts".into(),
+                json!([{"id": "shop-prod", "name": "Shop Prod"}]),
+            ),
+            ("organizationAccountCount".into(), json!(200)),
+            (
+                "gcpResourceTypesSeen".into(),
+                json!({ "shop-prod": { "gce_instance": "2026-12-18T09:50:00.000Z" } }),
+            ),
+        ]);
+        let added = vec![
+            CloudAddedMetric {
+                key: "k-unranked".into(),
+                provider: "gcp".into(),
+                scope: "type".into(),
+                resource_type: "gce_instance".into(),
+                cloud_resource_id: None,
+                azure_resource_id: None,
+                account_id: Some("shop-prod".into()),
+                region: None,
+                dimensions: None,
+                resource_labels: None,
+                namespace: None,
+                name: "custom.googleapis.com/unranked_metric".into(),
+                aggregation: "ALIGN_MEAN".into(),
+                grain: None,
+                unit: "1".into(),
+                split_by: Some("code".into()),
+                resource_label_keys: Some(vec!["instance_id".into(), "zone".into()]),
+                added_at: "2026-12-01T00:00:00Z".into(),
+                added_by_user_id: None,
+            },
+            CloudAddedMetric {
+                key: "k-ranked".into(),
+                provider: "gcp".into(),
+                scope: "type".into(),
+                resource_type: "gce_instance".into(),
+                cloud_resource_id: None,
+                azure_resource_id: None,
+                account_id: Some("shop-prod".into()),
+                region: None,
+                dimensions: None,
+                resource_labels: None,
+                namespace: None,
+                name: "custom.googleapis.com/ranked_metric".into(),
+                aggregation: "ALIGN_MEAN".into(),
+                grain: None,
+                unit: "1".into(),
+                split_by: Some("route".into()),
+                resource_label_keys: Some(vec!["instance_id".into(), "zone".into()]),
+                added_at: "2026-12-01T00:00:00Z".into(),
+                added_by_user_id: None,
+            },
+        ];
+
+        let budget = ReadBudget::new(400, std::time::Duration::from_secs(10));
+        let res = read_projects(GcpReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &initial_state,
+            service_name: "gcp-org",
+            connection_id: "conn-org",
+            now,
+            budget: &budget,
+            added_metrics: &added,
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(res.resources.len() >= 2);
+        assert!(res.next_state.contains_key("gcpSplitUnranked"));
+        assert!(!res.warnings.is_empty());
+
+        // Second pass with already-learned split values + budget exhausted path
+        let tiny_budget = ReadBudget::new(1, std::time::Duration::from_secs(10));
+        let res2 = read_projects(GcpReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &res.next_state,
+            service_name: "gcp-org",
+            connection_id: "conn-org",
+            now: now + chrono::Duration::minutes(10),
+            budget: &tiny_budget,
+            added_metrics: &added,
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(!res2.complete);
+        assert!(res2.warnings.iter().any(|w| w == GCP_BUDGET_SPENT_WARNING));
+
+        // 0-call budget exhausts inside sign_in (hits BudgetSpent sign_in early return)
+        let zero_budget = ReadBudget::new(0, std::time::Duration::from_secs(10));
+        let res_zero = read_projects(GcpReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &res.next_state,
+            service_name: "gcp-org",
+            connection_id: "conn-org",
+            now,
+            budget: &zero_budget,
+            added_metrics: &[],
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(!res_zero.complete);
+        assert!(res_zero
+            .warnings
+            .iter()
+            .any(|w| w == GCP_BUDGET_SPENT_WARNING));
+
+        // Resource-scoped split-by addition filters learned values to the named resource (hits of_ask Some(resources))
+        let res_scoped = vec![CloudAddedMetric {
+            key: "k-res-split".into(),
+            provider: "gcp".into(),
+            scope: "resource".into(),
+            resource_type: "gce_instance".into(),
+            cloud_resource_id: Some("res-1".into()),
+            azure_resource_id: None,
+            account_id: Some("shop-prod".into()),
+            region: None,
+            dimensions: None,
+            resource_labels: Some(BTreeMap::from([
+                ("instance_id".into(), "1001".into()),
+                ("zone".into(), "us-central1-a".into()),
+            ])),
+            namespace: None,
+            name: "custom.googleapis.com/ranked_metric".into(),
+            aggregation: "ALIGN_MEAN".into(),
+            grain: None,
+            unit: "1".into(),
+            split_by: Some("route".into()),
+            resource_label_keys: Some(vec!["instance_id".into(), "zone".into()]),
+            added_at: "2026-12-01T00:00:00Z".into(),
+            added_by_user_id: None,
+        }];
+        let res_scoped_out = read_projects(GcpReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &initial_state,
+            service_name: "gcp-org",
+            connection_id: "conn-org",
+            now,
+            budget: &budget,
+            added_metrics: &res_scoped,
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(res_scoped_out.next_state.contains_key("gcpSplitValues"));
+
+        srv.abort();
         Ok(())
     }
 }

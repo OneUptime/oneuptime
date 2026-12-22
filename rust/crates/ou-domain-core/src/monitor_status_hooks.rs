@@ -819,3 +819,258 @@ fn monitoring_switch_root_cause(is_off: bool, switched_by: &MarkdownText) -> Str
         format!("{person}{somebody} {then}")
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_cache::{CacheError, LocalCacheBackend, LockLease};
+    use ou_db_pg::PgServiceConfig;
+
+    #[derive(Debug)]
+    struct FailingLock;
+
+    #[async_trait]
+    impl DistributedLock for FailingLock {
+        async fn acquire(
+            &self,
+            _key: &str,
+            _ttl: std::time::Duration,
+        ) -> Result<Option<LockLease>, CacheError> {
+            Err(CacheError::Backend("redis down".into()))
+        }
+
+        async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
+            Ok(false)
+        }
+    }
+
+    #[tokio::test]
+    async fn monitor_status_hooks_pg_lifecycle_past_insert_switch_and_lock_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helpers: monitoring_switch_root_cause, read_paused_by, moment_of
+        assert!(monitoring_switch_root_cause(true, &MarkdownText::default())
+            .contains("Monitoring is off."));
+        assert!(
+            monitoring_switch_root_cause(false, &MarkdownText::default())
+                .contains("turned back on.")
+        );
+        assert_eq!(read_paused_by(Some(&json!("Incident"))), Some("Incident"));
+        assert_eq!(read_paused_by(Some(&json!("Bogus"))), None);
+        assert!(moment_of(Some(&json!({"value": "2026-12-18T10:00:00Z"}))).is_some());
+        assert!(moment_of(Some(&json!("bad"))).is_none());
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let locks: Arc<dyn DistributedLock> = Arc::new(LocalCacheBackend::new(100));
+        let dashboard_url = DashboardUrl::new(true, "dash.acme.test");
+        let mut reg = PgHookRegistry::new();
+        register_monitor_status_hooks(&mut reg, Arc::clone(&locks), dashboard_url.clone())?;
+        assert!(format!(
+            "{:?}",
+            MonitorStatusChangeHooks {
+                locks: Arc::clone(&locks),
+                dashboard_url: dashboard_url.clone(),
+            }
+        )
+        .contains("MonitorStatusChangeHooks"));
+
+        let service = PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks: reg,
+                ..PgServiceConfig::default()
+            },
+        );
+        ou_jobs::PgJobQueue::new(pool.clone())
+            .ensure_schema()
+            .await?;
+
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let ms_up = Uuid::new_v4();
+        let ms_down = Uuid::new_v4();
+        let mon_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'MonHooks', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("mh-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Alice', $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(uid)
+        .bind(format!("alice-{}@example.com", uid.simple()))
+        .bind(format!("alice-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "isOperationalState", "priority", "createdAt", "updatedAt", "version")
+               VALUES ($1, $3, 'Up', 'up', '#00aa00', TRUE, 1, NOW(), NOW(), 1),
+                      ($2, $3, 'Down', 'down', '#cc0000', FALSE, 2, NOW(), NOW(), 1)"#,
+        )
+        .bind(ms_up)
+        .bind(ms_down)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Web', 'web', 'Website', $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(mon_id)
+        .bind(pid)
+        .bind(ms_up)
+        .execute(&pool)
+        .await?;
+
+        let tl_tbl = table(TIMELINE)?;
+        let mon_tbl = table("Monitor")?;
+        let mut root = InteractionProps::root();
+        root.user_id = Some(uid.to_string());
+
+        // 1. Missing monitorId / missing monitorStatusId refused
+        assert!(service
+            .create(
+                tl_tbl,
+                object([("projectId", json!(pid.to_string()))]),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .is_err());
+        assert!(service
+            .create(
+                tl_tbl,
+                object([
+                    ("projectId", json!(pid.to_string())),
+                    ("monitorId", json!(mon_id.to_string())),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .is_err());
+
+        // 2. First status event (with createdByUserId -> auto rootCause + statusChangeLog synthetic screenshot strip)
+        let t1 = "2026-12-18T09:00:00.000Z";
+        let t2 = "2026-12-18T10:00:00.000Z";
+        let t_mid = "2026-12-18T09:30:00.000Z";
+        let _ = service
+            .create(
+                tl_tbl,
+                object([
+                    ("projectId", json!(pid.to_string())),
+                    ("monitorId", json!(mon_id.to_string())),
+                    ("monitorStatusId", json!(ms_up.to_string())),
+                    ("startsAt", json!(t1)),
+                    (
+                        "statusChangeLog",
+                        json!({"syntheticMonitorResponse": [{"screenshots": {"s1": "base64"}}]}),
+                    ),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+
+        // 3. Duplicate consecutive status is refused
+        assert!(service
+            .create(
+                tl_tbl,
+                object([
+                    ("projectId", json!(pid.to_string())),
+                    ("monitorId", json!(mon_id.to_string())),
+                    ("monitorStatusId", json!(ms_up.to_string())),
+                    ("startsAt", json!(t2)),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .is_err());
+
+        // 4. Transition to Down closes preceding event and updates Monitor.currentMonitorStatusId
+        let _ = service
+            .create(
+                tl_tbl,
+                object([
+                    ("projectId", json!(pid.to_string())),
+                    ("monitorId", json!(mon_id.to_string())),
+                    ("monitorStatusId", json!(ms_down.to_string())),
+                    ("startsAt", json!(t2)),
+                    ("rootCause", json!("Check failed")),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+
+        // 5. Inserting a past event matching `after` status is refused (MONITOR_STATUS_SAME_AS_NEXT)
+        assert!(service
+            .create(
+                tl_tbl,
+                object([
+                    ("projectId", json!(pid.to_string())),
+                    ("monitorId", json!(mon_id.to_string())),
+                    ("monitorStatusId", json!(ms_down.to_string())),
+                    ("startsAt", json!(t_mid)),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .is_err());
+
+        // 6. Toggling disableActiveMonitoring on Monitor triggers MonitorStatusUpdateHooks (switch-only event!)
+        service
+            .update_one_by(
+                mon_tbl,
+                object([("_id", json!(mon_id.to_string()))]),
+                object([("disableActiveMonitoring", json!(true))]),
+                &root,
+            )
+            .await?;
+        service
+            .update_one_by(
+                mon_tbl,
+                object([("_id", json!(mon_id.to_string()))]),
+                object([("disableActiveMonitoring", json!(false))]),
+                &root,
+            )
+            .await?;
+
+        // 7. Failing DistributedLock returns MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE
+        let fail_hooks = MonitorStatusChangeHooks {
+            locks: Arc::new(FailingLock),
+            dashboard_url,
+        };
+        assert!(fail_hooks.lock_monitor(&mon_id.to_string()).await.is_err());
+
+        // 8. Closed-pool queue_follow_up logs error gracefully without panicking
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let closed_service = PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(closed, None)),
+            PgServiceConfig::default(),
+        );
+        queue_follow_up(
+            &closed_service,
+            &StatusChange {
+                id: Uuid::new_v4(),
+                project_id: pid,
+                monitor_id: mon_id,
+                status_id: ms_down,
+            },
+        )
+        .await;
+        Ok(())
+    }
+}

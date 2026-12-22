@@ -251,5 +251,21 @@ mod tests {
         assert_eq!(read_tag("<a>1", "a"), "");
         assert!(read_tags("<a><b>", "a").is_empty());
         assert!(read_children("", "a").is_empty());
+
+        // Cover decoded, read_child, nested same-name elements, self-closing tags, comments/PI, prefix tag-name skipping
+        assert_eq!(
+            decoded("  &lt;a&gt; &quot;b&quot; &apos;c&apos; &amp; d  "),
+            "<a> \"b\" 'c' & d"
+        );
+        let nested = r#"<?xml version="1.0"?><!-- comment --><itemSet><item>outer<item>inner</item></item><item/><itemExtra>skip</itemExtra></itemSet>"#;
+        let items = read_tags(nested, "item");
+        assert_eq!(items.len(), 2);
+        assert!(items[0].contains("<item>inner</item>"));
+        assert_eq!(items[1], "");
+
+        let children_xml = r#"<?pi?><!-- c --></stray><>empty<foo>1</foo><foo>2</foo><unclosed>"#;
+        assert_eq!(read_children(children_xml, "foo"), vec!["1", "2"]);
+        assert_eq!(read_child(children_xml, "foo"), "1");
+        assert_eq!(read_child(children_xml, "missing"), "");
     }
 }

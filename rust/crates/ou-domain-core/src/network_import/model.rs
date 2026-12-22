@@ -719,7 +719,10 @@ mod tests {
         assert_eq!(read_results(Some(&results_json(&results))), results);
         let progress = ImportProgress::of(&results);
         assert_eq!((progress.hosts, progress.hosts_done), (4, 2));
-        assert_eq!(progress.to_json()["monitorsRequested"], json!(4));
+        let progress_json = progress.to_json();
+        assert_eq!(progress_json["monitorsRequested"], json!(4));
+        assert_eq!(ImportProgress::read(Some(&progress_json)), progress);
+        assert_eq!(ImportProgress::read(None), ImportProgress::default());
 
         let ended = mark_not_reached(&results, STOPPED_REASON);
         assert_eq!(

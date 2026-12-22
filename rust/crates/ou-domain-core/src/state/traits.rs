@@ -1366,3 +1366,1117 @@ impl<T> CoreStore for T where
         + ?Sized
 {
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::state::InMemoryCoreStore;
+
+    #[tokio::test]
+    async fn state_traits_default_methods_cover_all_fallback_implementations(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = InMemoryCoreStore::new();
+        let pid = "proj-1";
+        let uid = "user-1";
+
+        let mut proj = ProjectRecord::new(pid, "Test Project");
+        proj.in_use_products = vec!["monitors".to_string(), "incidents".to_string()];
+        store.upsert_project(proj).await?;
+
+        let user = UserRecord::new(uid, "Admin@Example.com", "Admin User");
+        store.upsert_user(user).await?;
+
+        // ProjectStore defaults
+        store
+            .update_billing_invoice_status(pid, "in_1", "void")
+            .await?;
+        let usage = store.get_project_product_usage(pid).await?;
+        assert_eq!(usage.get("monitors"), Some(&true));
+        assert!(store.get_project_product_usage("missing").await?.is_empty());
+
+        // UserStore defaults
+        assert!(store
+            .find_user_by_email("  admin@example.com ")
+            .await?
+            .is_some());
+        let _ = store.revoke_all_user_sessions(uid, "audit").await?;
+        store
+            .save_registration_token(uid, "a@b.com", "tok", 1_700_000_000_000)
+            .await?;
+        assert_eq!(store.reduce_routine_emails_for_project(pid, uid).await?, 33);
+
+        // GitHub / SettingsStore defaults
+        store
+            .bind_project_github_installation(pid, "inst-1")
+            .await?;
+        let linked = store
+            .list_project_ids_for_github_installation("inst-1")
+            .await?;
+        assert!(linked.len() <= 1);
+        assert_eq!(
+            store
+                .import_github_repositories_for_project(pid, "inst-1", &[])
+                .await?,
+            (0, 0, 0)
+        );
+        assert_eq!(
+            store
+                .remove_github_repositories_for_installation("inst-1", &[])
+                .await?,
+            0
+        );
+        assert!(store
+            .find_connected_github_repository("inst-1", "org", "repo")
+            .await?
+            .is_none());
+
+        // MonitorStore defaults
+        let props = InteractionProps::root();
+        assert!(store.list_monitor_statuses(pid).await?.is_empty());
+        assert!(
+            store
+                .check_caller_can_read_monitor_timeline(pid, "m1", &props)
+                .await?
+        );
+        assert!(store
+            .find_series_open_records(pid, "m1", "Incident", &[], &props)
+            .await?
+            .is_empty());
+        assert!(store
+            .list_monitor_probe_telemetry(pid, &[])
+            .await?
+            .is_empty());
+        assert!(store
+            .suggest_cloud_resources_for_monitor(pid, "m1", &[], &props)
+            .await?
+            .is_empty());
+        assert_eq!(
+            store.list_template_blocking_references(pid, "t1").await?,
+            (Vec::new(), Vec::new())
+        );
+        assert!(store.get_auto_import_rule(pid, "r1").await?.is_none());
+        assert!(store
+            .list_monitors_for_auto_import_rule(pid, "r1")
+            .await?
+            .is_empty());
+
+        // NetworkInventoryStore defaults (empty sites sorting, controller names, cloud streaming NotFound, metrics context)
+        let s1 = NetworkSiteRecord {
+            id: "site-b".to_string(),
+            project_id: pid.to_string(),
+            name: "Beta".to_string(),
+            parent_site_id: None,
+            latitude: None,
+            longitude: None,
+            active_maintenance_windows: 0,
+        };
+        let s2 = NetworkSiteRecord {
+            id: "site-a".to_string(),
+            project_id: pid.to_string(),
+            name: "Alpha".to_string(),
+            parent_site_id: None,
+            latitude: None,
+            longitude: None,
+            active_maintenance_windows: 0,
+        };
+        store.insert_network_site(s1);
+        store.insert_network_site(s2);
+        let empty_sites = store.list_empty_network_sites(pid).await?;
+        assert_eq!(empty_sites.len(), 2);
+        assert_eq!(empty_sites[0].1, "Alpha");
+        assert!(store
+            .list_controller_connection_names(pid)
+            .await?
+            .is_empty());
+
+        // Cloud streaming NotFound defaults
+        assert!(store
+            .rotate_cloud_stream_key(pid, "missing", "h1", 1000, None)
+            .await
+            .is_err());
+        assert!(store
+            .start_azure_cloud_streaming(pid, "missing", "sub-1", 1000)
+            .await
+            .is_err());
+        assert!(store.stop_cloud_streaming(pid, "missing").await.is_err());
+
+        // Cloud resource metrics context & collection/unreported/readers defaults
+        store
+            .set_cloud_resource_metrics(pid, "res-1", vec!["CPUUtilization".to_string()])
+            .await?;
+        let ctx = store
+            .get_cloud_resource_metrics_context_as_caller(pid, "res-1", &props)
+            .await?;
+        let added = ctx.map(|c| c.added_metrics).unwrap_or_default();
+        assert_eq!(added.len(), 1);
+        store
+            .save_cloud_connection_added_metrics(pid, None, "res-1", added)
+            .await?;
+        assert!(store
+            .get_cloud_resource_collection_target(pid, "res-1")
+            .await?
+            .is_none());
+        let _ = store
+            .get_cloud_resource_unreported_target(pid, "res-1")
+            .await?;
+        assert!(store
+            .find_cloud_added_metric_readers_as_caller(pid, "res-1", "k", &props, None, false)
+            .await
+            .is_err());
+        assert!(store.pg_pool().is_none());
+        Ok(())
+    }
+
+    /// Minimal wrapper that delegates ONLY required (non-defaulted) trait methods
+    /// to `InMemoryCoreStore`, exercising every default method implementation in `traits.rs`.
+    struct BareStore(InMemoryCoreStore);
+
+    #[async_trait]
+    impl ProjectStore for BareStore {
+        async fn get_project(
+            &self,
+            project_id: &str,
+        ) -> Result<Option<ProjectRecord>, DomainError> {
+            self.0.get_project(project_id).await
+        }
+        async fn get_project_plan_limits(
+            &self,
+            project_id: &str,
+        ) -> Result<Option<ProjectPlanLimits>, DomainError> {
+            self.0.get_project_plan_limits(project_id).await
+        }
+        async fn upsert_project(&self, project: ProjectRecord) -> Result<(), DomainError> {
+            self.0.upsert_project(project).await
+        }
+        async fn list_projects(&self) -> Result<Vec<ProjectRecord>, DomainError> {
+            self.0.list_projects().await
+        }
+        async fn get_member_onboarding(
+            &self,
+            project_id: &str,
+            user_id: &str,
+        ) -> Result<MemberOnboardingState, DomainError> {
+            self.0.get_member_onboarding(project_id, user_id).await
+        }
+        async fn set_member_onboarding(
+            &self,
+            project_id: &str,
+            user_id: &str,
+            state: MemberOnboardingState,
+        ) -> Result<(), DomainError> {
+            self.0
+                .set_member_onboarding(project_id, user_id, state)
+                .await
+        }
+        async fn get_team(&self, team_id: &str) -> Result<Option<TeamRecord>, DomainError> {
+            self.0.get_team(team_id).await
+        }
+        async fn list_teams_in_project(
+            &self,
+            project_id: &str,
+        ) -> Result<Vec<TeamRecord>, DomainError> {
+            self.0.list_teams_in_project(project_id).await
+        }
+        async fn get_team_member(&self, id: &str) -> Result<Option<TeamMemberRecord>, DomainError> {
+            self.0.get_team_member(id).await
+        }
+        async fn list_team_members_in_project(
+            &self,
+            project_id: &str,
+        ) -> Result<Vec<TeamMemberRecord>, DomainError> {
+            self.0.list_team_members_in_project(project_id).await
+        }
+        async fn list_team_members_for_user(
+            &self,
+            user_id: &str,
+        ) -> Result<Vec<TeamMemberRecord>, DomainError> {
+            self.0.list_team_members_for_user(user_id).await
+        }
+        async fn list_all_team_members(&self) -> Result<Vec<TeamMemberRecord>, DomainError> {
+            self.0.list_all_team_members().await
+        }
+        async fn upsert_team_member(&self, member: TeamMemberRecord) -> Result<(), DomainError> {
+            self.0.upsert_team_member(member).await
+        }
+        async fn delete_team_member(&self, id: &str) -> Result<bool, DomainError> {
+            self.0.delete_team_member(id).await
+        }
+        async fn is_active_project_member(
+            &self,
+            project_id: &str,
+            user_id: &str,
+        ) -> Result<bool, DomainError> {
+            self.0.is_active_project_member(project_id, user_id).await
+        }
+        async fn get_project_welcome_checklist(
+            &self,
+            project_id: &str,
+        ) -> Result<Option<ProjectWelcomeChecklistRow>, DomainError> {
+            self.0.get_project_welcome_checklist(project_id).await
+        }
+        async fn mutate_project_welcome_checklist(
+            &self,
+            project_id: &str,
+            mutation: WelcomeChecklistMutation,
+        ) -> Result<Value, DomainError> {
+            self.0
+                .mutate_project_welcome_checklist(project_id, mutation)
+                .await
+        }
+        async fn list_project_milestones(
+            &self,
+            project_id: &str,
+        ) -> Result<Vec<String>, DomainError> {
+            self.0.list_project_milestones(project_id).await
+        }
+        async fn read_legacy_checklist_counts(
+            &self,
+            project_id: &str,
+        ) -> Result<LegacyChecklistCounts, DomainError> {
+            self.0.read_legacy_checklist_counts(project_id).await
+        }
+        async fn has_finished_tool_import(&self, project_id: &str) -> Result<bool, DomainError> {
+            self.0.has_finished_tool_import(project_id).await
+        }
+        async fn has_policy_that_pages_someone(
+            &self,
+            project_id: &str,
+            custom_channels_are_active: bool,
+        ) -> Result<bool, DomainError> {
+            self.0
+                .has_policy_that_pages_someone(project_id, custom_channels_are_active)
+                .await
+        }
+        async fn has_pending_project_invitation(
+            &self,
+            project_id: &str,
+        ) -> Result<bool, DomainError> {
+            self.0.has_pending_project_invitation(project_id).await
+        }
+        async fn can_user_be_paged_by_phone_or_app(
+            &self,
+            project_id: &str,
+            user_id: &str,
+        ) -> Result<Option<bool>, DomainError> {
+            self.0
+                .can_user_be_paged_by_phone_or_app(project_id, user_id)
+                .await
+        }
+    }
+
+    #[async_trait]
+    impl UserStore for BareStore {
+        async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError> {
+            self.0.get_user(user_id).await
+        }
+        async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError> {
+            self.0.list_users().await
+        }
+        async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError> {
+            self.0.upsert_user(user).await
+        }
+        async fn find_totp_authenticator(
+            &self,
+            authenticator_id: &str,
+        ) -> Result<Option<(UserRecord, UserTotpAuthenticator)>, DomainError> {
+            self.0.find_totp_authenticator(authenticator_id).await
+        }
+        async fn consume_backup_code(
+            &self,
+            user_id: &str,
+            code_hash: &str,
+        ) -> Result<bool, DomainError> {
+            self.0.consume_backup_code(user_id, code_hash).await
+        }
+        async fn set_webauthn_counter(
+            &self,
+            user_id: &str,
+            credential_id: &str,
+            counter: u32,
+        ) -> Result<(), DomainError> {
+            self.0
+                .set_webauthn_counter(user_id, credential_id, counter)
+                .await
+        }
+        async fn revoke_live_session(
+            &self,
+            user_id: &str,
+            session_id: &str,
+        ) -> Result<bool, DomainError> {
+            self.0.revoke_live_session(user_id, session_id).await
+        }
+        async fn count_people_with_sessions_without_sso(&self) -> Result<usize, DomainError> {
+            self.0.count_people_with_sessions_without_sso().await
+        }
+        async fn end_sessions_without_sso(&self) -> Result<u32, DomainError> {
+            self.0.end_sessions_without_sso().await
+        }
+        async fn end_user_sessions_without_sso(&self, user_id: &str) -> Result<u32, DomainError> {
+            self.0.end_user_sessions_without_sso(user_id).await
+        }
+        async fn count_people_with_saved_sign_in_settings(&self) -> Result<usize, DomainError> {
+            self.0.count_people_with_saved_sign_in_settings().await
+        }
+        async fn list_user_ids_with_saved_sign_in_settings(
+            &self,
+        ) -> Result<Vec<String>, DomainError> {
+            self.0.list_user_ids_with_saved_sign_in_settings().await
+        }
+        async fn rehash_password(
+            &self,
+            user_id: &str,
+            rehash: PasswordRehash<'_>,
+        ) -> Result<(), DomainError> {
+            self.0.rehash_password(user_id, rehash).await
+        }
+        async fn mark_password_presented(&self, user_id: &str) {
+            self.0.mark_password_presented(user_id).await
+        }
+        async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError> {
+            self.0.get_api_key(id).await
+        }
+        async fn upsert_api_key(&self, key: ApiKeyRecord) -> Result<(), DomainError> {
+            self.0.upsert_api_key(key).await
+        }
+        async fn api_key_allow_rows(
+            &self,
+            api_key_id: &str,
+            project_id: &str,
+        ) -> Result<Vec<(String, Vec<String>)>, DomainError> {
+            self.0.api_key_allow_rows(api_key_id, project_id).await
+        }
+    }
+
+    #[async_trait]
+    impl SettingsStore for BareStore {
+        async fn get_file_by_id(&self, id: &str) -> Result<Option<StoredFileRecord>, DomainError> {
+            self.0.get_file_by_id(id).await
+        }
+        async fn get_file_by_access_token(
+            &self,
+            token: &str,
+        ) -> Result<Option<StoredFileRecord>, DomainError> {
+            self.0.get_file_by_access_token(token).await
+        }
+        async fn get_custom_field_record(
+            &self,
+            project_id: &str,
+            record_kind: &str,
+            record_id: &str,
+        ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
+            self.0
+                .get_custom_field_record(project_id, record_kind, record_id)
+                .await
+        }
+        async fn get_custom_field_definition(
+            &self,
+            table_path: &str,
+            field_id: &str,
+        ) -> Result<Option<CustomFieldDefinitionEntry>, DomainError> {
+            self.0
+                .get_custom_field_definition(table_path, field_id)
+                .await
+        }
+        async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError> {
+            self.0.get_domain(id).await
+        }
+        async fn upsert_domain(&self, domain: DomainRecord) -> Result<(), DomainError> {
+            self.0.upsert_domain(domain).await
+        }
+        async fn get_acme_challenge(
+            &self,
+            token: &str,
+        ) -> Result<Option<AcmeChallengeRecord>, DomainError> {
+            self.0.get_acme_challenge(token).await
+        }
+        async fn record_github_webhook(
+            &self,
+            event_name: &str,
+            payload: Value,
+        ) -> Result<(), DomainError> {
+            self.0.record_github_webhook(event_name, payload).await
+        }
+        async fn save_github_connect_state(
+            &self,
+            state_hash: &str,
+            record: GitHubConnectStateRecord,
+        ) -> Result<(), DomainError> {
+            self.0.save_github_connect_state(state_hash, record).await
+        }
+        async fn take_github_connect_state(
+            &self,
+            state_hash: &str,
+        ) -> Result<Option<GitHubConnectStateRecord>, DomainError> {
+            self.0.take_github_connect_state(state_hash).await
+        }
+    }
+
+    #[async_trait]
+    impl MonitorStore for BareStore {
+        async fn get_monitor(&self, id: &str) -> Result<Option<MonitorRecord>, DomainError> {
+            self.0.get_monitor(id).await
+        }
+        async fn list_monitors_in_project(
+            &self,
+            project_id: &str,
+        ) -> Result<Vec<MonitorRecord>, DomainError> {
+            self.0.list_monitors_in_project(project_id).await
+        }
+        async fn count_active_monitors(&self, project_id: &str) -> Result<u64, DomainError> {
+            self.0.count_active_monitors(project_id).await
+        }
+        async fn upsert_monitor(&self, monitor: MonitorRecord) -> Result<(), DomainError> {
+            self.0.upsert_monitor(monitor).await
+        }
+        async fn get_monitor_status(
+            &self,
+            project_id: &str,
+            status_id: &str,
+        ) -> Result<Option<MonitorStatusRecord>, DomainError> {
+            self.0.get_monitor_status(project_id, status_id).await
+        }
+        async fn list_monitor_timeline(
+            &self,
+            monitor_id: &str,
+        ) -> Result<Vec<MonitorStatusTimelineRow>, DomainError> {
+            self.0.list_monitor_timeline(monitor_id).await
+        }
+        async fn save_monitor_timeline(
+            &self,
+            monitor_id: &str,
+            rows: Vec<MonitorStatusTimelineRow>,
+        ) -> Result<(), DomainError> {
+            self.0.save_monitor_timeline(monitor_id, rows).await
+        }
+        async fn set_current_monitor_status(
+            &self,
+            monitor_id: &str,
+            status_id: &str,
+        ) -> Result<(), DomainError> {
+            self.0
+                .set_current_monitor_status(monitor_id, status_id)
+                .await
+        }
+        async fn latest_monitor_timeline_row(
+            &self,
+            monitor_id: &str,
+        ) -> Result<Option<MonitorStatusTimelineRow>, DomainError> {
+            self.0.latest_monitor_timeline_row(monitor_id).await
+        }
+        async fn append_monitor_timeline_row(
+            &self,
+            ends: Option<&str>,
+            row: MonitorStatusTimelineRow,
+        ) -> Result<(), DomainError> {
+            self.0.append_monitor_timeline_row(ends, row).await
+        }
+        async fn get_monitor_template(
+            &self,
+            id: &str,
+        ) -> Result<Option<MonitorTemplateRecord>, DomainError> {
+            self.0.get_monitor_template(id).await
+        }
+        async fn upsert_monitor_template(
+            &self,
+            template: MonitorTemplateRecord,
+        ) -> Result<(), DomainError> {
+            self.0.upsert_monitor_template(template).await
+        }
+        async fn get_monitor_template_change(
+            &self,
+            id: &str,
+        ) -> Result<Option<MonitorTemplateChangeRecord>, DomainError> {
+            self.0.get_monitor_template_change(id).await
+        }
+        async fn list_monitor_template_changes(
+            &self,
+            project_id: &str,
+        ) -> Result<Vec<MonitorTemplateChangeRecord>, DomainError> {
+            self.0.list_monitor_template_changes(project_id).await
+        }
+        async fn upsert_monitor_template_change(
+            &self,
+            change: MonitorTemplateChangeRecord,
+        ) -> Result<(), DomainError> {
+            self.0.upsert_monitor_template_change(change).await
+        }
+        async fn get_monitor_group(
+            &self,
+            id: &str,
+        ) -> Result<Option<MonitorGroupRecord>, DomainError> {
+            self.0.get_monitor_group(id).await
+        }
+        async fn get_probe(&self, id: &str) -> Result<Option<ProbeRecord>, DomainError> {
+            self.0.get_probe(id).await
+        }
+        async fn list_probes(&self) -> Result<Vec<ProbeRecord>, DomainError> {
+            self.0.list_probes().await
+        }
+        async fn list_global_runners(&self) -> Result<Vec<GlobalRunnerRecord>, DomainError> {
+            self.0.list_global_runners().await
+        }
+        async fn get_packet_capture(
+            &self,
+            project_id: &str,
+            capture_id: &str,
+        ) -> Result<Option<PacketCaptureRecord>, DomainError> {
+            self.0.get_packet_capture(project_id, capture_id).await
+        }
+        async fn record_audit_log(&self, entry: AuditLogEntry) -> Result<u64, DomainError> {
+            self.0.record_audit_log(entry).await
+        }
+        async fn list_audit_logs(&self) -> Result<Vec<AuditLogEntry>, DomainError> {
+            self.0.list_audit_logs().await
+        }
+        async fn move_global_probe_monitors(
+            &self,
+            from: &str,
+            to: &str,
+            at_ms: i64,
+            by_user: Option<&str>,
+        ) -> Result<GlobalProbeMove, DomainError> {
+            self.0
+                .move_global_probe_monitors(from, to, at_ms, by_user)
+                .await
+        }
+        async fn count_monitors_without_probe(
+            &self,
+            probe: &str,
+            monitor_types: &[&str],
+        ) -> Result<u64, DomainError> {
+            self.0
+                .count_monitors_without_probe(probe, monitor_types)
+                .await
+        }
+        async fn add_probe_to_monitors(
+            &self,
+            probe: &str,
+            monitor_types: &[&str],
+            limit: u32,
+            at_ms: i64,
+            by_user: Option<&str>,
+        ) -> Result<Vec<String>, DomainError> {
+            self.0
+                .add_probe_to_monitors(probe, monitor_types, limit, at_ms, by_user)
+                .await
+        }
+        async fn request_packet_capture_stop(
+            &self,
+            project_id: &str,
+            capture_id: &str,
+            at_ms: i64,
+        ) -> Result<Option<i64>, DomainError> {
+            self.0
+                .request_packet_capture_stop(project_id, capture_id, at_ms)
+                .await
+        }
+    }
+
+    #[async_trait]
+    impl NetworkInventoryStore for BareStore {
+        async fn list_network_devices(
+            &self,
+            project_id: &str,
+        ) -> Result<Vec<NetworkDeviceRecord>, DomainError> {
+            self.0.list_network_devices(project_id).await
+        }
+        async fn get_network_device(
+            &self,
+            project_id: &str,
+            device_id: &str,
+        ) -> Result<Option<NetworkDeviceRecord>, DomainError> {
+            self.0.get_network_device(project_id, device_id).await
+        }
+        async fn upsert_network_device(
+            &self,
+            device: NetworkDeviceRecord,
+        ) -> Result<(), DomainError> {
+            self.0.upsert_network_device(device).await
+        }
+        async fn list_network_sites(
+            &self,
+            project_id: &str,
+        ) -> Result<Vec<NetworkSiteRecord>, DomainError> {
+            self.0.list_network_sites(project_id).await
+        }
+        async fn delete_network_site(
+            &self,
+            project_id: &str,
+            site_id: &str,
+        ) -> Result<bool, DomainError> {
+            self.0.delete_network_site(project_id, site_id).await
+        }
+        async fn list_discovered_devices(
+            &self,
+            project_id: &str,
+        ) -> Result<Vec<NetworkDiscoveredDeviceRecord>, DomainError> {
+            self.0.list_discovered_devices(project_id).await
+        }
+        async fn upsert_discovered_device(
+            &self,
+            device: NetworkDiscoveredDeviceRecord,
+        ) -> Result<(), DomainError> {
+            self.0.upsert_discovered_device(device).await
+        }
+        async fn get_discovery_import(
+            &self,
+            import_id: &str,
+        ) -> Result<Option<NetworkDiscoveryImportRecord>, DomainError> {
+            self.0.get_discovery_import(import_id).await
+        }
+        async fn list_discovery_imports(
+            &self,
+            project_id: &str,
+        ) -> Result<Vec<NetworkDiscoveryImportRecord>, DomainError> {
+            self.0.list_discovery_imports(project_id).await
+        }
+        async fn upsert_discovery_import(
+            &self,
+            job: NetworkDiscoveryImportRecord,
+        ) -> Result<(), DomainError> {
+            self.0.upsert_discovery_import(job).await
+        }
+        async fn list_linked_appliances(
+            &self,
+            project_id: &str,
+        ) -> Result<Vec<Value>, DomainError> {
+            self.0.list_linked_appliances(project_id).await
+        }
+        async fn set_linked_appliance(
+            &self,
+            project_id: &str,
+            appliance_id: &str,
+            device_id: Option<String>,
+        ) -> Result<(), DomainError> {
+            self.0
+                .set_linked_appliance(project_id, appliance_id, device_id)
+                .await
+        }
+        async fn list_hosts(&self, project_id: &str) -> Result<Vec<HostRecord>, DomainError> {
+            self.0.list_hosts(project_id).await
+        }
+        async fn get_host(
+            &self,
+            project_id: &str,
+            host_id: &str,
+        ) -> Result<Option<HostRecord>, DomainError> {
+            self.0.get_host(project_id, host_id).await
+        }
+        async fn get_host_log_session(
+            &self,
+            project_id: &str,
+            session_id: &str,
+        ) -> Result<Option<HostLogSessionRecord>, DomainError> {
+            self.0.get_host_log_session(project_id, session_id).await
+        }
+        async fn get_openstack_notice(
+            &self,
+            project_id: &str,
+            notice_id: &str,
+        ) -> Result<Option<OpenStackNoticeRecord>, DomainError> {
+            self.0.get_openstack_notice(project_id, notice_id).await
+        }
+        async fn upsert_openstack_notice(
+            &self,
+            notice: OpenStackNoticeRecord,
+        ) -> Result<(), DomainError> {
+            self.0.upsert_openstack_notice(notice).await
+        }
+        async fn get_cloud_connection(
+            &self,
+            project_id: &str,
+            connection_id: &str,
+        ) -> Result<Option<CloudConnectionRecord>, DomainError> {
+            self.0.get_cloud_connection(project_id, connection_id).await
+        }
+        async fn upsert_cloud_connection(
+            &self,
+            conn: CloudConnectionRecord,
+        ) -> Result<(), DomainError> {
+            self.0.upsert_cloud_connection(conn).await
+        }
+        async fn get_cloud_resource_metrics(
+            &self,
+            project_id: &str,
+            resource_id: &str,
+        ) -> Result<Vec<String>, DomainError> {
+            self.0
+                .get_cloud_resource_metrics(project_id, resource_id)
+                .await
+        }
+        async fn set_cloud_resource_metrics(
+            &self,
+            project_id: &str,
+            resource_id: &str,
+            metrics: Vec<String>,
+        ) -> Result<(), DomainError> {
+            self.0
+                .set_cloud_resource_metrics(project_id, resource_id, metrics)
+                .await
+        }
+        async fn get_resource_ai_agent(
+            &self,
+            project_id: &str,
+            resource_type: &str,
+            resource_id: &str,
+        ) -> Result<Option<ResourceAiAgentRecord>, DomainError> {
+            self.0
+                .get_resource_ai_agent(project_id, resource_type, resource_id)
+                .await
+        }
+        async fn upsert_resource_ai_agent(
+            &self,
+            record: ResourceAiAgentRecord,
+        ) -> Result<(), DomainError> {
+            self.0.upsert_resource_ai_agent(record).await
+        }
+    }
+
+    #[tokio::test]
+    async fn state_traits_bare_store_exercises_unoverridden_trait_defaults(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bare = BareStore(InMemoryCoreStore::new());
+        let pid = "proj-bare";
+        let uid = "user-bare";
+        let props = InteractionProps::root();
+
+        let proj = ProjectRecord::new(pid, "Bare Project");
+        bare.upsert_project(proj.clone()).await?;
+        bare.record_deleted_project(&proj, Some("cleanup"), Some(uid))
+            .await?;
+
+        let user = UserRecord::new(uid, "Bare@Example.com", "Bare User");
+        bare.upsert_user(user).await?;
+        bare.record_sign_in_settings_cleared(&[]).await;
+        assert!(bare.find_user_by_email("bare@example.com").await?.is_some());
+        assert_eq!(bare.revoke_all_user_sessions(uid, "test").await?, 0);
+        bare.save_registration_token(uid, "bare@example.com", "tok", 1_700_000_000_000)
+            .await?;
+        assert_eq!(bare.reduce_routine_emails_for_project(pid, uid).await?, 33);
+
+        // SettingsStore GitHub defaults
+        bare.bind_project_github_installation(pid, "inst-bare")
+            .await?;
+        assert!(bare
+            .list_project_ids_for_github_installation("inst-bare")
+            .await?
+            .is_empty());
+        assert_eq!(
+            bare.import_github_repositories_for_project(pid, "inst-bare", &[])
+                .await?,
+            (0, 0, 0)
+        );
+        assert_eq!(
+            bare.remove_github_repositories_for_installation("inst-bare", &[])
+                .await?,
+            0
+        );
+        assert!(bare
+            .find_connected_github_repository("inst-bare", "acme", "app")
+            .await?
+            .is_none());
+
+        // MonitorStore defaults
+        assert!(bare.list_monitor_statuses(pid).await?.is_empty());
+        assert!(
+            bare.check_caller_can_read_monitor_timeline(pid, "m1", &props)
+                .await?
+        );
+        assert!(bare
+            .find_series_open_records(pid, "m1", "Incident", &[], &props)
+            .await?
+            .is_empty());
+        assert!(bare
+            .list_monitor_probe_telemetry(pid, &[])
+            .await?
+            .is_empty());
+        assert!(bare
+            .suggest_cloud_resources_for_monitor(pid, "m1", &[], &props)
+            .await?
+            .is_empty());
+        assert_eq!(
+            bare.list_template_blocking_references(pid, "t1").await?,
+            (Vec::new(), Vec::new())
+        );
+        assert!(bare.get_auto_import_rule(pid, "r1").await?.is_none());
+        assert!(bare
+            .list_monitors_for_auto_import_rule(pid, "r1")
+            .await?
+            .is_empty());
+        assert_eq!(bare.get_probe_device_poll_demand("p1").await?, (0, 0.0));
+
+        // NetworkInventoryStore defaults (cloud resource metrics context, collection, unreported, readers, save, pg_pool)
+        bare.set_cloud_resource_metrics(pid, "i-1234", vec!["CPUUtilization".to_string()])
+            .await?;
+        let ctx = bare
+            .get_cloud_resource_metrics_context_as_caller(pid, "i-1234", &props)
+            .await?;
+        let added = ctx.map(|c| c.added_metrics).unwrap_or_default();
+        assert_eq!(added.len(), 1);
+        bare.save_cloud_connection_added_metrics(pid, None, "i-1234", added)
+            .await?;
+        assert!(bare
+            .get_cloud_resource_collection_target(pid, "i-1234")
+            .await?
+            .is_none());
+        assert!(bare
+            .get_cloud_resource_unreported_target(pid, "i-1234")
+            .await?
+            .is_none());
+        assert!(bare
+            .find_cloud_added_metric_readers_as_caller(pid, "i-1234", "k", &props, None, false)
+            .await
+            .is_err());
+        assert!(bare.pg_pool().is_none());
+
+        // Exercise every BareStore delegate so wrapper methods stay at 100% test coverage
+        let _ = bare.get_project(pid).await?;
+        let _ = bare.get_project_plan_limits(pid).await?;
+        let _ = bare.list_projects().await?;
+        let onboarding = bare.get_member_onboarding(pid, uid).await?;
+        bare.set_member_onboarding(pid, uid, onboarding).await?;
+        let _ = bare.get_team("t1").await?;
+        let _ = bare.list_teams_in_project(pid).await?;
+        let _ = bare.get_team_member("tm1").await?;
+        let _ = bare.list_team_members_in_project(pid).await?;
+        let _ = bare.list_team_members_for_user(uid).await?;
+        let _ = bare.list_all_team_members().await?;
+        bare.upsert_team_member(TeamMemberRecord {
+            id: "tm-bare".into(),
+            project_id: pid.into(),
+            team_id: "t1".into(),
+            user_id: Some(uid.into()),
+            email: "u@example.test".into(),
+            name: "U".into(),
+            has_accepted_invitation: true,
+            has_signed_up: true,
+            invitation_email_sent: true,
+            invitation_token: String::new(),
+        })
+        .await?;
+        let _ = bare.delete_team_member("tm-bare").await?;
+        let _ = bare.is_active_project_member(pid, uid).await?;
+        let _ = bare.get_project_welcome_checklist(pid).await?;
+        let _ = bare
+            .mutate_project_welcome_checklist(
+                pid,
+                WelcomeChecklistMutation::SetHiddenFor {
+                    user_id: uid.into(),
+                    is_hidden: true,
+                },
+            )
+            .await?;
+        let _ = bare.list_project_milestones(pid).await?;
+        let _ = bare.read_legacy_checklist_counts(pid).await?;
+        let _ = bare.has_finished_tool_import(pid).await?;
+        let _ = bare.has_policy_that_pages_someone(pid, false).await?;
+        let _ = bare.has_pending_project_invitation(pid).await?;
+        let _ = bare.can_user_be_paged_by_phone_or_app(pid, uid).await?;
+
+        let _ = bare.get_user(uid).await?;
+        let _ = bare.list_users().await?;
+        let _ = bare.find_totp_authenticator("a1").await?;
+        let _ = bare.consume_backup_code(uid, "h").await?;
+        bare.set_webauthn_counter(uid, "c1", 1).await?;
+        let _ = bare.revoke_live_session(uid, "s1").await?;
+        let _ = bare.count_people_with_sessions_without_sso().await?;
+        let _ = bare.end_sessions_without_sso().await?;
+        let _ = bare.end_user_sessions_without_sso(uid).await?;
+        let _ = bare.count_people_with_saved_sign_in_settings().await?;
+        let _ = bare.list_user_ids_with_saved_sign_in_settings().await?;
+        bare.rehash_password(
+            uid,
+            PasswordRehash {
+                read_hash: "old",
+                read_salt: Some("s0"),
+                hash: "h",
+                salt: "s1",
+            },
+        )
+        .await?;
+        bare.mark_password_presented(uid).await;
+        bare.upsert_api_key(ApiKeyRecord {
+            id: "k1".into(),
+            project_id: pid.into(),
+            name: "k".into(),
+            key_hash: "hash".into(),
+            api_key_hint: "1234".into(),
+            expires_at_ms: None,
+        })
+        .await?;
+        let _ = bare.get_api_key("k1").await?;
+        let _ = bare.api_key_allow_rows("k1", pid).await?;
+
+        let _ = bare.get_file_by_id("f1").await?;
+        let _ = bare.get_file_by_access_token("tok").await?;
+        let _ = bare.get_custom_field_record(pid, "incident", "r1").await?;
+        let _ = bare
+            .get_custom_field_definition("IncidentCustomField", "cf1")
+            .await?;
+        bare.upsert_domain(DomainRecord {
+            id: "d1".into(),
+            project_id: pid.into(),
+            domain: "acme.test".into(),
+            verification_token: "t".into(),
+            is_verified: false,
+        })
+        .await?;
+        let _ = bare.get_domain("d1").await?;
+        let _ = bare.get_acme_challenge("tok").await?;
+        bare.record_github_webhook("push", Value::Null).await?;
+        bare.save_github_connect_state(
+            "sh",
+            GitHubConnectStateRecord {
+                project_id: pid.into(),
+                user_id: uid.into(),
+                expires_at_ms: 1_900_000_000_000,
+            },
+        )
+        .await?;
+        let _ = bare.take_github_connect_state("sh").await?;
+
+        bare.upsert_monitor(MonitorRecord {
+            id: "m1".into(),
+            project_id: pid.into(),
+            name: "Mon".into(),
+            monitor_type: "Website".into(),
+            ..MonitorRecord::default()
+        })
+        .await?;
+        let _ = bare.get_monitor("m1").await?;
+        let _ = bare.list_monitors_in_project(pid).await?;
+        let _ = bare.count_active_monitors(pid).await?;
+        let _ = bare.get_monitor_status(pid, "ms1").await?;
+        let _ = bare.list_monitor_timeline("m1").await?;
+        bare.save_monitor_timeline("m1", Vec::new()).await?;
+        bare.set_current_monitor_status("m1", "ms1").await?;
+        let _ = bare.latest_monitor_timeline_row("m1").await?;
+        bare.append_monitor_timeline_row(
+            None,
+            MonitorStatusTimelineRow {
+                id: "tl1".into(),
+                project_id: pid.into(),
+                monitor_id: "m1".into(),
+                monitor_status_id: "ms1".into(),
+                starts_at_ms: 1_700_000_000_000,
+                ..MonitorStatusTimelineRow::default()
+            },
+        )
+        .await?;
+        bare.upsert_monitor_template(MonitorTemplateRecord {
+            id: "mt1".into(),
+            project_id: pid.into(),
+            name: "T".into(),
+            monitor_type: "Website".into(),
+            ..MonitorTemplateRecord::default()
+        })
+        .await?;
+        let _ = bare.get_monitor_template("mt1").await?;
+        bare.upsert_monitor_template_change(MonitorTemplateChangeRecord {
+            id: "mtc1".into(),
+            project_id: pid.into(),
+            monitor_template_id: "mt1".into(),
+            status: "Pending".into(),
+            ..MonitorTemplateChangeRecord::default()
+        })
+        .await?;
+        let _ = bare.get_monitor_template_change("mtc1").await?;
+        let _ = bare.list_monitor_template_changes(pid).await?;
+        let _ = bare.get_monitor_group("mg1").await?;
+        let _ = bare.get_probe("p1").await?;
+        let _ = bare.list_probes().await?;
+        let _ = bare.list_global_runners().await?;
+        let _ = bare.get_packet_capture(pid, "pc1").await?;
+        let _ = bare
+            .record_audit_log(AuditLogEntry {
+                sequence: 1,
+                project_id: pid.into(),
+                action: "test".into(),
+                item_id: "pc1".into(),
+                actor_type: "User".into(),
+                actor_id: Some(uid.into()),
+                recorded_at_ms: 1_700_000_000_000,
+            })
+            .await?;
+        let _ = bare.list_audit_logs().await?;
+        let _ = bare
+            .move_global_probe_monitors("p1", "p2", 1_700_000_000_000, Some(uid))
+            .await?;
+        let _ = bare
+            .count_monitors_without_probe("p1", &["Website"])
+            .await?;
+        let _ = bare
+            .add_probe_to_monitors("p1", &["Website"], 10, 1_700_000_000_000, Some(uid))
+            .await?;
+        let _ = bare
+            .request_packet_capture_stop(pid, "pc1", 1_700_000_000_000)
+            .await?;
+
+        bare.upsert_network_device(NetworkDeviceRecord {
+            id: "nd1".into(),
+            project_id: pid.into(),
+            name: "sw1".into(),
+            ip_address: "10.0.0.1".into(),
+            ..NetworkDeviceRecord::default()
+        })
+        .await?;
+        let _ = bare.list_network_devices(pid).await?;
+        let _ = bare.get_network_device(pid, "nd1").await?;
+        let _ = bare.list_network_sites(pid).await?;
+        let _ = bare.delete_network_site(pid, "ns1").await?;
+        bare.upsert_discovered_device(NetworkDiscoveredDeviceRecord {
+            id: "dd1".into(),
+            project_id: pid.into(),
+            scan_id: "s1".into(),
+            hostname: "pos".into(),
+            ip_address: "10.0.0.2".into(),
+            hidden_from_map: false,
+        })
+        .await?;
+        let _ = bare.list_discovered_devices(pid).await?;
+        bare.upsert_discovery_import(NetworkDiscoveryImportRecord {
+            id: "imp1".into(),
+            project_id: pid.into(),
+            status: "Pending".into(),
+            ..NetworkDiscoveryImportRecord::default()
+        })
+        .await?;
+        let _ = bare.get_discovery_import("imp1").await?;
+        let _ = bare.list_discovery_imports(pid).await?;
+        let _ = bare.list_linked_appliances(pid).await?;
+        bare.set_linked_appliance(pid, "a1", None).await?;
+        let _ = bare.list_hosts(pid).await?;
+        let _ = bare.get_host(pid, "h1").await?;
+        let _ = bare.get_host_log_session(pid, "hls1").await?;
+        bare.upsert_openstack_notice(OpenStackNoticeRecord {
+            id: "on1".into(),
+            project_id: pid.into(),
+            cloud_id: "oc1".into(),
+            title: "Notice".into(),
+            enabled: true,
+        })
+        .await?;
+        let _ = bare.get_openstack_notice(pid, "on1").await?;
+        bare.upsert_cloud_connection(CloudConnectionRecord {
+            id: "cc1".into(),
+            project_id: pid.into(),
+            provider: "aws".into(),
+            ..CloudConnectionRecord::default()
+        })
+        .await?;
+        let _ = bare.get_cloud_connection(pid, "cc1").await?;
+        let _ = bare.get_cloud_resource_metrics(pid, "i-1234").await?;
+        bare.upsert_resource_ai_agent(ResourceAiAgentRecord {
+            project_id: pid.into(),
+            resource_type: "host".into(),
+            resource_id: "h1".into(),
+            connected: false,
+            agent_key_hash: None,
+            agent_key_hint: None,
+            reset_count: 0,
+        })
+        .await?;
+        let _ = bare.get_resource_ai_agent(pid, "host", "h1").await?;
+        Ok(())
+    }
+}

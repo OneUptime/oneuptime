@@ -1137,3 +1137,282 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::network_controller::meraki::{MerakiBudget, MerakiEndpoint};
+    use axum::extract::Path;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::get;
+    use axum::Router;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::time::Duration as StdDuration;
+    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn coverage_push_meraki_reader_no_appliances_gaps_rate_limit_and_unavailable(
+    ) -> TestResult {
+        // Server 1: no appliances, 4 networks returning 502 on topology & analytics (triggers 3-in-a-row stop!)
+        let app1 = Router::new().route(
+            "/api/v1/{*rest}",
+            get(|Path(rest): Path<String>| async move {
+                let mut h = HeaderMap::new();
+                if rest == "organizations/202" {
+                    return (StatusCode::OK, h, json!({"id": "202", "name": "NoAppOrg"}).to_string());
+                }
+                if rest == "organizations/202/networks" {
+                    return (
+                        StatusCode::OK,
+                        h,
+                        json!([
+                            {"id": "N_A", "name": "A", "productTypes": ["switch"]},
+                            {"id": "N_B", "name": "B", "productTypes": ["switch"]},
+                            {"id": "N_C", "name": "", "productTypes": ["switch"]},
+                            {"id": "N_D", "name": "D", "productTypes": ["switch"]}
+                        ])
+                        .to_string(),
+                    );
+                }
+                if rest == "organizations/202/devices" {
+                    return (
+                        StatusCode::OK,
+                        h,
+                        json!([{"serial": "SW-1", "name": "SW", "productType": "switch", "networkId": "N_A"}]).to_string(),
+                    );
+                }
+                if rest.contains("/topology/linkLayer") || rest.contains("/traffic") {
+                    if rest.contains("N_D") {
+                        if let Ok(v) = "999".parse() {
+                            h.insert("retry-after", v);
+                        }
+                        return (StatusCode::TOO_MANY_REQUESTS, h, json!({"errors": ["slow"]}).to_string());
+                    }
+                    return (StatusCode::BAD_GATEWAY, h, json!({"errors": ["bad gw"]}).to_string());
+                }
+                (StatusCode::OK, h, "[]".to_string())
+            }),
+        );
+        let l1 = TcpListener::bind("127.0.0.1:0").await?;
+        let a1 = l1.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(l1, app1).await;
+        });
+
+        let key = "0123456789abcdef0123456789abcdef01234567";
+        let settings = MerakiSettings {
+            api_key: key.to_string(),
+            region: "global".to_string(),
+            organization_id: "202".to_string(),
+            organization_name: "NoAppOrg".to_string(),
+        };
+        let now = DateTime::parse_from_rfc3339("2026-12-17T10:20:00Z")?.with_timezone(&Utc);
+        // Old cursor (>24h ago) triggers gap warnings on uplinks & analytics!
+        let old_state = PullState {
+            uplink_cursor: Some("2026-12-10T10:00:00.000Z".to_string()),
+            uplink_health_cursor: Some("2026-12-17T10:10:00.000Z".to_string()),
+            analytics_cursors: BTreeMap::from([(
+                "N_A".to_string(),
+                "2026-12-10T10:00:00.000Z".to_string(),
+            )]),
+            ..PullState::default()
+        };
+        let client1 = MerakiClient::new(
+            MerakiEndpoint::fixed(&format!("http://{a1}")),
+            key,
+            MerakiBudget {
+                max_requests: 80,
+                max_duration: StdDuration::from_secs(30),
+            },
+        );
+        assert!(client1.is_ok());
+        if let Ok(c) = client1 {
+            let read1 = read_meraki(c, &settings, old_state, &move || now).await;
+            assert!(read1
+                .is_ok_and(|r| !r.complete && r.warnings.iter().any(|w| w.contains("appliance"))));
+        }
+
+        // Server 2: appliance present, uplinks/health/topology/analytics return 429 with long Retry-After
+        let app2 = Router::new().route(
+            "/api/v1/{*rest}",
+            get(|Path(rest): Path<String>| async move {
+                let mut h = HeaderMap::new();
+                if rest == "organizations/202" {
+                    return (StatusCode::OK, h, json!({"id": "202", "name": "RLOrg"}).to_string());
+                }
+                if rest == "organizations/202/networks" {
+                    return (
+                        StatusCode::OK,
+                        h,
+                        json!([{"id": "N_1", "name": "HQ", "productTypes": ["appliance", "switch"]}]).to_string(),
+                    );
+                }
+                if rest == "organizations/202/devices" {
+                    return (
+                        StatusCode::OK,
+                        h,
+                        json!([{"serial": "MX-1", "name": "MX", "productType": "appliance", "networkId": "N_1"}]).to_string(),
+                    );
+                }
+                if let Ok(v) = "999".parse() {
+                    h.insert("retry-after", v);
+                }
+                (StatusCode::TOO_MANY_REQUESTS, h, json!({"errors": ["rate limited"]}).to_string())
+            }),
+        );
+        let l2 = TcpListener::bind("127.0.0.1:0").await?;
+        let a2 = l2.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(l2, app2).await;
+        });
+        let recent_state = PullState {
+            uplink_cursor: Some("2026-12-17T10:10:00.000Z".to_string()),
+            uplink_health_cursor: Some("2026-12-17T10:10:00.000Z".to_string()),
+            traffic_analysis_off: BTreeMap::from([(
+                "N_1".to_string(),
+                "2026-12-17T10:00:00.000Z".to_string(),
+            )]),
+            ..PullState::default()
+        };
+        if let Ok(c2) = MerakiClient::new(
+            MerakiEndpoint::fixed(&format!("http://{a2}")),
+            key,
+            MerakiBudget {
+                max_requests: 30,
+                max_duration: StdDuration::from_secs(15),
+            },
+        ) {
+            let read2 = read_meraki(c2, &settings, recent_state, &move || now).await;
+            assert!(read2.is_ok_and(|r| r.was_rate_limited && !r.complete));
+        }
+
+        // Server 3: uplinks & health return 403 (non-rate-limit provider error) & budget spent mid-read
+        let app3 = Router::new().route(
+            "/api/v1/{*rest}",
+            get(|Path(rest): Path<String>| async move {
+                if rest == "organizations/202" {
+                    return (StatusCode::OK, json!({"id": "202", "name": "ErrOrg"}).to_string());
+                }
+                if rest == "organizations/202/networks" {
+                    return (
+                        StatusCode::OK,
+                        json!([{"id": "N_1", "name": "HQ", "productTypes": ["appliance"]}]).to_string(),
+                    );
+                }
+                if rest == "organizations/202/devices" {
+                    return (
+                        StatusCode::OK,
+                        json!([{"serial": "MX-1", "name": "MX", "productType": "appliance", "networkId": "N_1"}]).to_string(),
+                    );
+                }
+                (StatusCode::FORBIDDEN, json!({"errors": ["denied"]}).to_string())
+            }),
+        );
+        let l3 = TcpListener::bind("127.0.0.1:0").await?;
+        let a3 = l3.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(l3, app3).await;
+        });
+        let recent_state3 = PullState {
+            uplink_cursor: Some("2026-12-17T10:10:00.000Z".to_string()),
+            uplink_health_cursor: Some("2026-12-17T10:10:00.000Z".to_string()),
+            ..PullState::default()
+        };
+        if let Ok(c3) = MerakiClient::new(
+            MerakiEndpoint::fixed(&format!("http://{a3}")),
+            key,
+            MerakiBudget {
+                max_requests: 30,
+                max_duration: StdDuration::from_secs(15),
+            },
+        ) {
+            let read3 = read_meraki(c3, &settings, recent_state3.clone(), &move || now).await;
+            assert!(read3.is_ok_and(|r| !r.warnings.is_empty()));
+        }
+        // Budget spent during read_traffic -> complete = false
+        if let Ok(c4) = MerakiClient::new(
+            MerakiEndpoint::fixed(&format!("http://{a3}")),
+            key,
+            MerakiBudget {
+                max_requests: 3,
+                max_duration: StdDuration::from_secs(15),
+            },
+        ) {
+            let read4 = read_meraki(c4, &settings, recent_state3, &move || now).await;
+            assert!(read4.is_ok_and(|r| !r.complete));
+        }
+
+        // Server 5: truncated organization device list triggers dedicated appliance listing
+        let l5 = TcpListener::bind("127.0.0.1:0").await?;
+        let a5 = l5.local_addr()?;
+        let base5 = format!("http://{a5}");
+        let app5 = Router::new().route(
+            "/api/v1/{*rest}",
+            get(
+                move |Path(rest): Path<String>,
+                      axum::extract::RawQuery(raw_q): axum::extract::RawQuery| {
+                    let base = base5.clone();
+                    async move {
+                        let mut headers = HeaderMap::new();
+                        let q = raw_q.unwrap_or_default();
+                        if rest == "organizations/202" {
+                            return (
+                                StatusCode::OK,
+                                headers,
+                                json!({"id": "202", "name": "BigOrg"}).to_string(),
+                            );
+                        }
+                        if rest == "organizations/202/networks" {
+                            return (
+                                StatusCode::OK,
+                                headers,
+                                json!([{"id": "N_1", "name": "HQ", "productTypes": ["appliance"]}]).to_string(),
+                            );
+                        }
+                        if rest == "organizations/202/devices" {
+                            if q.contains("appliance") {
+                                return (
+                                    StatusCode::OK,
+                                    headers,
+                                    json!([{"serial": "MX-99", "name": "MX99", "productType": "appliance", "networkId": "N_1"}]).to_string(),
+                                );
+                            }
+                            let next_link =
+                                format!("<{base}/api/v1/organizations/202/devices?startingAfter=next>; rel=\"next\"");
+                            if let Ok(val) = axum::http::HeaderValue::from_str(&next_link) {
+                                headers.insert(axum::http::header::LINK, val);
+                            }
+                            return (
+                                StatusCode::OK,
+                                headers,
+                                json!([{"serial": "SW-1", "name": "SW1", "productType": "switch", "networkId": "N_1"}]).to_string(),
+                            );
+                        }
+                        (StatusCode::OK, headers, "[]".to_string())
+                    }
+                },
+            ),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(l5, app5).await;
+        });
+        if let Ok(c5) = MerakiClient::new(
+            MerakiEndpoint::fixed(&format!("http://{a5}")),
+            key,
+            MerakiBudget {
+                max_requests: 80,
+                max_duration: StdDuration::from_secs(15),
+            },
+        ) {
+            let read5 = read_meraki(c5, &settings, PullState::default(), &move || now).await;
+            assert!(read5
+                .is_ok_and(|r| !r.is_device_list_complete
+                    && r.appliances.iter().any(|a| a.serial == "MX-99")));
+        }
+
+        Ok(())
+    }
+}

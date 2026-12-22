@@ -716,6 +716,165 @@ mod tests {
             .await
             .map_err(|e| format!("{e:?}"))?;
         assert!(!res_spent.complete);
+
+        // 4. Commitment recommendation (triggers GetRecommendation details) + non-enrolled / permission errors
+        let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mode_srv = std::sync::Arc::clone(&mode);
+        let app2 = Router::new()
+            .route(
+                "/aws/sts/{region}/",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>111122223333</Account><Arn>arn:aws:iam::111122223333:user/u</Arn><UserId>AIDA</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>",
+                    )
+                }),
+            )
+            .route(
+                "/aws/{service}/{region}/",
+                any(move |headers: HeaderMap| {
+                    let mode_srv = std::sync::Arc::clone(&mode_srv);
+                    async move {
+                        let target = headers
+                            .get("x-amz-target")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default();
+                        let cur = mode_srv.load(std::sync::atomic::Ordering::SeqCst);
+                        if target.contains("ListRecommendations") {
+                            if cur == 1 {
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    sjson!({"message": "Account is not enrolled in Cost Optimization Hub"}).to_string(),
+                                );
+                            }
+                            if cur == 2 {
+                                return (
+                                    StatusCode::FORBIDDEN,
+                                    sjson!({"__type": "AccessDeniedException", "message": "denied"}).to_string(),
+                                );
+                            }
+                            if cur >= 3 {
+                                let n = mode_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                return (
+                                    StatusCode::OK,
+                                    sjson!({"items": [], "nextToken": format!("more-{n}")}).to_string(),
+                                );
+                            }
+                            return (
+                                StatusCode::OK,
+                                sjson!({
+                                    "items": [{
+                                        "recommendationId": "rec-sp-1",
+                                        "accountId": "111122223333",
+                                        "region": "us-east-1",
+                                        "resourceId": "sp-1",
+                                        "currentResourceType": "Ec2InstanceSavingsPlans",
+                                        "recommendedResourceType": "Ec2InstanceSavingsPlans",
+                                        "actionType": "PurchaseSavingsPlans",
+                                        "estimatedMonthlySavings": 150.0,
+                                        "estimatedMonthlyCost": 400.0,
+                                        "currencyCode": "USD",
+                                        "source": "BillingAndCostManagement"
+                                    }]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if target.contains("GetRecommendation") {
+                            return (
+                                StatusCode::OK,
+                                sjson!({
+                                    "recommendedResourceDetails": {
+                                        "ec2InstanceSavingsPlans": {
+                                            "configuration": {
+                                                "term": "OneYear",
+                                                "paymentOption": "NoUpfront",
+                                                "hourlyCommitment": "0.50",
+                                                "instanceFamily": "m5",
+                                                "accountScope": "Linked"
+                                            }
+                                        }
+                                    }
+                                })
+                                .to_string(),
+                            );
+                        }
+                        (
+                            StatusCode::FORBIDDEN,
+                            sjson!({"__type": "AccessDeniedException", "message": "no ce"}).to_string(),
+                        )
+                    }
+                }),
+            );
+        let listener2 = TcpListener::bind("127.0.0.1:0").await?;
+        let addr2 = listener2.local_addr()?;
+        let srv2 = tokio::spawn(async move {
+            let _ = axum::serve(listener2, app2).await;
+        });
+        let clouds2 = Clouds::local(
+            &format!("http://{addr2}"),
+            AwsKeys {
+                access_key_id: "AKIA1234567890123456".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            },
+        )?;
+        let res_commit = read_savings(&clouds2, &single_settings, &Map::new(), now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(res_commit.recommendations.len(), 1);
+        assert!(res_commit.recommendations[0].commitment_details.is_some());
+        assert!(!res_commit.warnings.is_empty());
+
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        let res_unenrolled = read_savings(&clouds2, &single_settings, &Map::new(), now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!res_unenrolled.complete);
+        assert_eq!(res_unenrolled.accounts[0].state, CostState::NotSetUp);
+
+        mode.store(2, std::sync::atomic::Ordering::SeqCst);
+        let res_denied = read_savings(&clouds2, &single_settings, &Map::new(), now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!res_denied.complete);
+        assert_eq!(res_denied.accounts[0].state, CostState::NotAllowed);
+
+        // Mode 3: endless nextToken hits MAX_RECOMMENDATION_PAGES -> Ok((_, false)) -> TOO_MANY_RECOMMENDATIONS (lines 341-349)
+        mode.store(3, std::sync::atomic::Ordering::SeqCst);
+        let big_budget = ReadBudget::new(200, std::time::Duration::from_secs(10));
+        let res_many = read_savings(&clouds2, &single_settings, &Map::new(), now, &big_budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!res_many.complete);
+        assert_eq!(res_many.accounts[0].state, CostState::Failed);
+
+        // Cover every describe_resource_type branch
+        for raw in [
+            "Ec2Instance",
+            "Ec2AutoScalingGroup",
+            "EbsVolume",
+            "LambdaFunction",
+            "EcsService",
+            "RdsDbInstance",
+            "RdsDbInstanceStorage",
+            "AuroraDbClusterStorage",
+            "DynamoDbReservedCapacity",
+            "Ec2InstanceSavingsPlans",
+            "ComputeSavingsPlans",
+            "SageMakerSavingsPlans",
+            "Ec2ReservedInstances",
+            "RdsReservedInstances",
+            "OpenSearchReservedInstances",
+            "RedshiftReservedInstances",
+            "ElastiCacheReservedInstances",
+            "MemoryDbReservedInstances",
+            "CustomResource",
+        ] {
+            assert!(!describe_resource_type(raw).is_empty());
+        }
+
+        srv2.abort();
         Ok(())
     }
 }
