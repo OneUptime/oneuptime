@@ -49,6 +49,10 @@ pub enum ChatWorkspace<'a> {
     SlackRequest(&'a SlackRequestWorkspace),
     /// A Microsoft Teams organization, by its tenant id.
     MicrosoftTeams(&'a str),
+    /// A Mattermost server team, by its 26-char team id.
+    Mattermost(&'a str),
+    /// A Matrix homeserver connection, by its stored `workspaceProjectId` (homeserver URL).
+    Matrix(&'a str),
 }
 
 impl<'a> ChatWorkspace<'a> {
@@ -57,6 +61,8 @@ impl<'a> ChatWorkspace<'a> {
         match self {
             Self::Slack(_) | Self::SlackRequest(_) => "Slack",
             Self::MicrosoftTeams(_) => "MicrosoftTeams",
+            Self::Mattermost(_) => "Mattermost",
+            Self::Matrix(_) => "Matrix",
         }
     }
 
@@ -64,7 +70,10 @@ impl<'a> ChatWorkspace<'a> {
     /// or the organization's id for a Slack Enterprise installation (`getScopeId`).
     pub fn id(self) -> &'a str {
         match self {
-            Self::Slack(id) | Self::MicrosoftTeams(id) => id,
+            Self::Slack(id)
+            | Self::MicrosoftTeams(id)
+            | Self::Mattermost(id)
+            | Self::Matrix(id) => id,
             Self::SlackRequest(req) => {
                 let team = req.team_id.trim();
                 let enterprise = req.enterprise_id.as_deref().unwrap_or_default().trim();
@@ -82,7 +91,10 @@ impl<'a> ChatWorkspace<'a> {
     /// All `workspaceProjectId` values to look up connections under, primary installation first.
     pub fn connection_ids(self) -> Vec<String> {
         match self {
-            Self::Slack(id) | Self::MicrosoftTeams(id) => {
+            Self::Slack(id)
+            | Self::MicrosoftTeams(id)
+            | Self::Mattermost(id)
+            | Self::Matrix(id) => {
                 let trimmed = id.trim();
                 if trimmed.is_empty() {
                     Vec::new()
@@ -99,6 +111,8 @@ impl<'a> ChatWorkspace<'a> {
         match self {
             Self::Slack(_) | Self::SlackRequest(_) => "Slack",
             Self::MicrosoftTeams(_) => "Microsoft Teams",
+            Self::Mattermost(_) => "Mattermost",
+            Self::Matrix(_) => "Matrix",
         }
     }
 }
@@ -250,18 +264,39 @@ pub async fn connected_projects(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "projectId" FROM "WorkspaceProjectAuthToken"
-           WHERE "workspaceType" = $1
-             AND "workspaceProjectId" = ANY($2)
-             AND "deletedAt" IS NULL
-           ORDER BY array_position($2::text[], "workspaceProjectId"), "updatedAt" DESC"#,
-    )
-    .bind(workspace.workspace_type())
-    .bind(&ids)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| unreadable(&e))?;
+    let rows: Vec<Uuid> = if let ChatWorkspace::Mattermost(team_id) = workspace {
+        let team_id = team_id.trim();
+        let teams_contains = json!([{ "id": team_id }]);
+        sqlx::query_scalar(
+            r#"SELECT "projectId" FROM "WorkspaceProjectAuthToken"
+               WHERE "workspaceType" = 'Mattermost'
+                 AND "deletedAt" IS NULL
+                 AND (
+                     "workspaceProjectId" = $1
+                     OR "miscData"->>'teamId' = $1
+                     OR COALESCE("miscData"->'teams', '[]'::jsonb) @> $2::jsonb
+                 )
+               ORDER BY ("workspaceProjectId" = $1) DESC, "updatedAt" DESC"#,
+        )
+        .bind(team_id)
+        .bind(teams_contains)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| unreadable(&e))?
+    } else {
+        sqlx::query_scalar(
+            r#"SELECT "projectId" FROM "WorkspaceProjectAuthToken"
+               WHERE "workspaceType" = $1
+                 AND "workspaceProjectId" = ANY($2)
+                 AND "deletedAt" IS NULL
+               ORDER BY array_position($2::text[], "workspaceProjectId"), "updatedAt" DESC"#,
+        )
+        .bind(workspace.workspace_type())
+        .bind(&ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| unreadable(&e))?
+    };
     let mut projects: Vec<Uuid> = Vec::with_capacity(rows.len());
     for pid in rows {
         if !projects.contains(&pid) {

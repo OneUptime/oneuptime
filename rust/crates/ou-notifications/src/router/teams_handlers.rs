@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{SecondsFormat, Utc};
@@ -35,7 +35,7 @@ use crate::remediation_approval::{
     build_remediation_approval_card, is_remediation_action, SUBMIT_APPROVE_REMEDIATION,
 };
 use crate::router::{answers, header_str, json_error, NotificationRouterState};
-use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient};
+use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
 use crate::workspace_app_outcomes::{self};
 
@@ -735,6 +735,226 @@ fn tell_refused_token(
     });
 }
 
+/// Extracts chat type (`"groupChat"` or `"personal"`) from a Bot Framework conversation object
+/// (`MicrosoftTeamsUtil.getChatTypeFromConversation`). Channels return `None`.
+fn chat_type_from_activity(activity: &Value) -> Option<&'static str> {
+    match activity
+        .pointer("/conversation/conversationType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+    {
+        "groupChat" => Some("groupChat"),
+        "personal" | "oneOnOne" => Some("personal"),
+        _ => None,
+    }
+}
+
+/// Captures a Microsoft Teams group or personal chat into `miscData.availableChats` on every
+/// project connected to `tenant_id` (`MicrosoftTeamsUtil.captureChatFromBotActivity`).
+async fn capture_chat_from_bot_activity(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    tenant_id: &str,
+    activity: &Value,
+    service_url: Option<&str>,
+    only_if_missing_or_stale: bool,
+) {
+    let tenant_id = tenant_id.trim();
+    if tenant_id.is_empty() {
+        return;
+    }
+    let Some(chat_type) = chat_type_from_activity(activity) else {
+        return;
+    };
+    let chat_id = activity
+        .pointer("/conversation/id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if chat_id.is_empty() {
+        return;
+    }
+    let clean_service_url = service_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let rows = tenant_teams_auth_rows(pool, tenant_id).await;
+    if rows.is_empty() {
+        return;
+    }
+
+    if only_if_missing_or_stale {
+        let all_up_to_date = rows.iter().all(|(_, misc)| {
+            let Some(chats) = misc.get("availableChats").and_then(Value::as_object) else {
+                return false;
+            };
+            let Some(entry) = chats.get(chat_id).and_then(Value::as_object) else {
+                return false;
+            };
+            match clean_service_url.as_deref() {
+                Some(expected) => {
+                    entry
+                        .get("serviceUrl")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        == Some(expected)
+                }
+                None => true,
+            }
+        });
+        if all_up_to_date {
+            return;
+        }
+    }
+
+    let activity_topic = activity
+        .pointer("/conversation/name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let sender_name = activity
+        .pointer("/from/name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let mut graph_topic: Option<String> = None;
+    if chat_type == "groupChat" && activity_topic.is_none() {
+        if let Some(teams) = state.teams_client.as_deref() {
+            if let Some((client_id, client_secret)) = state.teams_app.client() {
+                if let Ok(token) = teams
+                    .get_graph_access_token(tenant_id, client_id, client_secret)
+                    .await
+                {
+                    if let Ok(topic) = teams.get_chat_topic(&token, chat_id).await {
+                        graph_topic = topic;
+                    }
+                }
+            }
+        }
+    }
+
+    let added_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    for (row_id, misc_value) in rows {
+        let mut misc = match misc_value {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        let mut available = match misc.get("availableChats") {
+            Some(Value::Object(map)) => map.clone(),
+            _ => Map::new(),
+        };
+        let existing = available.get(chat_id).and_then(Value::as_object);
+        let existing_str = |key: &str| {
+            existing
+                .and_then(|e| e.get(key))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let resolved_topic = activity_topic
+            .clone()
+            .or_else(|| graph_topic.clone())
+            .or_else(|| existing_str("topic"));
+        let display_name = resolved_topic
+            .clone()
+            .or_else(|| {
+                if chat_type == "personal" {
+                    sender_name.clone()
+                } else {
+                    None
+                }
+            })
+            .or_else(|| existing_str("name"))
+            .unwrap_or_else(|| {
+                if chat_type == "personal" {
+                    "Personal chat".to_owned()
+                } else {
+                    "Group chat".to_owned()
+                }
+            });
+        let final_service_url = clean_service_url
+            .clone()
+            .or_else(|| existing_str("serviceUrl"));
+        let final_added_at = existing_str("addedAt").unwrap_or_else(|| added_at.clone());
+
+        let mut record = Map::new();
+        record.insert("id".into(), Value::String(chat_id.to_owned()));
+        record.insert("name".into(), Value::String(display_name));
+        record.insert("chatType".into(), Value::String(chat_type.to_owned()));
+        if let Some(topic) = resolved_topic {
+            record.insert("topic".into(), Value::String(topic));
+        }
+        if let Some(surl) = final_service_url {
+            record.insert("serviceUrl".into(), Value::String(surl));
+        }
+        record.insert("addedAt".into(), Value::String(final_added_at));
+
+        available.insert(chat_id.to_owned(), Value::Object(record));
+        misc.insert("availableChats".into(), Value::Object(available));
+
+        if let Err(error) = sqlx::query(
+            r#"UPDATE "WorkspaceProjectAuthToken"
+               SET "miscData" = $1, "updatedAt" = NOW()
+               WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(Value::Object(misc))
+        .bind(row_id)
+        .execute(pool)
+        .await
+        {
+            tracing::warn!(%tenant_id, %row_id, %error, "Could not save Microsoft Teams availableChats.");
+        }
+    }
+}
+
+/// Removes a Microsoft Teams chat from `miscData.availableChats` on every project connected
+/// to `tenant_id` (`MicrosoftTeamsUtil.removeChatFromBotActivity`).
+async fn remove_chat_from_bot_activity(pool: &PgPool, tenant_id: &str, activity: &Value) {
+    let tenant_id = tenant_id.trim();
+    if tenant_id.is_empty() || chat_type_from_activity(activity).is_none() {
+        return;
+    }
+    let chat_id = activity
+        .pointer("/conversation/id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if chat_id.is_empty() {
+        return;
+    }
+    let rows = tenant_teams_auth_rows(pool, tenant_id).await;
+    for (row_id, misc_value) in rows {
+        let mut misc = match misc_value {
+            Value::Object(map) => map,
+            _ => continue,
+        };
+        let Some(Value::Object(mut available)) = misc.get("availableChats").cloned() else {
+            continue;
+        };
+        if available.remove(chat_id).is_none() {
+            continue;
+        }
+        misc.insert("availableChats".into(), Value::Object(available));
+        if let Err(error) = sqlx::query(
+            r#"UPDATE "WorkspaceProjectAuthToken"
+               SET "miscData" = $1, "updatedAt" = NOW()
+               WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(Value::Object(misc))
+        .bind(row_id)
+        .execute(pool)
+        .await
+        {
+            tracing::warn!(%tenant_id, %row_id, %error, "Could not remove chat from Microsoft Teams availableChats.");
+        }
+    }
+}
+
 async fn handle_teams_conversation_update(
     state: &NotificationRouterState,
     pool: &PgPool,
@@ -783,12 +1003,196 @@ async fn handle_teams_conversation_update(
                     false,
                 )
                 .await;
+                capture_chat_from_bot_activity(
+                    state,
+                    pool,
+                    tenant_id,
+                    activity,
+                    service_url,
+                    false,
+                )
+                .await;
             }
             if bot_removed {
                 remove_team_from_bot_activity(pool, tenant_id, activity).await;
+                remove_chat_from_bot_activity(pool, tenant_id, activity).await;
             }
         }
     }
+}
+
+fn app_api_base_url() -> String {
+    let proto = std::env::var("HTTP_PROTOCOL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches("://").to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https".to_owned());
+    let host = std::env::var("HOST")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "localhost".to_owned());
+    format!("{proto}://{host}/api")
+}
+
+fn read_single_tenant_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 255 {
+        return None;
+    }
+    if matches!(trimmed.as_str(), "common" | "organizations" | "consumers") {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let is_guid = bytes.len() == 36
+        && bytes.iter().enumerate().all(|(idx, byte)| match idx {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        });
+    let is_domain = trimmed.contains('.')
+        && trimmed.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    (is_guid || is_domain).then_some(trimmed)
+}
+
+/// `GET /api/microsoft-bot/messages`: diagnostic 405 explaining that the Bot Framework
+/// messaging endpoint is mounted and accepts `POST` only (Node `MicrosoftTeamsAPI.ts:1434-1474`).
+pub(crate) async fn handle_microsoft_bot_messages_get() -> Response {
+    let api_base = app_api_base_url();
+    let endpoint = format!("{api_base}/microsoft-bot/messages");
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [(header::ALLOW, "POST")],
+        Json(json!({
+            "status": "This is the OneUptime Microsoft Teams bot messaging endpoint. It exists, and it accepts POST only.",
+            "allow": ["POST"],
+            "messagingEndpoint": endpoint,
+            "whatThisProves": "You reached OneUptime. This endpoint is registered and this deployment served your request, so the messaging endpoint is not missing.",
+            "whatThisDoesNotProve": "That Azure Bot Service can reach this URL. Azure calls it from the public internet, and your browser or terminal may not be on the same path.",
+            "ifYouGetA404InsteadOfThis": "Read the body, not just the status code. A body of {\"message\":\"Page not found - /api/microsoft-bot/messages\"} comes from OneUptime itself, which means the request DID arrive: either this deployment predates this 405 response (the path was POST-only, so a GET fell through to the generic not-found handler), or something in front of OneUptime rewrote the path and stripped the /api prefix before the app saw it. An HTML error page from nginx, your ingress or a load balancer means the opposite — the request never reached OneUptime.",
+            "ifTeamsSaysUnableToReachApp": [
+                "Working outbound alerts prove nothing here. OneUptime posts cards by calling Microsoft, which needs no inbound access. Card buttons, bot commands and chat registration all travel the other way — Azure Bot Service POSTs to this URL — and that is the direction that is failing.",
+                "Confirm this exact URL is set as the messaging endpoint on the Azure Bot resource, then check that it resolves publicly. A private DNS name or an internal-only ingress is the most common cause.",
+                "Azure requires HTTPS with a publicly trusted certificate served with its full chain. A self-signed certificate, an internal CA, or a missing intermediate fails the TLS handshake before OneUptime ever sees the request, so nothing appears in your access log.",
+                "Then look for the POST, not the 404, in your access log: `grep 'POST /api/microsoft-bot/messages' <access log>`. No POST lines at all means Azure never got through, and the fault is the network path rather than OneUptime.",
+            ],
+            "nextStep": format!("GET {api_base}/microsoft-bot/test to see this deployment's bot id, and compare it with the bot id of the OneUptime app package installed in Microsoft Teams."),
+        })),
+    )
+        .into_response()
+}
+
+/// `GET /api/microsoft-bot/test`: echoes local Microsoft Teams bot environment configuration
+/// without calling Azure (Node `MicrosoftTeamsAPI.ts:1492-1610`).
+pub(crate) async fn handle_microsoft_bot_test(
+    State(state): State<Arc<NotificationRouterState>>,
+) -> Response {
+    let cloud_raw = std::env::var("MICROSOFT_TEAMS_CLOUD").ok();
+    let api_base = app_api_base_url();
+    microsoft_bot_test_response(&state.teams_app, cloud_raw.as_deref(), &api_base)
+}
+
+fn microsoft_bot_test_response(
+    teams_app: &crate::workspace_user_groups::TeamsAppCredentials,
+    cloud_raw: Option<&str>,
+    api_base: &str,
+) -> Response {
+    let client_id = teams_app
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(client_id) = client_id else {
+        return (
+            StatusCode::OK,
+            Json(json!({ "error": "Microsoft Teams App Client ID not configured" })),
+        )
+            .into_response();
+    };
+    let client_secret = teams_app
+        .client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if client_secret.is_none() {
+        return (
+            StatusCode::OK,
+            Json(json!({ "error": "Microsoft Teams App Client Secret not configured" })),
+        )
+            .into_response();
+    }
+    let tenant_raw = teams_app
+        .tenant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(tenant_raw) = tenant_raw else {
+        return (
+            StatusCode::OK,
+            Json(json!({ "error": "Microsoft Teams App Tenant ID not configured" })),
+        )
+            .into_response();
+    };
+    let Some(app_tenant_id) = read_single_tenant_id(tenant_raw) else {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "error": "Microsoft Teams App Tenant ID is not a tenant ID. Set MICROSOFT_TEAMS_APP_TENANT_ID to the app registration's Directory (tenant) ID."
+            })),
+        )
+            .into_response();
+    };
+    let cloud = match MicrosoftTeamsCloud::parse(cloud_raw) {
+        Ok(cloud) => cloud,
+        Err(err) => {
+            return (StatusCode::OK, Json(json!({ "error": err.to_string() }))).into_response();
+        }
+    };
+    let hosts = cloud.hosts();
+    let messaging_endpoint = format!("{api_base}/microsoft-bot/messages");
+    let bot_framework_channel = hosts
+        .bot_channel_service
+        .unwrap_or("Azure public cloud (the Bot Framework's default)");
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "Local configuration is present. This does NOT confirm the integration works.",
+            "clientId": client_id,
+            "botId": client_id,
+            "tenantId": app_tenant_id,
+            "cloud": hosts.title,
+            "hosts": {
+                "signIn": hosts.sign_in_origin,
+                "graph": hosts.graph_origin,
+                "botFrameworkChannel": bot_framework_channel,
+            },
+            "messagingEndpoint": messaging_endpoint,
+            "accountSignIn": format!("Connecting a Microsoft Teams account signs people in to the Microsoft 365 organization their project is connected to, or to tenant {app_tenant_id} while the project is not connected yet — never at Microsoft's common endpoint, which an app registered as single tenant refuses (AADSTS50194)."),
+            "verified": [
+                "MICROSOFT_TEAMS_APP_CLIENT_ID is set",
+                "MICROSOFT_TEAMS_APP_CLIENT_SECRET is set",
+                "MICROSOFT_TEAMS_APP_TENANT_ID is set",
+                format!("MICROSOFT_TEAMS_CLOUD names a Microsoft cloud: {}", hosts.title),
+            ],
+            "notVerified": [
+                "That an Azure Bot resource exists for this client id",
+                "That the Azure Bot's messaging endpoint points at this deployment",
+                "That Azure Bot Service can actually reach this deployment over the public internet — outbound notifications work without it, so a working alert does not test this",
+                "That the Azure Bot has the Microsoft Teams channel enabled",
+                "That the client secret is valid and has not expired",
+                "That the tenant id is the Directory (tenant) ID of the app registration",
+                format!("That the app registration, the Azure Bot and your Microsoft 365 tenant are all in the {} cloud", hosts.title),
+                "That the Teams app package installed in your teams was built from this deployment",
+            ],
+            "nextStep": format!("Open the installed OneUptime app in Microsoft Teams and confirm its bot id is {client_id}. If it is not, that package cannot receive messages from this deployment — download the manifest from Project Settings > Workspace > Microsoft Teams and upload that instead."),
+        })),
+    )
+        .into_response()
 }
 
 /// `POST /api/microsoft-bot/messages`
@@ -911,8 +1315,18 @@ pub(crate) async fn handle_microsoft_bot_messages(
                     false,
                 )
                 .await;
+                capture_chat_from_bot_activity(
+                    &state,
+                    pool,
+                    tenant_id,
+                    &activity,
+                    service_url,
+                    false,
+                )
+                .await;
             } else if matches!(action, "remove" | "remove-upgrade") {
                 remove_team_from_bot_activity(pool, tenant_id, &activity).await;
+                remove_chat_from_bot_activity(pool, tenant_id, &activity).await;
             }
         }
         "conversationUpdate" => {
@@ -938,6 +1352,16 @@ pub(crate) async fn handle_microsoft_bot_messages(
         "message" if teams_press_of(&activity).is_some() => {
             if conv_type == "channel" {
                 capture_team_from_bot_activity(
+                    &state,
+                    pool,
+                    tenant_id,
+                    &activity,
+                    service_url,
+                    true,
+                )
+                .await;
+            } else if chat_type_from_activity(&activity).is_some() {
+                capture_chat_from_bot_activity(
                     &state,
                     pool,
                     tenant_id,
@@ -979,6 +1403,16 @@ pub(crate) async fn handle_microsoft_bot_messages(
         "message" => {
             if conv_type == "channel" {
                 capture_team_from_bot_activity(
+                    &state,
+                    pool,
+                    tenant_id,
+                    &activity,
+                    service_url,
+                    true,
+                )
+                .await;
+            } else if chat_type_from_activity(&activity).is_some() {
+                capture_chat_from_bot_activity(
                     &state,
                     pool,
                     tenant_id,
@@ -1465,4 +1899,249 @@ async fn gather_teams_history(
     };
 
     build_teams_history(&raw_messages, bot_id, current_message_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::router::notification_router;
+    use crate::workspace_user_groups::TeamsAppCredentials;
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    async fn response_json(
+        resp: Response,
+    ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp.into_body().collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&bytes)?;
+        Ok((status, headers, body))
+    }
+
+    #[tokio::test]
+    async fn microsoft_bot_messages_get_returns_405_allow_post_diagnostic() -> TestResult {
+        let state = Arc::new(NotificationRouterState::default());
+        let app = notification_router(state);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/microsoft-bot/messages")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let (status, headers, body) = response_json(resp).await?;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            headers.get(header::ALLOW).and_then(|v| v.to_str().ok()),
+            Some("POST")
+        );
+        assert_eq!(body["allow"], json!(["POST"]));
+        assert!(body["status"]
+            .as_str()
+            .is_some_and(|s| s.contains("POST only")));
+        assert!(body["messagingEndpoint"]
+            .as_str()
+            .is_some_and(|s| s.ends_with("/api/microsoft-bot/messages")));
+        assert!(body["ifTeamsSaysUnableToReachApp"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()));
+        assert!(body["nextStep"]
+            .as_str()
+            .is_some_and(|s| s.contains("/microsoft-bot/test")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn microsoft_bot_test_validates_credentials_tenant_and_cloud() -> TestResult {
+        // 1. Missing client ID via router
+        let state = NotificationRouterState {
+            teams_app: TeamsAppCredentials {
+                client_id: None,
+                client_secret: None,
+                tenant_id: None,
+            },
+            ..NotificationRouterState::default()
+        };
+        let app = notification_router(Arc::new(state));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/microsoft-bot/test")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let (status, _, body) = response_json(resp).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["error"],
+            json!("Microsoft Teams App Client ID not configured")
+        );
+
+        // 2. Missing client secret
+        let (_, _, body) = response_json(microsoft_bot_test_response(
+            &TeamsAppCredentials {
+                client_id: Some("bot-123".to_owned()),
+                client_secret: None,
+                tenant_id: None,
+            },
+            None,
+            "https://status.example.test/api",
+        ))
+        .await?;
+        assert_eq!(
+            body["error"],
+            json!("Microsoft Teams App Client Secret not configured")
+        );
+
+        // 3. Multi-tenant placeholder refused
+        for bad_tenant in ["common", "organizations", "consumers", "not a tenant"] {
+            let (_, _, body) = response_json(microsoft_bot_test_response(
+                &TeamsAppCredentials {
+                    client_id: Some("bot-123".to_owned()),
+                    client_secret: Some("sec".to_owned()),
+                    tenant_id: Some(bad_tenant.to_owned()),
+                },
+                None,
+                "https://status.example.test/api",
+            ))
+            .await?;
+            assert!(
+                body["error"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("not a tenant ID")),
+                "expected refusal for {bad_tenant}: {body}"
+            );
+        }
+
+        // 4. Invalid cloud refused
+        let (_, _, body) = response_json(microsoft_bot_test_response(
+            &TeamsAppCredentials {
+                client_id: Some("bot-123".to_owned()),
+                client_secret: Some("sec".to_owned()),
+                tenant_id: Some("11111111-2222-3333-4444-555555555555".to_owned()),
+            },
+            Some("mars-gov"),
+            "https://status.example.test/api",
+        ))
+        .await?;
+        assert!(body["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("MICROSOFT_TEAMS_CLOUD")));
+
+        // 5. Valid GCC High configuration
+        let (status, _, body) = response_json(microsoft_bot_test_response(
+            &TeamsAppCredentials {
+                client_id: Some("bot-app-42".to_owned()),
+                client_secret: Some("sec-xyz".to_owned()),
+                tenant_id: Some("11111111-2222-3333-4444-555555555555".to_owned()),
+            },
+            Some("gcc-high"),
+            "https://gov.example.test/api",
+        ))
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["botId"], json!("bot-app-42"));
+        assert_eq!(body["clientId"], json!("bot-app-42"));
+        assert_eq!(
+            body["tenantId"],
+            json!("11111111-2222-3333-4444-555555555555")
+        );
+        assert_eq!(body["cloud"], json!("GCC High"));
+        assert_eq!(body["hosts"]["graph"], json!("https://graph.microsoft.us"));
+        assert_eq!(
+            body["hosts"]["botFrameworkChannel"],
+            json!("https://botframework.azure.us")
+        );
+        assert_eq!(
+            body["messagingEndpoint"],
+            json!("https://gov.example.test/api/microsoft-bot/messages")
+        );
+        assert!(body["verified"].as_array().is_some_and(|a| a.len() == 4));
+        assert!(body["notVerified"].as_array().is_some_and(|a| a.len() >= 8));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn teams_chat_capture_and_removal_persists_available_chats_in_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pool = &pool;
+        let project_id = Uuid::new_v4();
+        let row_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Teams Chat Project', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("teams-chat-{}", project_id.simple()))
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceProjectAuthToken"
+                 ("_id", "version", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData")
+               VALUES ($1, 1, $2, 'MicrosoftTeams', 'tenant-chat-1', 'tok', '{}'::jsonb)"#,
+        )
+        .bind(row_id)
+        .bind(project_id)
+        .execute(pool)
+        .await?;
+
+        let state = NotificationRouterState::default();
+        let group_activity = json!({
+            "type": "installationUpdate",
+            "action": "add",
+            "serviceUrl": "https://smba.trafficmanager.net/teams/",
+            "conversation": {
+                "id": "19:group-ops@thread.v2",
+                "conversationType": "groupChat",
+                "name": "Ops War Room",
+                "tenantId": "tenant-chat-1"
+            }
+        });
+        capture_chat_from_bot_activity(
+            &state,
+            pool,
+            "tenant-chat-1",
+            &group_activity,
+            Some("https://smba.trafficmanager.net/teams/"),
+            false,
+        )
+        .await;
+
+        let misc: Value = sqlx::query_scalar(
+            r#"SELECT "miscData" FROM "WorkspaceProjectAuthToken" WHERE "_id" = $1"#,
+        )
+        .bind(row_id)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(
+            misc["availableChats"]["19:group-ops@thread.v2"]["name"],
+            json!("Ops War Room")
+        );
+        assert_eq!(
+            misc["availableChats"]["19:group-ops@thread.v2"]["chatType"],
+            json!("groupChat")
+        );
+
+        // Removing the bot deletes the chat from availableChats.
+        remove_chat_from_bot_activity(pool, "tenant-chat-1", &group_activity).await;
+        let misc_after: Value = sqlx::query_scalar(
+            r#"SELECT "miscData" FROM "WorkspaceProjectAuthToken" WHERE "_id" = $1"#,
+        )
+        .bind(row_id)
+        .fetch_one(pool)
+        .await?;
+        assert!(misc_after["availableChats"]
+            .as_object()
+            .is_some_and(|m| !m.contains_key("19:group-ops@thread.v2")));
+        Ok(())
+    }
 }

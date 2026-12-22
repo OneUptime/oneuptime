@@ -221,13 +221,28 @@ impl WorkspaceBotPosts {
                 }
             }
         }
-        let message = mattermost_post(post.blocks, post.mentions, post.text);
+        let signing_key = self.mattermost_signing_key().await;
+        let interactive_url = format!("{}/mattermost/interactive", self.interactive_api_base);
         let mut posted_in: Vec<String> = Vec::new();
         for channel in channels {
             if !post.goes_to(&channel) || posted_in.contains(&channel.id) {
                 continue;
             }
             posted_in.push(channel.id.clone());
+            let effective_team = channel
+                .team_id
+                .as_deref()
+                .or(server.team_id.as_deref())
+                .unwrap_or("");
+            let dm_channel = matches!(channel.membership_type.as_deref(), Some("D" | "G"))
+                .then_some(channel.id.as_str());
+            let signing = signing_key.as_deref().map(|key| MattermostSigning {
+                team_id: effective_team,
+                channel_id: dm_channel,
+                interactive_url: &interactive_url,
+                token_signing_key: key,
+            });
+            let message = mattermost_post(post.blocks, post.mentions, post.text, signing.as_ref());
             let mut attempt = posts.start_post();
             let thread = post.thread_in(&channel.id);
             let mut is_thread_gone = false;

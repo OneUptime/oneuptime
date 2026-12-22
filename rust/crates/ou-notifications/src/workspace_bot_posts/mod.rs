@@ -23,12 +23,18 @@
 //! topic, editing a message, archiving it - is in [`channels`].
 
 mod channels;
+pub mod mattermost_action_context;
 mod mattermost_matrix;
 mod teams;
 #[cfg(test)]
 mod tests;
 
 pub use channels::{ChannelRefused, ChannelTopic, MessageNotUpdated, MessagePlace, NewChannel};
+pub use mattermost_action_context::{
+    encode_mattermost_dialog_state, is_valid_mattermost_id, sign_mattermost_action_context,
+    verify_mattermost_action_press, verify_mattermost_dialog_state, MattermostAction,
+    MattermostPressedAction, MattermostSignedActions, MAX_MATTERMOST_ACTIONS_PER_CONTEXT,
+};
 pub(crate) use mattermost_matrix::*;
 
 pub(super) use chrono::Utc;
@@ -748,12 +754,34 @@ fn links_of(blocks: &[PostBlock]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// A message as a Mattermost post says it (`MattermostUtil.toPost`): its text, and its links in an
-/// attachment under it.
+/// Signing options for interactive Mattermost button attachments (`MattermostUtil.toPost`).
+pub(super) struct MattermostSigning<'a> {
+    pub(super) team_id: &'a str,
+    pub(super) channel_id: Option<&'a str>,
+    pub(super) interactive_url: &'a str,
+    pub(super) token_signing_key: &'a str,
+}
+
+/// Interactive (non-URL) buttons carried in `blocks`.
+fn action_buttons_of(blocks: &[PostBlock]) -> Vec<&PostButton> {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            PostBlock::Buttons(buttons) => Some(buttons),
+            _ => None,
+        })
+        .flatten()
+        .filter(|button| button.url.is_none() && !button.action_id.is_empty())
+        .collect()
+}
+
+/// A message as a Mattermost post says it (`MattermostUtil.toPost`): its text, its links, and
+/// any signed interactive action buttons in an attachment under it.
 fn mattermost_post(
     blocks: &[PostBlock],
     mentions: &[WorkspaceMention],
     text: Option<&str>,
+    signing: Option<&MattermostSigning<'_>>,
 ) -> Value {
     let mut message = message_text(&markdown_of(blocks), mentions);
     if message.trim().is_empty() {
@@ -770,16 +798,65 @@ fn mattermost_post(
             .into_string()
         })
         .collect();
-    if !links.is_empty() {
+    let mut actions: Vec<Value> = Vec::new();
+    if let Some(sign) = signing.filter(|s| {
+        !s.token_signing_key.is_empty()
+            && !s.interactive_url.is_empty()
+            && is_valid_mattermost_id(s.team_id)
+    }) {
+        for (idx, button) in action_buttons_of(blocks).into_iter().enumerate() {
+            let Ok(context) = sign_mattermost_action_context(
+                sign.token_signing_key,
+                &MattermostSignedActions {
+                    team_id: sign.team_id.to_owned(),
+                    channel_id: sign
+                        .channel_id
+                        .filter(|id| is_valid_mattermost_id(id))
+                        .map(str::to_owned),
+                    actions: vec![MattermostAction {
+                        action_id: button.action_id.clone(),
+                        value: button.value.clone(),
+                    }],
+                },
+            ) else {
+                continue;
+            };
+            let mut item = json!({
+                "id": format!("action{idx}"),
+                "name": button.title,
+                "type": "button",
+                "integration": {
+                    "url": sign.interactive_url,
+                    "context": context,
+                }
+            });
+            if button.is_primary {
+                item["style"] = json!("primary");
+            }
+            actions.push(item);
+        }
+    }
+    if !links.is_empty() || !actions.is_empty() {
+        let mut attachment = Map::new();
+        attachment.insert(
+            "fallback".to_owned(),
+            json!(fit_text_to_length(
+                text.unwrap_or("OneUptime").trim(),
+                MATTERMOST_NOTIFICATION_TEXT_MAX_LENGTH,
+                "…",
+            )),
+        );
+        if !links.is_empty() {
+            attachment.insert(
+                "text".to_owned(),
+                json!(message_text(&links.join(" · "), &[])),
+            );
+        }
+        if !actions.is_empty() {
+            attachment.insert("actions".to_owned(), Value::Array(actions));
+        }
         post["props"] = json!({
-            "attachments": [{
-                "fallback": fit_text_to_length(
-                    text.unwrap_or("OneUptime").trim(),
-                    MATTERMOST_NOTIFICATION_TEXT_MAX_LENGTH,
-                    "…",
-                ),
-                "text": message_text(&links.join(" · "), &[]),
-            }]
+            "attachments": [Value::Object(attachment)]
         });
     }
     post
@@ -942,6 +1019,8 @@ pub struct WorkspaceBotPosts {
     http: Client,
     ssrf_policy: SsrfPolicy,
     notice: BrokenNotice,
+    token_signing_key: Option<String>,
+    interactive_api_base: String,
 }
 
 impl fmt::Debug for WorkspaceBotPosts {
@@ -960,6 +1039,16 @@ impl WorkspaceBotPosts {
         let cloud =
             MicrosoftTeamsCloud::parse(std::env::var("MICROSOFT_TEAMS_CLOUD").ok().as_deref())
                 .unwrap_or(MicrosoftTeamsCloud::Commercial);
+        let proto = std::env::var("HTTP_PROTOCOL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches("://").to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "https".to_owned());
+        let host = std::env::var("HOST")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "localhost".to_owned());
         Self {
             pool,
             service,
@@ -977,7 +1066,45 @@ impl WorkspaceBotPosts {
                 .unwrap_or_default(),
             ssrf_policy: webhook_ssrf_policy_from_process_env(),
             notice: BrokenNotice::from_settings(|name| std::env::var(name).ok()),
+            token_signing_key: None,
+            interactive_api_base: format!("{proto}://{host}/api"),
         }
+    }
+
+    /// Sets the installation's token signing key used to HMAC-sign Mattermost action button
+    /// contexts.
+    #[must_use]
+    pub fn with_token_signing_key(mut self, key: impl Into<String>) -> Self {
+        let key = key.into();
+        if !key.trim().is_empty() {
+            self.token_signing_key = Some(key);
+        }
+        self
+    }
+
+    /// Resolves the signing key for Mattermost interactive button contexts: explicit key if
+    /// configured, else `"InstanceTokenSigningKey"` in PostgreSQL, else `PgService`'s
+    /// encryption secret.
+    pub(super) async fn mattermost_signing_key(&self) -> Option<String> {
+        if let Some(ref key) = self.token_signing_key {
+            return Some(key.clone());
+        }
+        let stored: Option<String> = sqlx::query_scalar::<_, String>(
+            r#"SELECT "signingKey" FROM "InstanceTokenSigningKey"
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000'::uuid
+               LIMIT 1"#,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+        if stored.is_some() {
+            return stored;
+        }
+        let fallback = self.service.encryption_secret().trim();
+        (!fallback.is_empty()).then(|| fallback.to_owned())
     }
 
     /// What tells a project's owners and admins that its connection stopped taking posts: the

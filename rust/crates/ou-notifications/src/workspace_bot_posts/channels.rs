@@ -11,8 +11,8 @@ use uuid::Uuid;
 use super::{
     encode, is_mattermost_id, is_teams_message_gone, matrix_message, matrix_server,
     mattermost_channel, mattermost_post, mattermost_server, organization_not_added_message_for,
-    slack_inputs, slack_workspace_not_added_for, teams_card, teams_thread_of, PostBlock,
-    ServerError, WorkspaceBotPosts,
+    slack_inputs, slack_workspace_not_added_for, teams_card, teams_thread_of, MattermostSigning,
+    PostBlock, ServerError, WorkspaceBotPosts,
 };
 use crate::slack::{build_slack_blocks, SlackError};
 use crate::teams::TeamsError;
@@ -806,7 +806,17 @@ impl WorkspaceBotPosts {
             }
             WorkspaceType::Mattermost => {
                 let server = mattermost_server(auth).map_err(failed)?;
-                let post = mattermost_post(blocks, &[], notification);
+                let signing_key = self.mattermost_signing_key().await;
+                let interactive_url =
+                    format!("{}/mattermost/interactive", self.interactive_api_base);
+                let team_id = place.team_id.or(server.team_id.as_deref()).unwrap_or("");
+                let signing = signing_key.as_deref().map(|key| MattermostSigning {
+                    team_id,
+                    channel_id: None,
+                    interactive_url: &interactive_url,
+                    token_signing_key: key,
+                });
+                let post = mattermost_post(blocks, &[], notification, signing.as_ref());
                 self.call_server(
                     WorkspaceType::Mattermost,
                     Method::PUT,
