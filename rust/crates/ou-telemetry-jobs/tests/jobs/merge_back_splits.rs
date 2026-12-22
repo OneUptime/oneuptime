@@ -1171,3 +1171,128 @@ async fn the_job_does_nothing_on_an_install_that_was_swept() -> TestResult {
     assert_eq!(deps.cache.get(&sweep_progress_key()).await?, None);
     Ok(())
 }
+
+#[derive(Debug)]
+struct OutcomeWorld {
+    inner: World,
+    outcomes: Mutex<std::collections::VecDeque<ExceptionSplitHealOutcome>>,
+}
+
+#[async_trait]
+impl MergeBackSplitsEnvironment for OutcomeWorld {
+    fn now(&self) -> DateTime<Utc> {
+        self.inner.now()
+    }
+    fn page_size(&self) -> i64 {
+        self.inner.page_size()
+    }
+    fn encryption_secret(&self) -> &str {
+        self.inner.encryption_secret()
+    }
+    async fn read_page(&self, request: &PageRequest) -> Result<Vec<SweptException>, SweepError> {
+        self.inner.read_page(request).await
+    }
+    async fn read_known_groups(
+        &self,
+        project_id: &str,
+        fingerprints: &[String],
+    ) -> Result<HashMap<String, KnownGroup>, SweepError> {
+        self.inner.read_known_groups(project_id, fingerprints).await
+    }
+    async fn read_occurrence_texts(
+        &self,
+        query: &OccurrenceQuery,
+    ) -> Result<Vec<ExceptionContent>, SweepError> {
+        self.inner.read_occurrence_texts(query).await
+    }
+    async fn heal(&self, _pair: &ExceptionSplitByFailedLookup) -> ExceptionSplitHealOutcome {
+        self.outcomes
+            .lock()
+            .ok()
+            .and_then(|mut q| q.pop_front())
+            .unwrap_or(ExceptionSplitHealOutcome::Merged)
+    }
+    async fn read_progress(&self) -> Option<SweepProgress> {
+        self.inner.read_progress().await
+    }
+    async fn write_progress(&self, progress: &SweepProgress) {
+        self.inner.write_progress(progress).await;
+    }
+    async fn read_migrated_at(&self) -> Result<Option<DateTime<Utc>>, SweepError> {
+        self.inner.read_migrated_at().await
+    }
+    async fn is_swept(&self) -> Result<bool, SweepError> {
+        self.inner.is_swept().await
+    }
+    async fn record_swept(&self, at: DateTime<Utc>) -> Result<(), SweepError> {
+        self.inner.record_swept(at).await
+    }
+}
+
+#[tokio::test]
+async fn sweep_covers_error_display_summary_variants_too_long_and_all_heal_outcomes() -> TestResult
+{
+    // 1. SweepError Display & From<sqlx::Error> + all MergeBackSplitsResult::summary() branches
+    let e1 = SweepError("boom".to_string());
+    assert_eq!(e1.to_string(), "boom");
+    let e2 = SweepError::from(sqlx::Error::RowNotFound);
+    assert!(!e2.to_string().is_empty());
+
+    let swept_res = MergeBackSplitsResult {
+        was_swept_before: true,
+        ..MergeBackSplitsResult::default()
+    };
+    assert!(swept_res.summary().contains("was read before"));
+    let waiting_res = MergeBackSplitsResult {
+        is_waiting_for_upgrade: true,
+        ..MergeBackSplitsResult::default()
+    };
+    assert!(waiting_res.summary().contains("waits for the upgrade"));
+    assert!(MergeBackSplitsResult::default()
+        .summary()
+        .contains("read 0"));
+
+    // 2. Too-long exception text, duplicate occurrence texts, and all 5 non-Merged heal outcomes
+    let inner = World::new(50);
+    let huge_text = ExceptionContent {
+        exception_type: "HugeErr".to_string(),
+        message: "x".repeat(600_000),
+        stack_trace: String::new(),
+    };
+    inner.add(1, "fp-huge", &huge_text, day(5));
+
+    let mut id_num = 10u64;
+    let outcomes = [
+        ExceptionSplitHealOutcome::AlreadyMerged,
+        ExceptionSplitHealOutcome::NotADuplicate,
+        ExceptionSplitHealOutcome::LeftToAPerson,
+        ExceptionSplitHealOutcome::NotFound,
+        ExceptionSplitHealOutcome::Failed,
+    ];
+    for (idx, _) in outcomes.iter().enumerate() {
+        let text = frames_text(&format!("heal-case-{idx}"));
+        let fps = fingerprints(&text);
+        inner.add(id_num, &fps.hashes.v2, &text, day(1));
+        inner.add(id_num + 1, &fps.hashes.v1, &text, day(8));
+        // Duplicate occurrence texts exercise `seen.insert(key) == false` continue!
+        inner.with(|s| {
+            s.occurrences
+                .insert(fps.hashes.v1.clone(), vec![text.clone(), text.clone()]);
+        });
+        id_num += 2;
+    }
+
+    let env = OutcomeWorld {
+        inner,
+        outcomes: Mutex::new(outcomes.into_iter().collect()),
+    };
+    let res = sweep(&env, &JobDeadline::none(), None).await?;
+    assert_eq!(res.too_long_to_read, 1);
+    assert_eq!(res.already_merged, 1);
+    assert_eq!(res.left_to_a_person, 1);
+    assert_eq!(res.not_found, 1);
+    assert_eq!(res.merge_failed, 1);
+    assert!(res.not_a_duplicate >= 1);
+    assert!(res.is_done);
+    Ok(())
+}

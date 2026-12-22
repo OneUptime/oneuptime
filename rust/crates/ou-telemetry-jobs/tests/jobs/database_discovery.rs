@@ -6,7 +6,10 @@
 //! client's calls or past the budget; a database that owns its endpoint seen, and restored
 //! when discovery had archived it; a managed cluster's members one database.
 
-use crate::common::{clickhouse_with, deps, write_unchecked, AnyError, TestResult};
+use crate::common::{
+    clickhouse_with, deps, unreachable_clickhouse, unreachable_pool, write_unchecked, AnyError,
+    TestResult,
+};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
@@ -623,5 +626,56 @@ async fn past_its_budget_a_project_gets_no_new_database_but_its_own_are_seen() -
         auto_create_budget: 500,
     };
     assert_eq!(run(&deps, &ch, project_two, now, &strict).await, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn database_discovery_handles_unreachable_stores_and_write_errors() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(&["SpanItemV3"]).await?);
+    let project = seed_project(&pool).await?;
+    let now = Utc::now();
+    let bad_ch = unreachable_clickhouse()?;
+    let bad_pool = unreachable_pool()?;
+
+    // 1. Unreachable ClickHouse returns 0 cleanly.
+    let d_live = deps(&pool).with_clickhouse(bad_ch.clone());
+    assert_eq!(run(&d_live, &bad_ch, project, now, &SETTINGS).await, 0);
+
+    // 2. Real ClickHouse spans + unreachable PG fails `endpoint_owners` cleanly and returns 0.
+    insert_spans(
+        &ch,
+        &calls(
+            project,
+            now - Duration::minutes(1),
+            12,
+            "SELECT orders",
+            &postgres("err-db.example.com"),
+        ),
+    )
+    .await?;
+    let d_bad_pg = deps(&bad_pool).with_clickhouse(ch.clone());
+    assert_eq!(run(&d_bad_pg, &ch, project, now, &SETTINGS).await, 0);
+
+    // 3. BEFORE INSERT trigger on DatabaseServer forces `match_database` error -> logs and returns 0.
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION fail_dbs_insert() RETURNS trigger AS $$
+           BEGIN RAISE EXCEPTION 'forced dbserver insert error'; END;
+           $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER trig_fail_dbs_insert
+           BEFORE INSERT ON "DatabaseServer"
+           FOR EACH ROW EXECUTE FUNCTION fail_dbs_insert()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let d_ok = deps(&pool).with_clickhouse(ch.clone());
+    assert_eq!(run(&d_ok, &ch, project, now, &SETTINGS).await, 0);
+    sqlx::query(r#"DROP TRIGGER trig_fail_dbs_insert ON "DatabaseServer""#)
+        .execute(&pool)
+        .await?;
     Ok(())
 }

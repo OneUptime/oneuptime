@@ -4,11 +4,16 @@
 //! database and remote nodes keyed, named and described as Node's `ServiceDependencyDiscovery`
 //! did (`db.system.name`, `server.address`, `db.namespace`; the server its calls reached).
 
-use crate::common::{clickhouse_with, deps, write_unchecked, AnyError, TestResult};
+use crate::common::{
+    clickhouse_with, deps, unreachable_pool, write_unchecked, AnyError, TestResult,
+};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_telemetry_jobs::entity_jobs::compute_service_dependencies;
-use ou_telemetry_jobs::service_dependencies::key_for_service;
+use ou_telemetry_jobs::service_dependencies::{
+    key_for_service, write_dependency_graph, ClientSpanRow, DependencyRows, EdgeMetrics,
+    ServiceGraphRow, TraceLinkedRow,
+};
 use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -263,5 +268,204 @@ async fn the_map_s_edges_reach_services_databases_and_apis_keyed_as_node_keyed_t
             ((checkout_key, remote_key), (1, 0)),
         ])
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dependency_graph_handles_empty_updates_entity_budget_and_trigger_errors() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", version, name, slug)
+           VALUES ($1, NOW(), NOW(), 1, 'DepEdge', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("dep-edge-{}", project.simple()))
+    .execute(&pool)
+    .await?;
+
+    let svc_a = Uuid::new_v4();
+    let svc_b = Uuid::new_v4();
+    for (id, name) in [(svc_a, "Checkout"), (svc_b, "Payments")] {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "createdAt", "updatedAt", version, "projectId", name, slug)
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4)"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .bind(format!("{}-{}", name.to_ascii_lowercase(), id.simple()))
+        .execute(&pool)
+        .await?;
+    }
+
+    // 1. Empty rows -> Ok(0); rows referencing unknown service -> edges.is_empty() -> Ok(0).
+    let empty_rows = DependencyRows {
+        traced: Vec::new(),
+        client: Vec::new(),
+        graph: Vec::new(),
+    };
+    assert_eq!(
+        write_dependency_graph(&pool, project, &empty_rows, now).await?,
+        0
+    );
+
+    let orphan_rows = DependencyRows {
+        traced: vec![TraceLinkedRow {
+            caller_service_id: Uuid::new_v4().to_string(),
+            callee_service_id: Uuid::new_v4().to_string(),
+            metrics: EdgeMetrics {
+                call_count: 1,
+                error_count: 0,
+                avg_duration_ms: 5,
+            },
+        }],
+        client: Vec::new(),
+        graph: vec![ServiceGraphRow {
+            client: "unknown-caller".to_string(),
+            server: "Payments".to_string(),
+            metrics: EdgeMetrics {
+                call_count: 2,
+                error_count: 0,
+                avg_duration_ms: 0,
+            },
+        }],
+    };
+    assert_eq!(
+        write_dependency_graph(&pool, project, &orphan_rows, now).await?,
+        0
+    );
+
+    // 2. Write client + service-graph rows with two endpoints hitting the SAME database node
+    //    (exercises `merge_descriptions`) AND updates existing InventoryItem on second call!
+    let make_rows = |port: &str, remote_host: &str| DependencyRows {
+        traced: vec![TraceLinkedRow {
+            caller_service_id: svc_a.to_string(),
+            callee_service_id: svc_b.to_string(),
+            metrics: EdgeMetrics {
+                call_count: 3,
+                error_count: 1,
+                avg_duration_ms: 10,
+            },
+        }],
+        client: vec![
+            ClientSpanRow::of_json(&json!({
+                "callerServiceId": svc_a.to_string(),
+                "dbSystem": "postgresql",
+                "dbNamespace": "orders",
+                "serverAddress": "orders.db.internal",
+                "dbTargets": [["orders.db.internal", port, "orders", "", "0", ""]],
+                "callCount": 4,
+                "errorCount": 0,
+                "avgDurationMs": 8
+            })),
+            ClientSpanRow::of_json(&json!({
+                "callerServiceId": svc_a.to_string(),
+                "dbSystem": "",
+                "serverAddress": remote_host,
+                "isHttp": 1,
+                "callCount": 2,
+                "errorCount": 0,
+                "avgDurationMs": 20
+            })),
+        ],
+        graph: vec![ServiceGraphRow {
+            client: "Checkout".to_string(),
+            server: "Payments".to_string(),
+            metrics: EdgeMetrics {
+                call_count: 5,
+                error_count: 0,
+                avg_duration_ms: 0,
+            },
+        }],
+    };
+    let written1 =
+        write_dependency_graph(&pool, project, &make_rows("", "api1.example.com"), now).await?;
+    assert_eq!(written1, 3);
+    // Second run with port 5432 renames database displayName and updates descriptiveAttributes!
+    let written2 =
+        write_dependency_graph(&pool, project, &make_rows("5432", "api1.example.com"), now).await?;
+    assert_eq!(written2, 3);
+
+    // 3. Entity budget exhausted for remote.service (2,000 existing discovered rows -> skips new node).
+    sqlx::query(
+        r#"INSERT INTO "InventoryItem"
+           ("_id", "createdAt", "updatedAt", version, "projectId", "entityType", "entityKey",
+            "displayName", "identifyingAttributes", source, "firstSeenAt", "lastSeenAt",
+            "coarseLastSeenAt", "isArchived", "createdByActorType")
+           SELECT gen_random_uuid(), NOW(), NOW(), 1, $1, 'remote.service',
+                  'budget-key-' || g::text, 'host-' || g::text, '{}'::jsonb, 'discovered',
+                  NOW(), NOW(), NOW(), FALSE, 'System'
+           FROM generate_series(1, 2000) AS g"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let written_budget = write_dependency_graph(
+        &pool,
+        project,
+        &make_rows("5432", "over-budget.example.com"),
+        now,
+    )
+    .await?;
+    assert_eq!(written_budget, 3);
+
+    // 4. Trigger errors on InventoryItem UPDATE & INSERT cover error paths without aborting edges!
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION fail_inv_write() RETURNS trigger AS $$
+           BEGIN RAISE EXCEPTION 'forced inventory write error'; END;
+           $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER trig_fail_inv_write
+           BEFORE INSERT OR UPDATE ON "InventoryItem"
+           FOR EACH ROW EXECUTE FUNCTION fail_inv_write()"#,
+    )
+    .execute(&pool)
+    .await?;
+    // Existing database row hits UPDATE error; new database node hits INSERT error!
+    let trigger_rows = DependencyRows {
+        traced: Vec::new(),
+        client: vec![
+            ClientSpanRow::of_json(&json!({
+                "callerServiceId": svc_a.to_string(),
+                "dbSystem": "postgresql",
+                "dbNamespace": "orders",
+                "serverAddress": "orders.db.internal",
+                "dbTargets": [["orders.db.internal", "5432", "orders", "", "0", ""]],
+                "callCount": 1,
+                "errorCount": 0,
+                "avgDurationMs": 2
+            })),
+            ClientSpanRow::of_json(&json!({
+                "callerServiceId": svc_a.to_string(),
+                "dbSystem": "redis",
+                "dbNamespace": "0",
+                "serverAddress": "cache.internal",
+                "dbTargets": [["cache.internal", "6379", "0", "", "0", ""]],
+                "callCount": 1,
+                "errorCount": 0,
+                "avgDurationMs": 1
+            })),
+        ],
+        graph: Vec::new(),
+    };
+    let written_trig = write_dependency_graph(&pool, project, &trigger_rows, now).await?;
+    assert_eq!(written_trig, 2);
+    sqlx::query(r#"DROP TRIGGER trig_fail_inv_write ON "InventoryItem""#)
+        .execute(&pool)
+        .await?;
+
+    // Unreachable PG pool returns Err cleanly.
+    let bad_pool = unreachable_pool()?;
+    assert!(
+        write_dependency_graph(&bad_pool, project, &trigger_rows, now)
+            .await
+            .is_err()
+    );
+
     Ok(())
 }

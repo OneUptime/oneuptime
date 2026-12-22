@@ -893,6 +893,34 @@ mod tests {
         assert!(prune_stale_entities(&deps, &JobDeadline::none())
             .await
             .is_err());
+
+        // ComputeServiceDependencies: passed deadline -> Ok(0); missing ClickHouse -> Ok(0);
+        // unreachable ClickHouse -> logs span/metric scan errors and returns Ok(0).
+        assert_eq!(compute_service_dependencies(&deps, &passed).await?, 0);
+        assert_eq!(
+            compute_service_dependencies(&deps, &JobDeadline::none()).await?,
+            0
+        );
+        let bad_ch =
+            ou_db_ch::ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        let deps_ch = deps.with_clickhouse(bad_ch.clone());
+        assert_eq!(
+            compute_service_dependencies(&deps_ch, &JobDeadline::none()).await?,
+            0
+        );
+
+        // Direct `read_source` error branch returns empty Vec.
+        let win = DependencyWindow {
+            project_id: Uuid::new_v4().to_string(),
+            start_sql: "'2026-01-01 00:00:00'".to_string(),
+            end_sql: "'2026-01-01 00:15:00'".to_string(),
+            max_entry_spans: 10,
+            max_rows: 1,
+        };
+        assert!(read_source(&bad_ch, &win, "test source", "SELECT 1")
+            .await
+            .is_empty());
+
         Ok(())
     }
 }

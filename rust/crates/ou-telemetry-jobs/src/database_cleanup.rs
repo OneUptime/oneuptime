@@ -517,3 +517,136 @@ pub async fn cleanup_stale_message_queues(deps: &ExecutorDeps) -> Result<u64, Ha
     }
     Ok(u64::try_from(archived).unwrap_or(0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use sqlx::postgres::PgPoolOptions;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn deps_for(pool: sqlx::PgPool) -> ExecutorDeps {
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(64)))
+    }
+
+    #[tokio::test]
+    async fn database_and_queue_cleanup_cover_env_warnings_workload_feed_and_step_failures(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Invalid integer env logs warning and clamps to min/default.
+        let bad_env = EnvSource::from_pairs([("DATABASE_SERVER_AUTO_ARCHIVE_DAYS", "not-an-int")]);
+        assert_eq!(
+            integer_setting(&bad_env, "DATABASE_SERVER_AUTO_ARCHIVE_DAYS", 7, 1),
+            7
+        );
+        let low_env = EnvSource::from_pairs([("DATABASE_SERVER_AUTO_ARCHIVE_DAYS", "0")]);
+        assert_eq!(
+            integer_setting(&low_env, "DATABASE_SERVER_AUTO_ARCHIVE_DAYS", 7, 1),
+            1
+        );
+
+        // 2. Unreachable PG pool exercises all three step failure collectors in
+        //    `cleanup_stale_database_servers` and the error path in `cleanup_stale_message_queues`.
+        let bad_pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(150))
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/postgres")?;
+        let bad_deps = deps_for(bad_pool);
+        let db_err = cleanup_stale_database_servers(&bad_deps)
+            .await
+            .err()
+            .ok_or("expected cleanup_stale_database_servers error on unreachable PG")?;
+        let db_msg = db_err.to_string();
+        assert!(db_msg.contains("markDisconnectedDatabaseServers"));
+        assert!(db_msg.contains("deleteClientSocketDatabaseServers"));
+        assert!(db_msg.contains("autoArchiveStaleDatabaseServers"));
+
+        let mq_err = cleanup_stale_message_queues(&bad_deps)
+            .await
+            .err()
+            .ok_or("expected cleanup_stale_message_queues error on unreachable PG")?;
+        assert!(mq_err.to_string().contains("autoArchiveStaleMessageQueues"));
+
+        // 3. Live PG: singular `days == 1` auto-archive of a workload database (`is_workload = true`),
+        //    non-client-socket row skipped by `delete_client_socket_databases`, and stale message queue archival.
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", version, name, slug)
+               VALUES ($1, NOW(), NOW(), 1, 'CleanupEdge', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("cleanup-edge-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Workload database stale > 2 days with DATABASE_SERVER_AUTO_ARCHIVE_DAYS=1 exercises singular "day" + workload copy.
+        let workload_db_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "DatabaseServer"
+               ("_id", "createdAt", "updatedAt", version, "projectId", name, slug, "databaseIdentifier", "dbSystem",
+                "discoverySource", "workloadIdentifier", "isArchived", "lastSeenAt")
+               VALUES ($1, NOW() - INTERVAL '5 days', NOW(), 1, $2, 'Orders PG', $3, 'pg:orders', 'postgresql',
+                'kubernetes', 'k8s:prod:orders', FALSE, NOW() - INTERVAL '3 days')"#,
+        )
+        .bind(workload_db_id)
+        .bind(project_id)
+        .bind(format!("orders-pg-{}", workload_db_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Client-span row with ephemeral port but user-given custom name (NOT a client socket row -> skipped).
+        let named_ephemeral_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "DatabaseServer"
+               ("_id", "createdAt", "updatedAt", version, "projectId", name, slug, "databaseIdentifier", "dbSystem",
+                "serverAddress", "serverPort", "discoverySource", "isArchived", "lastSeenAt")
+               VALUES ($1, NOW(), NOW(), 1, $2, 'Renamed App DB', $3, 'pg:ephemeral-1', 'postgresql',
+                '10.0.0.5', 54321, 'client_spans', FALSE, NOW())"#,
+        )
+        .bind(named_ephemeral_id)
+        .bind(project_id)
+        .bind(format!("renamed-db-{}", named_ephemeral_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Stale discovered MessageQueue -> archived by cleanup_stale_message_queues.
+        let mq_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MessageQueue"
+               ("_id", "createdAt", "updatedAt", version, "projectId", name, slug, "queueIdentifier", "destinationName",
+                "messagingSystem", "discoverySource", "isArchived", "lastSeenAt")
+               VALUES ($1, NOW() - INTERVAL '5 days', NOW(), 1, $2, 'orders.events', $3, 'kafka|orders.events', 'orders.events',
+                'kafka', 'client_spans', FALSE, NOW() - INTERVAL '3 days')"#,
+        )
+        .bind(mq_id)
+        .bind(project_id)
+        .bind(format!("orders-events-{}", mq_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let one_day_env = EnvSource::from_pairs([
+            ("DATABASE_SERVER_AUTO_ARCHIVE_DAYS", "1"),
+            ("MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS", "1"),
+        ]);
+        let live_deps = deps_for(pool.clone()).with_env(one_day_env);
+        let db_changed = cleanup_stale_database_servers(&live_deps).await?;
+        assert_eq!(db_changed, 1);
+        let mq_archived = cleanup_stale_message_queues(&live_deps).await?;
+        assert_eq!(mq_archived, 1);
+
+        // Renamed ephemeral row still exists (skipped by is_client_socket_row).
+        let still_there: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(SELECT 1 FROM "DatabaseServer" WHERE "_id" = $1 AND "deletedAt" IS NULL)"#,
+        )
+        .bind(named_ephemeral_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(still_there);
+        Ok(())
+    }
+}

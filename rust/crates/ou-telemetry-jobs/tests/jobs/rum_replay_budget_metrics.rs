@@ -10,12 +10,17 @@ use crate::common::{
     write_unchecked, AnyError, TestResult,
 };
 use chrono::{Duration, Utc};
-use fred::interfaces::KeysInterface;
+use fred::interfaces::{ClientLike, KeysInterface};
+use fred::types::{ClusterHash, CustomCommand};
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
 use ou_telemetry_jobs::rum::replay_budget_metrics::{
     daily_project_byte_key, monitor_metric_retention_days, monthly_application_byte_key,
     publish_all, PublishSessionReplayBudgetMetrics, PUBLISH_SESSION_REPLAY_BUDGET_METRICS,
+};
+use ou_telemetry_jobs::rum::tombstone::{
+    erasure_user_keys_key, forget_erasure_user_keys, read_erasure_user_keys,
+    remember_erasure_user_keys,
 };
 use ou_workers::execution::JobDeadline;
 use serde_json::Value;
@@ -229,17 +234,77 @@ async fn replay_budget_metrics_handles_lock_lost_deadline_mismatch_and_store_err
         publish_all(&stores, &bad_ch, 1024.0, now - Duration::hours(2), &|| true).await;
     assert_eq!(past_deadline.stop_reason, "deadline");
 
-    // Seed an allowed app, trigger ClickHouse insert failure (pages_failed = 1) AND mismatch warning.
+    // Seed a GlobalConfig row with explicit retention days so the positive-days branch runs.
+    write_unchecked(
+        &pool,
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", version, "monitorMetricRetentionInDays")
+           VALUES ('00000000-0000-0000-0000-000000000000', NOW(), NOW(), 1, 45)
+           ON CONFLICT ("_id") DO UPDATE SET "monitorMetricRetentionInDays" = 45, "deletedAt" = NULL"#,
+    )
+    .await?;
+    assert_eq!(monitor_metric_retention_days(&pool).await, 45);
+
+    // Page containing only a disallowed project returns early (`applications.is_empty()`).
+    let blocked_project = seed_project(&pool, false).await?;
+    let _blocked_app =
+        seed_application(&pool, blocked_project, "blocked", true, true, None).await?;
+    let blocked_only = publish_all(&stores, &bad_ch, 1024.0, now, &|| true).await;
+    assert_eq!(blocked_only.stop_reason, "done");
+    assert_eq!(blocked_only.rows_written, 0);
+
+    // Seed an allowed app with zero usage (hits `rows.is_empty()` early return), then mismatch +
+    // ClickHouse failure, then WRONGTYPE Valkey counter failure (`counters-unavailable`), and
+    // tombstone empty-member / WRONGTYPE paths.
     let project = seed_project(&pool, true).await?;
     let _app = seed_application(&pool, project, "web", true, true, Some(1)).await?;
+    let zero_usage = publish_all(&stores, &bad_ch, 1024.0, now, &|| true).await;
+    assert_eq!(zero_usage.stop_reason, "done");
+    assert_eq!(zero_usage.rows_written, 0);
+
     let daily_key = daily_project_byte_key(project, now);
     let _: () = valkey
         .client()
         .set(&daily_key, "10000", None, None, false)
         .await?;
     let failed_ch = publish_all(&stores, &bad_ch, 100.0, now, &|| true).await;
-    let _: i64 = valkey.client().del(&daily_key).await?;
     assert_eq!(failed_ch.pages_failed, 1);
+
+    if let Some((_chdb, live_ch)) = clickhouse_with(&["MetricItemV3"]).await? {
+        let mismatch_run = publish_all(&stores, &live_ch, 100.0, now, &|| true).await;
+        assert!(mismatch_run.daily_limit_mismatch_suspected);
+        assert!(mismatch_run.rows_written >= 2);
+    }
+    let _: i64 = valkey.client().del(&daily_key).await?;
+
+    // WRONGTYPE key at `daily_key` causes `pipeline.get` to return Err -> `counters-unavailable`.
+    let _: i64 = valkey
+        .client()
+        .custom(
+            CustomCommand::new_static("HSET", ClusterHash::FirstKey, false),
+            vec![
+                daily_key.clone(),
+                "field".to_string(),
+                "not-a-string".to_string(),
+            ],
+        )
+        .await?;
+    let wrongtype_run = publish_all(&stores, &bad_ch, 100.0, now, &|| true).await;
+    let _: i64 = valkey.client().del(&daily_key).await?;
+    assert_eq!(wrongtype_run.stop_reason, "counters-unavailable");
+
+    // Tombstone empty-member no-op and WRONGTYPE read error.
+    let req_id = Uuid::new_v4().to_string();
+    remember_erasure_user_keys(Some(&valkey), &req_id, &[]).await?;
+    let user_keys_key = erasure_user_keys_key(&req_id);
+    let _: () = valkey
+        .client()
+        .set(&user_keys_key, "wrongtype-string", None, None, false)
+        .await?;
+    assert!(read_erasure_user_keys(Some(&valkey), &req_id)
+        .await
+        .is_err());
+    forget_erasure_user_keys(Some(&valkey), &req_id).await;
+    let _: i64 = valkey.client().del(&user_keys_key).await?;
 
     // Passed deadline via execute stops cleanly.
     let job = PublishSessionReplayBudgetMetrics::new(stores.with_clickhouse(bad_ch));
