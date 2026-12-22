@@ -748,9 +748,11 @@ async fn advance_executing_run(
             run_id_str,
             &move_on,
             now,
-            &mut last_rule_executed_at,
-            &mut execute_next_in_minutes,
-            summary,
+            MoveOnSettlementState {
+                last_rule_executed_at: &mut last_rule_executed_at,
+                execute_next_in_minutes: &mut execute_next_in_minutes,
+                summary,
+            },
         )
         .await
         {
@@ -829,19 +831,27 @@ async fn advance_executing_run(
     record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
 }
 
+struct MoveOnSettlementState<'a> {
+    last_rule_executed_at: &'a mut Option<DateTime<Utc>>,
+    execute_next_in_minutes: &'a mut i64,
+    summary: &'a mut PendingRunsExecuted,
+}
+
 /// Settles a `MoveOnInFlight` claim (`ExecutePendingExecutions.settleMoveOnInFlight`, issue #8410).
 /// Returns `true` to continue evaluating the run on this tick, or `false` to stop early.
-#[allow(clippy::too_many_arguments)]
 async fn settle_move_on_in_flight(
     deps: &ExecutePendingDeps<'_>,
     run: &PendingRunRow,
     run_id_str: &str,
     move_on: &MoveOnInFlight,
     now: DateTime<Utc>,
-    last_rule_executed_at: &mut Option<DateTime<Utc>>,
-    execute_next_in_minutes: &mut i64,
-    summary: &mut PendingRunsExecuted,
+    state: MoveOnSettlementState<'_>,
 ) -> bool {
+    let MoveOnSettlementState {
+        last_rule_executed_at,
+        execute_next_in_minutes,
+        summary,
+    } = state;
     if !move_on.is_to_give_back(now) {
         let same_rule = run
             .last_executed_rule_id

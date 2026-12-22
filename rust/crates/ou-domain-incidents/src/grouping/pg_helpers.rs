@@ -594,20 +594,34 @@ pub(super) struct MembersAddedBy {
     pub(super) are_owners_told: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct AttachMembersParams<'a> {
+    pub(super) project_id: Uuid,
+    pub(super) episode_id: Uuid,
+    pub(super) record_ids: &'a [Uuid],
+    pub(super) record_severities: &'a [Option<Uuid>],
+    pub(super) current_ep_sev: Option<Uuid>,
+    pub(super) title_template: Option<&'a str>,
+    pub(super) desc_template: Option<&'a str>,
+    pub(super) now: DateTime<Utc>,
+    pub(super) added_by: MembersAddedBy,
+}
+
 pub(super) async fn attach_members_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     meta: PgEpisodeMeta,
-    project_id: Uuid,
-    episode_id: Uuid,
-    record_ids: &[Uuid],
-    record_severities: &[Option<Uuid>],
-    current_ep_sev: Option<Uuid>,
-    title_template: Option<&str>,
-    desc_template: Option<&str>,
-    now: DateTime<Utc>,
-    added_by: MembersAddedBy,
+    params: AttachMembersParams<'_>,
 ) -> Result<Vec<Uuid>, DomainError> {
+    let AttachMembersParams {
+        project_id,
+        episode_id,
+        record_ids,
+        record_severities,
+        current_ep_sev,
+        title_template,
+        desc_template,
+        now,
+        added_by,
+    } = params;
     let owners_told_col = match meta.kind {
         EpisodeKind::Incident => "isOwnerNotifiedOfIncidentAdded",
         EpisodeKind::Alert => "isOwnerNotifiedOfAlertAdded",

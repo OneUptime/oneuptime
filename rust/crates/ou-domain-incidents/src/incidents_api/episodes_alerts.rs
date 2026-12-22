@@ -508,13 +508,15 @@ pub(super) async fn add_records_to_episode(
         finalize_episode_members_added(
             &state,
             record_service.as_deref(),
-            kind,
-            &project_id,
-            &episode_id,
-            member_table_name,
-            ep_col,
-            rec_col,
-            &added,
+            EpisodeMemberBatch {
+                kind,
+                project_id: &project_id,
+                episode_id: &episode_id,
+                member_table_name,
+                ep_col,
+                rec_col,
+                added: &added,
+            },
             &props,
         )
         .await;
@@ -527,19 +529,31 @@ pub(super) async fn add_records_to_episode(
     })))
 }
 
-#[allow(clippy::too_many_arguments)]
+struct EpisodeMemberBatch<'a> {
+    kind: EpisodeKind,
+    project_id: &'a str,
+    episode_id: &'a str,
+    member_table_name: &'a str,
+    ep_col: &'a str,
+    rec_col: &'a str,
+    added: &'a [String],
+}
+
 async fn finalize_episode_members_added(
     state: &IncidentsDomainState,
     record_service: Option<&ou_db_pg::PgService>,
-    kind: EpisodeKind,
-    project_id: &str,
-    episode_id: &str,
-    member_table_name: &str,
-    ep_col: &str,
-    rec_col: &str,
-    added: &[String],
+    batch: EpisodeMemberBatch<'_>,
     props: &InteractionProps,
 ) {
+    let EpisodeMemberBatch {
+        kind,
+        project_id,
+        episode_id,
+        member_table_name,
+        ep_col,
+        rec_col,
+        added,
+    } = batch;
     let is_incident = kind == EpisodeKind::Incident;
     let member_type = match kind {
         EpisodeKind::Incident => "Incident",

@@ -153,38 +153,33 @@ pub async fn group_record_in_postgres_with_options(
     let (active_ep, reopen_ep) = find_pg_episode_candidates_in_tx(
         &mut tx,
         meta,
-        project_id,
-        rule,
-        &match_keys,
-        &states,
-        window_cutoff,
-        now,
+        PgEpisodeCandidateQuery {
+            project_id,
+            rule,
+            match_keys: &match_keys,
+            states: &states,
+            window_cutoff,
+            now,
+        },
     )
     .await?;
 
-    if let Some((ep_id, title_tpl, desc_tpl, ep_sev)) = active_ep {
-        let added = attach_members_in_tx(
+    if let Some(candidate) = active_ep {
+        let ep_id = candidate.0;
+        let (added, flapping) = attach_candidate_and_eval_flapping_in_tx(
             &mut tx,
             meta,
-            project_id,
-            ep_id,
-            &[record_id],
-            &[rec_extra.severity_id],
-            ep_sev,
-            title_tpl.as_deref(),
-            desc_tpl.as_deref(),
-            now,
-            MembersAddedBy {
-                rule_id: rule.id,
-                are_owners_told: false,
+            CandidateMemberAttach {
+                kind,
+                project_id,
+                record_id,
+                rule,
+                rec_extra: &rec_extra,
+                now,
             },
+            candidate,
         )
         .await?;
-        let flapping = if kind == EpisodeKind::Alert && rule.enable_flapping_detection {
-            evaluate_pg_alert_flapping_in_tx(&mut tx, ep_id, rule, now).await?
-        } else {
-            EpisodeFlapping::default()
-        };
         tx.commit().await.map_err(pg_err("grouping"))?;
         lock_guard.release().await;
         announce_members(service, pool, meta, project_id, ep_id, &added).await;
@@ -201,32 +196,22 @@ pub async fn group_record_in_postgres_with_options(
     // 6b. Reopen recently resolved matching episode if within reopenWindowMinutes: the record goes
     //     in first, under the lock, and the episode is reopened while the lock stays held, so
     //     no episode is left resolved with an active member or raced by auto-resolve (#13596).
-    if let Some((ep_id, title_tpl, desc_tpl, ep_sev)) = reopen_ep {
-        let added = attach_members_in_tx(
+    if let Some(candidate) = reopen_ep {
+        let ep_id = candidate.0;
+        let (added, flapping) = attach_candidate_and_eval_flapping_in_tx(
             &mut tx,
             meta,
-            project_id,
-            ep_id,
-            &[record_id],
-            &[rec_extra.severity_id],
-            ep_sev,
-            title_tpl.as_deref(),
-            desc_tpl.as_deref(),
-            now,
-            MembersAddedBy {
-                rule_id: rule.id,
-                are_owners_told: false,
+            CandidateMemberAttach {
+                kind,
+                project_id,
+                record_id,
+                rule,
+                rec_extra: &rec_extra,
+                now,
             },
+            candidate,
         )
         .await?;
-
-        // An alert episode that flaps, or starts to with this alert, is reopened without telling
-        // its owners again (`shouldDampenReopenNotification`).
-        let flapping = if kind == EpisodeKind::Alert && rule.enable_flapping_detection {
-            evaluate_pg_alert_flapping_in_tx(&mut tx, ep_id, rule, now).await?
-        } else {
-            EpisodeFlapping::default()
-        };
 
         tx.commit().await.map_err(pg_err("grouping"))?;
         let created_state_id = states
@@ -263,13 +248,15 @@ pub async fn group_record_in_postgres_with_options(
     let waiting = collect_pg_waiting_buffer_in_tx(
         &mut tx,
         meta,
-        project_id,
-        record_id,
-        rule,
-        &raw_node_key,
-        &subject,
-        &rec_extra,
-        window_cutoff,
+        PgWaitingBufferInput {
+            project_id,
+            record_id,
+            rule,
+            raw_grouping_key: &raw_node_key,
+            subject: &subject,
+            rec_extra: &rec_extra,
+            window_cutoff,
+        },
     )
     .await?;
     let batch = match waiting {
@@ -283,8 +270,20 @@ pub async fn group_record_in_postgres_with_options(
 
     // 6d. Allocate episode number & create new episode with all rule settings.
     let (new_episode_id, handed_over, added, member_count) = create_pg_episode_in_tx(
-        &mut tx, meta, kind, project_id, record_id, rule, &store_key, &subject, &rec_extra,
-        &states, batch, now,
+        &mut tx,
+        meta,
+        CreatePgEpisodeInput {
+            kind,
+            project_id,
+            record_id,
+            rule,
+            store_key: &store_key,
+            subject: &subject,
+            rec_extra: &rec_extra,
+            states: &states,
+            batch,
+            now,
+        },
     )
     .await?;
 
@@ -316,6 +315,51 @@ pub async fn group_record_in_postgres_with_options(
 }
 
 type EpisodeCandidate = (Uuid, Option<String>, Option<String>, Option<Uuid>);
+
+struct CandidateMemberAttach<'a> {
+    kind: EpisodeKind,
+    project_id: Uuid,
+    record_id: Uuid,
+    rule: &'a PgGroupingRule,
+    rec_extra: &'a PgRecordGroupingExtra,
+    now: DateTime<Utc>,
+}
+
+async fn attach_candidate_and_eval_flapping_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    meta: PgEpisodeMeta,
+    input: CandidateMemberAttach<'_>,
+    candidate: EpisodeCandidate,
+) -> Result<(Vec<Uuid>, EpisodeFlapping), DomainError> {
+    let (ep_id, title_tpl, desc_tpl, ep_sev) = candidate;
+    let added = attach_members_in_tx(
+        tx,
+        meta,
+        AttachMembersParams {
+            project_id: input.project_id,
+            episode_id: ep_id,
+            record_ids: &[input.record_id],
+            record_severities: &[input.rec_extra.severity_id],
+            current_ep_sev: ep_sev,
+            title_template: title_tpl.as_deref(),
+            desc_template: desc_tpl.as_deref(),
+            now: input.now,
+            added_by: MembersAddedBy {
+                rule_id: input.rule.id,
+                are_owners_told: false,
+            },
+        },
+    )
+    .await?;
+    // An alert episode that flaps, or starts to with this alert, is reopened without telling
+    // its owners again (`shouldDampenReopenNotification`).
+    let flapping = if input.kind == EpisodeKind::Alert && input.rule.enable_flapping_detection {
+        evaluate_pg_alert_flapping_in_tx(tx, ep_id, input.rule, input.now).await?
+    } else {
+        EpisodeFlapping::default()
+    };
+    Ok((added, flapping))
+}
 
 struct PgGroupingBatch {
     records: Vec<Uuid>,
@@ -453,17 +497,28 @@ async fn find_holding_episode_if_limited_in_tx(
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PgEpisodeCandidateQuery<'a> {
+    project_id: Uuid,
+    rule: &'a PgGroupingRule,
+    match_keys: &'a [String],
+    states: &'a [StateDefinition],
+    window_cutoff: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+}
+
 async fn find_pg_episode_candidates_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     meta: PgEpisodeMeta,
-    project_id: Uuid,
-    rule: &PgGroupingRule,
-    match_keys: &[String],
-    states: &[StateDefinition],
-    window_cutoff: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    query: PgEpisodeCandidateQuery<'_>,
 ) -> Result<(Option<EpisodeCandidate>, Option<EpisodeCandidate>), DomainError> {
+    let PgEpisodeCandidateQuery {
+        project_id,
+        rule,
+        match_keys,
+        states,
+        window_cutoff,
+        now,
+    } = query;
     let candidates = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id", "{state_col}" AS "stateId",
                   COALESCE("{last_col}", "createdAt") AS "lastActivity",
@@ -520,18 +575,30 @@ async fn find_pg_episode_candidates_in_tx(
     Ok((active_ep, reopen_ep))
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PgWaitingBufferInput<'a> {
+    project_id: Uuid,
+    record_id: Uuid,
+    rule: &'a PgGroupingRule,
+    raw_grouping_key: &'a str,
+    subject: &'a RuleSubject,
+    rec_extra: &'a PgRecordGroupingExtra,
+    window_cutoff: Option<DateTime<Utc>>,
+}
+
 async fn collect_pg_waiting_buffer_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     meta: PgEpisodeMeta,
-    project_id: Uuid,
-    record_id: Uuid,
-    rule: &PgGroupingRule,
-    raw_grouping_key: &str,
-    subject: &RuleSubject,
-    rec_extra: &PgRecordGroupingExtra,
-    window_cutoff: Option<DateTime<Utc>>,
+    input: PgWaitingBufferInput<'_>,
 ) -> Result<PgWaitingBufferResult, DomainError> {
+    let PgWaitingBufferInput {
+        project_id,
+        record_id,
+        rule,
+        raw_grouping_key,
+        subject,
+        rec_extra,
+        window_cutoff,
+    } = input;
     let min_count = if rule.enable_minimum_count {
         rule.minimum_count.max(1)
     } else {
@@ -642,21 +709,36 @@ async fn collect_pg_waiting_buffer_in_tx(
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn create_pg_episode_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: PgEpisodeMeta,
+struct CreatePgEpisodeInput<'a> {
     kind: EpisodeKind,
     project_id: Uuid,
     record_id: Uuid,
-    rule: &PgGroupingRule,
-    store_key: &str,
-    subject: &RuleSubject,
-    rec_extra: &PgRecordGroupingExtra,
-    states: &[StateDefinition],
+    rule: &'a PgGroupingRule,
+    store_key: &'a str,
+    subject: &'a RuleSubject,
+    rec_extra: &'a PgRecordGroupingExtra,
+    states: &'a [StateDefinition],
     batch: PgGroupingBatch,
     now: DateTime<Utc>,
+}
+
+async fn create_pg_episode_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    meta: PgEpisodeMeta,
+    input: CreatePgEpisodeInput<'_>,
 ) -> Result<(Uuid, RuleHandOver, Vec<Uuid>, usize), DomainError> {
+    let CreatePgEpisodeInput {
+        kind,
+        project_id,
+        record_id,
+        rule,
+        store_key,
+        subject,
+        rec_extra,
+        states,
+        batch,
+        now,
+    } = input;
     let num_row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "Project"
            SET "{counter}" = GREATEST(COALESCE("{counter}", 0) + 1, COALESCE("{start_at}", 0))
@@ -847,18 +929,20 @@ async fn create_pg_episode_in_tx(
     let added = attach_members_in_tx(
         tx,
         meta,
-        project_id,
-        new_episode_id,
-        &batch.records,
-        &batch.severities,
-        highest_sev,
-        title_template.as_deref(),
-        desc_template.as_deref(),
-        now,
-        // Its owners are told of the episode, not of each record it opened with.
-        MembersAddedBy {
-            rule_id: rule.id,
-            are_owners_told: true,
+        AttachMembersParams {
+            project_id,
+            episode_id: new_episode_id,
+            record_ids: &batch.records,
+            record_severities: &batch.severities,
+            current_ep_sev: highest_sev,
+            title_template: title_template.as_deref(),
+            desc_template: desc_template.as_deref(),
+            now,
+            // Its owners are told of the episode, not of each record it opened with.
+            added_by: MembersAddedBy {
+                rule_id: rule.id,
+                are_owners_told: true,
+            },
         },
     )
     .await?;

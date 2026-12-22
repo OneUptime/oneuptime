@@ -526,19 +526,29 @@ struct WhoIsToldPolicyAccumulator {
     reachable_user_ids: HashSet<String>,
 }
 
+struct WhoIsToldPolicyContext<'a> {
+    project_id: &'a str,
+    overrides: &'a [UserOverrideRecord],
+    empty_passed: &'a HashSet<String>,
+    settings: &'a crate::state::ProjectReadinessSettings,
+    now: DateTime<Utc>,
+}
+
 /// Evaluates one policy's escalation levels and per-person reachability for `WhoIsTold`.
-#[allow(clippy::too_many_arguments)]
 async fn evaluate_who_is_told_policy(
     state: &IncidentsDomainState,
-    project_id: &str,
+    ctx: &WhoIsToldPolicyContext<'_>,
     pol: &OnCallPolicyRecord,
     is_hidden: bool,
-    overrides: &[UserOverrideRecord],
-    empty_passed: &HashSet<String>,
-    settings: &crate::state::ProjectReadinessSettings,
-    now: DateTime<Utc>,
     acc: &mut WhoIsToldPolicyAccumulator,
 ) -> Result<Value, DomainError> {
+    let WhoIsToldPolicyContext {
+        project_id,
+        overrides,
+        empty_passed,
+        settings,
+        now,
+    } = *ctx;
     let key = pol.id.to_lowercase();
     let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
     if acc.seen_compat_policies.insert(key) {
@@ -851,13 +861,15 @@ pub(super) async fn build_full_who_is_told_json(
                 };
                 let evaluated = evaluate_who_is_told_policy(
                     state,
-                    project_id,
+                    &WhoIsToldPolicyContext {
+                        project_id,
+                        overrides: &overrides,
+                        empty_passed: &empty_passed,
+                        settings: &settings,
+                        now,
+                    },
                     pol,
                     pol_ref.is_hidden,
-                    &overrides,
-                    &empty_passed,
-                    &settings,
-                    now,
                     &mut acc,
                 )
                 .await?;

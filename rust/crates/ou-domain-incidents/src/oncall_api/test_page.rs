@@ -127,18 +127,30 @@ pub(super) async fn validate_test_page_severity(
     Ok(Some(sev_id))
 }
 
+pub(super) struct TestPagePreviewPersonInput<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) uid: &'a str,
+    pub(super) include_address: bool,
+    pub(super) reached_through: Option<&'a str>,
+    pub(super) settings: ProjectReadinessSettings,
+    pub(super) record_kind: &'a str,
+    pub(super) severity_id: Option<&'a str>,
+}
+
 /// Builds one `OnCallTestPagePreviewPerson` JSON object (`OnCallTestPage.ts:986-1006`).
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn build_test_page_preview_person(
     state: &IncidentsDomainState,
-    project_id: &str,
-    uid: &str,
-    include_address: bool,
-    reached_through: Option<&str>,
-    settings: ProjectReadinessSettings,
-    record_kind: &str,
-    severity_id: Option<&str>,
+    input: TestPagePreviewPersonInput<'_>,
 ) -> Result<(Value, Vec<String>), DomainError> {
+    let TestPagePreviewPersonInput {
+        project_id,
+        uid,
+        include_address,
+        reached_through,
+        settings,
+        record_kind,
+        severity_id,
+    } = input;
     let profile = state
         .oncall_store
         .get_user_readiness(project_id, uid)
@@ -346,18 +358,21 @@ pub(super) fn compute_test_page_cost(channels: &[String]) -> Value {
     })
 }
 
+pub(super) struct PolicyTestPagePreviewInput<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) pol: &'a OnCallPolicyRecord,
+    pub(super) caller_id: &'a str,
+    pub(super) overrides: &'a [UserOverrideRecord],
+    pub(super) now: DateTime<Utc>,
+    pub(super) record_kind: &'a str,
+    pub(super) severity_id: Option<&'a str>,
+}
+
 /// Builds a full `OnCallTestPagePreview` for a policy (`OnCallTestPage.ts:1045-1068`), returning
 /// `(preview_json, first_level_user_ids, compat_levels, compat_walk_levels, first_level_channels, all_walk_channels)`.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn build_policy_test_page_preview(
     state: &IncidentsDomainState,
-    project_id: &str,
-    pol: &OnCallPolicyRecord,
-    caller_id: &str,
-    overrides: &[UserOverrideRecord],
-    now: DateTime<Utc>,
-    record_kind: &str,
-    severity_id: Option<&str>,
+    input: PolicyTestPagePreviewInput<'_>,
 ) -> Result<
     (
         Value,
@@ -369,6 +384,15 @@ pub(super) async fn build_policy_test_page_preview(
     ),
     DomainError,
 > {
+    let PolicyTestPagePreviewInput {
+        project_id,
+        pol,
+        caller_id,
+        overrides,
+        now,
+        record_kind,
+        severity_id,
+    } = input;
     const ANSWER_WINDOW_MINUTES: i64 = 15;
     const MAX_TEST_WAIT_MINUTES: i64 = 2;
 
@@ -434,13 +458,15 @@ pub(super) async fn build_policy_test_page_preview(
                 for uid in &targets {
                     let (person_val, chs) = build_test_page_preview_person(
                         state,
-                        project_id,
-                        uid,
-                        uid.eq_ignore_ascii_case(caller_id),
-                        None,
-                        settings,
-                        record_kind,
-                        severity_id,
+                        TestPagePreviewPersonInput {
+                            project_id,
+                            uid,
+                            include_address: uid.eq_ignore_ascii_case(caller_id),
+                            reached_through: None,
+                            settings,
+                            record_kind,
+                            severity_id,
+                        },
                     )
                     .await?;
                     level_people.push(person_val);
@@ -576,13 +602,15 @@ pub(super) async fn test_page_preview(
             .collect();
         let (mut preview, _, compat_levels, _, _, _) = build_policy_test_page_preview(
             &state,
-            &project_id,
-            &pol,
-            &caller_id,
-            &overrides,
-            now,
-            record_kind,
-            severity_id.as_deref(),
+            PolicyTestPagePreviewInput {
+                project_id: &project_id,
+                pol: &pol,
+                caller_id: &caller_id,
+                overrides: &overrides,
+                now,
+                record_kind,
+                severity_id: severity_id.as_deref(),
+            },
         )
         .await?;
         if let Some(obj) = preview.as_object_mut() {
@@ -613,13 +641,15 @@ pub(super) async fn test_page_preview(
         .unwrap_or_default();
     let (person, usable_channels) = build_test_page_preview_person(
         &state,
-        &project_id,
-        &uid,
-        is_self,
-        None,
-        settings,
-        record_kind,
-        severity_id.as_deref(),
+        TestPagePreviewPersonInput {
+            project_id: &project_id,
+            uid: &uid,
+            include_address: is_self,
+            reached_through: None,
+            settings,
+            record_kind,
+            severity_id: severity_id.as_deref(),
+        },
     )
     .await?;
     let cost = compute_test_page_cost(&usable_channels);
@@ -1014,13 +1044,15 @@ pub(super) async fn fire_drill_preview(
         let (preview, first_targets, _, compat_walk_levels, first_ch, walk_ch) =
             build_policy_test_page_preview(
                 &state,
-                &project_id,
-                pol,
-                &caller_id,
-                &overrides,
-                now,
-                failure.event.kind.as_str(),
-                Some(severity_id.as_str()),
+                PolicyTestPagePreviewInput {
+                    project_id: &project_id,
+                    pol,
+                    caller_id: &caller_id,
+                    overrides: &overrides,
+                    now,
+                    record_kind: failure.event.kind.as_str(),
+                    severity_id: Some(severity_id.as_str()),
+                },
             )
             .await?;
         total_first_channels.extend(first_ch);

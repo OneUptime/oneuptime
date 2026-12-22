@@ -72,21 +72,34 @@ impl LinkedRecord {
     }
 }
 
+pub(super) struct IncidentAlertLinkEntry<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) incident_id: &'a str,
+    pub(super) alert_id: &'a str,
+    pub(super) is_linked: bool,
+    pub(super) user_id: Option<&'a str>,
+    pub(super) props: &'a InteractionProps,
+    pub(super) write_incident_entry: bool,
+}
+
 /// The entries of an alert linked to an incident, or unlinked from it, in Node's words
 /// (`IncidentAlertService.createLinkFeedItems`): the incident's, posted in its channels opening
 /// with who made the change, unless the link was written as the incident was declared from its
 /// alerts (`write_incident_entry` false); and the alert's.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn write_link_entries(
     service: &PgService,
     feeds: &RecordFeeds,
-    project_id: &str,
-    incident_id: &str,
-    alert_id: &str,
-    is_linked: bool,
-    (user_id, props): (Option<&str>, &InteractionProps),
-    write_incident_entry: bool,
+    entry: IncidentAlertLinkEntry<'_>,
 ) {
+    let IncidentAlertLinkEntry {
+        project_id,
+        incident_id,
+        alert_id,
+        is_linked,
+        user_id,
+        props,
+        write_incident_entry,
+    } = entry;
     let incident = WorkspaceRecord::new(project_id, WorkspaceEventType::Incident, incident_id);
     let alert = WorkspaceRecord::new(project_id, WorkspaceEventType::Alert, alert_id);
     let incident_named = LinkedRecord::read(service, feeds, &incident).await;
@@ -371,12 +384,15 @@ impl ModelHooks for IncidentAlertHooks {
         write_link_entries(
             ctx.service,
             &self.feeds,
-            &project_id,
-            &incident_id,
-            &alert_id,
-            true,
-            (Some(created_by.as_str()), &create_by.props),
-            !is_declared_with_incident,
+            IncidentAlertLinkEntry {
+                project_id: &project_id,
+                incident_id: &incident_id,
+                alert_id: &alert_id,
+                is_linked: true,
+                user_id: Some(created_by.as_str()),
+                props: &create_by.props,
+                write_incident_entry: !is_declared_with_incident,
+            },
         )
         .await;
 
@@ -436,12 +452,15 @@ impl ModelHooks for IncidentAlertHooks {
             write_link_entries(
                 ctx.service,
                 &self.feeds,
-                &project_id,
-                &incident_id,
-                &alert_id,
-                false,
-                (None, &on_delete.delete_by.props),
-                true,
+                IncidentAlertLinkEntry {
+                    project_id: &project_id,
+                    incident_id: &incident_id,
+                    alert_id: &alert_id,
+                    is_linked: false,
+                    user_id: None,
+                    props: &on_delete.delete_by.props,
+                    write_incident_entry: true,
+                },
             )
             .await;
         }

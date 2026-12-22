@@ -58,6 +58,33 @@ struct MethodDeliveryContext<'a> {
     repeat_number: u32,
 }
 
+struct MethodDeliveryParams<'a> {
+    content: &'a PageContent,
+    timeline_id: Uuid,
+    target: &'a DispatchTargetMethod,
+    push_level_override: Option<&'a str>,
+    message: &'a str,
+    repeat_number: u32,
+}
+
+pub(super) struct TimelineDeliveryParams<'a> {
+    pub(super) content: &'a PageContent,
+    pub(super) rule_id: Option<Uuid>,
+    pub(super) target: &'a DispatchTargetMethod,
+    pub(super) push_level_override: Option<&'a str>,
+    pub(super) message: &'a str,
+    pub(super) repeat_number: u32,
+    pub(super) is_level_delivery: bool,
+}
+
+struct AcceptedNotificationTiming<'a> {
+    timeline_id_str: &'a str,
+    stored_in_cache: bool,
+    initial_page_start: Option<PageStartMoment>,
+    initial_scheduled_send: Option<ScheduledSendMoment>,
+    sent_at: DateTime<Utc>,
+}
+
 impl LiveNotificationDispatcher {
     async fn record_push_log(&self, entry: PushLogEntry<'_>) -> Option<Uuid> {
         let project_id = entry.about.project_id?;
@@ -951,18 +978,20 @@ impl LiveNotificationDispatcher {
     /// Sends one notification via [`ChannelDispatcher`] (or `send_web_push` / `send_unified_push`
     /// for browser & UnifiedPush devices), writing channel logs, using canonical signed
     /// `pageToken`/`keypadToken` links (`#14415`), and updating `UserOnCallLogTimeline` via CAS.
-    #[allow(clippy::too_many_arguments)]
     async fn deliver_to_method(
         &self,
         channel_dispatcher: &ChannelDispatcher,
         page: &LoadedPageRow,
-        content: &PageContent,
-        timeline_id: Uuid,
-        target: &DispatchTargetMethod,
-        push_level_override: Option<&str>,
-        message: &str,
-        repeat_number: u32,
+        delivery: MethodDeliveryParams<'_>,
     ) -> Result<String, String> {
+        let MethodDeliveryParams {
+            content,
+            timeline_id,
+            target,
+            push_level_override,
+            message,
+            repeat_number,
+        } = delivery;
         let now = Utc::now();
         let signing_key = self.resolve_signing_key().await;
         let timeline_id_str = timeline_id.to_string();
@@ -1092,30 +1121,34 @@ impl LiveNotificationDispatcher {
         self.deliver_one_timeline_with_content(
             channel_dispatcher,
             page,
-            &content,
-            rule_id,
-            target,
-            push_level_override.as_deref(),
-            message,
-            repeat_number,
-            false,
+            TimelineDeliveryParams {
+                content: &content,
+                rule_id,
+                target,
+                push_level_override: push_level_override.as_deref(),
+                message,
+                repeat_number,
+                is_level_delivery: false,
+            },
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn deliver_one_timeline_with_content(
         &self,
         channel_dispatcher: &ChannelDispatcher,
         page: &LoadedPageRow,
-        content: &PageContent,
-        rule_id: Option<Uuid>,
-        target: &DispatchTargetMethod,
-        push_level_override: Option<&str>,
-        message: &str,
-        repeat_number: u32,
-        is_level_delivery: bool,
+        delivery: TimelineDeliveryParams<'_>,
     ) -> Result<bool, DomainError> {
+        let TimelineDeliveryParams {
+            content,
+            rule_id,
+            target,
+            push_level_override,
+            message,
+            repeat_number,
+            is_level_delivery,
+        } = delivery;
         let timeline_id = Uuid::new_v4();
         let timeline_id_str = timeline_id.to_string();
         let method_col = target.channel.timeline_column();
@@ -1179,12 +1212,14 @@ impl LiveNotificationDispatcher {
             .deliver_to_method(
                 channel_dispatcher,
                 page,
-                content,
-                timeline_id,
-                target,
-                push_level_override,
-                message,
-                repeat_number,
+                MethodDeliveryParams {
+                    content,
+                    timeline_id,
+                    target,
+                    push_level_override,
+                    message,
+                    repeat_number,
+                },
             )
             .await;
 
@@ -1206,11 +1241,13 @@ impl LiveNotificationDispatcher {
             self.record_accepted_notification_timing(
                 page,
                 target,
-                &timeline_id_str,
-                stored_in_cache,
-                initial_page_start,
-                initial_scheduled_send,
-                Utc::now(),
+                AcceptedNotificationTiming {
+                    timeline_id_str: &timeline_id_str,
+                    stored_in_cache,
+                    initial_page_start,
+                    initial_scheduled_send,
+                    sent_at: Utc::now(),
+                },
             )
             .await;
         } else if stored_in_cache {
@@ -1271,17 +1308,19 @@ impl LiveNotificationDispatcher {
     /// and recorded it when `PgEmailStore` / `PgService` wrote `status = 'Sent'`, so we must not
     /// double-record. When no cache was available (or the store failed), we fall back to the
     /// resolved in-memory moment.
-    #[allow(clippy::too_many_arguments)]
     async fn record_accepted_notification_timing(
         &self,
         page: &LoadedPageRow,
         target: &DispatchTargetMethod,
-        timeline_id_str: &str,
-        stored_in_cache: bool,
-        initial_page_start: Option<PageStartMoment>,
-        initial_scheduled_send: Option<ScheduledSendMoment>,
-        sent_at: DateTime<Utc>,
+        timing_info: AcceptedNotificationTiming<'_>,
     ) {
+        let AcceptedNotificationTiming {
+            timeline_id_str,
+            stored_in_cache,
+            initial_page_start,
+            initial_scheduled_send,
+            sent_at,
+        } = timing_info;
         let (page_start, scheduled_send) = if stored_in_cache {
             if let Some(cache) = self.cache.as_deref() {
                 let ps = timing::take_page_start_of(cache, timeline_id_str).await;
@@ -1341,7 +1380,6 @@ impl LiveNotificationDispatcher {
 
     /// Loads eligible methods and delivers a single due rule or fallback execution
     /// on behalf of `UserOnCallLog:ExecutePendingExecutions` (`#14107`).
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_rule_delivery_for_pending_log(
         &self,
         page: &LoadedPageRow,

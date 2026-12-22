@@ -439,14 +439,16 @@ async fn process_clock_run(
         format!("Paging again ({minutes} minutes since acknowledgement without resolution).");
     if let Err(err) = insert_page_again_run(
         deps.pool,
-        new_run_id,
-        run,
-        policy_id,
-        record_kind,
-        record_id,
-        next_page_again_number,
-        &status_msg,
-        now,
+        NewPageAgainRun {
+            new_run_id,
+            orig: run,
+            policy_id,
+            record_kind,
+            record_id,
+            page_again_number: next_page_again_number,
+            status_message: &status_msg,
+            now,
+        },
     )
     .await
     {
@@ -516,14 +518,16 @@ async fn process_clock_run(
                         page_start,
                         page_acknowledger_directly(
                             deps,
-                            run.project_id,
-                            policy_id,
-                            new_run_id,
-                            record_kind,
-                            record_id,
-                            ack_uid,
-                            &status_msg,
-                            now,
+                            DirectAcknowledgerPage {
+                                project_id: run.project_id,
+                                policy_id,
+                                execution_log_id: new_run_id,
+                                record_kind,
+                                record_id,
+                                ack_user_id: ack_uid,
+                                message: &status_msg,
+                                now,
+                            },
                         ),
                     )
                     .await;
@@ -551,18 +555,31 @@ async fn process_clock_run(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn page_acknowledger_directly(
-    deps: &PageAgainDeps<'_>,
+struct DirectAcknowledgerPage<'a> {
     project_id: Uuid,
     policy_id: Uuid,
     execution_log_id: Uuid,
     record_kind: PendingRecordKind,
     record_id: Uuid,
-    ack_user_id: &str,
-    message: &str,
+    ack_user_id: &'a str,
+    message: &'a str,
     now: DateTime<Utc>,
+}
+
+async fn page_acknowledger_directly(
+    deps: &PageAgainDeps<'_>,
+    page: DirectAcknowledgerPage<'_>,
 ) -> Result<(), DomainError> {
+    let DirectAcknowledgerPage {
+        project_id,
+        policy_id,
+        execution_log_id,
+        record_kind,
+        record_id,
+        ack_user_id,
+        message,
+        now,
+    } = page;
     let triggered_kind = match record_kind {
         PendingRecordKind::Incident => TriggeredRecordKind::Incident,
         PendingRecordKind::Alert => TriggeredRecordKind::Alert,
@@ -718,18 +735,31 @@ async fn has_active_paging_run(
         .map_err(pg_err("page_again_after_ack_timeout"))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn insert_page_again_run(
-    pool: &PgPool,
+struct NewPageAgainRun<'a> {
     new_run_id: Uuid,
-    orig: &ClockRunRow,
+    orig: &'a ClockRunRow,
     policy_id: Uuid,
     record_kind: PendingRecordKind,
     record_id: Uuid,
     page_again_number: i32,
-    status_message: &str,
+    status_message: &'a str,
     now: DateTime<Utc>,
+}
+
+async fn insert_page_again_run(
+    pool: &PgPool,
+    params: NewPageAgainRun<'_>,
 ) -> Result<(), DomainError> {
+    let NewPageAgainRun {
+        new_run_id,
+        orig,
+        policy_id,
+        record_kind,
+        record_id,
+        page_again_number,
+        status_message,
+        now,
+    } = params;
     let col = record_column(record_kind);
     let sql = format!(
         r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
