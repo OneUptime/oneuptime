@@ -21,7 +21,7 @@ use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{
     AuthResolver, McpDelegationClaims, PgAuthResolver, PgAuthSettings, ProjectAuthState,
-    ProjectPlan, ResolvedApiKey, SsoCheckStatus, UserSessionClaims,
+    ProjectPlan, ResolvedApiKey, SsoCheckStatus, SubscriptionPlan, UserSessionClaims,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
@@ -2816,5 +2816,330 @@ async fn pg_mcp_backend_builtins_validation_and_oauth_store_error_paths() -> Tes
         .project_names(&["not-a-uuid".to_owned()])
         .await?
         .is_empty());
+    Ok(())
+}
+
+/// Live PostgreSQL regression test for `#16358` (`R2-T5-01`): when billing is enabled, MCP OAuth
+/// consent must fail closed (`ProjectRefusal::Plan` on `details` and `402 Payment Required` on
+/// `approve`, creating zero `McpOAuthGrant` rows) whenever a project has a NULL or unrecognized
+/// `paymentProviderPlanId` (with or without unpaid status), a Free plan, or an unpaid Growth plan.
+/// Valid paid Growth plans and billing-disabled deployments must succeed.
+#[tokio::test]
+async fn pg_consent_fails_closed_on_missing_or_invalid_plan_when_billing_enabled() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let user_id = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    let email = format!("plan-gate-{}@test.local", user_id.simple());
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", version, email, name, slug, "isBlocked")
+           VALUES ($1, 1, $2, 'Plan Tester', $2, false)"#,
+    )
+    .bind(user_id)
+    .bind(&email)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserSession" ("_id", version, "userId", "refreshToken", "refreshTokenExpiresAt", "isRevoked")
+           VALUES ($1, 1, $2, $1::text, now() + interval '1 day', false)"#,
+    )
+    .bind(session_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+
+    let seed_project = |name: &'static str,
+                        plan_id: Option<&'static str>,
+                        sub_status: Option<&'static str>| {
+        let pool = pool.clone();
+        async move {
+            let pid = Uuid::new_v4();
+            let team_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Project" (
+                       "_id", version, name, slug, "isBlocked", "requireSsoForLogin",
+                       "paymentProviderPlanId", "paymentProviderSubscriptionStatus"
+                   ) VALUES ($1, 1, $2, $3, false, false, $4, $5)"#,
+            )
+            .bind(pid)
+            .bind(name)
+            .bind(format!("plan-{}", pid.simple()))
+            .bind(plan_id)
+            .bind(sub_status)
+            .execute(&pool)
+            .await?;
+            sqlx::query(r#"INSERT INTO "Team" ("_id", version, "projectId", name, slug) VALUES ($1, 1, $2, 'Owners', $3)"#)
+                .bind(team_id)
+                .bind(pid)
+                .bind(format!("owners-{}", team_id.simple()))
+                .execute(&pool)
+                .await?;
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" ("_id", version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+                   VALUES ($1, 1, $2, $3, $4, true)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(team_id)
+            .bind(user_id)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TeamPermission" ("_id", version, "projectId", "teamId", permission, "isBlockPermission")
+                   VALUES ($1, 1, $2, $3, 'ProjectOwner', false)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(team_id)
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(pid)
+        }
+    };
+
+    let null_plan_pid = seed_project("Null Plan", None, Some("active")).await?;
+    let invalid_plan_paid_pid = seed_project(
+        "Invalid Plan Paid",
+        Some("price_unknown_legacy"),
+        Some("active"),
+    )
+    .await?;
+    let invalid_plan_unpaid_pid = seed_project(
+        "Invalid Plan Unpaid",
+        Some("price_unknown_legacy"),
+        Some("unpaid"),
+    )
+    .await?;
+    let free_plan_pid = seed_project("Free Plan", Some("price_free_m"), Some("active")).await?;
+    let unpaid_growth_pid =
+        seed_project("Unpaid Growth", Some("price_growth_m"), Some("unpaid")).await?;
+    let paid_growth_pid =
+        seed_project("Paid Growth", Some("price_growth_m"), Some("active")).await?;
+
+    let signing_key = "pg-consent-plan-gate-signing-key";
+    let session_jwt = sign_session_token(
+        signing_key,
+        &SessionTokenFields {
+            user_id: user_id.to_string(),
+            email: email.clone(),
+            name: "Plan Tester".to_owned(),
+            timezone: None,
+            is_master_admin: false,
+            is_global_login: true,
+            session_id: session_id.to_string(),
+            signed_in_at_ms: None,
+            last_active_at_ms: None,
+        },
+        Utc::now().timestamp() - 1,
+        3600,
+    );
+
+    let build_app = |billing_enabled: bool| {
+        let settings = PgAuthSettings {
+            billing_enabled,
+            subscription_plans: vec![
+                SubscriptionPlan {
+                    name: "Free".to_owned(),
+                    monthly_plan_id: "price_free_m".to_owned(),
+                    yearly_plan_id: "price_free_y".to_owned(),
+                },
+                SubscriptionPlan {
+                    name: "Growth".to_owned(),
+                    monthly_plan_id: "price_growth_m".to_owned(),
+                    yearly_plan_id: "price_growth_y".to_owned(),
+                },
+            ],
+            mcp_oauth_enabled: true,
+            ..PgAuthSettings::default()
+        };
+        let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+            pool.clone(),
+            settings,
+            signing_key.to_owned(),
+        ));
+        let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1_000));
+        let oauth = Arc::new(McpOAuthServer::with_store(
+            McpOAuthConfig::new("https", "oneuptime.test", signing_key),
+            Arc::new(CimdResolver::new()),
+            Arc::new(PgLiveAccessChecker::new(
+                pool.clone(),
+                Arc::clone(&resolver),
+            )),
+            Arc::new(McpRateLimiter::new(cache)),
+            Arc::new(PgMcpOAuthStore::new(pool.clone())),
+        ));
+        let state = Arc::new(
+            McpState::with_components(
+                Arc::new(McpCatalog::build_from_schema_ir()),
+                oauth,
+                WritePolicy::default(),
+                Arc::new(PgMcpBackend::with_auth_resolver(
+                    test_pg_service(&pool),
+                    Arc::clone(&resolver),
+                )),
+                Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
+            )
+            .with_consent_auth(resolver)
+            .with_project_directory(Arc::new(PgProjectDirectory::new(pool.clone()))),
+        );
+        (Arc::clone(&state), build_router(state))
+    };
+
+    let (billing_state, billing_app) = build_app(true);
+    let registered = billing_state
+        .oauth
+        .register_client(
+            ClientMetadata::parse_registration_request(&json!({
+                "client_name": "Plan Gate Client",
+                "redirect_uris": ["http://127.0.0.1:9191/cb"],
+                "token_endpoint_auth_method": "none",
+            }))?,
+            Utc::now(),
+        )
+        .await?;
+    let ticket = McpOAuthAuthorizationRequest {
+        client_id: registered.client_id.clone(),
+        client_kind: McpOAuthClientKind::Registered,
+        client_name: "Plan Gate Client".to_owned(),
+        client_uri: None,
+        redirect_uri: "http://127.0.0.1:9191/cb".to_owned(),
+        code_challenge: Pkce::compute_challenge(&"p".repeat(64)),
+        state: Some("s1".to_owned()),
+        scopes: vec![McpOAuthScope::Read],
+        resource: billing_state.oauth.config.resource(),
+    }
+    .to_ticket(signing_key, Utc::now())
+    .ok_or("ticket")?;
+
+    // 1. Details lists NULL/invalid/Free/unpaid-Growth projects with refusal="plan",
+    //    and only Paid Growth as eligible.
+    let details_resp = billing_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp/oauth/consent/details")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, "https://oneuptime.test")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, format!("user-token={session_jwt}"))
+                .body(Body::from(json!({ "request": ticket }).to_string()))?,
+        )
+        .await?;
+    assert_eq!(details_resp.status(), StatusCode::OK);
+    let details_body: Value =
+        serde_json::from_slice(&details_resp.into_body().collect().await?.to_bytes())?;
+    let projects = details_body["projects"]
+        .as_array()
+        .ok_or("projects array")?;
+    let find_project = |pid: Uuid| -> Option<&Value> {
+        projects
+            .iter()
+            .find(|entry| entry["id"].as_str() == Some(&pid.to_string()))
+    };
+    for refused_pid in [
+        null_plan_pid,
+        invalid_plan_paid_pid,
+        invalid_plan_unpaid_pid,
+        free_plan_pid,
+        unpaid_growth_pid,
+    ] {
+        let entry = find_project(refused_pid).ok_or("project in details")?;
+        assert_eq!(entry["isEligible"], json!(false), "pid={refused_pid}");
+        assert_eq!(entry["refusal"], json!("plan"), "pid={refused_pid}");
+    }
+    let paid_entry = find_project(paid_growth_pid).ok_or("paid growth project")?;
+    assert_eq!(paid_entry["isEligible"], json!(true));
+    assert_eq!(paid_entry["refusal"], Value::Null);
+
+    // 2. Approve refuses every ineligible project with 402 and creates ZERO grants.
+    for refused_pid in [
+        null_plan_pid,
+        invalid_plan_paid_pid,
+        invalid_plan_unpaid_pid,
+        free_plan_pid,
+        unpaid_growth_pid,
+    ] {
+        let approve_resp = billing_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp/oauth/consent/approve")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ORIGIN, "https://oneuptime.test")
+                    .header("sec-fetch-site", "same-origin")
+                    .header(header::COOKIE, format!("user-token={session_jwt}"))
+                    .body(Body::from(
+                        json!({
+                            "request": ticket,
+                            "projectId": refused_pid.to_string(),
+                            "access": "read"
+                        })
+                        .to_string(),
+                    ))?,
+            )
+            .await?;
+        assert_eq!(
+            approve_resp.status(),
+            StatusCode::PAYMENT_REQUIRED,
+            "expected 402 for ineligible project {refused_pid}"
+        );
+    }
+    let grant_count_before: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "McpOAuthGrant""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(grant_count_before, 0);
+
+    // 3. Approve succeeds for Paid Growth and creates the grant.
+    let approve_paid = billing_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp/oauth/consent/approve")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, "https://oneuptime.test")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, format!("user-token={session_jwt}"))
+                .body(Body::from(
+                    json!({
+                        "request": ticket,
+                        "projectId": paid_growth_pid.to_string(),
+                        "access": "read"
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(approve_paid.status(), StatusCode::OK);
+    let grant_count_after: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "McpOAuthGrant""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(grant_count_after, 1);
+
+    // 4. When billing is disabled, NULL plan passes both details and approve.
+    let (_no_billing_state, no_billing_app) = build_app(false);
+    let approve_no_billing = no_billing_app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp/oauth/consent/approve")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, "https://oneuptime.test")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, format!("user-token={session_jwt}"))
+                .body(Body::from(
+                    json!({
+                        "request": ticket,
+                        "projectId": null_plan_pid.to_string(),
+                        "access": "read"
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(approve_no_billing.status(), StatusCode::OK);
     Ok(())
 }
