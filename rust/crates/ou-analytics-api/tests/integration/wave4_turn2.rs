@@ -7,7 +7,10 @@
 //! - Issue #14251: `ResourceEntityFilter`, `HashedAddressSearch` query binding,
 //!   `SecurityWatchlistQueryBinder`, `ProfileSampleItemV3` stacktrace hydration, and
 //!   `POST /telemetry/exceptions/resolve-stack-trace` Source Map v3 VLQ resolution.
-use crate::common::{owner_headers, send_json, MockClickHouse, TEST_TENANT_ID};
+use crate::common::{
+    ndjson, owner_headers, send_json, HeaderCallers, MockClickHouse, TEST_TENANT_ID,
+};
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
@@ -18,9 +21,14 @@ use ou_analytics_api::hashed_address::{
     scrub_hash_token_of_ip,
 };
 use ou_analytics_api::pprof::{encode_and_compress_pprof, PprofProfile, PprofSample};
-use ou_analytics_api::read_scope::PgResourceScopeStore;
+use ou_analytics_api::read_scope::{
+    AiConnection, LabelledTable, PgResourceScopeStore, ResourceScopeStore,
+};
 use ou_analytics_api::scope::SnappedWindowCache;
-use ou_analytics_api::session_replay::build_replay_target_key;
+use ou_analytics_api::session_replay::{
+    build_identified_user_keys, build_replay_target_key, encode_replay_chunk_frames,
+    has_session_recording_ended, has_tab_recording_ended, normalize_seconds_watched,
+};
 use ou_analytics_api::source_maps::{
     normalize_path, parse_source_map, resolve_frames_with_maps, score_bundle_match,
     MinifiedStackFrame,
@@ -31,10 +39,12 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_db_ch::{
     compute_entity_key, gzip_compress, gzip_decompress_bounded, key_for_host, ClickHouseClient,
-    BOUND_WATCHLIST_OP_TYPE,
+    ClickHouseConfig, BOUND_WATCHLIST_OP_TYPE,
 };
+use ou_db_pg::OwnerTableEntry;
 use ou_db_pg::{
-    PermissionScope, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_schema_ir::find_ch_table;
 use ou_wire::{to_error_reference, HEADER_REQUEST_ID};
@@ -2172,6 +2182,892 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
     assert_eq!(hidden_resp["resolvedCount"], 0);
     assert_eq!(hidden_resp["sourceMapCount"], 0);
     assert_eq!(hidden_resp["frames"][0]["resolved"], false);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_replay_validation_cursors_manifest_flow_and_target_edge_branches() -> TestResult {
+    // 1. Pure helper edge cases in session_replay/mod.rs.
+    assert!(
+        build_identified_user_keys("sec-new", Some("sec-old"), TEST_TENANT_ID, "   ").is_empty()
+    );
+    let rotated = build_identified_user_keys(
+        "sec-new",
+        Some("sec-old"),
+        TEST_TENANT_ID,
+        "alice@example.com",
+    );
+    assert_eq!(rotated.len(), 2);
+    assert_eq!(
+        build_identified_user_keys(
+            "sec-same",
+            Some("sec-same"),
+            TEST_TENANT_ID,
+            "alice@example.com"
+        )
+        .len(),
+        1
+    );
+    assert!(has_tab_recording_ended(true, 0));
+    assert!(has_tab_recording_ended(false, 479));
+    assert!(!has_tab_recording_ended(false, 10));
+    assert!(!has_session_recording_ended(
+        true,
+        &[(true, 1)],
+        1_000,
+        120_000
+    ));
+    assert!(!has_session_recording_ended(false, &[], 1_000, 120_000));
+    assert!(!has_session_recording_ended(
+        false,
+        &[(false, 1)],
+        1_000,
+        120_000
+    ));
+    assert!(has_session_recording_ended(
+        false,
+        &[(true, 2)],
+        1_000,
+        120_000
+    ));
+    assert_eq!(normalize_seconds_watched(f64::NAN), 0);
+    assert_eq!(normalize_seconds_watched(-5.0), 0);
+    assert_eq!(normalize_seconds_watched(44.9), 30);
+    assert_eq!(normalize_seconds_watched(999_999.0), 86_400);
+    let (encoded, omitted) =
+        encode_replay_chunk_frames(&[(0, "aaaa"), (1, "bbbb"), (2, "cccc")], 16);
+    assert!(!encoded.is_empty());
+    assert_eq!(omitted, vec![1, 2]);
+
+    // 2. MockClickHouse HTTP router covering replay list, manifest, chunks, user-flow,
+    //    ingest-status, for-exception, views, target, and hashed-address-search error paths.
+    let mock = MockClickHouse::start(|raw| {
+        if raw.contains("RumSessionV1") && raw.contains("retentionDate < now()") {
+            return (200, ndjson(&[json!({ "found": 1 })]));
+        }
+        if raw.contains("RumSessionV1") && raw.contains("sessionsLast24h") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "sessionsLast24h": 4,
+                    "playableSessionsLast24h": 3,
+                    "lastSessionStartedAt": "2026-12-01T10:00:00.000Z",
+                    "latestCapabilities": "dom,canvas,network"
+                })]),
+            );
+        }
+        if raw.contains("RumSessionChunkV1") && raw.contains("latestChunkAt") {
+            return (
+                200,
+                ndjson(&[json!({ "latestChunkAt": "2026-12-01T10:05:00.000Z" })]),
+            );
+        }
+        if raw.contains("RumSessionV1") && raw.contains("sSortValue") {
+            return (
+                200,
+                ndjson(&[
+                    json!({
+                        "sessionId": "sess-1",
+                        "sRumApplicationId": RUM_APP_A,
+                        "sStartTime": "2026-12-01T10:00:00.000Z",
+                        "sEndTime": "2026-12-01T10:02:00.000Z",
+                        "sDurationMs": 120000,
+                        "sErrorCount": 2,
+                        "sRageClickCount": 1,
+                        "sDeadClickCount": 0,
+                        "sErrorClickCount": 0,
+                        "sRefreshRageCount": 0,
+                        "sCustomSignalFrustrationCount": 0,
+                        "sIsFinalized": true,
+                        "sChunkCount": 2,
+                        "sSealedReason": "",
+                        "sSortValue": 120000.0
+                    }),
+                    json!({
+                        "sessionId": "sess-2",
+                        "sRumApplicationId": RUM_APP_A,
+                        "sStartTime": "2026-12-01T09:00:00.000Z",
+                        "sEndTime": "2026-12-01T09:01:00.000Z",
+                        "sDurationMs": 60000,
+                        "sErrorCount": 0,
+                        "sIsFinalized": true,
+                        "sChunkCount": 1,
+                        "sSealedReason": "",
+                        "sSortValue": 60000.0
+                    }),
+                ]),
+            );
+        }
+        if raw.contains("RumSessionV1") && raw.contains("flowStartUnixMs") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "sessionId": "sess-flow",
+                    "flowStartUnixMs": 1764583200000_i64,
+                    "flowDurationMs": 5000,
+                    "flowErrorCount": 1,
+                    "flowFrustrationCount": 1,
+                    "flowIsFinalized": true,
+                    "flowChunkCount": 1,
+                    "flowSealedReason": "",
+                    "flowEntryUrl": "/home",
+                    "flowHeaderRoutes": ["/home", "/checkout"],
+                    "flowIdentifiedUserKey": "uk-1",
+                    "flowIdentifiedUserLabel": "alice@example.com",
+                    "flowVisitorId": "vis-1"
+                })]),
+            );
+        }
+        if raw.contains("RumSessionV1") && raw.contains("sessionStartTime") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "sessionId": "sess-exc-1",
+                    "rumApplicationId": RUM_APP_A,
+                    "sessionStartTime": "2026-12-01T10:00:00.000Z",
+                    "sessionEndTime": "2026-12-01T10:01:00.000Z",
+                    "maxDurationMs": "60000",
+                    "sessionHasError": "1",
+                    "maxErrorCount": 2,
+                    "maxRageClickCount": 1,
+                    "maxDeadClickCount": 0,
+                    "maxErrorClickCount": 0,
+                    "maxRefreshRageCount": 0,
+                    "sessionMaskingMode": "strict",
+                    "sessionTriggerReason": "error",
+                    "sessionEntryUrl": "/pay",
+                    "sessionBrowserName": "Chrome",
+                    "sessionOsName": "Linux",
+                    "sessionDeviceType": "desktop",
+                    "sessionIsFinalized": true
+                })]),
+            );
+        }
+        if raw.contains("ExceptionItemV3") && raw.contains("DISTINCT sessionId") {
+            return (200, ndjson(&[json!({ "sessionId": "sess-exc-1" })]));
+        }
+        (200, String::new())
+    })
+    .await?;
+
+    let client = ClickHouseClient::new(ClickHouseConfig::new(mock.url.clone()))?;
+    let state = Arc::new(
+        AnalyticsApiState::new(client, Arc::new(HeaderCallers))
+            .with_encryption_secret("primary-secret")
+            .with_previous_encryption_secret(Some("previous-secret".to_string())),
+    );
+    let router = analytics_router(state);
+    let hdrs = owner_headers();
+
+    // /session-replay/list: startTime > endTime, bad sortBy, bad cursor, search > max, window > max
+    for (payload, expected) in [
+        (
+            json!({ "startTime": "2026-12-02T00:00:00Z", "endTime": "2026-12-01T00:00:00Z" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (json!({ "sortBy": "bogus" }), StatusCode::BAD_REQUEST),
+        (json!({ "cursor": "not-object" }), StatusCode::BAD_REQUEST),
+        (
+            json!({ "sortBy": "durationMs", "cursor": { "sortBy": "errorCount", "sortValue": 1, "sessionId": "s1" } }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "sortBy": "durationMs", "cursor": { "startTimeUnixMs": 123, "sessionId": "s1" } }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "filters": { "identifiedUserRef": "x".repeat(600) } }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "filters": { "search": "x".repeat(300) } }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({
+                "startTime": "2026-01-01T00:00:00Z",
+                "endTime": "2026-12-01T00:00:00Z",
+                "filters": { "search": "checkout" }
+            }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/list",
+            &hdrs,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, expected, "{body}");
+    }
+
+    // /session-replay/list happy path with all filter branches + sortBy + pagination nextCursor
+    for (sort_by, cursor, bool_flag) in [
+        (
+            "durationMs",
+            json!({ "sortBy": "durationMs", "sortValue": 999999.0, "sessionId": "sess-9" }),
+            true,
+        ),
+        (
+            "errorCount",
+            json!({ "sortBy": "errorCount", "sortValue": 10.0, "sessionId": "sess-9" }),
+            false,
+        ),
+        ("frustration", Value::Null, true),
+        (
+            "startTime",
+            json!({ "startTimeUnixMs": 1900000000000_i64, "sessionId": "sess-9" }),
+            false,
+        ),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/list",
+            &hdrs,
+            Some(json!({
+                "rumApplicationIds": [RUM_APP_A, RUM_APP_B],
+                "limit": 1,
+                "sortBy": sort_by,
+                "cursor": cursor,
+                "filters": {
+                    "hasError": bool_flag,
+                    "hasFrustration": bool_flag,
+                    "isFinalized": bool_flag,
+                    "hasIdentifiedUser": bool_flag,
+                    "hasTraces": bool_flag,
+                    "isPlayable": bool_flag,
+                    "triggerReasons": ["error"],
+                    "browserNames": ["Chrome"],
+                    "osNames": ["Linux"],
+                    "deviceTypes": ["desktop"],
+                    "countryCodes": ["US"],
+                    "identifiedUserRef": "alice@example.com",
+                    "identifiedUserKey": "custom-uk-key",
+                    "search": "checkout"
+                }
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "sortBy={sort_by}: {body}");
+        let resp: Value = serde_json::from_str(&body)?;
+        assert!(
+            resp["nextCursor"].is_object(),
+            "expected nextCursor: {resp}"
+        );
+    }
+
+    // /session-replay/manifest: expired -> 404 "expired:", ambiguous multi-app -> 400
+    let (st_exp, body_exp) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/manifest",
+        &hdrs,
+        Some(json!({ "sessionId": "expired-sess" })),
+    )
+    .await?;
+    assert_eq!(st_exp, StatusCode::NOT_FOUND, "{body_exp}");
+    assert!(body_exp.contains("expired:"), "{body_exp}");
+
+    // /session-replay/user-flow across session/visitor/user scopes + /ingest-status
+    for flow_payload in [
+        json!({ "sessionId": "sess-flow" }),
+        json!({ "visitorId": "vis-1" }),
+        json!({ "identifiedUserKey": "uk-1" }),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/user-flow",
+            &hdrs,
+            Some(flow_payload),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{body}");
+    }
+    let (st_ing, body_ing) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/ingest-status",
+        &hdrs,
+        Some(json!({ "rumApplicationId": RUM_APP_A })),
+    )
+    .await?;
+    assert_eq!(st_ing, StatusCode::OK, "{body_ing}");
+    let ing_json: Value = serde_json::from_str(&body_ing)?;
+    assert_eq!(ing_json["sessionsLast24h"], 4);
+
+    // /session-replay/manifest: ambiguous across 2 apps -> 400, not-found -> 404
+    mock.set_responder(|raw| {
+        if raw.contains("RumSessionV1") && raw.contains("LIMIT 2") {
+            return (
+                200,
+                ndjson(&[
+                    json!({ "sessionId": "dup-sess", "sRumApplicationId": RUM_APP_A }),
+                    json!({ "sessionId": "dup-sess", "sRumApplicationId": RUM_APP_B }),
+                ]),
+            );
+        }
+        (200, String::new())
+    });
+    let (st_amb, body_amb) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/manifest",
+        &hdrs,
+        Some(json!({ "sessionId": "dup-sess" })),
+    )
+    .await?;
+    assert_eq!(st_amb, StatusCode::BAD_REQUEST, "{body_amb}");
+    mock.set_responder(|_| (200, String::new()));
+    let (st_mnf, body_mnf) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/manifest",
+        &hdrs,
+        Some(json!({ "sessionId": "truly-missing" })),
+    )
+    .await?;
+    assert_eq!(st_mnf, StatusCode::NOT_FOUND, "{body_mnf}");
+    assert!(body_mnf.contains("not-found:"), "{body_mnf}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_replay_for_exception_views_target_and_hashed_address_edge_branches() -> TestResult
+{
+    let mock = MockClickHouse::start(|raw| {
+        if raw.contains("RumSessionV1") && raw.contains("sessionStartTime") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "sessionId": "sess-exc-1",
+                    "rumApplicationId": RUM_APP_A,
+                    "sessionStartTime": "2026-12-01T10:00:00.000Z",
+                    "sessionEndTime": "2026-12-01T10:01:00.000Z",
+                    "maxDurationMs": "60000",
+                    "sessionHasError": "1",
+                    "maxErrorCount": 2,
+                    "maxRageClickCount": 1,
+                    "maxDeadClickCount": 0,
+                    "maxErrorClickCount": 0,
+                    "maxRefreshRageCount": 0,
+                    "sessionMaskingMode": "strict",
+                    "sessionTriggerReason": "error",
+                    "sessionEntryUrl": "/pay",
+                    "sessionBrowserName": "Chrome",
+                    "sessionOsName": "Linux",
+                    "sessionDeviceType": "desktop",
+                    "sessionIsFinalized": true
+                })]),
+            );
+        }
+        if raw.contains("ExceptionItemV3") && raw.contains("DISTINCT sessionId") {
+            return (200, ndjson(&[json!({ "sessionId": "sess-exc-1" })]));
+        }
+        (200, String::new())
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+
+    // /session-replay/for-exception: validation errors + errorTimeUnixMs + OpenTelemetry & RealUserMonitor scopes
+    for (payload, expected) in [
+        (json!({}), StatusCode::BAD_REQUEST),
+        (
+            json!({ "fingerprint": "fp1", "primaryEntityType": "NotAType" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "fingerprint": "fp1", "primaryEntityType": 123 }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "fingerprint": "fp1", "primaryEntityType": "RealUserMonitor" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({
+                "fingerprint": "fp1",
+                "startTime": "2026-12-02T00:00:00Z",
+                "endTime": "2026-12-01T00:00:00Z"
+            }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/for-exception",
+            &hdrs,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, expected, "{body}");
+    }
+    for payload in [
+        json!({
+            "fingerprint": "fp1",
+            "errorTimeUnixMs": 1764583200000_i64,
+            "sessionId": "sess-exc-1",
+            "primaryEntityId": RUM_APP_A,
+            "primaryEntityType": "RealUserMonitor"
+        }),
+        json!({
+            "fingerprint": "fp1",
+            "primaryEntityId": SVC_1,
+            "primaryEntityType": "Service"
+        }),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/for-exception",
+            &hdrs,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let v: Value = serde_json::from_str(&body)?;
+        assert_eq!(v["sessions"].as_array().map(Vec::len), Some(1));
+    }
+
+    // Service scope with empty side-index short-circuits to empty sessions
+    mock.set_responder(|_| (200, String::new()));
+    let (st_empty, body_empty) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/for-exception",
+        &hdrs,
+        Some(json!({
+            "fingerprint": "fp-none",
+            "primaryEntityId": SVC_1,
+            "primaryEntityType": "Service"
+        })),
+    )
+    .await?;
+    assert_eq!(st_empty, StatusCode::OK, "{body_empty}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_empty)?["sessions"],
+        json!([])
+    );
+
+    // /session-replay/target: anonymous 401, bad action 400, oversized userRef 400, missing PG 500
+    let (st_anon, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/target",
+        &[],
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_anon, StatusCode::UNAUTHORIZED);
+    for (payload, expected) in [
+        (
+            json!({ "rumApplicationId": RUM_APP_A, "action": "bogus", "userRef": "u1" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "rumApplicationId": RUM_APP_A, "action": "set", "userRef": "x".repeat(600) }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "rumApplicationId": RUM_APP_A, "action": "set", "userRef": "u1" }),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/target",
+            &hdrs,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, expected, "{body}");
+    }
+
+    // /telemetry/logs/hashed-address-search validation errors
+    for payload in [
+        json!({ "texts": "not-an-array" }),
+        json!({ "texts": (0..101).map(|i| format!("10.0.0.{i}")).collect::<Vec<_>>() }),
+        json!({ "texts": ["a".repeat(2001)] }),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/logs/hashed-address-search",
+            &hdrs,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    // /session-replay/views: missing sessionId -> 400, not found -> 404
+    let (st_vs, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/views",
+        &hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_vs, StatusCode::BAD_REQUEST);
+    let (st_vnf, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/views",
+        &hdrs,
+        Some(json!({ "sessionId": "missing-sess" })),
+    )
+    .await?;
+    assert_eq!(st_vnf, StatusCode::NOT_FOUND);
+
+    Ok(())
+}
+
+struct EmptyScopeStore;
+
+#[async_trait]
+impl ResourceScopeStore for EmptyScopeStore {
+    async fn owned_ids(
+        &self,
+        _owner: &OwnerTableEntry,
+        _project_id: &str,
+        _user_id: Option<&str>,
+        _team_ids: &[String],
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn labelled_ids(
+        &self,
+        _kind: &LabelledTable,
+        _project_id: &str,
+        _label_ids: &[String],
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn ai_connections(&self, _project_id: &str) -> Result<Vec<AiConnection>, String> {
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn product_analytics_plan_gate_validation_and_segment_filter_branches() -> TestResult {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(mock.url.clone()))?;
+
+    let build_pa_router = |plan: Option<PlanType>,
+                           unpaid: bool|
+     -> Result<(Router, String), Box<dyn std::error::Error>> {
+        let resolver = InMemoryAuthResolver::new(concat!("pa-plan-", "jwt-", "signing"));
+        resolver.add_project(ProjectAuthState {
+            project_id: TEST_TENANT_ID.to_string(),
+            is_blocked: false,
+            current_plan: plan,
+            is_subscription_unpaid: unpaid,
+            requires_sso: false,
+        });
+        let tok = session_bearer(
+            &resolver,
+            TEST_TENANT_ID,
+            vec![grant("ProjectOwner", &[])],
+            false,
+        )?;
+        let callers = Arc::new(AuthenticatedCallers::new(
+            Arc::new(resolver),
+            Arc::new(EmptyScopeStore),
+        ));
+        let st =
+            Arc::new(AnalyticsApiState::new(client.clone(), callers).with_billing_enabled(true));
+        Ok((analytics_router(st), tok))
+    };
+
+    // Unpaid subscription -> 402, Free plan -> 402, Unknown plan -> 422, Growth plan -> 200.
+    for (plan, unpaid, expected) in [
+        (Some(PlanType::Growth), true, StatusCode::PAYMENT_REQUIRED),
+        (Some(PlanType::Free), false, StatusCode::PAYMENT_REQUIRED),
+        (None, false, StatusCode::UNPROCESSABLE_ENTITY),
+        (Some(PlanType::Growth), false, StatusCode::OK),
+    ] {
+        let (r, tok) = build_pa_router(plan, unpaid)?;
+        let (st, body) = send_json(
+            &r,
+            Method::POST,
+            "/telemetry/rum/product-analytics/summary",
+            &[
+                ("tenantid", TEST_TENANT_ID),
+                ("authorization", tok.as_str()),
+            ],
+            Some(json!({ "rumApplicationId": RUM_APP_A })),
+        )
+        .await?;
+        assert_eq!(st, expected, "plan={plan:?} unpaid={unpaid}: {body}");
+    }
+
+    // Validation & all segment field_ref_column_expr branches on Growth plan.
+    let (router, tok) = build_pa_router(Some(PlanType::Growth), false)?;
+    let hdrs = [
+        ("tenantid", TEST_TENANT_ID),
+        ("authorization", tok.as_str()),
+    ];
+    for payload in [
+        json!({}),
+        json!({ "rumApplicationId": "not-a-uuid" }),
+        json!({ "rumApplicationId": RUM_APP_A, "startTime": "not-a-date" }),
+        json!({
+            "rumApplicationId": RUM_APP_A,
+            "startTime": "2026-12-02T00:00:00Z",
+            "endTime": "2026-12-01T00:00:00Z"
+        }),
+        json!({
+            "rumApplicationId": RUM_APP_A,
+            "startTime": "2024-01-01T00:00:00Z",
+            "endTime": "2026-12-01T00:00:00Z"
+        }),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/product-analytics/summary",
+            &hdrs,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    // Segment filters exercising every supported field_ref_column_expr variant + unsupported -> 400.
+    let (st_seg, body_seg) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/event-trend",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": RUM_APP_A,
+            "event": { "kind": "custom", "name": "purchase" },
+            "filters": [
+                { "field": "deviceType", "value": "desktop" },
+                { "field": "browser", "value": "Chrome" },
+                { "field": "operatingSystem", "value": "Linux" },
+                { "field": "country", "value": "US" },
+                { "field": "appVersion", "value": "1.0.0" }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(st_seg, StatusCode::OK, "{body_seg}");
+
+    let (st_seg2, body_seg2) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/event-breakdown",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": RUM_APP_A,
+            "event": { "kind": "custom", "name": "purchase" },
+            "field": "page",
+            "filters": [
+                { "field": "page", "value": "/home" },
+                { "field": "entryPage", "value": "/" },
+                { "field": "property", "key": "plan", "value": "pro" },
+                { "field": "userProperty", "key": "tier", "value": "gold" }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(st_seg2, StatusCode::OK, "{body_seg2}");
+
+    let (st_bad_field, body_bad_field) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/event-trend",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": RUM_APP_A,
+            "filters": [{ "field": "nonexistentField", "value": "x" }]
+        })),
+    )
+    .await?;
+    assert_eq!(st_bad_field, StatusCode::BAD_REQUEST, "{body_bad_field}");
+
+    // Funnel (empty steps -> 400), People (search too long -> 400), Person (missing personKey -> 400),
+    // Event breakdown (unsupported field -> 400).
+    for (path, payload) in [
+        (
+            "/telemetry/rum/product-analytics/funnel",
+            json!({ "rumApplicationId": RUM_APP_A, "steps": [] }),
+        ),
+        (
+            "/telemetry/rum/product-analytics/people",
+            json!({ "rumApplicationId": RUM_APP_A, "search": "x".repeat(200) }),
+        ),
+        (
+            "/telemetry/rum/product-analytics/person",
+            json!({ "rumApplicationId": RUM_APP_A }),
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-breakdown",
+            json!({ "rumApplicationId": RUM_APP_A, "breakdown": { "field": "bogusField" } }),
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{path}: {body}");
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_replay_chunks_heartbeat_summaries_and_resolve_edge_branches() -> TestResult {
+    let mock = MockClickHouse::start(|raw| {
+        if raw.contains("RumSessionV1") && raw.contains("GROUP BY rumApplicationId LIMIT 2") {
+            if raw.contains("ambig-sess") {
+                return (
+                    200,
+                    ndjson(&[
+                        json!({ "rumApplicationId": RUM_APP_A }),
+                        json!({ "rumApplicationId": RUM_APP_B }),
+                    ]),
+                );
+            }
+            if raw.contains("ok-sess") {
+                return (200, ndjson(&[json!({ "rumApplicationId": RUM_APP_A })]));
+            }
+        }
+        if raw.contains("RumSessionChunkV1") && raw.contains("SELECT chunkIndex, payload") {
+            return (
+                200,
+                ndjson(&[
+                    json!({ "chunkIndex": 0, "payload": r#"[{"type":2}]"# }),
+                    json!({ "chunkIndex": 1, "payload": r#"[{"type":3}]"# }),
+                ]),
+            );
+        }
+        (200, String::new())
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+
+    // /session-replay/chunks validation & error branches
+    for (payload, expected) in [
+        (json!({ "sessionId": "ok-sess" }), StatusCode::BAD_REQUEST),
+        (
+            json!({ "sessionId": "ok-sess", "tabId": "t1", "chunkIndexes": [] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "sessionId": "ok-sess", "tabId": "t1", "chunkIndexes": [-1] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "sessionId": "ok-sess", "tabId": "t1", "chunkIndexes": (0..100).collect::<Vec<u32>>() }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "sessionId": "ambig-sess", "tabId": "t1", "chunkIndexes": [0] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "sessionId": "missing-sess", "tabId": "t1", "chunkIndexes": [0] }),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/chunks",
+            &hdrs,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, expected, "{body}");
+    }
+    let (st_ok, resp_hdrs, raw_bytes) = send_raw(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/chunks",
+        &hdrs,
+        Some(json!({ "sessionId": "ok-sess", "tabId": "t1", "chunkIndexes": [1, 0, 1] })),
+    )
+    .await?;
+    assert_eq!(st_ok, StatusCode::OK);
+    assert_eq!(
+        resp_hdrs
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/octet-stream")
+    );
+    assert!(!raw_bytes.is_empty());
+
+    // /session-replay/heartbeat: missing viewId -> 400, bad secondsWatched -> 400, valid no-PG -> 200
+    for payload in [
+        json!({}),
+        json!({ "viewId": Uuid::new_v4().to_string(), "secondsWatched": "bad" }),
+    ] {
+        let (st, _) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/heartbeat",
+            &hdrs,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let (st_hb, body_hb) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/heartbeat",
+        &hdrs,
+        Some(json!({ "viewId": Uuid::new_v4().to_string(), "secondsWatched": 44.0 })),
+    )
+    .await?;
+    assert_eq!(st_hb, StatusCode::OK, "{body_hb}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_hb)?["secondsWatched"],
+        30
+    );
+
+    // /session-replay/summaries, /resolve, /users validation errors
+    for (path, payload, expected) in [
+        (
+            "/telemetry/rum/session-replay/summaries",
+            json!({ "sessionIds": [] }),
+            StatusCode::OK,
+        ),
+        (
+            "/telemetry/rum/session-replay/summaries",
+            json!({ "sessionIds": (0..250).map(|i| format!("s-{i}")).collect::<Vec<_>>() }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/rum/session-replay/resolve",
+            json!({ "userRef": "   " }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/rum/session-replay/users",
+            json!({ "startTime": "2026-12-02T00:00:00Z", "endTime": "2026-12-01T00:00:00Z" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/rum/session-replay/user-flow",
+            json!({ "startTime": "2026-12-02T00:00:00Z", "endTime": "2026-12-01T00:00:00Z" }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, expected, "{path}: {body}");
+    }
 
     Ok(())
 }

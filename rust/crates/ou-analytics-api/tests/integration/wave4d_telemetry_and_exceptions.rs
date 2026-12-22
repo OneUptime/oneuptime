@@ -1065,3 +1065,423 @@ async fn live_telemetry_read_apis_mutable_metrics_profiles_product_analytics_and
 
     Ok(())
 }
+
+#[tokio::test]
+async fn live_exception_merge_unmerge_former_fingerprints_split_and_replay_pg_edges() -> TestResult
+{
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed_pg_project(&pool, TEST_TENANT_ID).await?;
+
+    let (resolver, bearer) = owner_resolver_and_bearer(TEST_TENANT_ID)?;
+    let router = live_router(ch_client, resolver, pool.clone());
+    let hdrs = [
+        ("authorization", bearer.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+
+    let now = Utc::now();
+    let older = now - Duration::hours(12);
+    let mid = now - Duration::hours(6);
+    let recent = now - Duration::hours(1);
+
+    let ex_survivor = Uuid::new_v4().to_string();
+    let ex_merged = Uuid::new_v4().to_string();
+    let ex_sibling = Uuid::new_v4().to_string();
+    let ex_former_fp = Uuid::new_v4().to_string();
+    let ex_split_child = Uuid::new_v4().to_string();
+    let ex_split_origin = Uuid::new_v4().to_string();
+    let ex_no_split = Uuid::new_v4().to_string();
+
+    {
+        let mut conn = pool.acquire().await?;
+        sqlx::query("SET session_replication_role = replica")
+            .execute(&mut *conn)
+            .await?;
+
+        let insert_ex = |id: &str,
+                         fp: &str,
+                         cnt: i32,
+                         first_at: chrono::DateTime<Utc>,
+                         last_at: chrono::DateTime<Utc>,
+                         first_rel: &str,
+                         last_rel: &str,
+                         merged_into: Option<&str>,
+                         former_of: Option<&str>,
+                         split_from: Option<&str>| {
+            sqlx::query(
+                r#"INSERT INTO "TelemetryException"
+                   ("_id", "createdAt", "updatedAt", "version", "projectId",
+                    "primaryEntityId", "primaryEntityType", "fingerprint", "exceptionType",
+                    "message", "occuranceCount", "firstSeenAt", "lastSeenAt",
+                    "firstSeenInRelease", "lastSeenInRelease", "unhandled",
+                    "mergedIntoTelemetryExceptionId", "formerFingerprintOfTelemetryExceptionId",
+                    "splitFromTelemetryExceptionId")
+                   VALUES ($1::uuid, NOW(), NOW(), 1, $2::uuid, $3::uuid,
+                    'OpenTelemetry', $4, 'TypeError', 'boom', $5, $6, $7, $8, $9, true,
+                    $10::uuid, $11::uuid, $12::uuid)"#,
+            )
+            .bind(id.to_string())
+            .bind(TEST_TENANT_ID)
+            .bind(SVC_A)
+            .bind(fp.to_string())
+            .bind(cnt)
+            .bind(first_at)
+            .bind(last_at)
+            .bind(first_rel.to_string())
+            .bind(last_rel.to_string())
+            .bind(merged_into.map(ToString::to_string))
+            .bind(former_of.map(ToString::to_string))
+            .bind(split_from.map(ToString::to_string))
+        };
+
+        insert_ex(
+            &ex_survivor,
+            "fp-surv",
+            20,
+            mid,
+            mid,
+            "1.1.0",
+            "1.1.0",
+            None,
+            None,
+            None,
+        )
+        .execute(&mut *conn)
+        .await?;
+        insert_ex(
+            &ex_merged,
+            "fp-m1",
+            5,
+            mid,
+            recent,
+            "1.2.0",
+            "1.3.0",
+            Some(&ex_survivor),
+            None,
+            None,
+        )
+        .execute(&mut *conn)
+        .await?;
+        insert_ex(
+            &ex_sibling,
+            "fp-sib",
+            7,
+            older,
+            recent,
+            "1.0.0",
+            "1.4.0",
+            Some(&ex_survivor),
+            None,
+            None,
+        )
+        .execute(&mut *conn)
+        .await?;
+        // Former fingerprint row of ex_merged that was moved into ex_survivor during an earlier merge
+        insert_ex(
+            &ex_former_fp,
+            "fp-former",
+            3,
+            older,
+            recent,
+            "0.9.0",
+            "1.5.0",
+            Some(&ex_survivor),
+            Some(&ex_merged),
+            None,
+        )
+        .execute(&mut *conn)
+        .await?;
+        insert_ex(
+            &ex_split_origin,
+            "fp-orig",
+            4,
+            mid,
+            recent,
+            "1.0.0",
+            "1.1.0",
+            None,
+            None,
+            None,
+        )
+        .execute(&mut *conn)
+        .await?;
+        // Split child is OLDER than split origin to exercise split_is_older = true
+        insert_ex(
+            &ex_split_child,
+            "fp-child",
+            2,
+            older,
+            mid,
+            "0.8.0",
+            "1.0.0",
+            None,
+            None,
+            Some(&ex_split_origin),
+        )
+        .execute(&mut *conn)
+        .await?;
+        insert_ex(
+            &ex_no_split,
+            "fp-nosplit",
+            1,
+            mid,
+            mid,
+            "1.0.0",
+            "1.0.0",
+            None,
+            None,
+            None,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    // 1. Merge validation errors: empty list, self-merge, former fingerprint row, non-existent ID
+    for (url, payload, expected) in [
+        (
+            format!("/telemetry-exception/merge/{ex_survivor}"),
+            json!({ "mergedTelemetryExceptionIds": [] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/telemetry-exception/merge/{ex_survivor}"),
+            json!({ "mergedTelemetryExceptionIds": [ex_survivor] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/telemetry-exception/merge/{ex_survivor}"),
+            json!({ "mergedTelemetryExceptionIds": [ex_former_fp] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/telemetry-exception/merge/{ex_survivor}"),
+            json!({ "mergedTelemetryExceptionIds": [Uuid::new_v4().to_string()] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, &url, &hdrs, Some(payload)).await?;
+        assert_eq!(st, expected, "{url}: {body}");
+    }
+
+    // 2. Unmerge errors (former fingerprint -> 400, not-merged -> 200 "not-merged", missing -> 422)
+    let (st_ufp, _) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/unmerge/{ex_former_fp}"),
+        &hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_ufp, StatusCode::BAD_REQUEST);
+    let (st_unm, body_unm) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/unmerge/{ex_no_split}"),
+        &hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_unm, StatusCode::OK, "{body_unm}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_unm)?["outcome"],
+        "not-merged"
+    );
+
+    // Unmerge ex_merged WITH its former fingerprint row ex_former_fp & remaining sibling ex_sibling!
+    let (st_um, body_um) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/unmerge/{ex_merged}"),
+        &hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_um, StatusCode::OK, "{body_um}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_um)?["outcome"],
+        "unmerged"
+    );
+
+    // 3. Merge-split: no split -> 400, split_is_older = true -> ex_split_child survives,
+    //    and calling merge-split a second time hits "already-merged"!
+    let (st_ns, _) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/merge-split/{ex_no_split}"),
+        &hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_ns, StatusCode::BAD_REQUEST);
+    let (st_ms, body_ms) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/merge-split/{ex_split_child}"),
+        &hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_ms, StatusCode::OK, "{body_ms}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_ms)?["telemetryExceptionId"],
+        ex_split_child
+    );
+    let (st_ms2, body_ms2) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/merge-split/{ex_split_child}"),
+        &hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_ms2, StatusCode::OK, "{body_ms2}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_ms2)?["merged"][0]["outcome"],
+        "already-merged"
+    );
+
+    // 4. Live PG session replay /target (missing app -> 400) & /ingest-status with real RumApplication row
+    let (st_tgt_nf, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/target",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": Uuid::new_v4().to_string(),
+            "action": "set",
+            "userRef": "alice@example.com"
+        })),
+    )
+    .await?;
+    assert_eq!(st_tgt_nf, StatusCode::BAD_REQUEST);
+
+    let (st_ing, body_ing) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/ingest-status",
+        &hdrs,
+        Some(json!({ "rumApplicationId": RUM_APP_1 })),
+    )
+    .await?;
+    assert_eq!(st_ing, StatusCode::OK, "{body_ing}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn exception_api_validation_and_missing_pg_pool_error_branches() -> TestResult {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let hdrs = common::owner_headers();
+
+    // Without PG pool configured, exception routes fail closed with 500 or validate UUIDs first (400).
+    for (path, payload, expected) in [
+        (
+            "/telemetry-exception/similar/not-a-uuid",
+            json!({}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry-exception/merge/not-a-uuid",
+            json!({}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry-exception/unmerge/not-a-uuid",
+            json!({}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry-exception/merge-split/not-a-uuid",
+            json!({}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry-exception/by-fingerprints",
+            json!({ "fingerprints": [] }),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+        (
+            "/telemetry-exception/group-fingerprints",
+            json!({ "fingerprint": "fp-1" }),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+        (
+            "/telemetry-exception/dashboard-summary",
+            json!({}),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+        (
+            "/telemetry-exception/list-stats",
+            json!({ "telemetryExceptionIds": [Uuid::new_v4().to_string()] }),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, expected, "{path}: {body}");
+    }
+
+    // With PG pool, exercise /by-fingerprints, /list-stats, /group-fingerprints 400 validation errors.
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed_pg_project(&pool, TEST_TENANT_ID).await?;
+    let (resolver, bearer) = owner_resolver_and_bearer(TEST_TENANT_ID)?;
+    let pg_router = live_router(ch_client, resolver, pool);
+    let pg_hdrs = [
+        ("authorization", bearer.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+
+    for (path, payload, expected) in [
+        (
+            "/telemetry-exception/by-fingerprints",
+            json!({ "fingerprints": "not-array" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry-exception/by-fingerprints",
+            json!({ "fingerprints": ["x".repeat(300)] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry-exception/by-fingerprints",
+            json!({ "fingerprints": (0..250).map(|i| format!("fp-{i}")).collect::<Vec<_>>() }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry-exception/by-fingerprints",
+            json!({ "fingerprints": [] }),
+            StatusCode::OK,
+        ),
+        (
+            "/telemetry-exception/list-stats",
+            json!({ "telemetryExceptionIds": "not-array" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry-exception/list-stats",
+            json!({ "telemetryExceptionIds": ["not-a-uuid"] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry-exception/list-stats",
+            json!({
+                "telemetryExceptionIds": [Uuid::new_v4().to_string()],
+                "startTime": "2026-12-02T00:00:00Z",
+                "endTime": "2026-12-01T00:00:00Z"
+            }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry-exception/group-fingerprints",
+            json!({ "fingerprint": "" }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (st, body) = send_json(&pg_router, Method::POST, path, &pg_hdrs, Some(payload)).await?;
+        assert_eq!(st, expected, "{path}: {body}");
+    }
+
+    Ok(())
+}

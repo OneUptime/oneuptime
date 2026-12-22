@@ -1224,9 +1224,48 @@ async fn live_a_views_groups_take_each_cost_once_and_share_the_shared_ones() -> 
         Method::POST,
         "/cloud-cost-view/by-team/allocation",
         &owner_headers,
-        Some(november),
+        Some(november.clone()),
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Additional allocation read edge branches: invalid 3-letter currency -> 400, non-USD currency,
+    // single & multiple cloudAccountIds, monthly interval, compareWithPrevious = false.
+    let (st_cur, body_cur) = send_json(
+        &router,
+        Method::POST,
+        &format!("/cloud-cost-view/{VIEW}/allocation"),
+        &owner_headers,
+        Some(json!({ "startDate": "2026-11-01", "endDate": "2026-11-30", "currency": "US" })),
+    )
+    .await?;
+    assert_eq!(st_cur, StatusCode::BAD_REQUEST, "{body_cur}");
+
+    for payload in [
+        json!({
+            "startDate": "2026-11-01",
+            "endDate": "2026-11-30",
+            "currency": "EUR",
+            "interval": "month",
+            "compareWithPrevious": false,
+            "cloudAccountIds": [PROD]
+        }),
+        json!({
+            "startDate": "2026-11-01",
+            "endDate": "2026-11-30",
+            "cloudAccountIds": [PROD, PAYER]
+        }),
+    ] {
+        let (st_alloc, body_alloc) = send_json(
+            &router,
+            Method::POST,
+            &format!("/cloud-cost-view/{VIEW}/allocation"),
+            &owner_headers,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st_alloc, StatusCode::OK, "{body_alloc}");
+    }
+
     Ok(())
 }
