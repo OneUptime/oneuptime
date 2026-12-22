@@ -396,10 +396,10 @@ fn auto_execution_ladder_always_asks_for_evacuate() {
 fn change_reach_round_trips_and_masks_user_data() {
     let mut projects = HashMap::new();
     projects.insert("proj-1".to_string(), "ou-research".to_string());
-    let reach = build_openstack_change_reach(
-        "server evacuate",
-        "changes",
-        &[OpenStackReachInstance {
+    let reach = build_openstack_change_reach(OpenStackChangeReachInput {
+        route: "server evacuate",
+        kind: "changes",
+        instances: &[OpenStackReachInstance {
             id: "srv-1".to_string(),
             name: Some("ou-evacuate-research".to_string()),
             project_id: Some("proj-1".to_string()),
@@ -407,20 +407,20 @@ fn change_reach_round_trips_and_masks_user_data() {
             host: Some("ou-fake-compute".to_string()),
             status: Some("ACTIVE".to_string()),
         }],
-        &projects,
-        &[OpenStackReachHost {
+        project_names: &projects,
+        hosts: &[OpenStackReachHost {
             name: "ou-fake-compute".to_string(),
             state: Some("down".to_string()),
             status: Some("enabled".to_string()),
             forced_down: Some(false),
             disabled_reason: None,
         }],
-        None,
-        &[],
-        true,
-        &[],
-        None,
-    );
+        agent: None,
+        left_behind: &[],
+        is_complete: true,
+        problems: &[],
+        would_be_refused: None,
+    });
     let rendered = render_openstack_change_reach(&reach);
     let parsed = read_openstack_change_reach(&rendered);
     assert_eq!(parsed, Some(reach));

@@ -756,22 +756,37 @@ fn make_container_log_record(body: &str, ts_nanos: &str, stream: LogStreamKind) 
 // Docker Swarm Inventory Snapshot & State Gauge Generator
 // ============================================================================
 
+/// Inputs for generating a Docker Swarm inventory snapshot.
+#[derive(Debug, Clone, Copy)]
+pub struct SwarmInventoryInput<'a> {
+    pub nodes: &'a [Value],
+    pub services: &'a [Value],
+    pub tasks: &'a [Value],
+    pub networks: &'a [Value],
+    pub secrets: &'a [Value],
+    pub configs: &'a [Value],
+    pub volumes: &'a [Value],
+    pub node_hostname: &'a str,
+    pub now_utc: DateTime<Utc>,
+    pub failed_task_window_secs: i64,
+}
+
 /// Generates Docker Swarm inventory envelope JSON objects matching
 /// `agents/DockerSwarmAgent/inventory-snapshot.sh` (`Snapshot`, `Node`, `Service`,
 /// `Stack`, `Task`, `Network`, `Secret`, `Config`, `Volume`).
-#[allow(clippy::too_many_arguments)]
-pub fn build_swarm_inventory_snapshot(
-    nodes: &[Value],
-    services: &[Value],
-    tasks: &[Value],
-    networks: &[Value],
-    secrets: &[Value],
-    configs: &[Value],
-    volumes: &[Value],
-    node_hostname: &str,
-    now_utc: DateTime<Utc>,
-    failed_task_window_secs: i64,
-) -> Vec<Value> {
+pub fn build_swarm_inventory_snapshot(input: SwarmInventoryInput<'_>) -> Vec<Value> {
+    let SwarmInventoryInput {
+        nodes,
+        services,
+        tasks,
+        networks,
+        secrets,
+        configs,
+        volumes,
+        node_hostname,
+        now_utc,
+        failed_task_window_secs,
+    } = input;
     let mut lines = Vec::new();
     lines.push(json!({
         "oneuptime.dockerswarm.kind": "Snapshot",
@@ -1980,9 +1995,18 @@ mod tests {
             json!({"Name": "data", "Driver": "local", "Scope": "local", "Mountpoint": "/var/lib/docker/volumes/data"}),
         ];
 
-        let snap = build_swarm_inventory_snapshot(
-            &nodes, &services, &tasks, &networks, &secrets, &configs, &volumes, "mgr-1", now, 3600,
-        );
+        let snap = build_swarm_inventory_snapshot(SwarmInventoryInput {
+            nodes: &nodes,
+            services: &services,
+            tasks: &tasks,
+            networks: &networks,
+            secrets: &secrets,
+            configs: &configs,
+            volumes: &volumes,
+            node_hostname: "mgr-1",
+            now_utc: now,
+            failed_task_window_secs: 3600,
+        });
         let kinds: Vec<&str> = snap
             .iter()
             .filter_map(|v| v["oneuptime.dockerswarm.kind"].as_str())
@@ -2019,18 +2043,18 @@ mod tests {
             json!({"ID": "t-stale", "ServiceID": "s1", "Status": {"State": "failed", "Err": "ancient", "Timestamp": "2025-12-31T00:00:00Z"}}),
             json!({"ID": "t-run", "ServiceID": "s1", "NodeID": "n1", "Slot": 1, "DesiredState": "running", "Status": {"State": "running", "ContainerStatus": {"ExitCode": 0}}}),
         ];
-        let snap = build_swarm_inventory_snapshot(
-            &[],
-            &services,
-            &tasks,
-            &[],
-            &[],
-            &[],
-            &[],
-            "mgr",
-            now,
-            3600,
-        );
+        let snap = build_swarm_inventory_snapshot(SwarmInventoryInput {
+            nodes: &[],
+            services: &services,
+            tasks: &tasks,
+            networks: &[],
+            secrets: &[],
+            configs: &[],
+            volumes: &[],
+            node_hostname: "mgr",
+            now_utc: now,
+            failed_task_window_secs: 3600,
+        });
         let data_of = |kind: &str, id: &str| {
             snap.iter()
                 .find(|l| l["oneuptime.dockerswarm.kind"] == kind && l["data"]["ID"] == id)
@@ -2194,28 +2218,28 @@ mod tests {
             build_container_otlp_logs(ContainerRuntime::Podman, "p-host", "1.0", lines, 1_048_576);
         assert!(otlp_logs.to_string().contains("hello world"));
 
-        let snap = build_swarm_inventory_snapshot(
-            &[
+        let snap = build_swarm_inventory_snapshot(SwarmInventoryInput {
+            nodes: &[
                 json!({"ID": "n1", "Spec": {"Role": "manager"}, "Status": {"State": "ready"}, "ManagerStatus": {"Leader": false, "Reachability": "reachable"}}),
                 json!({"ID": "n2", "Spec": {"Role": "manager"}, "Status": {"State": "down"}, "ManagerStatus": {"Leader": false, "Reachability": "unreachable"}}),
                 json!({"ID": "n3", "Spec": {"Role": "manager"}, "Status": {"State": "down"}, "ManagerStatus": {"Leader": false, "Reachability": "other"}}),
             ],
-            &[
+            services: &[
                 json!({"ID": "s1", "Spec": {"Name": "agent", "Mode": {"Global": {}}}}),
                 json!({"ID": "s2", "Spec": {"Name": "gjob", "Mode": {"GlobalJob": {}}}}),
                 json!({"ID": "s3", "Spec": {"Name": "mystery", "Mode": {}}}),
             ],
-            &[
+            tasks: &[
                 json!({"ID": "t1", "ServiceID": "s1", "NodeID": "n1", "DesiredState": "running", "Status": {"State": "running"}}),
             ],
-            &[],
-            &[],
-            &[],
-            &[],
-            "sw-test",
-            Utc::now(),
-            3600,
-        );
+            networks: &[],
+            secrets: &[],
+            configs: &[],
+            volumes: &[],
+            node_hostname: "sw-test",
+            now_utc: Utc::now(),
+            failed_task_window_secs: 3600,
+        });
         assert!(snap.len() >= 4);
         let gauges = build_swarm_state_metrics(
             "sw-test",

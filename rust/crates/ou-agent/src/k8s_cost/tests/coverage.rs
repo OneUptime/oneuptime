@@ -6,6 +6,7 @@ use super::super::collector::{
     discover_cost_engine_candidates, discover_existing_engine_from_k8s,
     fetch_prometheus_memory_peaks, is_kubecost_window_complete, probe_engine_metrics_url,
     reconcile_kubecost_corrections, scrape_target_from_metrics_url, CorrectionTracker,
+    CostHealthInput,
 };
 use super::super::*;
 use crate::health::HealthState;
@@ -113,33 +114,33 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
     );
 
     // 4. assess_cost_health: poll fail, ship fail, stale shipped, stale startup (never shipped)
-    let (ok_h, reasons) = assess_cost_health(
-        3,
-        3,
-        3,
-        None,
-        10_000,
-        3_600_000,
-        2,
-        0,
-        10 * 3_600_000,
-        Some("poll err"),
-        Some("ship err"),
-    );
+    let (ok_h, reasons) = assess_cost_health(CostHealthInput {
+        consecutive_poll_failures: 3,
+        consecutive_ship_failures: 3,
+        max_poll_failures: 3,
+        last_shipped_end_ms: None,
+        latest_closed_end_ms: 10_000,
+        window_ms: 3_600_000,
+        stale_windows: 2,
+        started_at_ms: 0,
+        now_ms: 10 * 3_600_000,
+        last_poll_error: Some("poll err"),
+        last_ship_error: Some("ship err"),
+    });
     assert!(!ok_h && reasons.len() == 3, "{reasons:?}");
-    let (ok_stale, stale_r) = assess_cost_health(
-        0,
-        0,
-        3,
-        Some(0),
-        5 * 3_600_000,
-        3_600_000,
-        2,
-        0,
-        5 * 3_600_000,
-        None,
-        None,
-    );
+    let (ok_stale, stale_r) = assess_cost_health(CostHealthInput {
+        consecutive_poll_failures: 0,
+        consecutive_ship_failures: 0,
+        max_poll_failures: 3,
+        last_shipped_end_ms: Some(0),
+        latest_closed_end_ms: 5 * 3_600_000,
+        window_ms: 3_600_000,
+        stale_windows: 2,
+        started_at_ms: 0,
+        now_ms: 5 * 3_600_000,
+        last_poll_error: None,
+        last_ship_error: None,
+    });
     assert!(!ok_stale && stale_r[0].contains("stale"), "{stale_r:?}");
 
     // 5. scrape_target_from_metrics_url & build_k8s_discovery_client

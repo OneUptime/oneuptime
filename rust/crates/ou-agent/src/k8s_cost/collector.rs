@@ -252,22 +252,38 @@ impl CorrectionTracker {
     }
 }
 
+/// Inputs for evaluating Kubernetes cost collector health (`assess_cost_health`).
+#[derive(Debug, Clone, Copy)]
+pub struct CostHealthInput<'a> {
+    pub consecutive_poll_failures: u32,
+    pub consecutive_ship_failures: u32,
+    pub max_poll_failures: u32,
+    pub last_shipped_end_ms: Option<i64>,
+    pub latest_closed_end_ms: i64,
+    pub window_ms: i64,
+    pub stale_windows: u32,
+    pub started_at_ms: i64,
+    pub now_ms: i64,
+    pub last_poll_error: Option<&'a str>,
+    pub last_ship_error: Option<&'a str>,
+}
+
 /// Evaluates whether the cost agent is healthy (`200`) or degraded (`503`), matching
 /// `agents/KubernetesCostAgent/Health.ts:26-58,67-141`.
-#[allow(clippy::too_many_arguments)]
-pub fn assess_cost_health(
-    consecutive_poll_failures: u32,
-    consecutive_ship_failures: u32,
-    max_poll_failures: u32,
-    last_shipped_end_ms: Option<i64>,
-    latest_closed_end_ms: i64,
-    window_ms: i64,
-    stale_windows: u32,
-    started_at_ms: i64,
-    now_ms: i64,
-    last_poll_error: Option<&str>,
-    last_ship_error: Option<&str>,
-) -> (bool, Vec<String>) {
+pub fn assess_cost_health(input: CostHealthInput<'_>) -> (bool, Vec<String>) {
+    let CostHealthInput {
+        consecutive_poll_failures,
+        consecutive_ship_failures,
+        max_poll_failures,
+        last_shipped_end_ms,
+        latest_closed_end_ms,
+        window_ms,
+        stale_windows,
+        started_at_ms,
+        now_ms,
+        last_poll_error,
+        last_ship_error,
+    } = input;
     let mut reasons = Vec::new();
     if consecutive_poll_failures >= max_poll_failures {
         reasons.push(format!(
@@ -626,19 +642,19 @@ impl Collector for K8sCostCollector {
                             last_poll_error = Some(err_msg.clone());
                             ctx.health.set_cost_engine(None, None);
                             ctx.health.set_cost_status(Some(err_msg), last_ship_error.clone(), windows_completed);
-                            let (healthy, reasons) = assess_cost_health(
+                            let (healthy, reasons) = assess_cost_health(CostHealthInput {
                                 consecutive_poll_failures,
                                 consecutive_ship_failures,
-                                cfg.health_max_poll_failures,
+                                max_poll_failures: cfg.health_max_poll_failures,
                                 last_shipped_end_ms,
                                 latest_closed_end_ms,
                                 window_ms,
-                                cfg.health_stale_windows,
+                                stale_windows: cfg.health_stale_windows,
                                 started_at_ms,
                                 now_ms,
-                                last_poll_error.as_deref(),
-                                last_ship_error.as_deref(),
-                            );
+                                last_poll_error: last_poll_error.as_deref(),
+                                last_ship_error: last_ship_error.as_deref(),
+                            });
                             ctx.health.set_health(healthy, reasons);
                             continue;
                         }
@@ -779,19 +795,19 @@ impl Collector for K8sCostCollector {
                         .await;
                     }
 
-                    let (healthy, reasons) = assess_cost_health(
+                    let (healthy, reasons) = assess_cost_health(CostHealthInput {
                         consecutive_poll_failures,
                         consecutive_ship_failures,
-                        cfg.health_max_poll_failures,
+                        max_poll_failures: cfg.health_max_poll_failures,
                         last_shipped_end_ms,
                         latest_closed_end_ms,
                         window_ms,
-                        cfg.health_stale_windows,
+                        stale_windows: cfg.health_stale_windows,
                         started_at_ms,
                         now_ms,
-                        last_poll_error.as_deref(),
-                        last_ship_error.as_deref(),
-                    );
+                        last_poll_error: last_poll_error.as_deref(),
+                        last_ship_error: last_ship_error.as_deref(),
+                    });
                     ctx.health.set_health(healthy, reasons);
                 }
             }

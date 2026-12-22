@@ -49,7 +49,7 @@ use crate::monitors::revocation::RevocationEgress;
 use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
-use crate::monitors::ssl::{check_certificate, check_certificate_with_resolver};
+use crate::monitors::ssl::{check_certificate, check_certificate_with_resolver, SslCheckRequest};
 use crate::monitors::status_page::{check_external_status_page, ExternalStatusPageConfig};
 use crate::monitors::step_limits::{
     resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS, LOOKUP_REQUEST_TIMEOUT_MS,

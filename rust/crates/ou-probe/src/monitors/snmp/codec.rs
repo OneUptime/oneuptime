@@ -476,33 +476,46 @@ pub fn verify_snmp_v3_hmac(
     expected.len() == auth_params.len() && bool::from(expected.ct_eq(auth_params))
 }
 
+/// USM security header parameters for encoding an SNMPv3 message.
+#[derive(Debug, Clone, Copy)]
+pub struct SnmpV3SecurityContext<'a> {
+    pub engine_id: &'a [u8],
+    pub engine_boots: i64,
+    pub engine_time: i64,
+    pub user_name: &'a str,
+    pub context_name: &'a str,
+    pub auth: Option<(SnmpV3AuthProtocol, &'a [u8])>,
+    pub privacy: Option<(SnmpV3PrivProtocol, &'a [u8], [u8; 8])>,
+}
+
+/// Scoped PDU fields for encoding an SNMPv3 message.
+#[derive(Debug, Clone, Copy)]
+pub struct SnmpV3Pdu<'a> {
+    pub pdu_tag: u8,
+    pub request_id: i64,
+    pub error_status_or_non_rep: i64,
+    pub error_index_or_max_rep: i64,
+    pub varbinds: &'a [SnmpVarbind],
+}
+
 /// Encodes an SNMPv3 message (`noAuthNoPriv` or `authNoPriv` with HMAC authentication).
-#[allow(clippy::too_many_arguments)]
 pub fn encode_snmp_v3_message(
     msg_id: i64,
-    engine_id: &[u8],
-    engine_boots: i64,
-    engine_time: i64,
-    user_name: &str,
-    context_name: &str,
-    auth: Option<(SnmpV3AuthProtocol, &[u8])>,
+    security: SnmpV3SecurityContext<'_>,
     pdu_tag: u8,
     request_id: i64,
     varbinds: &[SnmpVarbind],
 ) -> Result<Vec<u8>, SnmpError> {
     encode_snmp_v3_pdu_message(
         msg_id,
-        engine_id,
-        engine_boots,
-        engine_time,
-        user_name,
-        context_name,
-        auth,
-        pdu_tag,
-        request_id,
-        0,
-        0,
-        varbinds,
+        security,
+        SnmpV3Pdu {
+            pdu_tag,
+            request_id,
+            error_status_or_non_rep: 0,
+            error_index_or_max_rep: 0,
+            varbinds,
+        },
     )
 }
 
@@ -681,22 +694,27 @@ pub fn decrypt_snmp_v3_scoped_pdu(
 
 /// Encodes an SNMPv3 message with optional HMAC authentication and optional DES-CBC / AES-CFB128
 /// privacy encryption (`noAuthNoPriv`, `authNoPriv`, or `authPriv`).
-#[allow(clippy::too_many_arguments)]
 pub fn encode_snmp_v3_priv_pdu_message(
     msg_id: i64,
-    engine_id: &[u8],
-    engine_boots: i64,
-    engine_time: i64,
-    user_name: &str,
-    context_name: &str,
-    auth: Option<(SnmpV3AuthProtocol, &[u8])>,
-    privacy: Option<(SnmpV3PrivProtocol, &[u8], [u8; 8])>,
-    pdu_tag: u8,
-    request_id: i64,
-    error_status_or_non_rep: i64,
-    error_index_or_max_rep: i64,
-    varbinds: &[SnmpVarbind],
+    security: SnmpV3SecurityContext<'_>,
+    pdu: SnmpV3Pdu<'_>,
 ) -> Result<Vec<u8>, SnmpError> {
+    let SnmpV3SecurityContext {
+        engine_id,
+        engine_boots,
+        engine_time,
+        user_name,
+        context_name,
+        auth,
+        privacy,
+    } = security;
+    let SnmpV3Pdu {
+        pdu_tag,
+        request_id,
+        error_status_or_non_rep,
+        error_index_or_max_rep,
+        varbinds,
+    } = pdu;
     let auth_len = auth.map_or(0usize, |(alg, _)| alg.digest_len());
     let mut msg_flags: u8 = 0x04; // reportable
     if auth.is_some() {
@@ -771,35 +789,18 @@ pub fn encode_snmp_v3_priv_pdu_message(
 
 /// Encodes an SNMPv3 message with explicit PDU `error_status/non_repeaters` and
 /// `error_index/max_repetitions` fields (used for `GetBulkRequest`).
-#[allow(clippy::too_many_arguments)]
 pub fn encode_snmp_v3_pdu_message(
     msg_id: i64,
-    engine_id: &[u8],
-    engine_boots: i64,
-    engine_time: i64,
-    user_name: &str,
-    context_name: &str,
-    auth: Option<(SnmpV3AuthProtocol, &[u8])>,
-    pdu_tag: u8,
-    request_id: i64,
-    error_status_or_non_rep: i64,
-    error_index_or_max_rep: i64,
-    varbinds: &[SnmpVarbind],
+    security: SnmpV3SecurityContext<'_>,
+    pdu: SnmpV3Pdu<'_>,
 ) -> Result<Vec<u8>, SnmpError> {
     encode_snmp_v3_priv_pdu_message(
         msg_id,
-        engine_id,
-        engine_boots,
-        engine_time,
-        user_name,
-        context_name,
-        auth,
-        None,
-        pdu_tag,
-        request_id,
-        error_status_or_non_rep,
-        error_index_or_max_rep,
-        varbinds,
+        SnmpV3SecurityContext {
+            privacy: None,
+            ..security
+        },
+        pdu,
     )
 }
 

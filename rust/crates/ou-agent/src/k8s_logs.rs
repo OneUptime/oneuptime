@@ -963,6 +963,23 @@ impl Default for K8sLogsCollector {
     }
 }
 
+#[derive(Clone, Copy)]
+struct K8sApiTarget<'a> {
+    http: &'a Client,
+    api_base: &'a str,
+    bearer: Option<&'a str>,
+}
+
+#[derive(Clone, Copy)]
+struct LogReadInput<'a> {
+    text: &'a str,
+    pod: &'a K8sPodSummary,
+    container: &'a str,
+    since: Option<i64>,
+    now_nanos: i64,
+    force_flush: bool,
+}
+
 impl K8sLogsCollector {
     /// Creates a `K8sLogsCollector` using `BATCH_MAX_MS` (default 5s) as its cadence.
     pub fn new() -> Self {
@@ -977,17 +994,19 @@ impl K8sLogsCollector {
         self
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn poll_once(
         &self,
-        k8s_http: &Client,
-        api_base: &str,
-        bearer: Option<&str>,
+        api: K8sApiTarget<'_>,
         cfg: &K8sLogsConfig,
         ns_filter: &NamespaceFilter,
         state: &mut TailState,
         ctx: &CollectorContext,
     ) -> AgentResult<usize> {
+        let K8sApiTarget {
+            http: k8s_http,
+            api_base,
+            bearer,
+        } = api;
         // A refused listing (expired token, missing RBAC) is an error, not an empty cluster.
         let pods_val: Value = authorized(k8s_http.get(format!("{api_base}/api/v1/pods")), bearer)
             .send()
@@ -1083,7 +1102,16 @@ impl K8sLogsCollector {
                             .insert(key.clone(), restart_count.max(1));
                         // Terminated previous instance: force flush any pending multiline stack trace.
                         for record in read_records_with_state(
-                            &prev_text, pod, container, prev_since, cfg, now_nanos, state, true,
+                            LogReadInput {
+                                text: &prev_text,
+                                pod,
+                                container,
+                                since: prev_since,
+                                now_nanos,
+                                force_flush: true,
+                            },
+                            cfg,
+                            state,
                         ) {
                             batch.push(record);
                             if batch.len() >= cfg.batch_max_records.max(1) {
@@ -1135,14 +1163,16 @@ impl K8sLogsCollector {
             };
             let is_terminated = cstate.is_some_and(|s| s.is_terminated);
             for record in read_records_with_state(
-                &text,
-                pod,
-                container,
-                since,
+                LogReadInput {
+                    text: &text,
+                    pod,
+                    container,
+                    since,
+                    now_nanos,
+                    force_flush: is_terminated,
+                },
                 cfg,
-                now_nanos,
                 state,
-                is_terminated,
             ) {
                 batch.push(record);
                 // Shipped as they fill, so a poll holds one container's read and one batch.
@@ -1187,17 +1217,19 @@ struct ReadRecord {
 /// Splits a container's log, read from `since`, into records while preserving an in-flight
 /// [`MultilineRecombiner`] across polls up to `LOG_RECOMBINE_FLUSH_MS` so stack traces caught
 /// mid-print are never torn into two records.
-#[allow(clippy::too_many_arguments)]
 fn read_records_with_state(
-    text: &str,
-    pod: &K8sPodSummary,
-    container: &str,
-    since: Option<i64>,
+    input: LogReadInput<'_>,
     cfg: &K8sLogsConfig,
-    now_nanos: i64,
     state: &mut TailState,
-    force_flush: bool,
 ) -> Vec<ReadRecord> {
+    let LogReadInput {
+        text,
+        pod,
+        container,
+        since,
+        now_nanos,
+        force_flush,
+    } = input;
     let key = stream_key(pod, container);
     let mut splitter = BoundedLineSplitter::new(cfg.max_line_bytes());
     let mut lines = splitter.push_chunk(text);
@@ -1360,9 +1392,11 @@ impl Collector for K8sLogsCollector {
                     // tokens on disk, and one read at start stops working once it expires.
                     let bearer = read_bearer_token(&cfg.kubernetes_token_path);
                     match self.poll_once(
-                        &k8s_http,
-                        &api_base,
-                        bearer.as_deref(),
+                        K8sApiTarget {
+                            http: &k8s_http,
+                            api_base: &api_base,
+                            bearer: bearer.as_deref(),
+                        },
                         &cfg,
                         &ns_filter,
                         &mut state,
@@ -1457,7 +1491,17 @@ mod tests {
         let ctx = collector_ctx(env, otlp)?;
         let ns_filter = NamespaceFilter::new(&cfg.namespace_include, &cfg.namespace_exclude);
         Ok(K8sLogsCollector::new()
-            .poll_once(&ctx.http, api_base, None, &cfg, &ns_filter, state, &ctx)
+            .poll_once(
+                K8sApiTarget {
+                    http: &ctx.http,
+                    api_base,
+                    bearer: None,
+                },
+                &cfg,
+                &ns_filter,
+                state,
+                &ctx,
+            )
             .await)
     }
 
@@ -2817,9 +2861,11 @@ mod tests {
         };
         let shipped = K8sLogsCollector::new()
             .poll_once(
-                &http,
-                &format!("http://{addr}"),
-                Some("tok"),
+                K8sApiTarget {
+                    http: &http,
+                    api_base: &format!("http://{addr}"),
+                    bearer: Some("tok"),
+                },
                 &cfg_p,
                 &ns_filter,
                 &mut os_state,
@@ -2904,9 +2950,11 @@ mod tests {
         let mut no_os = TailState::new(&[]);
         let shipped2 = K8sLogsCollector::new()
             .poll_once(
-                &http,
-                &format!("http://{a2}"),
-                None,
+                K8sApiTarget {
+                    http: &http,
+                    api_base: &format!("http://{a2}"),
+                    bearer: None,
+                },
                 &cfg2,
                 &ns_filter,
                 &mut no_os,

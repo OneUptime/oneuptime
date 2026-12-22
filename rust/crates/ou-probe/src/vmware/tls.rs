@@ -280,17 +280,7 @@ impl VSphereHttpTransport {
         trusted_fingerprint: Option<String>,
         trusted_cas: TrustedCas,
     ) -> Self {
-        let inner = Self::build_client(
-            &host,
-            port,
-            &pinned_addresses,
-            trusted_fingerprint.clone(),
-            trusted_cas.clone(),
-            VSPHERE_CONNECT_TIMEOUT,
-            VSPHERE_REQUEST_TIMEOUT,
-            VSPHERE_MAX_RESPONSE_BYTES,
-        );
-        Self {
+        let mut transport = Self {
             host,
             port,
             pinned_addresses,
@@ -299,8 +289,20 @@ impl VSphereHttpTransport {
             connect_timeout: VSPHERE_CONNECT_TIMEOUT,
             request_timeout: VSPHERE_REQUEST_TIMEOUT,
             max_response_bytes: VSPHERE_MAX_RESPONSE_BYTES,
-            inner,
-        }
+            inner: PinnedHttpClient::new(PinnedHttpConfig {
+                host: String::new(),
+                port: 0,
+                pinned_addresses: Vec::new(),
+                scheme: TransportScheme::PlainHttp,
+                connect_timeout: VSPHERE_CONNECT_TIMEOUT,
+                default_request_timeout: VSPHERE_REQUEST_TIMEOUT,
+                max_response_bytes: VSPHERE_MAX_RESPONSE_BYTES,
+                send_accept_encoding_identity: false,
+                send_connection_keep_alive: false,
+            }),
+        };
+        transport.inner = transport.build_client();
+        transport
     }
 
     /// Overrides timeouts and response ceiling (for tests).
@@ -313,42 +315,23 @@ impl VSphereHttpTransport {
         self.connect_timeout = connect_timeout;
         self.request_timeout = request_timeout;
         self.max_response_bytes = max_response_bytes;
-        self.inner = Self::build_client(
-            &self.host,
-            self.port,
-            &self.pinned_addresses,
-            self.trusted_fingerprint.clone(),
-            self.trusted_cas.clone(),
-            connect_timeout,
-            request_timeout,
-            max_response_bytes,
-        );
+        self.inner = self.build_client();
         self
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build_client(
-        host: &str,
-        port: u16,
-        pinned_addresses: &[IpAddr],
-        trusted_fingerprint: Option<String>,
-        trusted_cas: TrustedCas,
-        connect_timeout: Duration,
-        request_timeout: Duration,
-        max_response_bytes: usize,
-    ) -> PinnedHttpClient {
+    fn build_client(&self) -> PinnedHttpClient {
         PinnedHttpClient::new(PinnedHttpConfig {
-            host: host.to_string(),
-            port,
-            pinned_addresses: pinned_addresses.to_vec(),
+            host: self.host.clone(),
+            port: self.port,
+            pinned_addresses: self.pinned_addresses.clone(),
             scheme: TransportScheme::Https {
-                pin_policy: PinPolicy::from_optional(trusted_fingerprint),
-                trusted_cas,
+                pin_policy: PinPolicy::from_optional(self.trusted_fingerprint.clone()),
+                trusted_cas: self.trusted_cas.clone(),
                 on_certificate: None,
             },
-            connect_timeout,
-            default_request_timeout: request_timeout,
-            max_response_bytes,
+            connect_timeout: self.connect_timeout,
+            default_request_timeout: self.request_timeout,
+            max_response_bytes: self.max_response_bytes,
             send_accept_encoding_identity: false,
             send_connection_keep_alive: false,
         })

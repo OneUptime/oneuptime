@@ -53,8 +53,8 @@ use crate::monitor_log::{
 use crate::monitor_metrics::extract_monitor_metric_points;
 use crate::probe_agreement::{
     can_reuse_compact_verdict, check_probe_agreement, criteria_hash_of_step, read_assigned_probes,
-    CacheProbeVerdictStore, CompactProbeVerdict, InMemoryProbeVerdictStore, ProbeAgreementResult,
-    ProbeVerdictStore, ValkeyProbeVerdictStore,
+    CacheProbeVerdictStore, CompactProbeVerdict, InMemoryProbeVerdictStore, ProbeAgreementInput,
+    ProbeAgreementResult, ProbeVerdictStore, ValkeyProbeVerdictStore,
 };
 use crate::probe_secrets::{
     load_project_all_monitor_secrets, load_secrets_for_monitors, steps_reference_secrets,
@@ -280,6 +280,71 @@ pub enum EvaluationError {
     /// or the lock is unreachable.
     #[error("The monitor's evaluation lock could not be taken: {0}")]
     Locked(String),
+}
+
+/// Payload and metadata for [`PgMonitorEvaluator::record_not_evaluated`].
+#[derive(Debug)]
+pub struct NotEvaluatedRecord<'a> {
+    pub project_id: Uuid,
+    pub monitor_id: Uuid,
+    pub monitor_type: &'a str,
+    pub keep_response_content: bool,
+    pub check_payload: &'a Value,
+    pub reason: PauseReason,
+    pub now: DateTime<Utc>,
+}
+
+struct PersistMonitorMetricsInput<'a> {
+    monitor: &'a CheckedMonitor,
+    monitor_id: Uuid,
+    probe_id: Option<Uuid>,
+    probe_name: Option<&'a str>,
+    step_id: Option<&'a str>,
+    response: &'a Value,
+    now: DateTime<Utc>,
+}
+
+struct JudgeCheckRequest<'a> {
+    monitor: &'a CheckedMonitor,
+    monitor_id: Uuid,
+    response: &'a Value,
+    step_id: Option<&'a str>,
+    now: DateTime<Utc>,
+    evaluation: Evaluation,
+    guard: &'a EvaluationLockGuard,
+    skipped: Option<&'a SkippedIncomingRequestsNote>,
+    attach_incoming_summary: bool,
+}
+
+struct ApplyVerdictRequest<'a> {
+    monitor: &'a CheckedMonitor,
+    monitor_id: Uuid,
+    step: &'a Map<String, Value>,
+    probe_name: Option<String>,
+    response: &'a Value,
+    verdict: StepVerdict,
+    hold_status: bool,
+    agreement: Option<&'a ProbeAgreementResult>,
+    now: DateTime<Utc>,
+    evaluation: Evaluation,
+    guard: &'a EvaluationLockGuard,
+    summary: MonitorEvaluationSummary,
+    configured_destination: Option<String>,
+    started: Instant,
+    attach_incoming_summary: bool,
+}
+
+struct WriteMonitorLogRequest<'a> {
+    monitor: &'a CheckedMonitor,
+    monitor_id: Uuid,
+    check_payload: &'a Value,
+    now: DateTime<Utc>,
+    previous_status: Option<&'a str>,
+    evaluation: &'a Evaluation,
+    agreement: Option<&'a ProbeAgreementResult>,
+    agreement_pending: bool,
+    evaluation_summary: Option<MonitorEvaluationSummary>,
+    configured_destination: Option<String>,
 }
 
 /// A status change a check asks for.
@@ -862,17 +927,16 @@ impl PgMonitorEvaluator {
     ///   respecting `keep_response_content` redaction.
     ///
     /// Best-effort: never fails or alters the caller's refusal outcome.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn record_not_evaluated(
-        &self,
-        project_id: Uuid,
-        monitor_id: Uuid,
-        monitor_type_str: &str,
-        keep_response_content: bool,
-        check_payload: &Value,
-        reason: PauseReason,
-        now: DateTime<Utc>,
-    ) {
+    pub async fn record_not_evaluated(&self, record: NotEvaluatedRecord<'_>) {
+        let NotEvaluatedRecord {
+            project_id,
+            monitor_id,
+            monitor_type: monitor_type_str,
+            keep_response_content,
+            check_payload,
+            reason,
+            now,
+        } = record;
         if !is_sent_from_outside(monitor_type_str) || is_own_sweep_check(check_payload) {
             return;
         }

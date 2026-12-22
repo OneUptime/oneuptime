@@ -873,35 +873,35 @@ fn issue_14471_cost_discovery_window_hold_corrections_and_503_health() -> TestRe
     assert_eq!(tracker.health_summary().windows_to_read_again, 1);
 
     // 6. Real 503 health assessment triggers on repeated poll failures or stale windows.
-    let (ok, reasons) = assess_cost_health(
-        3,
-        0,
-        3,
-        Some(w_end),
-        w_end,
-        HOUR_MS,
-        3,
-        w_end - HOUR_MS,
-        w_end,
-        Some("engine down"),
-        None,
-    );
+    let (ok, reasons) = assess_cost_health(CostHealthInput {
+        consecutive_poll_failures: 3,
+        consecutive_ship_failures: 0,
+        max_poll_failures: 3,
+        last_shipped_end_ms: Some(w_end),
+        latest_closed_end_ms: w_end,
+        window_ms: HOUR_MS,
+        stale_windows: 3,
+        started_at_ms: w_end - HOUR_MS,
+        now_ms: w_end,
+        last_poll_error: Some("engine down"),
+        last_ship_error: None,
+    });
     assert!(!ok);
     assert!(reasons.iter().any(|r| r.contains("3 consecutive times")));
 
-    let (ok_stale, stale_reasons) = assess_cost_health(
-        0,
-        0,
-        3,
-        Some(w_end - 4 * HOUR_MS),
-        w_end,
-        HOUR_MS,
-        3,
-        w_end - 5 * HOUR_MS,
-        w_end,
-        None,
-        None,
-    );
+    let (ok_stale, stale_reasons) = assess_cost_health(CostHealthInput {
+        consecutive_poll_failures: 0,
+        consecutive_ship_failures: 0,
+        max_poll_failures: 3,
+        last_shipped_end_ms: Some(w_end - 4 * HOUR_MS),
+        latest_closed_end_ms: w_end,
+        window_ms: HOUR_MS,
+        stale_windows: 3,
+        started_at_ms: w_end - 5 * HOUR_MS,
+        now_ms: w_end,
+        last_poll_error: None,
+        last_ship_error: None,
+    });
     assert!(!ok_stale);
     assert!(stale_reasons.iter().any(|r| r.contains("stale")));
     Ok(())

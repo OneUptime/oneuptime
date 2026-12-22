@@ -868,9 +868,10 @@ async fn mysql_reads_run_in_a_read_only_session_with_the_catalogs_own_statements
             SqlParam::Int(11),
         ]
     );
+    assert!(super::drivers::is_preparable_mysql_statement(&sent[5].0));
     assert_eq!(
-        super::drivers::format_mysql_statement(&sent[5].0, &sent[5].1).lines().nth(2),
-        Some("WHERE ID <> CONNECTION_ID() AND ('app' IS NULL OR USER = 'app') AND (NULL IS NULL OR DB = NULL)")
+        sent[5].0.lines().nth(2),
+        Some("WHERE ID <> CONNECTION_ID() AND (? IS NULL OR USER = ?) AND (? IS NULL OR DB = ?)")
     );
     assert_eq!(
         outcome.stdout,
@@ -930,7 +931,9 @@ async fn mysql_kills_only_a_client_session_that_runs_something() -> TestResult {
             .sent()
             .into_iter()
             .filter(|(sql, _)| sql.starts_with("KILL"))
-            .map(|(sql, params)| super::drivers::format_mysql_statement(&sql, &params))
+            .filter_map(|(sql, params)| {
+                super::drivers::build_unpreparable_mysql_sql(&sql, &params).ok()
+            })
             .collect::<Vec<_>>()
     };
     for (command, said) in [

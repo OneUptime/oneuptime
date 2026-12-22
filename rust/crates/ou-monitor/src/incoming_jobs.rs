@@ -20,7 +20,9 @@
 use crate::criteria::{check_on, filter_type};
 use crate::edge::KnownKeys;
 use crate::evaluation_summary::SkippedIncomingRequestsNote;
-use crate::evaluator::{refusals, Evaluation, EvaluationError, PgMonitorEvaluator};
+use crate::evaluator::{
+    refusals, Evaluation, EvaluationError, NotEvaluatedRecord, PgMonitorEvaluator,
+};
 use crate::grouping::steps_configure_grouping;
 use crate::heartbeat_state::{
     HeartbeatArrivalKind, HeartbeatEvaluation, HeartbeatKind, HeartbeatWrite,
@@ -338,15 +340,15 @@ impl IncomingRequestJob {
                 reason.as_str()
             );
             self.evaluator
-                .record_not_evaluated(
-                    monitor.project_id,
-                    monitor.monitor_id,
-                    INCOMING_REQUEST,
-                    monitor.keep_response_content,
-                    &request.to_json(),
+                .record_not_evaluated(NotEvaluatedRecord {
+                    project_id: monitor.project_id,
+                    monitor_id: monitor.monitor_id,
+                    monitor_type: INCOMING_REQUEST,
+                    keep_response_content: monitor.keep_response_content,
+                    check_payload: &request.to_json(),
                     reason,
                     now,
-                )
+                })
                 .await;
             return Ok(None);
         }

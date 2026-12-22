@@ -3724,16 +3724,16 @@ async fn openstack_keystone_memory_backoff_and_password_scope_diagnosis_cover_al
     // 1. OpenStackBackoffMemory eviction, record_success, clear
     let backoff = OpenStackBackoffMemory::default();
     for i in 0..510 {
-        backoff.record_failure(
-            &format!("k-{i}"),
-            1_000,
-            0.5,
-            1_000,
-            60_000,
-            OpenStackCollectionErrorCode::ApiError,
-            "err".into(),
-            None,
-        );
+        backoff.record_failure(OpenStackBackoffFailure {
+            key: &format!("k-{i}"),
+            now_ms: 1_000,
+            random: 0.5,
+            base_in_ms: 1_000,
+            max_in_ms: 60_000,
+            code: OpenStackCollectionErrorCode::ApiError,
+            message: "err".into(),
+            presented_certificate: None,
+        });
     }
     backoff.record_success("k-509");
     assert!(backoff.check("k-509", 1_000).is_none());
@@ -3870,5 +3870,479 @@ async fn openstack_keystone_memory_backoff_and_password_scope_diagnosis_cover_al
             .is_none()
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn openstack_keystone_token_expiry_relogin_pagination_and_mod_error_branches() -> TestResult {
+    // 1. Keystone token expiry on 401 -> single-flight renew_after_401 succeeds and retries
+    //    service call with fresh token; second 401 when renewal fails latches renewal_failure.
+    let login_calls = Arc::new(AtomicUsize::new(0));
+    let login_calls_c = Arc::clone(&login_calls);
+    let initial_tok = OpenStackToken {
+        id: "tok-expired".into(),
+        expires_at: Some(1_000),
+        project_id: Some("proj-1".into()),
+        project_name: Some("demo".into()),
+        role_names: vec!["reader".into()],
+        is_admin_project: false,
+        is_unrestricted: false,
+        has_access_rules: true,
+        catalog: Vec::new(),
+    };
+    let renewed_tok = OpenStackToken {
+        id: "tok-fresh".into(),
+        ..initial_tok.clone()
+    };
+    let renewed_tok_c = renewed_tok.clone();
+    let session = Arc::new(OpenStackKeystoneSession::new(
+        initial_tok.clone(),
+        false,
+        HashSet::new(),
+        Arc::new(move || {
+            let n = login_calls_c.fetch_add(1, Ordering::SeqCst);
+            let t = renewed_tok_c.clone();
+            Box::pin(async move {
+                if n == 0 {
+                    Ok(t)
+                } else {
+                    Err(OpenStackTransportError::Collection {
+                        code: OpenStackCollectionErrorCode::InvalidCredential,
+                        message: "credential revoked".into(),
+                    })
+                }
+            })
+        }),
+    ));
+
+    #[derive(Debug)]
+    struct TokenExpiryAndPagingTransport {
+        req_count: AtomicUsize,
+        mode: Mutex<String>,
+    }
+    #[async_trait]
+    impl OpenStackTransport for TokenExpiryAndPagingTransport {
+        async fn send(
+            &self,
+            req: OpenStackHttpRequest,
+        ) -> Result<OpenStackHttpResponse, OpenStackTransportError> {
+            self.req_count.fetch_add(1, Ordering::SeqCst);
+            let mode = self.mode.lock().clone();
+            match mode.as_str() {
+                "expire_once" => {
+                    if req.headers.get("X-Auth-Token").map(String::as_str) == Some("tok-expired") {
+                        Ok(json_http(
+                            401,
+                            json!({"error": {"message": "token expired"}}),
+                        ))
+                    } else {
+                        Ok(json_http(200, json!({"servers": [{"id": "s1"}]})))
+                    }
+                }
+                "always_401" => Ok(json_http(
+                    401,
+                    json!({"error": {"message": "unauthorized"}}),
+                )),
+                "page2_fails" => {
+                    if req.url.contains("marker=s1") {
+                        Ok(json_http(
+                            500,
+                            json!({"error": {"message": "page 2 exploded"}}),
+                        ))
+                    } else {
+                        Ok(json_http(
+                            200,
+                            json!({
+                                "servers": [{"id": "s1"}],
+                                "servers_links": [{"rel": "next", "href": "https://nova.test/v2.1/servers?marker=s1"}]
+                            }),
+                        ))
+                    }
+                }
+                "circular_next" => Ok(json_http(
+                    200,
+                    json!({
+                        "images": [{"id": "img-1"}],
+                        "next": "/v2/images?limit=2"
+                    }),
+                )),
+                "bare_list_pages" => {
+                    if req.url.contains("marker=b2") {
+                        Ok(json_http(200, json!([])))
+                    } else {
+                        Ok(json_http(200, json!([{"name": "b1"}, {"name": "b2"}])))
+                    }
+                }
+                "projects_403" => Ok(json_http(403, json!({"error": {"message": "forbidden"}}))),
+                _ => Ok(json_http(200, json!({}))),
+            }
+        }
+    }
+
+    let tr = Arc::new(TokenExpiryAndPagingTransport {
+        req_count: AtomicUsize::new(0),
+        mode: Mutex::new("expire_once".into()),
+    });
+    let clock = FakeClock::new(100_000);
+    let client = OpenStackServiceClient::new(OpenStackServiceClientOptions {
+        service: OpenStackServiceType::Compute,
+        region_name: "RegionOne".into(),
+        base_url: "https://nova.test/v2.1".into(),
+        transport: tr.clone(),
+        clock: clock.clone(),
+        deadline_at: 200_000,
+        session: Arc::clone(&session),
+        user_agent: "OneUptimeProbe/test".into(),
+        request_timeout_in_ms: Some(5_000),
+        headers: BTreeMap::new(),
+        page_size: Some(2),
+        usual_answer_in_ms: None,
+    });
+
+    // First call sends expired token -> 401 -> renews to tok-fresh -> retries -> 200 OK!
+    let ans = client
+        .list(OpenStackListOptions {
+            read: "servers".into(),
+            path: "/servers".into(),
+            key: "servers".into(),
+            paging: OpenStackPaging::Links,
+            query: Vec::new(),
+            id_field: None,
+            url: None,
+        })
+        .await
+        .map_err(|e| format!("servers list failed: {e:?}"))?;
+    assert_eq!(ans.items.len(), 1);
+    assert_eq!(login_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(session.get_token().id, "tok-fresh");
+
+    // 2. Pagination page-2 HTTP 500 failure surfaces cleanly after retries.
+    *tr.mode.lock() = "page2_fails".into();
+    let page2_err = client
+        .list(OpenStackListOptions {
+            read: "servers-p2".into(),
+            path: "/servers".into(),
+            key: "servers".into(),
+            paging: OpenStackPaging::Links,
+            query: Vec::new(),
+            id_field: None,
+            url: None,
+        })
+        .await
+        .err()
+        .ok_or("expected page-2 500 failure")?;
+    assert!(
+        matches!(
+            page2_err,
+            OpenStackTransportError::Api {
+                kind: OpenStackApiErrorKind::Failing,
+                status: 500,
+                ..
+            }
+        ),
+        "unexpected error: {page2_err:?}"
+    );
+
+    // 3. Circular `next` link stops immediately without infinite loop (seen-URL guard).
+    *tr.mode.lock() = "circular_next".into();
+    let glance_client = OpenStackServiceClient::new(OpenStackServiceClientOptions {
+        service: OpenStackServiceType::Image,
+        region_name: "RegionOne".into(),
+        base_url: "https://glance.test/v2".into(),
+        transport: tr.clone(),
+        clock: clock.clone(),
+        deadline_at: 200_000,
+        session: Arc::clone(&session),
+        user_agent: "OneUptimeProbe/test".into(),
+        request_timeout_in_ms: Some(5_000),
+        headers: BTreeMap::new(),
+        page_size: Some(2),
+        usual_answer_in_ms: None,
+    });
+    let circ_err = glance_client
+        .list(OpenStackListOptions {
+            read: "images".into(),
+            path: "/images".into(),
+            key: "images".into(),
+            paging: OpenStackPaging::Next,
+            query: Vec::new(),
+            id_field: None,
+            url: None,
+        })
+        .await
+        .err()
+        .ok_or("expected circular next link to return Malformed error")?;
+    assert!(
+        matches!(
+            circ_err,
+            OpenStackTransportError::Api {
+                kind: OpenStackApiErrorKind::Malformed,
+                ..
+            }
+        ),
+        "expected Malformed circular-pagination error, got {circ_err:?}"
+    );
+
+    // 4. BareList paging terminates cleanly on empty second page.
+    *tr.mode.lock() = "bare_list_pages".into();
+    let swift_client = OpenStackServiceClient::new(OpenStackServiceClientOptions {
+        service: OpenStackServiceType::ObjectStore,
+        region_name: "RegionOne".into(),
+        base_url: "https://swift.test/v1/AUTH_p1".into(),
+        transport: tr.clone(),
+        clock: clock.clone(),
+        deadline_at: 200_000,
+        session: Arc::clone(&session),
+        user_agent: "OneUptimeProbe/test".into(),
+        request_timeout_in_ms: Some(5_000),
+        headers: BTreeMap::new(),
+        page_size: Some(2),
+        usual_answer_in_ms: None,
+    });
+    let swift_ans = swift_client
+        .list(OpenStackListOptions {
+            read: "containers".into(),
+            path: String::new(),
+            key: "containers".into(),
+            paging: OpenStackPaging::BareList,
+            query: Vec::new(),
+            id_field: Some("name".into()),
+            url: None,
+        })
+        .await
+        .map_err(|e| format!("swift list failed: {e:?}"))?;
+    assert_eq!(swift_ans.items.len(), 2);
+
+    // 5. create_project_reader falls back to token's own project when /projects returns 403!
+    *tr.mode.lock() = "projects_403".into();
+    let project_reader = create_project_reader(
+        "https://ks.test".into(),
+        tr.clone(),
+        Arc::clone(&session),
+        clock.clone(),
+        Some(5_000),
+        200_000,
+        "RegionOne".into(),
+    );
+    let fallback_projects = project_reader().await.ok_or("expected fallback project")?;
+    assert_eq!(fallback_projects.len(), 1);
+    assert_eq!(fallback_projects[0].id, "proj-1");
+    assert_eq!(fallback_projects[0].name.as_deref(), Some("demo"));
+
+    // 6. Renewal failure when re-login returns InvalidCredential latches renewal_failure!
+    let stale_session = Arc::new(OpenStackKeystoneSession::new(
+        initial_tok,
+        false,
+        HashSet::new(),
+        Arc::new(|| {
+            Box::pin(async {
+                Err(OpenStackTransportError::Collection {
+                    code: OpenStackCollectionErrorCode::InvalidCredential,
+                    message: "secret expired".into(),
+                })
+            })
+        }),
+    ));
+    *tr.mode.lock() = "always_401".into();
+    let auth_fail_client = OpenStackServiceClient::new(OpenStackServiceClientOptions {
+        service: OpenStackServiceType::Compute,
+        region_name: "RegionOne".into(),
+        base_url: "https://nova.test/v2.1".into(),
+        transport: tr.clone(),
+        clock: clock.clone(),
+        deadline_at: 200_000,
+        session: Arc::clone(&stale_session),
+        user_agent: "OneUptimeProbe/test".into(),
+        request_timeout_in_ms: Some(5_000),
+        headers: BTreeMap::new(),
+        page_size: Some(10),
+        usual_answer_in_ms: None,
+    });
+    assert!(auth_fail_client
+        .get(OpenStackGetOptions {
+            read: "limits".into(),
+            path: Some("/limits".into()),
+            ..Default::default()
+        })
+        .await
+        .is_err());
+    assert!(stale_session.get_renewal_failure().is_some());
+
+    // 7. openstack/mod.rs helpers: format_size, login_failure_readings, apply_collection_outcome,
+    //    and test_openstack InvalidAddress / NoCatalog / RegionNotFound / NoPermission!
+    assert_eq!(format_size(512), "1 KiB");
+    assert_eq!(format_size(2 * 1024 * 1024), "2.0 MiB");
+    assert_eq!(format_size(15 * 1024 * 1024), "15 MiB");
+
+    let unavail = login_failure_readings(
+        &["RegionOne".into()],
+        OpenStackCollectionErrorCode::KeystoneFailing,
+        1_000,
+    );
+    assert!(unavail
+        .iter()
+        .any(|r| r.service == OpenStackServiceType::Identity && r.api_up == Some(false)));
+    let auth_bad = login_failure_readings(
+        &["RegionOne".into()],
+        OpenStackCollectionErrorCode::InvalidCredential,
+        1_000,
+    );
+    assert!(auth_bad.iter().all(|r| r.api_up.is_none()));
+
+    let mk_sum =
+        |outcome: &str, code: Option<OpenStackCollectionErrorCode>| OpenStackServiceSummary {
+            service: OpenStackServiceType::Compute,
+            region_name: "R1".into(),
+            outcome: outcome.into(),
+            error_code: code,
+            error_message: code.map(|_| "boom".into()),
+            backing_off_until: None,
+            duration_in_ms: 10,
+            request_count: 1,
+            slowest_answer_in_ms: None,
+            paused_for_in_ms: None,
+        };
+    let mk_report = || OpenStackCollectionReport {
+        open_stack_cloud_id: "c1".into(),
+        settings_version: 1,
+        collected_at: "2026-01-01T00:00:00Z".into(),
+        status: String::new(),
+        error_code: None,
+        error_message: None,
+        presented_certificate: None,
+        summary: None,
+        resource_metrics: None,
+        resource_logs: None,
+        duration_in_ms: 0,
+    };
+
+    let mut r_not_due = mk_report();
+    apply_collection_outcome(&mut r_not_due, &[mk_sum("NotDue", None)], None);
+    assert_eq!(r_not_due.status, "Succeeded");
+
+    let mut r_refused = mk_report();
+    apply_collection_outcome(&mut r_refused, &[mk_sum("Refused", None)], None);
+    assert_eq!(r_refused.status, "Failed");
+    assert_eq!(
+        r_refused.error_code,
+        Some(OpenStackCollectionErrorCode::NoPermission)
+    );
+
+    let mut r_partial = mk_report();
+    apply_collection_outcome(
+        &mut r_partial,
+        &[
+            mk_sum("Succeeded", None),
+            mk_sum("Failed", Some(OpenStackCollectionErrorCode::ApiError)),
+        ],
+        None,
+    );
+    assert_eq!(r_partial.status, "PartiallySucceeded");
+    assert_eq!(
+        r_partial.error_code,
+        Some(OpenStackCollectionErrorCode::ApiError)
+    );
+
+    let mut r_all_fail = mk_report();
+    apply_collection_outcome(
+        &mut r_all_fail,
+        &[mk_sum(
+            "Failed",
+            Some(OpenStackCollectionErrorCode::TimedOut),
+        )],
+        None,
+    );
+    assert_eq!(r_all_fail.status, "Failed");
+    assert_eq!(
+        r_all_fail.error_code,
+        Some(OpenStackCollectionErrorCode::TimedOut)
+    );
+
+    // test_openstack: InvalidAddress, NoCatalog, RegionNotFound
+    #[derive(Debug)]
+    struct TestOsTransport {
+        catalog: Mutex<Value>,
+    }
+    #[async_trait]
+    impl OpenStackTransport for TestOsTransport {
+        async fn send(
+            &self,
+            req: OpenStackHttpRequest,
+        ) -> Result<OpenStackHttpResponse, OpenStackTransportError> {
+            if req.method == "DELETE" {
+                return Ok(json_http(204, json!({})));
+            }
+            let mut h = BTreeMap::new();
+            h.insert("x-subject-token".into(), vec!["tok-t".into()]);
+            Ok(OpenStackHttpResponse {
+                status: 201,
+                headers: h,
+                body: json!({
+                    "token": {
+                        "expires_at": "2030-01-01T00:00:00.000000Z",
+                        "project": { "id": "p1", "name": "demo" },
+                        "roles": [{ "name": "reader" }],
+                        "catalog": self.catalog.lock().clone()
+                    }
+                })
+                .to_string(),
+            })
+        }
+    }
+    let test_tr = Arc::new(TestOsTransport {
+        catalog: Mutex::new(json!([])),
+    });
+    let test_tr_c = Arc::clone(&test_tr);
+    let test_deps = OpenStackCollectorDeps {
+        resolve: Arc::new(|_| Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]) })),
+        create_transport: Arc::new(move |_, _| test_tr_c.clone()),
+        clock: FakeClock::new(1_000),
+        memory: Arc::new(OpenStackCollectorMemory::default()),
+        scope_version: "18.8.0".into(),
+        max_payload_bytes: None,
+        collection_timeout_in_ms: Some(30_000),
+        test_timeout_in_ms: Some(30_000),
+        request_timeout_in_ms: Some(5_000),
+        page_size: Some(50),
+        summary_mode_instance_limit: None,
+        rolling_bytes_per_collection: None,
+    };
+    let mk_test_job = |auth_url: &str, regions: Vec<String>| OpenStackConnectionTestJob {
+        open_stack_cloud_connection_test_id: "t-err".into(),
+        auth_url: auth_url.into(),
+        regions,
+        endpoint_interface: "public".into(),
+        trusted_certificate_fingerprints: Vec::new(),
+        credential: OpenStackCredential::ApplicationCredential {
+            id: "id".into(),
+            secret: "sec".into(),
+        },
+    };
+    let inv = test_openstack(&mk_test_job("ftp://ks.test/v3", vec![]), &test_deps).await;
+    assert_eq!(
+        inv.error_code,
+        Some(OpenStackCollectionErrorCode::InvalidAddress)
+    );
+
+    let no_cat = test_openstack(&mk_test_job("https://ks.test/v3", vec![]), &test_deps).await;
+    assert_eq!(
+        no_cat.error_code,
+        Some(OpenStackCollectionErrorCode::NoCatalog)
+    );
+
+    *test_tr.catalog.lock() = json!([{
+        "type": "compute",
+        "name": "nova",
+        "endpoints": [{"interface": "public", "region_id": "RegionOne", "url": "https://nova.test/v2.1"}]
+    }]);
+    let bad_reg = test_openstack(
+        &mk_test_job("https://ks.test/v3", vec!["MissingRegion".into()]),
+        &test_deps,
+    )
+    .await;
+    assert_eq!(
+        bad_reg.error_code,
+        Some(OpenStackCollectionErrorCode::RegionNotFound)
+    );
     Ok(())
 }

@@ -203,18 +203,30 @@ pub(super) struct ServiceResponse {
     json: Option<Value>,
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct OpenStackServiceCall<'a> {
+    pub(super) service: OpenStackApiService,
+    pub(super) method: &'a str,
+    pub(super) path: &'a str,
+    pub(super) query: &'a BTreeMap<String, String>,
+    pub(super) extra_headers: &'a BTreeMap<String, String>,
+    pub(super) microversion: Option<&'a str>,
+    pub(super) body: Option<&'a Value>,
+}
+
 pub(super) async fn call_openstack_service(
     client: &reqwest::Client,
     session: &KeystoneSession,
-    service: OpenStackApiService,
-    method: &str,
-    path: &str,
-    query: &BTreeMap<String, String>,
-    extra_headers: &BTreeMap<String, String>,
-    microversion: Option<&str>,
-    body: Option<&Value>,
+    call: OpenStackServiceCall<'_>,
 ) -> Result<ServiceResponse, String> {
+    let OpenStackServiceCall {
+        service,
+        method,
+        path,
+        query,
+        extra_headers,
+        microversion,
+        body,
+    } = call;
     let base = session.endpoints.get(&service).ok_or_else(|| {
         format!(
             "Service {} ({}) is not present in the Keystone catalog",
@@ -366,16 +378,19 @@ pub(super) async fn read_host_fact(
         "binary".to_string(),
         OPENSTACK_CHANGEABLE_COMPUTE_SERVICE.to_string(),
     );
+    let empty_headers = BTreeMap::new();
     match call_openstack_service(
         client,
         session,
-        OpenStackApiService::Compute,
-        "GET",
-        "/os-services",
-        &query,
-        &BTreeMap::new(),
-        None,
-        None,
+        OpenStackServiceCall {
+            service: OpenStackApiService::Compute,
+            method: "GET",
+            path: "/os-services",
+            query: &query,
+            extra_headers: &empty_headers,
+            microversion: None,
+            body: None,
+        },
     )
     .await
     {
@@ -448,16 +463,19 @@ pub(super) async fn read_instances_on_host(
     query.insert("all_tenants".to_string(), "1".to_string());
     query.insert("host".to_string(), host.to_string());
     query.insert("limit".to_string(), OPENSTACK_MAX_LIST_LIMIT.to_string());
+    let empty_headers = BTreeMap::new();
     match call_openstack_service(
         client,
         session,
-        OpenStackApiService::Compute,
-        "GET",
-        "/servers/detail",
-        &query,
-        &BTreeMap::new(),
-        None,
-        None,
+        OpenStackServiceCall {
+            service: OpenStackApiService::Compute,
+            method: "GET",
+            path: "/servers/detail",
+            query: &query,
+            extra_headers: &empty_headers,
+            microversion: None,
+            body: None,
+        },
     )
     .await
     {
@@ -511,16 +529,19 @@ pub(super) async fn read_change_facts(
         let mut seen_hosts: BTreeSet<String> = BTreeSet::new();
         for server_id in &change.servers {
             let path = format!("/servers/{server_id}");
+            let empty_map = BTreeMap::new();
             match call_openstack_service(
                 client,
                 session,
-                OpenStackApiService::Compute,
-                "GET",
-                &path,
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-                None,
-                None,
+                OpenStackServiceCall {
+                    service: OpenStackApiService::Compute,
+                    method: "GET",
+                    path: &path,
+                    query: &empty_map,
+                    extra_headers: &empty_map,
+                    microversion: None,
+                    body: None,
+                },
             )
             .await
             {
@@ -593,16 +614,19 @@ pub(super) async fn read_change_facts(
         }
     } else if let Some(agent_id) = &change.agent {
         let path = format!("/agents/{agent_id}");
+        let empty_map = BTreeMap::new();
         match call_openstack_service(
             client,
             session,
-            OpenStackApiService::Network,
-            "GET",
-            &path,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            None,
-            None,
+            OpenStackServiceCall {
+                service: OpenStackApiService::Network,
+                method: "GET",
+                path: &path,
+                query: &empty_map,
+                extra_headers: &empty_map,
+                microversion: None,
+                body: None,
+            },
         )
         .await
         {
@@ -656,16 +680,19 @@ pub(super) async fn read_project_names(
     let mut names = HashMap::new();
     for pid in project_ids.iter().take(OPENSTACK_REACH_MAX_LISTED_PROJECTS) {
         let path = format!("/projects/{pid}");
+        let empty_map = BTreeMap::new();
         if let Ok(resp) = call_openstack_service(
             client,
             session,
-            OpenStackApiService::Identity,
-            "GET",
-            &path,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            None,
-            None,
+            OpenStackServiceCall {
+                service: OpenStackApiService::Identity,
+                method: "GET",
+                path: &path,
+                query: &empty_map,
+                extra_headers: &empty_map,
+                microversion: None,
+                body: None,
+            },
         )
         .await
         {
@@ -812,30 +839,30 @@ pub async fn execute_openstack_guarded_command(
         }
 
         let is_about_instances = !change.servers.is_empty();
-        let reach = build_openstack_change_reach(
-            &change.route,
-            if is_about_instances {
+        let reach = build_openstack_change_reach(OpenStackChangeReachInput {
+            route: &change.route,
+            kind: if is_about_instances {
                 "changes"
             } else {
                 "on-host"
             },
-            if is_about_instances {
+            instances: if is_about_instances {
                 &facts.instances
             } else {
                 &facts.on_host
             },
-            &project_names,
-            &facts.hosts,
-            facts.agent.clone(),
-            if is_about_instances {
+            project_names: &project_names,
+            hosts: &facts.hosts,
+            agent: facts.agent.clone(),
+            left_behind: if is_about_instances {
                 &facts.on_host
             } else {
                 &[]
             },
-            facts.is_complete,
-            &facts.problems,
+            is_complete: facts.is_complete,
+            problems: &facts.problems,
             would_be_refused,
-        );
+        });
 
         let body = format!(
             "Nothing was changed. {}\n{}",
@@ -856,18 +883,18 @@ pub async fn execute_openstack_guarded_command(
 
     // 2. Write change (`SafeWrite` / `RiskyWrite`).
     if let Some(change) = parsed.change.as_ref() {
-        return execute_openstack_write_change(
+        return execute_openstack_write_change(OpenStackWriteContext {
             env,
             config,
             guarded,
-            &parsed,
+            parsed: &parsed,
             change,
-            &read_conn,
-            &read_client,
-            &read_session,
-            &refused_prefix,
+            read_conn: &read_conn,
+            read_client: &read_client,
+            read_session: &read_session,
+            refused_prefix: &refused_prefix,
             timeout,
-        )
+        })
         .await;
     }
 
@@ -875,19 +902,34 @@ pub async fn execute_openstack_guarded_command(
     execute_openstack_read_route(&read_client, &read_session, &parsed).await
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn execute_openstack_write_change(
-    env: &EnvSource,
-    config: &ResourceAiConfig,
-    guarded: &GuardedCommand,
-    parsed: &OpenStackApiRequest,
-    change: &OpenStackChange,
-    read_conn: &OpenStackConnection,
-    read_client: &Client,
-    read_session: &KeystoneSession,
-    refused_prefix: &str,
+struct OpenStackWriteContext<'a> {
+    env: &'a EnvSource,
+    config: &'a ResourceAiConfig,
+    guarded: &'a GuardedCommand,
+    parsed: &'a OpenStackApiRequest,
+    change: &'a OpenStackChange,
+    read_conn: &'a OpenStackConnection,
+    read_client: &'a Client,
+    read_session: &'a KeystoneSession,
+    refused_prefix: &'a str,
     timeout: Duration,
+}
+
+async fn execute_openstack_write_change(
+    ctx: OpenStackWriteContext<'_>,
 ) -> ResourceCommandExecutionResult {
+    let OpenStackWriteContext {
+        env,
+        config,
+        guarded,
+        parsed,
+        change,
+        read_conn,
+        read_client,
+        read_session,
+        refused_prefix,
+        timeout,
+    } = ctx;
     let write_conn = match resolve_openstack_write_connection(env, read_conn) {
         Ok(c) => c,
         Err(err) => {
@@ -968,13 +1010,15 @@ async fn execute_openstack_write_change(
         match call_openstack_service(
             &write_client,
             &write_session,
-            parsed.service,
-            &parsed.method,
-            path,
-            &parsed.query,
-            &parsed.headers,
-            parsed.microversion.as_deref(),
-            parsed.body.as_ref(),
+            OpenStackServiceCall {
+                service: parsed.service,
+                method: &parsed.method,
+                path,
+                query: &parsed.query,
+                extra_headers: &parsed.headers,
+                microversion: parsed.microversion.as_deref(),
+                body: parsed.body.as_ref(),
+            },
         )
         .await
         {
@@ -1042,13 +1086,15 @@ async fn execute_openstack_read_route(
     let resp = match call_openstack_service(
         read_client,
         read_session,
-        parsed.service,
-        &parsed.method,
-        &parsed.path,
-        &parsed.query,
-        &parsed.headers,
-        parsed.microversion.as_deref(),
-        None,
+        OpenStackServiceCall {
+            service: parsed.service,
+            method: &parsed.method,
+            path: &parsed.path,
+            query: &parsed.query,
+            extra_headers: &parsed.headers,
+            microversion: parsed.microversion.as_deref(),
+            body: None,
+        },
     )
     .await
     {

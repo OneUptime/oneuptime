@@ -31,7 +31,9 @@ use ou_domain_core::{
 };
 use ou_monitor::criteria::{judge_step_async, AsyncJudgeContext, JudgedMonitor};
 use ou_monitor::criteria_types::monitor_type;
-use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator, ProbeResultOrderTracker};
+use ou_monitor::evaluator::{
+    CoreStatusWriter, NotEvaluatedRecord, PgMonitorEvaluator, ProbeResultOrderTracker,
+};
 use ou_monitor::evidence_redaction::{
     redact_for_persistence, strip_agent_credentials, to_stored_check,
 };
@@ -892,15 +894,15 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
     assert!(tracker2.is_superseded(email_mon_id, probe_id, 1500).await);
 
     evaluator
-        .record_not_evaluated(
+        .record_not_evaluated(NotEvaluatedRecord {
             project_id,
-            email_mon_id,
-            monitor_type::INCOMING_EMAIL,
-            true,
-            &json!({}),
-            PauseReason::Disabled,
+            monitor_id: email_mon_id,
+            monitor_type: monitor_type::INCOMING_EMAIL,
+            keep_response_content: true,
+            check_payload: &json!({}),
+            reason: PauseReason::Disabled,
             now,
-        )
+        })
         .await;
 
     // --- 3. records/store: resolve_open_per_series & resolve_grouped_recoveries ---

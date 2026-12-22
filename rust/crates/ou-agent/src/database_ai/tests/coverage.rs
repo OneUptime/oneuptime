@@ -3,9 +3,9 @@
 
 use super::super::bson::{bson_of, decimal128_text, decode_document, doc, encode_document, Bson};
 use super::super::drivers::{
-    escape_mysql_string, format_mysql_statement, mysql_connect_options, postgres_connect_options,
-    sql_error, DatabaseConnectOptions, DatabaseDrivers, MongoConnection, NativeDrivers,
-    RedisConnection, SqlConnection, SqlParam,
+    build_unpreparable_mysql_sql, is_preparable_mysql_statement, mysql_connect_options,
+    postgres_connect_options, sql_error, DatabaseConnectOptions, DatabaseDrivers, MongoConnection,
+    NativeDrivers, RedisConnection, SqlConnection, SqlParam,
 };
 use super::super::mongo::{describe_mongo_error, probe_mongo, run_mongo_diagnostic};
 use super::super::mongo_wire::{
@@ -1024,25 +1024,18 @@ async fn net_tls_drivers_bson_resp_and_settings_edge_cases() -> TestResult {
     })?
     .is_none());
 
-    // 2. drivers.rs: escape_mysql_string, format_mysql_statement, sql_error, connect_options
+    // 2. drivers.rs: parameterized vs unpreparable MySQL classification, sql_error, connect_options
+    assert!(is_preparable_mysql_statement("SELECT ?"));
+    assert!(!is_preparable_mysql_statement("SHOW GLOBAL VARIABLES"));
     assert_eq!(
-        escape_mysql_string("a\0\u{8}\t\n\r\u{1a}\"'\\z"),
-        r#"'a\0\b\t\n\r\Z\"\'\\z'"#
+        build_unpreparable_mysql_sql("KILL QUERY ?", &[SqlParam::Int(7)]),
+        Ok("KILL QUERY 7".to_string())
     );
-    assert_eq!(
-        format_mysql_statement(
-            "SELECT ?, ?, ?, ?, ?, ?, ?",
-            &[
-                SqlParam::Int(7),
-                SqlParam::Float(1.5),
-                SqlParam::Text(None),
-                SqlParam::Text(Some("hi".to_string())),
-                SqlParam::TextArray(Some(vec!["a".to_string(), "b".to_string()])),
-                SqlParam::TextArray(None),
-            ]
-        ),
-        "SELECT 7, 1.5, NULL, 'hi', 'a', 'b', NULL, ?"
-    );
+    assert!(build_unpreparable_mysql_sql(
+        "SHOW GLOBAL VARIABLES WHERE Variable_name = ?",
+        &[SqlParam::Text(Some("bad'name".to_string()))],
+    )
+    .is_err());
     let opts = DatabaseConnectOptions {
         host: "127.0.0.1".to_string(),
         port: 5432,

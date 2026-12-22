@@ -418,28 +418,28 @@ other_top_level:
     };
     let mut pnames = HashMap::new();
     pnames.insert("proj-1".to_string(), "Payments".to_string());
-    let reach = build_openstack_change_reach(
-        "server evacuate",
-        "changes",
-        &[inst1],
-        &pnames,
-        &[OpenStackReachHost {
+    let reach = build_openstack_change_reach(OpenStackChangeReachInput {
+        route: "server evacuate",
+        kind: "changes",
+        instances: &[inst1],
+        project_names: &pnames,
+        hosts: &[OpenStackReachHost {
             name: "compute-01".to_string(),
             state: Some("down".to_string()),
             status: Some("disabled".to_string()),
             forced_down: Some(true),
             disabled_reason: Some("hardware fault".to_string()),
         }],
-        Some(OpenStackReachAgent {
+        agent: Some(OpenStackReachAgent {
             id: "agent-1".to_string(),
             binary: Some("neutron-l3-agent".to_string()),
             host: Some("net-01".to_string()),
         }),
-        &[inst2],
-        false,
-        &["Nova partial list".to_string()],
-        Some("Host is protected".to_string()),
-    );
+        left_behind: &[inst2],
+        is_complete: false,
+        problems: &["Nova partial list".to_string()],
+        would_be_refused: Some("Host is protected".to_string()),
+    });
     let desc = describe_openstack_change_reach_counts(&reach);
     assert!(desc.contains("at least 1 instance"), "{desc}");
     let rendered = render_openstack_change_reach(&reach);

@@ -4,7 +4,9 @@ use super::*;
 use crate::criteria::{check_on, stored_id};
 use crate::criteria_types::{is_metric_backed_monitor_type, monitor_type};
 use crate::evaluation_summary::OnCallPageTiming;
-use crate::evaluator::{refusals, Evaluation, EvaluationError, PgMonitorEvaluator};
+use crate::evaluator::{
+    refusals, Evaluation, EvaluationError, NotEvaluatedRecord, PgMonitorEvaluator,
+};
 use crate::evidence_redaction::strip_agent_credentials;
 use crate::heartbeat_state::{HeartbeatArrivalKind, MonitorHeartbeatState};
 use crate::incoming_jobs::settle;
@@ -98,15 +100,15 @@ impl IngestJob for ServerMonitorIngestJob {
         }
         if let Some(reason) = found.pause_reason {
             self.evaluator
-                .record_not_evaluated(
-                    found.project_id,
-                    found.monitor_id,
-                    monitor_type::SERVER,
-                    found.keep_response_content,
-                    &payload,
+                .record_not_evaluated(NotEvaluatedRecord {
+                    project_id: found.project_id,
+                    monitor_id: found.monitor_id,
+                    monitor_type: monitor_type::SERVER,
+                    keep_response_content: found.keep_response_content,
+                    check_payload: &payload,
                     reason,
                     now,
-                )
+                })
                 .await;
             return Ok(None);
         }
@@ -460,15 +462,15 @@ impl IngestJob for IncomingEmailIngestJob {
         let now = Utc::now();
         if let Some(reason) = found.pause_reason {
             self.evaluator
-                .record_not_evaluated(
-                    found.project_id,
-                    found.monitor_id,
-                    monitor_type::INCOMING_EMAIL,
-                    found.keep_response_content,
-                    &payload,
+                .record_not_evaluated(NotEvaluatedRecord {
+                    project_id: found.project_id,
+                    monitor_id: found.monitor_id,
+                    monitor_type: monitor_type::INCOMING_EMAIL,
+                    keep_response_content: found.keep_response_content,
+                    check_payload: &payload,
                     reason,
                     now,
-                )
+                })
                 .await;
             return Ok(None);
         }

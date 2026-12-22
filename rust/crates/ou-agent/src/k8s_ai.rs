@@ -1484,8 +1484,26 @@ impl K8sAiCollector {
                             let _ = cancel_tx.send(true);
                             break;
                         }
+                        if resp.kind != IngestOutcomeKind::Ok {
+                            warn!(
+                                job_id = %hb_job_id,
+                                status = ?resp.status,
+                                msg = %resp.message,
+                                "k8s-ai periodic job heartbeat failed"
+                            );
+                        }
                         if agent_hb_at.elapsed() >= heartbeat_interval {
-                            let _ = hb_client.heartbeat(&hb_creds, &hb_agent_version, &hb_posture).await;
+                            let hb_resp = hb_client
+                                .heartbeat(&hb_creds, &hb_agent_version, &hb_posture)
+                                .await;
+                            if hb_resp.kind != IngestOutcomeKind::Ok {
+                                warn!(
+                                    job_id = %hb_job_id,
+                                    status = ?hb_resp.status,
+                                    msg = %hb_resp.message,
+                                    "k8s-ai periodic agent heartbeat failed during job execution"
+                                );
+                            }
                             agent_hb_at = Instant::now();
                         }
                     }
@@ -1777,7 +1795,14 @@ impl Collector for K8sAiCollector {
 
         if let Some(active) = creds {
             ctx.health.set_phase("stopping");
-            let _ = client.disconnect(&active).await;
+            let resp = client.disconnect(&active).await;
+            if resp.kind != IngestOutcomeKind::Ok {
+                warn!(
+                    status = ?resp.status,
+                    msg = %resp.message,
+                    "k8s-ai agent disconnect notification failed during shutdown"
+                );
+            }
         }
         let _ = executor.sweep_orphaned_job_dirs();
         Ok(())
@@ -1790,7 +1815,7 @@ mod tests {
     use crate::config::{AgentRuntimeConfig, CollectorKind};
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
-    use crate::test_support::{joined, write_script};
+    use crate::test_support::{joined, write_script, LogCapture};
     use axum::http::HeaderMap;
     use axum::routing::post;
     use axum::Router;
@@ -3262,6 +3287,188 @@ mod tests {
         assert_eq!(reg_body["posture"]["kubectlVersion"], "v1.31.2");
         assert_eq!(reg_body["posture"]["agentChartVersion"], "2.4.1");
         assert_eq!(reg_body["posture"]["aiSettings"]["investigation"], "true");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn k8s_ai_logs_warnings_on_failed_heartbeats_and_disconnect_without_aborting_job(
+    ) -> TestResult {
+        let logs = LogCapture::start()?;
+        let dir = tempdir()?;
+        let token = dir.path().join("token");
+        let ca = dir.path().join("ca.crt");
+        let ns = dir.path().join("namespace");
+        fs::write(&token, "tok-hb-fail")?;
+        fs::write(&ca, "ca-hb-fail")?;
+        fs::write(&ns, "default")?;
+        let sa = ServiceAccountPaths {
+            token,
+            ca,
+            namespace: ns,
+        };
+        let fake_kubectl = dir.path().join("kubectl");
+        write_script(
+            &fake_kubectl,
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"version\" ]; then echo '{\"clientVersion\":{\"gitVersion\":\"v1.31.2\"}}'; exit 0; fi\n\
+             sleep 0.25\n\
+             echo 'pod/still-completed'\n",
+        )?;
+
+        let claim_n = Arc::new(AtomicUsize::new(0));
+        let agent_hb_n = Arc::new(AtomicUsize::new(0));
+        let job_hb_n = Arc::new(AtomicUsize::new(0));
+        let result_n = Arc::new(AtomicUsize::new(0));
+        let disconnect_n = Arc::new(AtomicUsize::new(0));
+
+        let cn = Arc::clone(&claim_n);
+        let ahn = Arc::clone(&agent_hb_n);
+        let jhn = Arc::clone(&job_hb_n);
+        let rn = Arc::clone(&result_n);
+        let dn = Arc::clone(&disconnect_n);
+
+        let app = Router::new()
+            .route(
+                "/kubernetes-ai-agent-ingest/register",
+                post(|| async {
+                    axum::Json(json!({
+                        "agentId": "a-hb-fail",
+                        "agentKey": "k-hb-fail",
+                        "heartbeatIntervalSeconds": 1
+                    }))
+                }),
+            )
+            .route(
+                "/kubernetes-ai-agent-ingest/heartbeat",
+                post(move || {
+                    let ahn = Arc::clone(&ahn);
+                    async move {
+                        ahn.fetch_add(1, Ordering::SeqCst);
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(json!({"error": "heartbeat unavailable"})),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/kubernetes-ai-agent-ingest/claim-next-job",
+                post(move || {
+                    let cn = Arc::clone(&cn);
+                    async move {
+                        if cn.fetch_add(1, Ordering::SeqCst) == 0 {
+                            axum::Json(json!({
+                                "job": {
+                                    "jobId": "job-hb-warn",
+                                    "origin": "AiInvestigation",
+                                    "stepType": "Kubectl",
+                                    "timeoutInMs": 15000,
+                                    "payload": {
+                                        "clusterIdentifier": "prod-hb-warn",
+                                        "args": ["get", "pods"]
+                                    }
+                                }
+                            }))
+                        } else {
+                            axum::Json(json!({"job": null, "pollAfterSeconds": 1}))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/kubernetes-ai-agent-ingest/job/{id}/heartbeat",
+                post(move || {
+                    let jhn = Arc::clone(&jhn);
+                    async move {
+                        jhn.fetch_add(1, Ordering::SeqCst);
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(json!({"error": "job lease unavailable"})),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/kubernetes-ai-agent-ingest/job/{id}/result",
+                post(move || {
+                    let rn = Arc::clone(&rn);
+                    async move {
+                        rn.fetch_add(1, Ordering::SeqCst);
+                        (axum::http::StatusCode::OK, axum::Json(json!({"ok": true})))
+                    }
+                }),
+            )
+            .route(
+                "/kubernetes-ai-agent-ingest/disconnect",
+                post(move || {
+                    let dn = Arc::clone(&dn);
+                    async move {
+                        dn.fetch_add(1, Ordering::SeqCst);
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(json!({"error": "disconnect unavailable"})),
+                        )
+                    }
+                }),
+            );
+
+        let base_url = format!("http://{}", serve(app).await?);
+        let env = Arc::new(EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("ONEUPTIME_AI_AGENT_KEY", "ai-key"),
+            ("ONEUPTIME_KUBERNETES_CLUSTER_NAME", "prod-hb-warn"),
+            ("KUBERNETES_SERVICE_HOST", "10.96.0.1"),
+            ("KUBERNETES_SERVICE_PORT", "443"),
+        ]));
+        let ctx = CollectorContext {
+            config: Arc::new(AgentRuntimeConfig::from_env(
+                vec![CollectorKind::K8sAi],
+                &env,
+            )?),
+            env,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+                &base_url, "ai-key",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(5), true)?,
+        };
+        let col = K8sAiCollector::new()
+            .with_test_overrides(
+                Duration::from_millis(20),
+                Duration::from_millis(60),
+                sa,
+                fake_kubectl.to_string_lossy(),
+            )
+            .with_job_heartbeat_interval(Duration::from_millis(60));
+        let (tx, rx) = watch::channel(false);
+        let h = tokio::spawn(async move { col.run(ctx, rx).await });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while result_n.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tx.send(true)?;
+        joined(h).await??;
+
+        assert_eq!(
+            result_n.load(Ordering::SeqCst),
+            1,
+            "job must still complete and submit result when heartbeats fail"
+        );
+        assert!(job_hb_n.load(Ordering::SeqCst) >= 2);
+        assert!(agent_hb_n.load(Ordering::SeqCst) >= 1);
+        assert_eq!(disconnect_n.load(Ordering::SeqCst), 1);
+
+        let captured = logs.text()?;
+        for expected in [
+            "k8s-ai periodic job heartbeat failed",
+            "k8s-ai periodic agent heartbeat failed during job execution",
+            "k8s-ai agent disconnect notification failed during shutdown",
+        ] {
+            assert!(
+                captured.contains(expected),
+                "expected warning {expected:?} in:\n{captured}"
+            );
+        }
         Ok(())
     }
 }

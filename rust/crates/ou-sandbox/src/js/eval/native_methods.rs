@@ -243,8 +243,10 @@ impl Evaluator {
                             &JsValue::empty_object(),
                             "",
                             value,
-                            replacer_fn,
-                            whitelist.as_deref(),
+                            JsonPrepareOptions {
+                                replacer: replacer_fn,
+                                whitelist: whitelist.as_deref(),
+                            },
                             &mut Vec::new(),
                             depth + 1,
                         )

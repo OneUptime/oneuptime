@@ -270,18 +270,18 @@ fn dnssec_rr_parsing_and_chain_evaluation() -> TestResult {
         .with_ymd_and_hms(2026, 12, 11, 0, 0, 0)
         .single()
         .ok_or("now")?;
-    let eval = evaluate_dnssec(
-        "example.com",
-        vec![key],
-        vec![ds],
-        vec![sig],
-        vec![DnssecResolverCheck {
+    let eval = evaluate_dnssec(DnssecEvaluationInput {
+        domain_name: "example.com",
+        dnskeys: vec![key],
+        parent_ds_records: vec![ds],
+        rrsigs: vec![sig],
+        resolver_checks: vec![DnssecResolverCheck {
             resolver: "1.1.1.1".to_string(),
             ad_flag: true,
             servfail_when_validating: false,
             error: None,
         }],
-        vec![
+        nameserver_checks: vec![
             DnssecNameserverCheck {
                 name_server: "ns1.example.com".to_string(),
                 soa_serial: Some("2026121101".to_string()),
@@ -295,9 +295,9 @@ fn dnssec_rr_parsing_and_chain_evaluation() -> TestResult {
                 error: None,
             },
         ],
-        14.2,
+        response_time_in_ms: 14.2,
         now,
-    );
+    });
     assert!(eval.is_chain_valid);
     assert!(eval.is_zone_signed);
     assert!(eval.is_parent_ds_present);
@@ -348,22 +348,22 @@ fn evaluate_dnssec_reports_the_earliest_parsable_signature_expiration() -> TestR
         .with_ymd_and_hms(2026, 12, 11, 0, 0, 0)
         .single()
         .ok_or("now")?;
-    let eval = evaluate_dnssec(
-        "example.com",
-        Vec::new(),
-        Vec::new(),
-        vec![
+    let eval = evaluate_dnssec(DnssecEvaluationInput {
+        domain_name: "example.com",
+        dnskeys: Vec::new(),
+        parent_ds_records: Vec::new(),
+        rrsigs: vec![
             rrsig_expiring(Some("2027-01-01T00:00:00Z")),
             rrsig_expiring(Some("2026-12-21T00:00:00Z")),
             rrsig_expiring(Some("2027-06-01T00:00:00Z")),
             rrsig_expiring(Some("not-a-date")),
             rrsig_expiring(None),
         ],
-        Vec::new(),
-        Vec::new(),
-        1.0,
+        resolver_checks: Vec::new(),
+        nameserver_checks: Vec::new(),
+        response_time_in_ms: 1.0,
         now,
-    );
+    });
     assert_eq!(
         eval.earliest_signature_expiration.as_deref(),
         Some("2026-12-21T00:00:00Z")
@@ -377,13 +377,13 @@ fn evaluate_dnssec_reports_the_earliest_parsable_signature_expiration() -> TestR
 
 #[test]
 fn evaluate_dnssec_flags_inconsistent_nameserver_serials() {
-    let ns_inconsistent = evaluate_dnssec(
-        "example.com",
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        vec![
+    let ns_inconsistent = evaluate_dnssec(DnssecEvaluationInput {
+        domain_name: "example.com",
+        dnskeys: Vec::new(),
+        parent_ds_records: Vec::new(),
+        rrsigs: Vec::new(),
+        resolver_checks: Vec::new(),
+        nameserver_checks: vec![
             DnssecNameserverCheck {
                 name_server: "ns1.example.com".to_string(),
                 soa_serial: Some("100".to_string()),
@@ -397,9 +397,9 @@ fn evaluate_dnssec_flags_inconsistent_nameserver_serials() {
                 error: None,
             },
         ],
-        5.0,
-        Utc::now(),
-    );
+        response_time_in_ms: 5.0,
+        now: Utc::now(),
+    });
     assert!(!ns_inconsistent.is_nameserver_consistent);
 }
 
@@ -1897,36 +1897,38 @@ async fn dnssec_validates_apex_without_a_record_and_gates_nameserver_consistency
 
     // Resolver AD consensus requires EVERY resolver to succeed with AD=1 (a failed resolver breaks consensus).
     let partial_fail = evaluate_dnssec_with_options(
-        "example.com",
-        vec![DnssecKeyRecord {
-            flags: 257,
-            algorithm: 13,
-            key_tag: Some(1),
-        }],
-        vec![DnssecDsRecord {
-            key_tag: 1,
-            algorithm: 13,
-            digest_type: 2,
-            digest: "aa".to_string(),
-        }],
-        vec![rrsig_expiring(Some("2030-01-01T00:00:00Z"))],
-        vec![
-            DnssecResolverCheck {
-                resolver: "1.1.1.1".to_string(),
-                ad_flag: true,
-                servfail_when_validating: false,
-                error: None,
-            },
-            DnssecResolverCheck {
-                resolver: "8.8.8.8".to_string(),
-                ad_flag: false,
-                servfail_when_validating: false,
-                error: Some("timed out".to_string()),
-            },
-        ],
-        Vec::new(),
-        5.0,
-        Utc::now(),
+        DnssecEvaluationInput {
+            domain_name: "example.com",
+            dnskeys: vec![DnssecKeyRecord {
+                flags: 257,
+                algorithm: 13,
+                key_tag: Some(1),
+            }],
+            parent_ds_records: vec![DnssecDsRecord {
+                key_tag: 1,
+                algorithm: 13,
+                digest_type: 2,
+                digest: "aa".to_string(),
+            }],
+            rrsigs: vec![rrsig_expiring(Some("2030-01-01T00:00:00Z"))],
+            resolver_checks: vec![
+                DnssecResolverCheck {
+                    resolver: "1.1.1.1".to_string(),
+                    ad_flag: true,
+                    servfail_when_validating: false,
+                    error: None,
+                },
+                DnssecResolverCheck {
+                    resolver: "8.8.8.8".to_string(),
+                    ad_flag: false,
+                    servfail_when_validating: false,
+                    error: Some("timed out".to_string()),
+                },
+            ],
+            nameserver_checks: Vec::new(),
+            response_time_in_ms: 5.0,
+            now: Utc::now(),
+        },
         false,
     );
     assert!(!partial_fail.resolver_consensus_ad);
@@ -2205,5 +2207,376 @@ async fn domain_lookup_retries_non_retryable_registry_errors_like_node_and_whois
     joined(whois_srv).await??;
     assert!(whois_res.is_online);
     assert_eq!(whois_res.registrar.as_deref(), Some("Multi-Addr Registrar"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn rdap_bootstrap_failure_cache_expiry_stale_fallback_and_redirect_limits() -> TestResult {
+    let cas = TrustedCas::default();
+    let proxy = ProbeProxy::default();
+    let policy = loopback_ssrf_policy();
+
+    // 1. Fresh failure cache entry short-circuits without hitting the bootstrap server;
+    //    once last_failed_at expires past RDAP_BOOTSTRAP_FAILURE_TTL, the next call hits
+    //    the bootstrap server and populates the cache!
+    let bootstrap_hits = Arc::new(AtomicUsize::new(0));
+    let bh = Arc::clone(&bootstrap_hits);
+    let bs_app = Router::new().route(
+        "/dns.json",
+        get(move || {
+            let bh = Arc::clone(&bh);
+            async move {
+                bh.fetch_add(1, Ordering::SeqCst);
+                Json(json!({
+                    "services": [
+                        [["exampletest"], ["https://rdap.exampletest.invalid/"]]
+                    ]
+                }))
+            }
+        }),
+    );
+    let bs_addr = start_http(bs_app).await?;
+    let bs_url = format!("http://{bs_addr}/dns.json");
+
+    // Seed an active failure (within RDAP_BOOTSTRAP_FAILURE_TTL): must short-circuit with 0 HTTP hits.
+    seed_rdap_bootstrap_cache_entry(&bs_url, None, None, Some(Instant::now()));
+    let cached_fail = resolve_rdap_service_urls(
+        "demo.exampletest",
+        &bs_url,
+        Duration::from_secs(2),
+        &cas,
+        &proxy,
+        &policy,
+        None,
+    )
+    .await;
+    assert!(!cached_fail.is_registry_available);
+    assert_eq!(bootstrap_hits.load(Ordering::SeqCst), 0);
+
+    // Backdate last_failed_at past RDAP_BOOTSTRAP_FAILURE_TTL (if monotonic clock allows) or
+    // clear last_failed_at to exercise the expired-failure refresh path against the live mock.
+    let expired_fail = Instant::now()
+        .checked_sub(RDAP_BOOTSTRAP_FAILURE_TTL + Duration::from_secs(5))
+        .unwrap_or_else(Instant::now);
+    if Instant::now().saturating_duration_since(expired_fail) >= RDAP_BOOTSTRAP_FAILURE_TTL {
+        seed_rdap_bootstrap_cache_entry(&bs_url, None, None, Some(expired_fail));
+    } else {
+        seed_rdap_bootstrap_cache_entry(&bs_url, None, None, None);
+    }
+    let refreshed = resolve_rdap_service_urls(
+        "demo.exampletest",
+        &bs_url,
+        Duration::from_secs(2),
+        &cas,
+        &proxy,
+        &policy,
+        None,
+    )
+    .await;
+    assert!(refreshed.is_registry_available);
+    assert_eq!(
+        refreshed.service_urls,
+        vec!["https://rdap.exampletest.invalid/".to_string()]
+    );
+    assert_eq!(bootstrap_hits.load(Ordering::SeqCst), 1);
+
+    // 2. Stale bootstrap registry fallback: when bootstrap server returns 500 and a stale
+    //    registry exists in cache, resolve_rdap_service_urls serves the stale entry.
+    let fail_bs_app = Router::new().route(
+        "/dns.json",
+        get(|| async { http::StatusCode::INTERNAL_SERVER_ERROR }),
+    );
+    let fail_bs_addr = start_http(fail_bs_app).await?;
+    let stale_url = format!("http://{fail_bs_addr}/dns.json");
+    let mut stale_reg = BTreeMap::new();
+    stale_reg.insert(
+        "stale".to_string(),
+        vec!["https://rdap.stale.invalid/".to_string()],
+    );
+    seed_rdap_bootstrap_cache_entry(&stale_url, Some(stale_reg), None, None);
+    let stale_res = resolve_rdap_service_urls(
+        "site.stale",
+        &stale_url,
+        Duration::from_secs(2),
+        &cas,
+        &proxy,
+        &policy,
+        None,
+    )
+    .await;
+    assert!(stale_res.is_registry_available);
+    assert_eq!(
+        stale_res.service_urls,
+        vec!["https://rdap.stale.invalid/".to_string()]
+    );
+
+    // 3. RDAP redirect loop (> RDAP_MAX_REDIRECTS), 302 without Location, and invalid JSON.
+    let edge_app = Router::new()
+        .route(
+            "/loop",
+            get(|| async {
+                (
+                    http::StatusCode::FOUND,
+                    [(http::header::LOCATION, HeaderValue::from_static("/loop"))],
+                )
+            }),
+        )
+        .route("/no-loc", get(|| async { http::StatusCode::FOUND }))
+        .route(
+            "/bad-json",
+            get(|| async { (http::StatusCode::OK, "not{json") }),
+        )
+        .route(
+            "/err-500",
+            get(|| async { http::StatusCode::INTERNAL_SERVER_ERROR }),
+        )
+        .route("/not-found", get(|| async { http::StatusCode::NOT_FOUND }));
+    let edge_addr = start_http(edge_app).await?;
+
+    let loop_err = query_rdap_url_with_policy(
+        "loop.com",
+        &format!("http://{edge_addr}/loop"),
+        Duration::from_secs(2),
+        &cas,
+        &proxy,
+        &policy,
+        None,
+    )
+    .await
+    .err()
+    .ok_or("expected redirect loop error")?;
+    assert!(
+        loop_err.message.contains("exceeded maximum redirects"),
+        "{loop_err:?}"
+    );
+    assert!(!loop_err.is_retryable);
+
+    let noloc_err = query_rdap_url_with_policy(
+        "noloc.com",
+        &format!("http://{edge_addr}/no-loc"),
+        Duration::from_secs(2),
+        &cas,
+        &proxy,
+        &policy,
+        None,
+    )
+    .await
+    .err()
+    .ok_or("expected missing Location error")?;
+    assert!(
+        noloc_err.message.contains("without Location header"),
+        "{noloc_err:?}"
+    );
+    assert!(!noloc_err.is_retryable);
+
+    let bad_json_err = query_rdap_url_with_policy(
+        "badjson.com",
+        &format!("http://{edge_addr}/bad-json"),
+        Duration::from_secs(2),
+        &cas,
+        &proxy,
+        &policy,
+        None,
+    )
+    .await
+    .err()
+    .ok_or("expected invalid JSON error")?;
+    assert!(
+        bad_json_err.message.contains("RDAP invalid JSON"),
+        "{bad_json_err:?}"
+    );
+    assert!(bad_json_err.is_retryable);
+
+    // 4. Auto mode: authoritative 404 does NOT fall back to WHOIS; transient 500 DOES fall back.
+    let whois_hits = Arc::new(AtomicUsize::new(0));
+    let whois_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let whois_addr = whois_listener.local_addr()?;
+    let wh = Arc::clone(&whois_hits);
+    let whois_task = tokio::spawn(async move {
+        if let Ok((mut s, _)) = whois_listener.accept().await {
+            wh.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf).await;
+            let _ = s
+                .write_all(
+                    b"Domain Name: FALLBACK500.COM\r\nRegistrar: Whois Fallback Co\r\nRegistry Expiry Date: 2033-05-01T00:00:00Z\r\n",
+                )
+                .await;
+            let _ = s.shutdown().await;
+        }
+    });
+
+    let whois_spec = whois_addr.to_string();
+    let mut egress = RdapEgress::new(&cas, &proxy, &policy, None, Some(&whois_spec), None);
+    egress.whois_port_policy = WhoisPortPolicy::AllowEphemeralInitial;
+
+    let nf_err = lookup_domain_once(
+        "missing.com",
+        Some(&format!("http://{edge_addr}/not-found")),
+        Duration::from_secs(2),
+        DomainLookupMethod::Auto,
+        egress,
+    )
+    .await
+    .err()
+    .ok_or("expected authoritative 404 error")?;
+    assert!(nf_err.message.contains("404"), "{nf_err:?}");
+    assert_eq!(
+        whois_hits.load(Ordering::SeqCst),
+        0,
+        "authoritative RDAP 404 must NOT fall back to WHOIS"
+    );
+
+    let fallback_ok = lookup_domain_once(
+        "fallback500.com",
+        Some(&format!("http://{edge_addr}/err-500")),
+        Duration::from_secs(2),
+        DomainLookupMethod::Auto,
+        egress,
+    )
+    .await?;
+    assert_eq!(fallback_ok.registrar.as_deref(), Some("Whois Fallback Co"));
+    assert_eq!(fallback_ok.lookup_method, Some(DomainLookupMethod::Whois));
+    assert_eq!(whois_hits.load(Ordering::SeqCst), 1);
+    whois_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn whois_referral_cycle_max_hops_timeout_unregistered_and_bad_specs() -> TestResult {
+    let policy = loopback_ssrf_policy();
+
+    // 1. Two-node cyclic WHOIS referral (A -> B -> A): visited set breaks loop cleanly and
+    //    returns registration data collected along the path!
+    let l_a = TcpListener::bind("127.0.0.1:0").await?;
+    let l_b = TcpListener::bind("127.0.0.1:0").await?;
+    let addr_a = l_a.local_addr()?;
+    let addr_b = l_b.local_addr()?;
+    let hits_a = Arc::new(AtomicUsize::new(0));
+    let hits_b = Arc::new(AtomicUsize::new(0));
+    let ha = Arc::clone(&hits_a);
+    let hb = Arc::clone(&hits_b);
+
+    let task_a = tokio::spawn(async move {
+        while let Ok((mut s, _)) = l_a.accept().await {
+            ha.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf).await;
+            let body = format!("refer: {addr_b}\r\nRegistrar: HopA Registrar\r\n");
+            let _ = s.write_all(body.as_bytes()).await;
+            let _ = s.shutdown().await;
+        }
+    });
+    let task_b = tokio::spawn(async move {
+        while let Ok((mut s, _)) = l_b.accept().await {
+            hb.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf).await;
+            let body = format!("refer: {addr_a}\r\nRegistry Expiry Date: 2034-01-01T00:00:00Z\r\n");
+            let _ = s.write_all(body.as_bytes()).await;
+            let _ = s.shutdown().await;
+        }
+    });
+
+    let cycle_res = query_whois_with_referrals_with_policy(
+        "cycle.example",
+        &addr_a.to_string(),
+        Duration::from_secs(3),
+        &policy,
+        None,
+        WhoisPortPolicy::AllowEphemeralAll,
+    )
+    .await?;
+    assert_eq!(cycle_res.registrar.as_deref(), Some("HopA Registrar"));
+    assert!(cycle_res.expires_date.is_some());
+    assert_eq!(hits_a.load(Ordering::SeqCst), 1, "must not re-visit A");
+    assert_eq!(hits_b.load(Ordering::SeqCst), 1, "must visit B once");
+    task_a.abort();
+    task_b.abort();
+
+    // 2. WHOIS read timeout on a silent TCP server.
+    let slow_l = TcpListener::bind("127.0.0.1:0").await?;
+    let slow_addr = slow_l.local_addr()?;
+    let slow_task = tokio::spawn(async move {
+        if let Ok((_s, _)) = slow_l.accept().await {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+    let timeout_err = query_whois_with_referrals_with_policy(
+        "slow.example",
+        &slow_addr.to_string(),
+        Duration::from_millis(120),
+        &policy,
+        None,
+        WhoisPortPolicy::AllowEphemeralInitial,
+    )
+    .await
+    .err()
+    .ok_or("expected WHOIS read timeout")?;
+    assert!(timeout_err.is_timeout, "{timeout_err:?}");
+    assert!(timeout_err.message.contains("timed out"), "{timeout_err:?}");
+    slow_task.abort();
+
+    // 3. Unregistered domain status (`available`) returns non-retryable error; empty response
+    //    returns retryable error.
+    let (avail_addr, avail_srv) = start_whois(b"Status: available\r\n", false).await?;
+    let avail_err = query_whois_with_referrals_with_policy(
+        "free.example",
+        &avail_addr.to_string(),
+        Duration::from_secs(2),
+        &policy,
+        None,
+        WhoisPortPolicy::AllowEphemeralInitial,
+    )
+    .await
+    .err()
+    .ok_or("expected unregistered error")?;
+    joined(avail_srv).await??;
+    assert!(
+        avail_err.message.contains("not registered") && !avail_err.is_retryable,
+        "{avail_err:?}"
+    );
+
+    let (empty_addr, empty_srv) = start_whois(b"% comment only\r\n", false).await?;
+    let empty_err = query_whois_with_referrals_with_policy(
+        "nodata.example",
+        &empty_addr.to_string(),
+        Duration::from_secs(2),
+        &policy,
+        None,
+        WhoisPortPolicy::AllowEphemeralInitial,
+    )
+    .await
+    .err()
+    .ok_or("expected empty WHOIS error")?;
+    joined(empty_srv).await??;
+    assert!(
+        empty_err.message.contains("without any registration data") && empty_err.is_retryable,
+        "{empty_err:?}"
+    );
+
+    // 4. Malformed WHOIS server specifiers fail deterministically before any DNS/socket work.
+    for (spec, expected) in [
+        ("", "empty"),
+        (":43", "missing a hostname"),
+        ("whois.example:notaport", "invalid port"),
+        ("whois.example/path", "invalid"),
+    ] {
+        let err = query_whois_with_referrals_with_policy(
+            "bad.example",
+            spec,
+            Duration::from_secs(1),
+            &policy,
+            None,
+            WhoisPortPolicy::OnlyPort43,
+        )
+        .await
+        .err()
+        .ok_or_else(|| format!("expected spec error for {spec:?}"))?;
+        assert!(
+            err.message.contains(expected) && !err.is_retryable,
+            "spec={spec:?}: {err:?}"
+        );
+    }
     Ok(())
 }

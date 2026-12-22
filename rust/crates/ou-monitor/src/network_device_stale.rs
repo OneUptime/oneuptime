@@ -293,18 +293,31 @@ async fn load_missing_probes(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn evaluate_device_stale_monitors(
-    pool: &PgPool,
-    evaluator: &PgMonitorEvaluator,
-    cache: Option<&dyn CacheBackend>,
-    device: &StalePollDevice,
-    probe: Option<&StalePollProbe>,
+struct StaleDeviceEvalInput<'a> {
+    pool: &'a PgPool,
+    evaluator: &'a PgMonitorEvaluator,
+    cache: Option<&'a dyn CacheBackend>,
+    device: &'a StalePollDevice,
+    probe: Option<&'a StalePollProbe>,
     base_cutoff: DateTime<Utc>,
     backlog_cutoff: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
+}
+
+async fn evaluate_device_stale_monitors(
+    input: &StaleDeviceEvalInput<'_>,
     summary: &mut StalePollSweepSummary,
 ) -> Result<(), EvaluationError> {
+    let StaleDeviceEvalInput {
+        pool,
+        evaluator,
+        cache,
+        device,
+        probe,
+        base_cutoff,
+        backlog_cutoff,
+        now,
+    } = *input;
     let monitors = sqlx::query(
         r#"SELECT m."_id", m."monitorSteps", m."createdAt"
            FROM "MonitorNetworkDevice" mnd
@@ -608,14 +621,16 @@ pub async fn run_stale_poll_sweep(
             };
 
             evaluate_device_stale_monitors(
-                pool,
-                evaluator,
-                cache,
-                &device,
-                probe,
-                base_cutoff,
-                backlog_cutoff,
-                now,
+                &StaleDeviceEvalInput {
+                    pool,
+                    evaluator,
+                    cache,
+                    device: &device,
+                    probe,
+                    base_cutoff,
+                    backlog_cutoff,
+                    now,
+                },
                 &mut summary,
             )
             .await?;

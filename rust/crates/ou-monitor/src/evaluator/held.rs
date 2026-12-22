@@ -115,15 +115,15 @@ impl PgMonitorEvaluator {
             .iter()
             .find(|p| p.probe_id == reporting_probe_id)
             .map(|p| p.probe_name.as_str());
-        self.persist_monitor_metrics(
-            &monitor,
+        self.persist_monitor_metrics(PersistMonitorMetricsInput {
+            monitor: &monitor,
             monitor_id,
-            Some(reporting_probe_id),
-            reporting_probe_name,
-            Some(&effective_step_id),
+            probe_id: Some(reporting_probe_id),
+            probe_name: reporting_probe_name,
+            step_id: Some(&effective_step_id),
             response,
             now,
-        )
+        })
         .await;
 
         let started = Instant::now();
@@ -234,15 +234,17 @@ impl PgMonitorEvaluator {
         let active_probes_count = probes.iter().filter(|p| p.is_active()).count();
         if active_probes_count > 1 {
             let agreement = check_probe_agreement(
-                monitor_id,
-                &monitor.identity.monitor_type,
-                monitor.minimum_probe_agreement,
-                step,
-                reporting_probe_id,
-                &verdict,
-                &probes,
+                &ProbeAgreementInput {
+                    monitor_id,
+                    monitor_type: &monitor.identity.monitor_type,
+                    minimum_probe_agreement: monitor.minimum_probe_agreement,
+                    step,
+                    reporting_probe_id,
+                    current_verdict: &verdict,
+                    assigned_probes: &probes,
+                    now,
+                },
                 self.verdict_store.as_deref(),
-                now,
             )
             .await;
 
@@ -256,18 +258,18 @@ impl PgMonitorEvaluator {
                     now,
                     started,
                 );
-                self.write_monitor_log(
-                    &monitor,
+                self.write_monitor_log(WriteMonitorLogRequest {
+                    monitor: &monitor,
                     monitor_id,
-                    response,
+                    check_payload: response,
                     now,
-                    previous_status.as_deref(),
-                    &evaluation,
-                    Some(&agreement),
-                    true,
-                    Some(summary),
-                    configured_dest,
-                )
+                    previous_status: previous_status.as_deref(),
+                    evaluation: &evaluation,
+                    agreement: Some(&agreement),
+                    agreement_pending: true,
+                    evaluation_summary: Some(summary),
+                    configured_destination: configured_dest,
+                })
                 .await;
                 return Ok(evaluation);
             }
@@ -275,43 +277,43 @@ impl PgMonitorEvaluator {
             let agreed_verdict = build_agreed_verdict(&monitor.steps, &verdict, &agreement);
             let hold_status = !agreement.status_agreement.has_agreement;
             return self
-                .apply_verdict(
-                    &monitor,
+                .apply_verdict(ApplyVerdictRequest {
+                    monitor: &monitor,
                     monitor_id,
                     step,
-                    reporting_probe_name.map(str::to_string),
+                    probe_name: reporting_probe_name.map(str::to_string),
                     response,
-                    agreed_verdict,
+                    verdict: agreed_verdict,
                     hold_status,
-                    Some(&agreement),
+                    agreement: Some(&agreement),
                     now,
                     evaluation,
                     guard,
                     summary,
-                    configured_dest,
+                    configured_destination: configured_dest,
                     started,
-                    true,
-                )
+                    attach_incoming_summary: true,
+                })
                 .await;
         }
 
-        self.apply_verdict(
-            &monitor,
+        self.apply_verdict(ApplyVerdictRequest {
+            monitor: &monitor,
             monitor_id,
             step,
-            reporting_probe_name.map(str::to_string),
+            probe_name: reporting_probe_name.map(str::to_string),
             response,
             verdict,
-            false,
-            None,
+            hold_status: false,
+            agreement: None,
             now,
             evaluation,
             guard,
             summary,
-            configured_dest,
+            configured_destination: configured_dest,
             started,
-            true,
-        )
+            attach_incoming_summary: true,
+        })
         .await
     }
 
@@ -336,15 +338,15 @@ impl PgMonitorEvaluator {
             }
         }
         if let Some(reason) = monitor.pause_reason {
-            self.record_not_evaluated(
-                monitor.project_id,
+            self.record_not_evaluated(NotEvaluatedRecord {
+                project_id: monitor.project_id,
                 monitor_id,
-                &monitor.identity.monitor_type,
-                monitor.keep_response_content,
-                request,
+                monitor_type: &monitor.identity.monitor_type,
+                keep_response_content: monitor.keep_response_content,
+                check_payload: request,
                 reason,
                 now,
-            )
+            })
             .await;
         }
         let monitor = monitor.unless_paused()?;
@@ -408,17 +410,17 @@ impl PgMonitorEvaluator {
             }
         }
         let result = self
-            .judge_check_with_options(
-                &monitor,
+            .judge_check_with_options(JudgeCheckRequest {
+                monitor: &monitor,
                 monitor_id,
-                request,
-                None,
+                response: request,
+                step_id: None,
                 now,
                 evaluation,
                 guard,
                 skipped,
-                only_check || wrote_latest_request,
-            )
+                attach_incoming_summary: only_check || wrote_latest_request,
+            })
             .await?;
         if is_incoming {
             self.mark_heartbeat_evaluated(&monitor, monitor_id, request, &result)
@@ -448,15 +450,15 @@ impl PgMonitorEvaluator {
         }
         let clean_response = strip_agent_credentials(response);
         if let Some(reason) = monitor.pause_reason {
-            self.record_not_evaluated(
-                monitor.project_id,
+            self.record_not_evaluated(NotEvaluatedRecord {
+                project_id: monitor.project_id,
                 monitor_id,
-                &monitor.identity.monitor_type,
-                monitor.keep_response_content,
-                &clean_response,
+                monitor_type: &monitor.identity.monitor_type,
+                keep_response_content: monitor.keep_response_content,
+                check_payload: &clean_response,
                 reason,
                 now,
-            )
+            })
             .await;
         }
         let monitor = monitor.unless_paused()?;
@@ -506,26 +508,28 @@ impl PgMonitorEvaluator {
             }
             let first_step_id =
                 find_step_to_judge(&monitor.steps, None).and_then(|s| stored_id(s.get("id")));
-            self.persist_monitor_metrics(
-                &monitor,
+            self.persist_monitor_metrics(PersistMonitorMetricsInput {
+                monitor: &monitor,
                 monitor_id,
-                None,
-                None,
-                first_step_id.as_deref(),
-                &clean_response,
+                probe_id: None,
+                probe_name: None,
+                step_id: first_step_id.as_deref(),
+                response: &clean_response,
                 now,
-            )
+            })
             .await;
         }
-        self.judge_check(
-            &monitor,
+        self.judge_check_with_options(JudgeCheckRequest {
+            monitor: &monitor,
             monitor_id,
-            &clean_response,
-            None,
+            response: &clean_response,
+            step_id: None,
             now,
             evaluation,
             guard,
-        )
+            skipped: None,
+            attach_incoming_summary: true,
+        })
         .await
     }
 
@@ -549,15 +553,15 @@ impl PgMonitorEvaluator {
             return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
         }
         if let Some(reason) = monitor.pause_reason {
-            self.record_not_evaluated(
-                monitor.project_id,
+            self.record_not_evaluated(NotEvaluatedRecord {
+                project_id: monitor.project_id,
                 monitor_id,
-                &monitor.identity.monitor_type,
-                monitor.keep_response_content,
-                request,
+                monitor_type: &monitor.identity.monitor_type,
+                keep_response_content: monitor.keep_response_content,
+                check_payload: request,
                 reason,
                 now,
-            )
+            })
             .await;
         }
         let monitor = monitor.unless_paused()?;
@@ -583,7 +587,17 @@ impl PgMonitorEvaluator {
             .await?;
         }
         let result = self
-            .judge_check(&monitor, monitor_id, request, None, now, evaluation, guard)
+            .judge_check_with_options(JudgeCheckRequest {
+                monitor: &monitor,
+                monitor_id,
+                response: request,
+                step_id: None,
+                now,
+                evaluation,
+                guard,
+                skipped: None,
+                attach_incoming_summary: true,
+            })
             .await?;
         self.mark_heartbeat_evaluated(&monitor, monitor_id, request, &result)
             .await;
@@ -635,26 +649,28 @@ impl PgMonitorEvaluator {
             let effective_step_id = reported_step_id.clone().or_else(|| {
                 find_step_to_judge(&monitor.steps, None).and_then(|s| stored_id(s.get("id")))
             });
-            self.persist_monitor_metrics(
-                &monitor,
+            self.persist_monitor_metrics(PersistMonitorMetricsInput {
+                monitor: &monitor,
                 monitor_id,
                 probe_id,
-                None,
-                effective_step_id.as_deref(),
+                probe_name: None,
+                step_id: effective_step_id.as_deref(),
                 response,
                 now,
-            )
+            })
             .await;
         }
-        self.judge_check(
-            &monitor,
+        self.judge_check_with_options(JudgeCheckRequest {
+            monitor: &monitor,
             monitor_id,
             response,
-            reported_step_id.as_deref(),
+            step_id: reported_step_id.as_deref(),
             now,
             evaluation,
             guard,
-        )
+            skipped: None,
+            attach_incoming_summary: true,
+        })
         .await
     }
 
@@ -687,20 +703,28 @@ impl PgMonitorEvaluator {
             let effective_step_id = step_id.map(ToString::to_string).or_else(|| {
                 find_step_to_judge(&monitor.steps, step_id).and_then(|s| stored_id(s.get("id")))
             });
-            self.persist_monitor_metrics(
-                &monitor,
+            self.persist_monitor_metrics(PersistMonitorMetricsInput {
+                monitor: &monitor,
                 monitor_id,
-                None,
-                None,
-                effective_step_id.as_deref(),
+                probe_id: None,
+                probe_name: None,
+                step_id: effective_step_id.as_deref(),
                 response,
                 now,
-            )
+            })
             .await;
         }
-        self.judge_check(
-            &monitor, monitor_id, response, step_id, now, evaluation, guard,
-        )
+        self.judge_check_with_options(JudgeCheckRequest {
+            monitor: &monitor,
+            monitor_id,
+            response,
+            step_id,
+            now,
+            evaluation,
+            guard,
+            skipped: None,
+            attach_incoming_summary: true,
+        })
         .await
     }
 
@@ -726,25 +750,32 @@ impl PgMonitorEvaluator {
             return Ok(evaluation);
         }
         self.stamp_first_measured(&monitor, monitor_id, now).await;
-        self.judge_check(
-            &monitor, monitor_id, response, step_id, now, evaluation, guard,
-        )
+        self.judge_check_with_options(JudgeCheckRequest {
+            monitor: &monitor,
+            monitor_id,
+            response,
+            step_id,
+            now,
+            evaluation,
+            guard,
+            skipped: None,
+            attach_incoming_summary: true,
+        })
         .await
     }
 
     /// Best-effort persistence of `oneuptime.monitor.*` / `custom.monitor.*` metrics
     /// to ClickHouse `MetricItemV3` BEFORE evaluating criteria (`#14430` Finding 1).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn persist_monitor_metrics(
-        &self,
-        monitor: &CheckedMonitor,
-        monitor_id: Uuid,
-        probe_id: Option<Uuid>,
-        probe_name: Option<&str>,
-        step_id: Option<&str>,
-        response: &Value,
-        now: DateTime<Utc>,
-    ) {
+    pub(super) async fn persist_monitor_metrics(&self, input: PersistMonitorMetricsInput<'_>) {
+        let PersistMonitorMetricsInput {
+            monitor,
+            monitor_id,
+            probe_id,
+            probe_name,
+            step_id,
+            response,
+            now,
+        } = input;
         let Some(reader) = &self.series_reader else {
             return;
         };
@@ -852,36 +883,21 @@ impl PgMonitorEvaluator {
 
     /// Judges a check against its step's criteria and acts on what was met.
     /// A monitor without steps changes nothing.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn judge_check(
-        &self,
-        monitor: &CheckedMonitor,
-        monitor_id: Uuid,
-        response: &Value,
-        step_id: Option<&str>,
-        now: DateTime<Utc>,
-        evaluation: Evaluation,
-        guard: &EvaluationLockGuard,
-    ) -> Result<Evaluation, EvaluationError> {
-        self.judge_check_with_options(
-            monitor, monitor_id, response, step_id, now, evaluation, guard, None, true,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn judge_check_with_options(
         &self,
-        monitor: &CheckedMonitor,
-        monitor_id: Uuid,
-        response: &Value,
-        step_id: Option<&str>,
-        now: DateTime<Utc>,
-        evaluation: Evaluation,
-        guard: &EvaluationLockGuard,
-        skipped: Option<&SkippedIncomingRequestsNote>,
-        attach_incoming_summary: bool,
+        req: JudgeCheckRequest<'_>,
     ) -> Result<Evaluation, EvaluationError> {
+        let JudgeCheckRequest {
+            monitor,
+            monitor_id,
+            response,
+            step_id,
+            now,
+            evaluation,
+            guard,
+            skipped,
+            attach_incoming_summary,
+        } = req;
         let Some(step) = find_step_to_judge(&monitor.steps, step_id) else {
             return Ok(evaluation);
         };
@@ -917,23 +933,23 @@ impl PgMonitorEvaluator {
             Some(pid) => self.lookup_probe_name(pid).await,
             None => None,
         };
-        self.apply_verdict(
+        self.apply_verdict(ApplyVerdictRequest {
             monitor,
             monitor_id,
             step,
             probe_name,
             response,
             verdict,
-            false,
-            None,
+            hold_status: false,
+            agreement: None,
             now,
             evaluation,
             guard,
             summary,
-            configured_dest,
+            configured_destination: configured_dest,
             started,
             attach_incoming_summary,
-        )
+        })
         .await
     }
 

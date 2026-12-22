@@ -1474,16 +1474,16 @@ pub async fn run_openstack_lifecycle_check(
                 OpenStackCollectionErrorCode::InvalidCredential
                     | OpenStackCollectionErrorCode::WrongProjectScope
             ) {
-                deps.backoff.record_failure(
-                    &backoff_key,
-                    deps.clock.now_ms(),
-                    deps.clock.random(),
-                    REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS,
-                    MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS,
-                    classified.code,
-                    classified.message.clone(),
-                    None,
-                );
+                deps.backoff.record_failure(OpenStackBackoffFailure {
+                    key: &backoff_key,
+                    now_ms: deps.clock.now_ms(),
+                    random: deps.clock.random(),
+                    base_in_ms: REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS,
+                    max_in_ms: MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS,
+                    code: classified.code,
+                    message: classified.message.clone(),
+                    presented_certificate: None,
+                });
             }
             return failed_login("keystone", classified.message);
         }

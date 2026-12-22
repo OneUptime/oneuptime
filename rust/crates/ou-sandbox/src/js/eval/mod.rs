@@ -14,6 +14,7 @@ mod string_methods;
 
 pub(crate) use properties::{invalid_assignment_target, is_valid_assignment_target, parse_int};
 
+use array_methods::JsonPrepareOptions;
 use member_and_web::*;
 use properties::*;
 

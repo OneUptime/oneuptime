@@ -737,19 +737,33 @@ impl OpenStackBackoffMemory {
             Some(entry.clone())
         }
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_failure(
-        &self,
-        key: &str,
-        now_ms: i64,
-        random: f64,
-        base_in_ms: u64,
-        max_in_ms: u64,
-        code: OpenStackCollectionErrorCode,
-        message: String,
-        presented_certificate: Option<OpenStackPresentedCertificate>,
-    ) -> OpenStackBackoffEntry {
+/// Backoff parameters and failure metadata for [`OpenStackBackoffMemory::record_failure`].
+#[derive(Debug, Clone)]
+pub struct OpenStackBackoffFailure<'a> {
+    pub key: &'a str,
+    pub now_ms: i64,
+    pub random: f64,
+    pub base_in_ms: u64,
+    pub max_in_ms: u64,
+    pub code: OpenStackCollectionErrorCode,
+    pub message: String,
+    pub presented_certificate: Option<OpenStackPresentedCertificate>,
+}
+
+impl OpenStackBackoffMemory {
+    pub fn record_failure(&self, failure: OpenStackBackoffFailure<'_>) -> OpenStackBackoffEntry {
+        let OpenStackBackoffFailure {
+            key,
+            now_ms,
+            random,
+            base_in_ms,
+            max_in_ms,
+            code,
+            message,
+            presented_certificate,
+        } = failure;
         let mut guard = self.inner.lock();
         let failures = guard.entries.get(key).map(|e| e.failures).unwrap_or(0) + 1;
         let delay = compute_backoff_in_ms(failures, base_in_ms, max_in_ms, random) as i64;

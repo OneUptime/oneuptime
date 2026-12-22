@@ -445,41 +445,44 @@ pub(super) fn narrow_network_device_wildcard_criteria(
     copy
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn judge_criteria_with_recovery(
+struct CriteriaRecoveryInput<'a> {
+    step_id: &'a str,
+    step_scope: &'a MonitorStepSeriesScope,
+    response: &'a Value,
+    eval_criteria: &'a Map<String, Value>,
+    original_criteria: &'a Map<String, Value>,
+    series_fingerprint: Option<&'a str>,
+}
+
+async fn judge_criteria_with_recovery(
     ctx: &AsyncJudgeContext<'_>,
-    step_id: &str,
-    step_scope: &MonitorStepSeriesScope,
-    response: &Value,
-    eval_criteria: &Map<String, Value>,
-    original_criteria: &Map<String, Value>,
-    series_fingerprint: Option<&str>,
+    input: &CriteriaRecoveryInput<'_>,
     match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
     seen_history_keys: &mut HashSet<String>,
 ) -> Result<(Option<String>, MonitorEvaluationCriteriaResult), NotJudged> {
     let (mut filters_met, mut crit_result) = judge_criteria_async(
         ctx,
-        step_id,
-        step_scope,
-        response,
-        eval_criteria,
+        input.step_id,
+        input.step_scope,
+        input.response,
+        input.eval_criteria,
         match_history_checks,
         seen_history_keys,
     )
     .await?;
 
     if filters_met.is_none()
-        && crate::retry_hints::has_recovery_condition(original_criteria)
-        && ctx
-            .criteria_in_effect
-            .is_some_and(|cie| cie.is_in_effect_for_series(original_criteria, series_fingerprint))
+        && crate::retry_hints::has_recovery_condition(input.original_criteria)
+        && ctx.criteria_in_effect.is_some_and(|cie| {
+            cie.is_in_effect_for_series(input.original_criteria, input.series_fingerprint)
+        })
     {
-        let recovery_criteria = to_recovery_criteria(eval_criteria);
+        let recovery_criteria = to_recovery_criteria(input.eval_criteria);
         let (rec_met, rec_result) = judge_criteria_async(
             ctx,
-            step_id,
-            step_scope,
-            response,
+            input.step_id,
+            input.step_scope,
+            input.response,
             &recovery_criteria,
             match_history_checks,
             seen_history_keys,
@@ -551,6 +554,22 @@ fn skipped_inactive_criteria_result(
     }
 }
 
+struct PerSeriesStepInput<'a> {
+    ctx: &'a AsyncJudgeContext<'a>,
+    step: &'a Map<String, Value>,
+    step_id: &'a str,
+    step_scope: &'a MonitorStepSeriesScope,
+    instances: &'a [&'a Map<String, Value>],
+    response: &'a Value,
+}
+
+struct PerSeriesStepOut<'a> {
+    verdict: &'a mut StepVerdict,
+    summary: &'a mut MonitorEvaluationSummary,
+    match_history_checks: &'a mut Vec<(String, bool, DateTime<Utc>)>,
+    seen_history_keys: &'a mut HashSet<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn judge_step_per_series(
     ctx: &AsyncJudgeContext<'_>,
@@ -564,90 +583,59 @@ pub(super) async fn judge_step_per_series(
     match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
     seen_history_keys: &mut HashSet<String>,
 ) -> Result<bool, NotJudged> {
-    // Mode A: Server monitor with `*` wildcard disk path (`#14430`).
-    if judge_step_server_wildcard_disks(
+    let input = PerSeriesStepInput {
         ctx,
         step,
         step_id,
         step_scope,
         instances,
         response,
+    };
+    let mut out = PerSeriesStepOut {
         verdict,
         summary,
         match_history_checks,
         seen_history_keys,
-    )
-    .await?
-    {
+    };
+
+    // Mode A: Server monitor with `*` wildcard disk path (`#14430`).
+    if judge_step_server_wildcard_disks(&input, &mut out).await? {
         return Ok(true);
     }
 
     // Mode A2: Network Device `*` wildcard per-entity fan-out for interfaces, SNMP table rows,
     // and optical transceivers (`PerEntityCriteriaFanOut`, `#14433` Finding 4).
-    if judge_step_network_device_wildcards(
-        ctx,
-        step,
-        step_id,
-        step_scope,
-        instances,
-        response,
-        verdict,
-        summary,
-        match_history_checks,
-        seen_history_keys,
-    )
-    .await?
-    {
+    if judge_step_network_device_wildcards(&input, &mut out).await? {
         return Ok(true);
     }
 
     // Mode B: Metric / Infrastructure `seriesBreakdown` (`#14431`).
-    if judge_step_metric_series_breakdown(
-        ctx,
-        step,
-        step_id,
-        step_scope,
-        instances,
-        response,
-        verdict,
-        summary,
-        match_history_checks,
-        seen_history_keys,
-    )
-    .await?
-    {
+    if judge_step_metric_series_breakdown(&input, &mut out).await? {
         return Ok(true);
     }
 
     // Mode C: Logs / Traces `groupBreakdown` or `resolvedByAttributes` (`#14431`).
-    judge_step_logs_or_traces_group_breakdown(
+    judge_step_logs_or_traces_group_breakdown(&input, &mut out).await
+}
+
+async fn judge_step_server_wildcard_disks(
+    input: &PerSeriesStepInput<'_>,
+    out: &mut PerSeriesStepOut<'_>,
+) -> Result<bool, NotJudged> {
+    let PerSeriesStepInput {
         ctx,
         step,
         step_id,
         step_scope,
         instances,
         response,
+    } = *input;
+    let PerSeriesStepOut {
         verdict,
         summary,
         match_history_checks,
         seen_history_keys,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn judge_step_server_wildcard_disks(
-    ctx: &AsyncJudgeContext<'_>,
-    step: &Map<String, Value>,
-    step_id: &str,
-    step_scope: &MonitorStepSeriesScope,
-    instances: &[&Map<String, Value>],
-    response: &Value,
-    verdict: &mut StepVerdict,
-    summary: &mut MonitorEvaluationSummary,
-    match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
-    seen_history_keys: &mut HashSet<String>,
-) -> Result<bool, NotJudged> {
+    } = out;
     if ctx.monitor.monitor_type != monitor_type::SERVER
         || response.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true))
         || !instances.iter().any(|c| {
@@ -708,12 +696,14 @@ async fn judge_step_server_wildcard_disks(
                 let fp = compute_series_fingerprint(&labels);
                 let (filters_met, crit_result) = judge_criteria_with_recovery(
                     ctx,
-                    step_id,
-                    step_scope,
-                    response,
-                    &narrowed,
-                    criteria,
-                    Some(&fp),
+                    &CriteriaRecoveryInput {
+                        step_id,
+                        step_scope,
+                        response,
+                        eval_criteria: &narrowed,
+                        original_criteria: criteria,
+                        series_fingerprint: Some(&fp),
+                    },
                     match_history_checks,
                     seen_history_keys,
                 )
@@ -746,12 +736,14 @@ async fn judge_step_server_wildcard_disks(
         } else {
             let (filters_met, crit_result) = judge_criteria_with_recovery(
                 ctx,
-                step_id,
-                step_scope,
-                response,
-                criteria,
-                criteria,
-                Some(WHOLE_MONITOR_FINGERPRINT),
+                &CriteriaRecoveryInput {
+                    step_id,
+                    step_scope,
+                    response,
+                    eval_criteria: criteria,
+                    original_criteria: criteria,
+                    series_fingerprint: Some(WHOLE_MONITOR_FINGERPRINT),
+                },
                 match_history_checks,
                 seen_history_keys,
             )
@@ -781,19 +773,24 @@ async fn judge_step_server_wildcard_disks(
     Ok(true)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn judge_step_network_device_wildcards(
-    ctx: &AsyncJudgeContext<'_>,
-    step: &Map<String, Value>,
-    step_id: &str,
-    step_scope: &MonitorStepSeriesScope,
-    instances: &[&Map<String, Value>],
-    response: &Value,
-    verdict: &mut StepVerdict,
-    summary: &mut MonitorEvaluationSummary,
-    match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
-    seen_history_keys: &mut HashSet<String>,
+    input: &PerSeriesStepInput<'_>,
+    out: &mut PerSeriesStepOut<'_>,
 ) -> Result<bool, NotJudged> {
+    let PerSeriesStepInput {
+        ctx,
+        step,
+        step_id,
+        step_scope,
+        instances,
+        response,
+    } = *input;
+    let PerSeriesStepOut {
+        verdict,
+        summary,
+        match_history_checks,
+        seen_history_keys,
+    } = out;
     if ctx.monitor.monitor_type != monitor_type::NETWORK_DEVICE
         || !response.get("snmpTrapResponse").is_none_or(Value::is_null)
         || response.get("isStalePoll") == Some(&Value::Bool(true))
@@ -852,12 +849,14 @@ async fn judge_step_network_device_wildcards(
                 let fp = compute_series_fingerprint(&ent.labels);
                 let (filters_met, crit_result) = judge_criteria_with_recovery(
                     ctx,
-                    step_id,
-                    step_scope,
-                    response,
-                    &narrowed,
-                    criteria,
-                    Some(&fp),
+                    &CriteriaRecoveryInput {
+                        step_id,
+                        step_scope,
+                        response,
+                        eval_criteria: &narrowed,
+                        original_criteria: criteria,
+                        series_fingerprint: Some(&fp),
+                    },
                     match_history_checks,
                     seen_history_keys,
                 )
@@ -901,12 +900,14 @@ async fn judge_step_network_device_wildcards(
         } else {
             let (filters_met, crit_result) = judge_criteria_with_recovery(
                 ctx,
-                step_id,
-                step_scope,
-                response,
-                criteria,
-                criteria,
-                Some(WHOLE_MONITOR_FINGERPRINT),
+                &CriteriaRecoveryInput {
+                    step_id,
+                    step_scope,
+                    response,
+                    eval_criteria: criteria,
+                    original_criteria: criteria,
+                    series_fingerprint: Some(WHOLE_MONITOR_FINGERPRINT),
+                },
                 match_history_checks,
                 seen_history_keys,
             )
@@ -936,19 +937,24 @@ async fn judge_step_network_device_wildcards(
     Ok(true)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn judge_step_metric_series_breakdown(
-    ctx: &AsyncJudgeContext<'_>,
-    step: &Map<String, Value>,
-    step_id: &str,
-    step_scope: &MonitorStepSeriesScope,
-    instances: &[&Map<String, Value>],
-    response: &Value,
-    verdict: &mut StepVerdict,
-    summary: &mut MonitorEvaluationSummary,
-    match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
-    seen_history_keys: &mut HashSet<String>,
+    input: &PerSeriesStepInput<'_>,
+    out: &mut PerSeriesStepOut<'_>,
 ) -> Result<bool, NotJudged> {
+    let PerSeriesStepInput {
+        ctx,
+        step,
+        step_id,
+        step_scope,
+        instances,
+        response,
+    } = *input;
+    let PerSeriesStepOut {
+        verdict,
+        summary,
+        match_history_checks,
+        seen_history_keys,
+    } = out;
     if !is_metric_backed_monitor_type(ctx.monitor.monitor_type) {
         return Ok(false);
     }
@@ -1050,12 +1056,14 @@ async fn judge_step_metric_series_breakdown(
         for (idx, (fp, labels, context, view)) in series_payloads.iter().enumerate() {
             let (filters_met, crit_result) = judge_criteria_with_recovery(
                 ctx,
-                step_id,
-                step_scope,
-                view,
-                criteria,
-                criteria,
-                Some(fp),
+                &CriteriaRecoveryInput {
+                    step_id,
+                    step_scope,
+                    response: view,
+                    eval_criteria: criteria,
+                    original_criteria: criteria,
+                    series_fingerprint: Some(fp),
+                },
                 match_history_checks,
                 seen_history_keys,
             )
@@ -1107,19 +1115,24 @@ async fn judge_step_metric_series_breakdown(
     Ok(true)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn judge_step_logs_or_traces_group_breakdown(
-    ctx: &AsyncJudgeContext<'_>,
-    step: &Map<String, Value>,
-    step_id: &str,
-    step_scope: &MonitorStepSeriesScope,
-    instances: &[&Map<String, Value>],
-    response: &Value,
-    verdict: &mut StepVerdict,
-    summary: &mut MonitorEvaluationSummary,
-    match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
-    seen_history_keys: &mut HashSet<String>,
+    input: &PerSeriesStepInput<'_>,
+    out: &mut PerSeriesStepOut<'_>,
 ) -> Result<bool, NotJudged> {
+    let PerSeriesStepInput {
+        ctx,
+        step,
+        step_id,
+        step_scope,
+        instances,
+        response,
+    } = *input;
+    let PerSeriesStepOut {
+        verdict,
+        summary,
+        match_history_checks,
+        seen_history_keys,
+    } = out;
     let mtype = ctx.monitor.monitor_type;
     if !matches!(mtype, monitor_type::LOGS | monitor_type::TRACES)
         || (response.get("groupBreakdown").is_none()
@@ -1239,12 +1252,14 @@ async fn judge_step_logs_or_traces_group_breakdown(
         for (idx, (fp, labels, context, view)) in group_payloads.iter().enumerate() {
             let (filters_met, crit_result) = judge_criteria_with_recovery(
                 ctx,
-                step_id,
-                step_scope,
-                view,
-                criteria,
-                criteria,
-                Some(fp),
+                &CriteriaRecoveryInput {
+                    step_id,
+                    step_scope,
+                    response: view,
+                    eval_criteria: criteria,
+                    original_criteria: criteria,
+                    series_fingerprint: Some(fp),
+                },
                 match_history_checks,
                 seen_history_keys,
             )

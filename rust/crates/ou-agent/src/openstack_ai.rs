@@ -420,20 +420,35 @@ fn instance_fields(instance: &OpenStackReachInstance) -> String {
     .join(" ")
 }
 
+/// Inputs for building a normalized [`OpenStackChangeReach`] summary.
+#[derive(Debug, Clone)]
+pub struct OpenStackChangeReachInput<'a> {
+    pub route: &'a str,
+    pub kind: &'a str,
+    pub instances: &'a [OpenStackReachInstance],
+    pub project_names: &'a HashMap<String, String>,
+    pub hosts: &'a [OpenStackReachHost],
+    pub agent: Option<OpenStackReachAgent>,
+    pub left_behind: &'a [OpenStackReachInstance],
+    pub is_complete: bool,
+    pub problems: &'a [String],
+    pub would_be_refused: Option<String>,
+}
+
 /// Builds a normalized [`OpenStackChangeReach`] summary.
-#[allow(clippy::too_many_arguments)]
-pub fn build_openstack_change_reach(
-    route: &str,
-    kind: &str,
-    instances: &[OpenStackReachInstance],
-    project_names: &HashMap<String, String>,
-    hosts: &[OpenStackReachHost],
-    agent: Option<OpenStackReachAgent>,
-    left_behind: &[OpenStackReachInstance],
-    is_complete: bool,
-    problems: &[String],
-    would_be_refused: Option<String>,
-) -> OpenStackChangeReach {
+pub fn build_openstack_change_reach(input: OpenStackChangeReachInput<'_>) -> OpenStackChangeReach {
+    let OpenStackChangeReachInput {
+        route,
+        kind,
+        instances,
+        project_names,
+        hosts,
+        agent,
+        left_behind,
+        is_complete,
+        problems,
+        would_be_refused,
+    } = input;
     let mut counts: HashMap<String, usize> = HashMap::new();
     for inst in instances {
         if let Some(pid) = &inst.project_id {

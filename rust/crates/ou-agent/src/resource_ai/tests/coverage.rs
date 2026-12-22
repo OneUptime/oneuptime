@@ -4,6 +4,7 @@
 use super::super::executor::{
     execute_proxmox_api_command, execute_resource_guarded_command,
     handle_resource_command_job_with_env, run_resource_ai_loop, RecentJobs,
+    ResourceCommandJobOptions,
 };
 use super::super::*;
 use crate::framework::CollectorContext;
@@ -286,10 +287,12 @@ async fn handle_resource_command_job_stops_before_and_during_execution() -> Test
         &env,
         &client,
         &job,
-        Some("r1"),
-        &[],
-        Some("echo"),
-        Duration::from_millis(50),
+        ResourceCommandJobOptions {
+            agent_resource_id: Some("r1"),
+            executor_protected_targets: &[],
+            program_override: Some("echo"),
+            job_heartbeat_interval: Duration::from_millis(50),
+        },
     )
     .await?;
     assert!(!out1.success);
@@ -329,10 +332,12 @@ async fn handle_resource_command_job_stops_before_and_during_execution() -> Test
         &env,
         &client,
         &slow_job,
-        Some("r1"),
-        &[],
-        Some(sleeper_str.as_str()),
-        Duration::from_millis(40),
+        ResourceCommandJobOptions {
+            agent_resource_id: Some("r1"),
+            executor_protected_targets: &[],
+            program_override: Some(sleeper_str.as_str()),
+            job_heartbeat_interval: Duration::from_millis(40),
+        },
     )
     .await?;
     assert!(!out2.success);

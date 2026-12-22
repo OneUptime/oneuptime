@@ -672,20 +672,31 @@ fn interface_index(interface: &str) -> Option<u32> {
         })
 }
 
+/// Collected DNSSEC artifacts evaluated by [`evaluate_dnssec`] / [`evaluate_dnssec_with_options`].
+#[derive(Debug, Clone)]
+pub struct DnssecEvaluationInput<'a> {
+    pub domain_name: &'a str,
+    pub dnskeys: Vec<DnssecKeyRecord>,
+    pub parent_ds_records: Vec<DnssecDsRecord>,
+    pub rrsigs: Vec<DnssecRrsigRecord>,
+    pub resolver_checks: Vec<DnssecResolverCheck>,
+    pub nameserver_checks: Vec<DnssecNameserverCheck>,
+    pub response_time_in_ms: f64,
+    pub now: DateTime<Utc>,
+}
+
 /// Evaluates DNSSEC chain validity, earliest RRSIG expiry, resolver AD consensus,
 /// and nameserver SOA consistency from collected DNSSEC artifacts.
-#[allow(clippy::too_many_arguments)]
-pub fn evaluate_dnssec(
-    domain_name: &str,
-    dnskeys: Vec<DnssecKeyRecord>,
-    parent_ds_records: Vec<DnssecDsRecord>,
-    rrsigs: Vec<DnssecRrsigRecord>,
-    resolver_checks: Vec<DnssecResolverCheck>,
-    nameserver_checks: Vec<DnssecNameserverCheck>,
-    response_time_in_ms: f64,
-    now: DateTime<Utc>,
+pub fn evaluate_dnssec(input: DnssecEvaluationInput<'_>) -> DnssecMonitorResponse {
+    evaluate_dnssec_with_options(input, true)
+}
+
+/// Evaluates DNSSEC artifacts while honoring `check_nameserver_consistency` (`DnssecMonitor.ts`).
+pub fn evaluate_dnssec_with_options(
+    input: DnssecEvaluationInput<'_>,
+    check_nameserver_consistency: bool,
 ) -> DnssecMonitorResponse {
-    evaluate_dnssec_with_options(
+    let DnssecEvaluationInput {
         domain_name,
         dnskeys,
         parent_ds_records,
@@ -694,23 +705,7 @@ pub fn evaluate_dnssec(
         nameserver_checks,
         response_time_in_ms,
         now,
-        true,
-    )
-}
-
-/// Evaluates DNSSEC artifacts while honoring `check_nameserver_consistency` (`DnssecMonitor.ts`).
-#[allow(clippy::too_many_arguments)]
-pub fn evaluate_dnssec_with_options(
-    domain_name: &str,
-    dnskeys: Vec<DnssecKeyRecord>,
-    parent_ds_records: Vec<DnssecDsRecord>,
-    rrsigs: Vec<DnssecRrsigRecord>,
-    resolver_checks: Vec<DnssecResolverCheck>,
-    nameserver_checks: Vec<DnssecNameserverCheck>,
-    response_time_in_ms: f64,
-    now: DateTime<Utc>,
-    check_nameserver_consistency: bool,
-) -> DnssecMonitorResponse {
+    } = input;
     // Matches `DnssecMonitor.ts`: a zone is signed if it publishes DNSKEY records.
     let is_zone_signed = !dnskeys.is_empty();
     let is_parent_ds_present = !parent_ds_records.is_empty();
@@ -1060,14 +1055,16 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
     let all_resolvers_failed =
         !resolver_checks.is_empty() && resolver_checks.iter().all(|c| c.error.is_some());
     let mut resp = evaluate_dnssec_with_options(
-        domain,
-        dnskeys,
-        ds_records,
-        rrsigs,
-        resolver_checks,
-        nameserver_checks,
-        elapsed_ms,
-        Utc::now(),
+        DnssecEvaluationInput {
+            domain_name: domain,
+            dnskeys,
+            parent_ds_records: ds_records,
+            rrsigs,
+            resolver_checks,
+            nameserver_checks,
+            response_time_in_ms: elapsed_ms,
+            now: Utc::now(),
+        },
         check_nameserver_consistency_enabled,
     );
     if budget.ran_out_of_time

@@ -419,34 +419,42 @@ pub fn trim_dbt_run_results(run_results: &Value) -> Value {
     Value::Object(out)
 }
 
+/// Inputs for building a deploy / change-event payload (`DeployCommands.ts`).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ChangeEventInput<'a> {
+    pub event_type: &'a str,
+    pub title: Option<&'a str>,
+    pub service: Option<&'a str>,
+    pub service_version: Option<&'a str>,
+    pub previous_version: Option<&'a str>,
+    pub commit: Option<&'a str>,
+    pub repository: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    pub pull_request: Option<&'a str>,
+    pub environment: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub time: Option<&'a str>,
+    pub attributes: &'a [(String, String)],
+}
+
 /// Builds a deploy / change-event payload matching `DeployCommands.ts`: its keys in the order
 /// `buildDeployEvent` sets them, and the attributes in the order given (`attributes[key] =
 /// value`: an attribute given twice keeps its first place and its last value).
-#[allow(clippy::too_many_arguments)]
-pub fn build_change_event(
-    event_type: &str,
-    title: Option<&str>,
-    service: Option<&str>,
-    service_version: Option<&str>,
-    previous_version: Option<&str>,
-    commit: Option<&str>,
-    repository: Option<&str>,
-    branch: Option<&str>,
-    pull_request: Option<&str>,
-    environment: Option<&str>,
-    description: Option<&str>,
-    time: Option<&str>,
-    attributes: &[(String, String)],
-) -> Result<JsValue, CliError> {
+pub fn build_change_event(input: ChangeEventInput<'_>) -> Result<JsValue, CliError> {
     // `(options.type || "deployment").trim() || "deployment"`.
-    let event_type = match ou_config::js::trim(event_type) {
+    let event_type = match ou_config::js::trim(input.event_type) {
         "" => "deployment",
         given => given,
     };
-    let version = service_version
+    let version = input
+        .service_version
         .map(ou_config::js::trim)
         .filter(|v| !v.is_empty());
-    let resolved_title = match title.map(ou_config::js::trim).filter(|s| !s.is_empty()) {
+    let resolved_title = match input
+        .title
+        .map(ou_config::js::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(t) => t.to_string(),
         None if event_type != "deployment" => {
             return Err(CliError::new(format!(
@@ -461,21 +469,21 @@ pub fn build_change_event(
     event.insert("title", JsValue::String(resolved_title));
     event.insert("eventType", JsValue::String(event_type.to_string()));
     for (k, v) in [
-        ("serviceName", service),
-        ("description", description),
-        ("version", service_version),
-        ("previousVersion", previous_version),
-        ("commit", commit),
-        ("repository", repository),
-        ("branch", branch),
-        ("pullRequest", pull_request),
-        ("environment", environment),
+        ("serviceName", input.service),
+        ("description", input.description),
+        ("version", input.service_version),
+        ("previousVersion", input.previous_version),
+        ("commit", input.commit),
+        ("repository", input.repository),
+        ("branch", input.branch),
+        ("pullRequest", input.pull_request),
+        ("environment", input.environment),
     ] {
         if let Some(val) = v.map(ou_config::js::trim).filter(|s| !s.is_empty()) {
             event.insert(k, JsValue::String(val.to_string()));
         }
     }
-    if let Some(t) = time.filter(|t| !t.is_empty()) {
+    if let Some(t) = input.time.filter(|t| !t.is_empty()) {
         let instant = crate::js_date::parse(t).ok_or_else(|| {
             CliError::new(format!(
                 "--time takes a date and time, such as 2026-10-19T10:00:00Z, and \"{t}\" is not one."
@@ -486,9 +494,9 @@ pub fn build_change_event(
             JsValue::String(crate::js_date::to_iso_string(&instant)),
         );
     }
-    if !attributes.is_empty() {
+    if !input.attributes.is_empty() {
         let mut given = JsObject::new();
-        for (key, value) in attributes {
+        for (key, value) in input.attributes {
             given.insert(key.as_str(), JsValue::String(value.clone()));
         }
         event.insert("attributes", JsValue::Object(given));
@@ -704,21 +712,11 @@ mod tests {
 
     #[test]
     fn change_event_refuses_a_time_that_is_not_iso_8601() -> TestResult {
-        let err = build_change_event(
-            "deployment",
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some("yesterday"),
-            &[],
-        )
+        let err = build_change_event(ChangeEventInput {
+            event_type: "deployment",
+            time: Some("yesterday"),
+            ..ChangeEventInput::default()
+        })
         .err()
         .ok_or("an invalid time must be refused")?;
         assert_eq!(
@@ -1044,21 +1042,18 @@ mod tests {
             ]
         );
 
-        let ev = build_change_event(
-            "deployment",
-            None,
-            Some("api"),
-            Some("1.2.3"),
-            Some("1.2.2"),
-            Some("abc"),
-            None,
-            Some("main"),
-            None,
-            Some("prod"),
-            None,
-            Some("2026-12-11T00:00:00Z"),
-            &attrs,
-        )?;
+        let ev = build_change_event(ChangeEventInput {
+            event_type: "deployment",
+            service: Some("api"),
+            service_version: Some("1.2.3"),
+            previous_version: Some("1.2.2"),
+            commit: Some("abc"),
+            branch: Some("main"),
+            environment: Some("prod"),
+            time: Some("2026-12-11T00:00:00Z"),
+            attributes: &attrs,
+            ..ChangeEventInput::default()
+        })?;
         assert_eq!(
             ev.get("title").and_then(JsValue::as_str),
             Some("Deploy 1.2.3")
@@ -1076,28 +1071,22 @@ mod tests {
             "2=two".into(),
             "team=checkout".into(),
         ])?;
-        let ev = build_change_event(
-            "config",
-            Some("Flags"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some("Turned the flag on"),
-            None,
-            &twice,
-        )?;
+        let ev = build_change_event(ChangeEventInput {
+            event_type: "config",
+            title: Some("Flags"),
+            description: Some("Turned the flag on"),
+            attributes: &twice,
+            ..ChangeEventInput::default()
+        })?;
         assert_eq!(
             ev.to_string(),
             r#"{"title":"Flags","eventType":"config","description":"Turned the flag on","attributes":{"2":"two","team":"checkout"}}"#
         );
-        assert!(build_change_event(
-            "config", None, None, None, None, None, None, None, None, None, None, None, &attrs
-        )
+        assert!(build_change_event(ChangeEventInput {
+            event_type: "config",
+            attributes: &attrs,
+            ..ChangeEventInput::default()
+        })
         .is_err());
 
         // dbt trim

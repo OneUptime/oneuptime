@@ -805,7 +805,7 @@ use formatting::*;
 pub use formatting::{
     email_message_fingerprint, extract_email_thread_fingerprints, is_auto_reply_email,
 };
-pub use store::MonitorRecords;
+pub use store::{EmailReplyNote, MonitorRecords};
 
 #[cfg(test)]
 mod tests {
