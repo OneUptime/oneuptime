@@ -1,5 +1,7 @@
 //! Helper methods for `RecordHooks` (`Incident` and `Alert` create/update/delete side effects).
 
+use std::collections::HashMap;
+
 use super::*;
 
 impl RecordHooks {
@@ -1057,21 +1059,10 @@ pub(super) async fn starting_postmortem_status(
 /// published, a draft once it has a note, else not started; not started where the project has
 /// no completed or draft status.
 pub(super) fn postmortem_status_among(statuses: &[PgRow], data: &PgRow) -> Option<String> {
-    let note = match data.get("postmortemNote") {
-        Some(Value::String(note)) => {
-            js::trim(&note.replace("\r\n", "\n").replace('\r', "\n")).to_string()
-        }
-        _ => String::new(),
-    };
+    let note = normalize_postmortem_note(data.get("postmortemNote"));
     let is_published =
         to_stored_boolean(data.get("showPostmortemOnStatusPage")) == Some(true) && !note.is_empty();
-    let pick = |flag: &str| {
-        first_flagged(
-            statuses,
-            |row| row.get(flag) == Some(&json!(true)),
-            |row| (row.get("order").and_then(list_order), id_of(row, "_id")),
-        )
-    };
+    let pick = |flag: &str| pick_flagged_postmortem_status(statuses, flag);
     let status = if is_published {
         pick("isCompletedStatus").or_else(|| pick("isNotStartedStatus"))
     } else if !note.is_empty() {
@@ -1080,6 +1071,236 @@ pub(super) fn postmortem_status_among(statuses: &[PgRow], data: &PgRow) -> Optio
         pick("isNotStartedStatus")
     };
     status.map(|row| id_of(row, "_id"))
+}
+
+/// Progress bucket of an incident's postmortem status (`PostmortemProgress` in
+/// `Common/Utils/Incident/PostmortemStatus.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PostmortemProgress {
+    NotStarted,
+    InProgress,
+    Done,
+}
+
+/// `IncidentPostmortemPublication.isWrittenBy`: whether an update writes the note or the
+/// status-page publish switch.
+pub(super) fn is_postmortem_written_by(data: &PgRow) -> bool {
+    data.contains_key("postmortemNote") || data.contains_key("showPostmortemOnStatusPage")
+}
+
+/// `PostmortemStatusUtil.isStatusWrittenBy`: whether an update explicitly writes the
+/// postmortem's status under either key (`postmortemStatusId` or `postmortemStatus`).
+pub(super) fn is_postmortem_status_written_by(data: &PgRow) -> bool {
+    POSTMORTEM_STATUS_KEYS
+        .iter()
+        .any(|key| data.contains_key(*key))
+}
+
+fn normalize_postmortem_note(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(note)) => {
+            js::trim(&note.replace("\r\n", "\n").replace('\r', "\n")).to_string()
+        }
+        _ => String::new(),
+    }
+}
+
+fn pick_flagged_postmortem_status<'a>(statuses: &'a [PgRow], flag: &str) -> Option<&'a PgRow> {
+    first_flagged(
+        statuses,
+        |row| row.get(flag) == Some(&json!(true)),
+        |row| (row.get("order").and_then(list_order), id_of(row, "_id")),
+    )
+}
+
+fn postmortem_is_published(note: Option<&Value>, show: Option<&Value>) -> bool {
+    to_stored_boolean(show) == Some(true) && !normalize_postmortem_note(note).is_empty()
+}
+
+fn postmortem_state_after_update(stored: Option<&PgRow>, written: &PgRow) -> (bool, String) {
+    let show_after = if written.contains_key("showPostmortemOnStatusPage") {
+        to_stored_boolean(written.get("showPostmortemOnStatusPage")) == Some(true)
+    } else {
+        stored.and_then(|row| to_stored_boolean(row.get("showPostmortemOnStatusPage")))
+            == Some(true)
+    };
+    let note_after = if written.contains_key("postmortemNote") {
+        normalize_postmortem_note(written.get("postmortemNote"))
+    } else {
+        normalize_postmortem_note(stored.and_then(|row| row.get("postmortemNote")))
+    };
+    (show_after, note_after)
+}
+
+fn is_postmortem_published_by_update(stored: Option<&PgRow>, written: &PgRow) -> bool {
+    let was_published = stored.is_some_and(|row| {
+        postmortem_is_published(
+            row.get("postmortemNote"),
+            row.get("showPostmortemOnStatusPage"),
+        )
+    });
+    let (show_after, note_after) = postmortem_state_after_update(stored, written);
+    !was_published && show_after && !note_after.is_empty()
+}
+
+fn is_postmortem_note_started_by_update(stored: Option<&PgRow>, written: &PgRow) -> bool {
+    if !written.contains_key("postmortemNote") {
+        return false;
+    }
+    let had_note =
+        stored.is_some_and(|row| !normalize_postmortem_note(row.get("postmortemNote")).is_empty());
+    let (_, note_after) = postmortem_state_after_update(stored, written);
+    !had_note && !note_after.is_empty()
+}
+
+/// `PostmortemStatusUtil.getProgress`: classifies `status_id` by where it sits relative to the
+/// project's built-in `Draft` and `Completed` statuses (`getStateListReachedBuiltIn`).
+fn postmortem_progress(statuses: &[PgRow], status_id: Option<&str>) -> Option<PostmortemProgress> {
+    let sid = status_id.map(str::trim).unwrap_or_default();
+    if sid.is_empty() {
+        return Some(PostmortemProgress::NotStarted);
+    }
+    let row = statuses
+        .iter()
+        .find(|candidate| id_of(candidate, "_id").eq_ignore_ascii_case(sid))?;
+    let Some(row_order) = row.get("order").and_then(list_order) else {
+        return Some(PostmortemProgress::NotStarted);
+    };
+    if let Some(completed_order) = pick_flagged_postmortem_status(statuses, "isCompletedStatus")
+        .and_then(|s| s.get("order").and_then(list_order))
+    {
+        if row_order >= completed_order {
+            return Some(PostmortemProgress::Done);
+        }
+    }
+    if let Some(draft_order) = pick_flagged_postmortem_status(statuses, "isDraftStatus")
+        .and_then(|s| s.get("order").and_then(list_order))
+    {
+        if row_order >= draft_order {
+            return Some(PostmortemProgress::InProgress);
+        }
+    }
+    Some(PostmortemProgress::NotStarted)
+}
+
+/// `PostmortemStatusUtil.getAutomaticMove`: returns the target `IncidentPostmortemStatus._id`
+/// to advance an incident to after an update, or `None` if it should remain unchanged.
+pub(super) fn automatic_postmortem_status_move(
+    statuses: &[PgRow],
+    stored: Option<&PgRow>,
+    written: &PgRow,
+    status_id_before: Option<&str>,
+) -> Option<String> {
+    if is_postmortem_status_written_by(written) {
+        return None;
+    }
+    let progress = postmortem_progress(statuses, status_id_before)?;
+    let target = if is_postmortem_published_by_update(stored, written) {
+        (progress != PostmortemProgress::Done)
+            .then(|| pick_flagged_postmortem_status(statuses, "isCompletedStatus"))
+            .flatten()
+    } else if progress == PostmortemProgress::NotStarted
+        && is_postmortem_note_started_by_update(stored, written)
+    {
+        pick_flagged_postmortem_status(statuses, "isDraftStatus")
+    } else {
+        None
+    }?;
+    let target_id = id_of(target, "_id");
+    if target_id.is_empty()
+        || status_id_before.is_some_and(|before| before.trim().eq_ignore_ascii_case(&target_id))
+    {
+        return None;
+    }
+    Some(target_id)
+}
+
+/// `IncidentService.movePostmortemStatusAfterUpdate`: hook-free compare-and-set advancing
+/// `postmortemStatusId` from `status_id_before` to `Draft` (first note written) or `Completed`
+/// (postmortem published on status page) unless the update explicitly set `postmortemStatusId`.
+pub(super) async fn move_postmortem_status_after_update(
+    ctx: HookContext<'_>,
+    incident_id: Uuid,
+    project_id: &str,
+    written: &PgRow,
+    before_row: Option<&PgRow>,
+    statuses_by_project: &mut HashMap<String, Vec<PgRow>>,
+) -> Result<(), DbError> {
+    if is_postmortem_status_written_by(written) {
+        return Ok(());
+    }
+    let status_id_before: Option<String> = match before_row {
+        Some(row) => {
+            let sid = id_of(row, "postmortemStatusId");
+            (!sid.is_empty()).then_some(sid)
+        }
+        None => {
+            let select = columns(&["postmortemStatusId"]);
+            let current = ctx
+                .service
+                .find_one_by_id(
+                    ctx.table,
+                    incident_id,
+                    Some(&select),
+                    &InteractionProps::root(),
+                )
+                .await?;
+            let Some(row) = current else {
+                return Ok(());
+            };
+            let sid = id_of(&row, "postmortemStatusId");
+            (!sid.is_empty()).then_some(sid)
+        }
+    };
+    let project_key = project_id.to_lowercase();
+    if !statuses_by_project.contains_key(&project_key) {
+        let fetched = read(
+            ctx,
+            "IncidentPostmortemStatus",
+            object([("projectId", json!(project_id))]),
+            &[
+                "_id",
+                "name",
+                "order",
+                "isNotStartedStatus",
+                "isDraftStatus",
+                "isCompletedStatus",
+                "isArchived",
+            ],
+            Some(("order", "ASC")),
+        )
+        .await?;
+        statuses_by_project.insert(project_key.clone(), fetched);
+    }
+    let Some(statuses) = statuses_by_project.get(&project_key) else {
+        return Ok(());
+    };
+    let Some(target_id) = automatic_postmortem_status_move(
+        statuses,
+        before_row,
+        written,
+        status_id_before.as_deref(),
+    ) else {
+        return Ok(());
+    };
+    let mut query = Map::new();
+    query.insert("_id".to_string(), json!(incident_id.to_string()));
+    query.insert(
+        "postmortemStatusId".to_string(),
+        match status_id_before.as_deref() {
+            Some(id) => json!(id),
+            None => Value::Null,
+        },
+    );
+    let mut update_data = Map::new();
+    update_data.insert("postmortemStatusId".to_string(), json!(target_id));
+    let mut root_no_hooks = InteractionProps::root();
+    root_no_hooks.ignore_hooks = true;
+    let _ = ctx
+        .service
+        .update_by(ctx.table, UpdateBy::new(query, update_data, root_no_hooks))
+        .await?;
+    Ok(())
 }
 
 /// Node's `changeIncidentState` / `changeAlertState`, as `onCreateSuccess` runs them: the new

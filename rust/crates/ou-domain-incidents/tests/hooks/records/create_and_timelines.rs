@@ -1,5 +1,7 @@
 use super::*;
+use ou_db_pg::UpdateBy;
 use ou_runtime::app_metrics::notification::TRIGGER_COUNT;
+use serde_json::Map;
 
 /// `IncidentService`'s and `AlertService`'s `onCreateSuccess`: each record that notifies people
 /// is counted for whoever runs OneUptime (`notification.trigger.count`): one a person created as
@@ -575,6 +577,162 @@ async fn an_incidents_postmortem_starts_where_its_note_is() -> TestResult {
         let created = create(&service, "Incident", data, &ada).await?;
         assert_eq!(created["postmortemStatusId"], json!(status), "{postmortem}");
     }
+    Ok(())
+}
+
+/// Regression test for #16424 (`R2-T7-07` / `IncidentService.movePostmortemStatusAfterUpdate`):
+/// updating `postmortemNote` or `showPostmortemOnStatusPage` automatically advances
+/// `postmortemStatusId` (`Not Started` -> `Draft` -> `Completed`), never moves backwards or
+/// overrides `Done` / explicit `postmortemStatusId` updates.
+#[tokio::test]
+async fn an_incidents_postmortem_status_advances_automatically_on_update() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    // Seed a custom "Not Needed" status below Completed (order 4) to verify Done statuses stay put.
+    let not_needed = "11111111-1111-4111-8111-111111111144";
+    sqlx::query(
+        r#"INSERT INTO "IncidentPostmortemStatus"
+           ("_id", version, "projectId", name, slug, color, "order",
+            "isNotStartedStatus", "isDraftStatus", "isCompletedStatus", "isArchived")
+           VALUES ($1::uuid, 1, $2::uuid, 'Not Needed', 'not-needed', '#cccccc', 4,
+                   false, false, false, false)"#,
+    )
+    .bind(not_needed)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let service = records(&pool)?;
+    let ada = member(USER_A);
+    let incident_table = find_table("Incident").ok_or("Incident table missing")?;
+
+    let read_status = |pool: PgPool, incident_id: String| async move {
+        let status: Option<String> = sqlx::query_scalar(
+            r#"SELECT "postmortemStatusId"::text FROM "Incident" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&incident_id)
+        .fetch_one(&pool)
+        .await?;
+        Ok::<_, sqlx::Error>(status)
+    };
+    let update_incident = |incident_id: &str, patch: Value| {
+        let query = Map::from_iter([("_id".to_string(), json!(incident_id))]);
+        let data = patch.as_object().cloned().unwrap_or_default();
+        service.update_by(incident_table, UpdateBy::new(query, data, ada.clone()))
+    };
+
+    // 1. Not Started -> whitespace-only note stays Not Started -> real note advances to Draft
+    //    -> publish advances to Completed -> clearing note / unpublishing never moves backwards.
+    let created = create(
+        &service,
+        "Incident",
+        json!({ "title": "API outage", "incidentSeverityId": SEVERITY }),
+        &ada,
+    )
+    .await?;
+    let inc1 = id(&created);
+    assert_eq!(
+        read_status(pool.clone(), inc1.clone()).await?.as_deref(),
+        Some(NOT_STARTED)
+    );
+
+    update_incident(&inc1, json!({ "postmortemNote": "   \r\n  " })).await?;
+    assert_eq!(
+        read_status(pool.clone(), inc1.clone()).await?.as_deref(),
+        Some(NOT_STARTED)
+    );
+
+    update_incident(
+        &inc1,
+        json!({ "postmortemNote": "Initial draft of root cause." }),
+    )
+    .await?;
+    assert_eq!(
+        read_status(pool.clone(), inc1.clone()).await?.as_deref(),
+        Some(DRAFT)
+    );
+
+    update_incident(&inc1, json!({ "showPostmortemOnStatusPage": true })).await?;
+    assert_eq!(
+        read_status(pool.clone(), inc1.clone()).await?.as_deref(),
+        Some(COMPLETED)
+    );
+
+    update_incident(
+        &inc1,
+        json!({ "showPostmortemOnStatusPage": false, "postmortemNote": "" }),
+    )
+    .await?;
+    assert_eq!(
+        read_status(pool.clone(), inc1.clone()).await?.as_deref(),
+        Some(COMPLETED)
+    );
+
+    // 2. Not Started -> writing note AND publishing together advances directly to Completed.
+    let created2 = create(
+        &service,
+        "Incident",
+        json!({ "title": "DB failover", "incidentSeverityId": SEVERITY }),
+        &ada,
+    )
+    .await?;
+    let inc2 = id(&created2);
+    update_incident(
+        &inc2,
+        json!({ "postmortemNote": "Final report.", "showPostmortemOnStatusPage": true }),
+    )
+    .await?;
+    assert_eq!(
+        read_status(pool.clone(), inc2.clone()).await?.as_deref(),
+        Some(COMPLETED)
+    );
+
+    // 3. Explicit postmortemStatusId override in the same update is preserved (never clobbered).
+    let created3 = create(
+        &service,
+        "Incident",
+        json!({ "title": "Cache blip", "incidentSeverityId": SEVERITY }),
+        &ada,
+    )
+    .await?;
+    let inc3 = id(&created3);
+    update_incident(
+        &inc3,
+        json!({
+            "postmortemNote": "Published but kept in Draft explicitly.",
+            "showPostmortemOnStatusPage": true,
+            "postmortemStatusId": DRAFT,
+        }),
+    )
+    .await?;
+    assert_eq!(
+        read_status(pool.clone(), inc3.clone()).await?.as_deref(),
+        Some(DRAFT)
+    );
+
+    // 4. Done status below Completed ("Not Needed") is never overwritten when publishing.
+    let created4 = create(
+        &service,
+        "Incident",
+        json!({
+            "title": "False alarm",
+            "incidentSeverityId": SEVERITY,
+            "postmortemStatusId": not_needed,
+        }),
+        &ada,
+    )
+    .await?;
+    let inc4 = id(&created4);
+    update_incident(
+        &inc4,
+        json!({ "postmortemNote": "Brief summary", "showPostmortemOnStatusPage": true }),
+    )
+    .await?;
+    assert_eq!(
+        read_status(pool.clone(), inc4.clone()).await?.as_deref(),
+        Some(not_needed)
+    );
+
     Ok(())
 }
 
