@@ -1444,3 +1444,7 @@ mod tests {
         assert_eq!(escape_like("50%_a\\b"), "50\\%\\_a\\\\b");
     }
 }
+
+#[cfg(test)]
+#[path = "reads_coverage_tests.rs"]
+mod coverage_tests;

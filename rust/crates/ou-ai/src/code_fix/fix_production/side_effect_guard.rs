@@ -1302,3 +1302,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "side_effect_guard_tests.rs"]
+mod coverage_tests;

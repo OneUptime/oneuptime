@@ -825,3 +825,7 @@ impl PgClickHouseToolExecutor {
 
     // --- Run-Only Tools ---
 }
+
+#[cfg(test)]
+#[path = "clickhouse_tools_tests.rs"]
+mod coverage_tests;

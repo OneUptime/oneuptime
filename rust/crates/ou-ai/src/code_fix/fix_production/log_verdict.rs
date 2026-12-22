@@ -773,3 +773,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "log_verdict_tests.rs"]
+mod coverage_tests;

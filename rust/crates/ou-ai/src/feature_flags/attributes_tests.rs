@@ -175,3 +175,51 @@ fn feature_flag_attributes_and_comparison_cover_all_signals_and_edges() {
     });
     assert_eq!(healthy.verdict, Verdict::Healthy);
 }
+
+#[test]
+fn select_baseline_and_multiple_regressions_exercise_all_tiebreakers() {
+    let vm = |variant: &str, span_count: u64, error_span_count: u64, p99: f64| VariantMetrics {
+        variant: variant.to_string(),
+        span_count,
+        error_span_count,
+        exception_count: 0,
+        p99_latency_ms: p99,
+        rum_session_count: Some(0),
+        rum_error_session_count: Some(0),
+        provider_name: None,
+        sample_trace_id: None,
+    };
+
+    // Control variant tiebreakers (same priority or different priorities/span_count/name)
+    let controls = vec![vm("off", 100, 1, 10.0), vm("control", 200, 2, 12.0)];
+    let picked = super::select_baseline(&controls);
+    assert_eq!(picked.map(|v| v.variant.as_str()), Some("off"));
+
+    // Non-control healthy variants with tied volume -> tiebreak on error_rate, p99, then variant name
+    let non_controls = vec![
+        vm("v_z", 100, 1, 50.0),
+        vm("v_a", 100, 1, 50.0),
+        vm("v_slower", 100, 1, 90.0),
+        vm("v_err", 100, 2, 10.0),
+    ];
+    let picked_non_ctrl = super::select_baseline(&non_controls);
+    assert_eq!(picked_non_ctrl.map(|v| v.variant.as_str()), Some("v_a"));
+
+    // Multiple regressed variants sorted by severity_score then suspect_variant
+    let multi = compare_variants(CompareInput {
+        flag_key: "multi_reg".to_string(),
+        provider_name: None,
+        service_id: None,
+        service_name: None,
+        sensitivity_multiplier: 1.0,
+        variants: vec![
+            vm("control", 200, 2, 20.0),
+            vm("bad_z", 200, 80, 20.0),
+            vm("bad_a", 200, 80, 20.0),
+        ],
+    });
+    assert_eq!(multi.verdict, Verdict::Regression);
+    assert_eq!(multi.regressions.len(), 2);
+    assert_eq!(multi.regressions[0].suspect_variant, "bad_a");
+    assert_eq!(multi.regressions[1].suspect_variant, "bad_z");
+}

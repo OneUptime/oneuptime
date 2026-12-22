@@ -404,3 +404,7 @@ impl FixProductionVerifier {
         }))
     }
 }
+
+#[cfg(test)]
+#[path = "profile_tests.rs"]
+mod coverage_tests;

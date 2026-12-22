@@ -617,3 +617,7 @@ mod tests {
         assert!(does_global_runner_take_code_fixes(None, None, None, None));
     }
 }
+
+#[cfg(test)]
+#[path = "runners_tests.rs"]
+mod coverage_tests;

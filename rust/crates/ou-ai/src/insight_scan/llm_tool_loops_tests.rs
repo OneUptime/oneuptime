@@ -95,3 +95,44 @@ fn evaluate_tool_loop_data_ranks_tools_merges_turns_and_handles_tiebreakers() {
     assert_eq!(findings[1].service_id, "svc-2");
     assert_eq!(findings[1].detection_mode, DetectionMode::TurnsSpike);
 }
+
+#[test]
+fn evaluate_tool_loop_data_sorts_equal_severity_findings_by_conversations_repeats_multiplier_and_fingerprint(
+) {
+    // Three equal-severity RepeatedToolCall findings with identical conversations & repeats -> fingerprint tiebreak!
+    let conv_rows = vec![
+        ConversationToolSequenceRow {
+            service_id: "svc-z".to_string(),
+            conversation_key: "c1".to_string(),
+            agent_name: "bot".to_string(),
+            model: "gpt-4o".to_string(),
+            provider: "openai".to_string(),
+            sample_trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+            calls: repeated_calls("search", 5, Some("h1")),
+        },
+        ConversationToolSequenceRow {
+            service_id: "svc-a".to_string(),
+            conversation_key: "c2".to_string(),
+            agent_name: "bot".to_string(),
+            model: "gpt-4o".to_string(),
+            provider: "openai".to_string(),
+            sample_trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+            calls: repeated_calls("search", 5, Some("h1")),
+        },
+        ConversationToolSequenceRow {
+            service_id: "svc-m".to_string(),
+            conversation_key: "c3".to_string(),
+            agent_name: "bot".to_string(),
+            model: "gpt-4o".to_string(),
+            provider: "openai".to_string(),
+            sample_trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+            calls: repeated_calls("search", 9, Some("h1")),
+        },
+    ];
+    let findings = evaluate_tool_loop_data(&conv_rows, &[], &HashSet::new(), 1.0);
+    assert_eq!(findings.len(), 3);
+    // svc-m has 9 repeats vs 5 repeats
+    assert_eq!(findings[0].service_id, "svc-m");
+    assert_eq!(findings[1].service_id, "svc-a");
+    assert_eq!(findings[2].service_id, "svc-z");
+}

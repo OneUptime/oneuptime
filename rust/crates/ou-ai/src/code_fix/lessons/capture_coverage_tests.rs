@@ -462,3 +462,29 @@ async fn lesson_capture_enforces_fail_closed_privacy_and_learns_from_gitlab_merg
 
     Ok(())
 }
+
+#[test]
+fn learning_file_of_and_commit_snapshot_convert_commit_files_cleanly() {
+    let cf = ou_code_host::hosts::types::CodeHostCommitFile {
+        path: "src/lib.rs".to_string(),
+        status: "modified".to_string(),
+        additions: Some(12),
+        deletions: Some(3),
+    };
+    let lf = learning_file_of(cf);
+    assert_eq!(lf.path, "src/lib.rs");
+    assert_eq!(lf.additions, 12);
+    assert_eq!(lf.deletions, 3);
+    assert!(lf.patch.is_none());
+
+    let snap = commit_snapshot(LearningCommit {
+        sha: "abc123".to_string(),
+        message: "fix bug".to_string(),
+        author_login: Some("alice".to_string()),
+        author_name: Some("Alice".to_string()),
+        author_email: Some("alice@example.com".to_string()),
+        is_bot: false,
+    });
+    assert_eq!(snap.sha, "abc123");
+    assert_eq!(snap.author_login.as_deref(), Some("alice"));
+}

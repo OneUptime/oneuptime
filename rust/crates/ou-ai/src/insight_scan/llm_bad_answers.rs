@@ -1299,3 +1299,7 @@ mod tests {
         assert!(!reasons.sql.contains("NOT IN"));
     }
 }
+
+#[cfg(test)]
+#[path = "llm_bad_answers_tests.rs"]
+mod coverage_tests;

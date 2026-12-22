@@ -514,3 +514,7 @@ impl FixProductionVerifier {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "telemetry_fix_tests.rs"]
+mod coverage_tests;

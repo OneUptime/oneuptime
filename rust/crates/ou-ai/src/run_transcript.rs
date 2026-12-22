@@ -309,3 +309,7 @@ mod tests {
         assert_eq!(clamped["isTruncated"], json!(true));
     }
 }
+
+#[cfg(test)]
+#[path = "run_transcript_tests.rs"]
+mod coverage_tests;

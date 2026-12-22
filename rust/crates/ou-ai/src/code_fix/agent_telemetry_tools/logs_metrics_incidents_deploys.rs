@@ -1089,3 +1089,7 @@ pub(super) async fn run_recent_deploys(
         lead,
     ))
 }
+
+#[cfg(test)]
+#[path = "logs_metrics_incidents_deploys_tests.rs"]
+mod coverage_tests;

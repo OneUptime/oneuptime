@@ -785,3 +785,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "access_tests.rs"]
+mod coverage_tests;

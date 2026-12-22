@@ -498,3 +498,7 @@ mod tests {
         assert_eq!(normalize_docs_language(Some("xx-unknown")), "en");
     }
 }
+
+#[cfg(test)]
+#[path = "docs_tool_reads_tests.rs"]
+mod coverage_tests;

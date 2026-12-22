@@ -1,12 +1,16 @@
 use ou_db_pg::DbError;
+use serde_json::json;
 
 use super::{
     build_gen_ai_metric_record, normalize_metric_model, normalize_metric_token_counts, CallFailure,
-    GenAiMetricOutcome, GenAiRequestAttributesInput, GenAiResponseAttributesInput,
-    GenAiTelemetrySink, InMemoryGenAiTelemetrySink, LlmCallTelemetry, TracingGenAiTelemetrySink,
+    GenAiMessage, GenAiMetricOutcome, GenAiPart, GenAiRequestAttributesInput,
+    GenAiResponseAttributesInput, GenAiTelemetrySink, GenAiTextPart, GenAiToolCallPart,
+    GenAiToolCallResponsePart, InMemoryGenAiTelemetrySink, LlmCallTelemetry,
+    TracingGenAiTelemetrySink,
 };
 use crate::llm::{
-    LLMCompletionResponse, LLMMessage, LLMUsage, LlmError, LlmType, MessageRole, StopReason,
+    LLMCompletionResponse, LLMMessage, LLMToolCall, LLMUsage, LlmError, LlmType, MessageRole,
+    StopReason,
 };
 
 #[test]
@@ -213,4 +217,79 @@ fn telemetry_sinks_metrics_attributes_and_all_error_types_are_covered() {
         assert_eq!(LlmCallTelemetry::get_error_type(&failure), expected);
         assert!(attrs.contains_key("error.type"));
     }
+}
+
+#[test]
+fn telemetry_message_conversion_and_bounded_json_cover_system_tool_calls_and_tail_drop() {
+    // Exercise MessageRole::System (empty and non-empty), Tool, Assistant with tool calls
+    let msgs = vec![
+        LLMMessage::system(""),
+        LLMMessage::system("You are helpful"),
+        LLMMessage::user("Hello"),
+        LLMMessage {
+            role: MessageRole::Assistant,
+            content: "Checking logs".to_string(),
+            tool_calls: Some(vec![LLMToolCall {
+                id: "tc-1".to_string(),
+                name: "query_logs".to_string(),
+                arguments: serde_json::Map::from_iter([(
+                    "query".to_string(),
+                    json!("x".repeat(400)),
+                )]),
+                arguments_parse_error: None,
+            }]),
+            tool_call_id: None,
+        },
+        LLMMessage {
+            role: MessageRole::Tool,
+            content: "result ".repeat(100),
+            tool_calls: None,
+            tool_call_id: Some("tc-1".to_string()),
+        },
+    ];
+    let gen_msgs: Vec<GenAiMessage> = msgs.iter().map(LlmCallTelemetry::to_message).collect();
+    assert_eq!(gen_msgs[0].role, "system");
+    assert!(gen_msgs[0].parts.is_empty());
+    assert_eq!(gen_msgs[1].parts.len(), 1);
+
+    // Trigger binary search truncation AND tail-drop when max_json_length is very tight!
+    let tight = LlmCallTelemetry::to_bounded_messages_json(&gen_msgs, 220);
+    assert!(tight.len() <= 220);
+
+    let very_tight = LlmCallTelemetry::to_bounded_messages_json(&gen_msgs, 80);
+    assert!(very_tight.starts_with('['));
+
+    // Also test string-typed arguments in GenAiToolCallPart + to_bounded_parts_json
+    let str_arg_msg = GenAiMessage {
+        role: "assistant".to_string(),
+        parts: vec![
+            GenAiPart::ToolCall(GenAiToolCallPart {
+                kind: "tool_call".to_string(),
+                id: "tc-2".to_string(),
+                name: "run".to_string(),
+                arguments: json!("raw-string-arguments"),
+            }),
+            GenAiPart::ToolCallResponse(GenAiToolCallResponsePart {
+                kind: "tool_call_response".to_string(),
+                id: "tc-2".to_string(),
+                response: "long ".repeat(50),
+            }),
+        ],
+        finish_reason: None,
+    };
+    let bounded_one = LlmCallTelemetry::to_bounded_messages_json(&[str_arg_msg], 450);
+    assert!(bounded_one.contains("tool_call"));
+
+    let parts = vec![
+        GenAiTextPart {
+            kind: "text".to_string(),
+            content: "first ".repeat(40),
+        },
+        GenAiTextPart {
+            kind: "text".to_string(),
+            content: "second ".repeat(40),
+        },
+    ];
+    let bounded_parts = LlmCallTelemetry::to_bounded_parts_json(&parts, 120);
+    assert!(bounded_parts.len() <= 120);
 }
