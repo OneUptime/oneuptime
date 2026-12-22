@@ -1135,7 +1135,7 @@ async fn settle_proposed_for_approval(
     };
 
     if downgrade_to_suggest {
-        let _ = downgrade_suggestion_to_suggest(pool, fix.id).await;
+        downgrade_suggestion_to_suggest_sqlx(pool, fix.id).await?;
     }
 
     let moved = attempt_status_transition(
@@ -1339,7 +1339,10 @@ async fn is_proposed_command_target_still_ready(
     }
 }
 
-async fn downgrade_suggestion_to_suggest(pool: &PgPool, suggestion_id: Uuid) -> Result<(), String> {
+async fn downgrade_suggestion_to_suggest_sqlx(
+    pool: &PgPool,
+    suggestion_id: Uuid,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"UPDATE "AutoRemediationSuggestion"
               SET "executionMode" = 'Suggest',
@@ -1352,7 +1355,12 @@ async fn downgrade_suggestion_to_suggest(pool: &PgPool, suggestion_id: Uuid) -> 
     .execute(pool)
     .await
     .map(|_| ())
-    .map_err(|e| format!("could not downgrade suggestion to Suggest: {e}"))
+}
+
+async fn downgrade_suggestion_to_suggest(pool: &PgPool, suggestion_id: Uuid) -> Result<(), String> {
+    downgrade_suggestion_to_suggest_sqlx(pool, suggestion_id)
+        .await
+        .map_err(|e| format!("could not downgrade suggestion to Suggest: {e}"))
 }
 
 async fn settle_none_applicable(
@@ -2985,6 +2993,89 @@ mod fail_closed_tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(st_stale, "NoneApplicable");
+
+        // (6) Regression for #16412: if downgrade_suggestion_to_suggest fails during
+        // FullAuto -> Suggested fallback, settle_proposed_for_approval MUST return Err
+        // instead of transitioning to Suggested while leaving executionMode = 'FullAuto'.
+        let sug_downgrade_fail = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", "incidentId", status, "executionMode", "suggestionType")
+               VALUES ($1, 1, $2, $3, 'Planning', 'FullAuto', 'CommandPlan')"#,
+        )
+        .bind(sug_downgrade_fail)
+        .bind(project_id)
+        .bind(incident_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"CREATE OR REPLACE FUNCTION reject_suggest_downgrade_test() RETURNS trigger AS $$
+               BEGIN
+                   IF NEW."executionMode" = 'Suggest' AND OLD."executionMode" = 'FullAuto' THEN
+                       RAISE EXCEPTION 'simulated downgrade DB failure';
+                   END IF;
+                   RETURN NEW;
+               END;
+               $$ LANGUAGE plpgsql;"#,
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"CREATE TRIGGER trg_reject_suggest_downgrade_test
+               BEFORE UPDATE ON "AutoRemediationSuggestion"
+               FOR EACH ROW EXECUTE FUNCTION reject_suggest_downgrade_test();"#,
+        )
+        .execute(&pool)
+        .await?;
+
+        let mut fail_fix = fix.clone();
+        fail_fix.id = sug_downgrade_fail;
+        let mut ready_cmd = base_cmd.clone();
+        ready_cmd.kubernetes_cluster_id = Some(cluster_ready.to_string());
+        let settle_err = settle_proposed_for_approval(
+            &remediation,
+            &fail_fix,
+            vec![ready_cmd.clone()],
+            "cluster \"c-on\"",
+            "analysis",
+            true,
+        )
+        .await;
+        assert!(
+            settle_err.is_err(),
+            "settle_proposed_for_approval must propagate downgrade DB error: {settle_err:?}"
+        );
+        let (st_after_err, mode_after_err): (String, String) = sqlx::query_as(
+            r#"SELECT status, "executionMode" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+        )
+        .bind(sug_downgrade_fail)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_after_err, "Planning");
+        assert_eq!(mode_after_err, "FullAuto");
+
+        // Dropping the trigger lets downgrade + Suggested transition complete cleanly.
+        sqlx::query(
+            r#"DROP TRIGGER trg_reject_suggest_downgrade_test ON "AutoRemediationSuggestion""#,
+        )
+        .execute(&pool)
+        .await?;
+        settle_proposed_for_approval(
+            &remediation,
+            &fail_fix,
+            vec![ready_cmd],
+            "cluster \"c-on\"",
+            "analysis",
+            true,
+        )
+        .await?;
+        let (st_after_ok, mode_after_ok): (String, String) = sqlx::query_as(
+            r#"SELECT status, "executionMode" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+        )
+        .bind(sug_downgrade_fail)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_after_ok, "Suggested");
+        assert_eq!(mode_after_ok, "Suggest");
 
         responder.abort();
         Ok(())

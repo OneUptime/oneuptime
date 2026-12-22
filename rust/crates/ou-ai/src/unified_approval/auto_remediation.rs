@@ -11,6 +11,8 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{DatabaseRequestType, PgService};
 use ou_markdown::escape::escape_markdown_inline;
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -25,8 +27,8 @@ use super::{
 use crate::auto_remediation::approval::{Approver, Person};
 use crate::remediation::{
     approve_and_execute_suggestion_pg, command_plan_is_risky, compute_approval_step,
-    compute_remediation_plan_fingerprint, determine_approvals_needed, is_valid_plan_fingerprint,
-    post_remediation_feed,
+    compute_remediation_plan_fingerprint, determine_approvals_needed, installed_record_feeds,
+    is_valid_plan_fingerprint, post_remediation_feed_with_feeds,
 };
 use crate::AiError;
 
@@ -286,8 +288,15 @@ impl AutoRemediationApprovals {
             }
         }
         let uuid_of = |key: &str| row_text(&row, key).and_then(|id| Uuid::parse_str(&id).ok());
-        post_remediation_feed(
+        let feeds = self
+            .workspace_messaging
+            .as_ref()
+            .map_or_else(installed_record_feeds, |messaging| {
+                RecordFeeds::new(DashboardUrl::default(), Arc::clone(messaging))
+            });
+        let _ = post_remediation_feed_with_feeds(
             &self.pool,
+            &feeds,
             project_uuid,
             uuid_of("incidentId"),
             uuid_of("alertId"),

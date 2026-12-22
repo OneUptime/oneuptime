@@ -1062,6 +1062,46 @@ impl RemediationCommandToolkit {
     /// Acquires target slot lock, checks breaker + hold, persists plan before enqueue, runs the
     /// command via `agent_job`, persists `runnerJobId`, waits with heartbeat, captures
     /// `revertWatch` & Cloud undo, and persists the settled outcome (`recordAndRun`).
+    /// Persists the live executed command plan, retrying once on transient failure for
+    /// critical milestones (`runnerJobId`, final command outcomes) and logging any DB failure
+    /// via `tracing::error!` instead of silently discarding errors (#16412).
+    async fn persist_executed_plan_logged(
+        &self,
+        status: PlanExecutionStatus,
+        phase: &str,
+        retry_once: bool,
+    ) {
+        if let Err(first_err) = self.persist_executed_plan(status).await {
+            if retry_once {
+                tracing::warn!(
+                    suggestion_id = %self.config.suggestion.id,
+                    run_id = %self.config.run_id,
+                    phase,
+                    error = %first_err,
+                    "auto-remediation: commandPlan persistence failed; retrying once"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                if let Err(retry_err) = self.persist_executed_plan(status).await {
+                    tracing::error!(
+                        suggestion_id = %self.config.suggestion.id,
+                        run_id = %self.config.run_id,
+                        phase,
+                        error = %retry_err,
+                        "auto-remediation: commandPlan persistence failed after retry"
+                    );
+                }
+            } else {
+                tracing::error!(
+                    suggestion_id = %self.config.suggestion.id,
+                    run_id = %self.config.run_id,
+                    phase,
+                    error = %first_err,
+                    "auto-remediation: commandPlan persistence failed"
+                );
+            }
+        }
+    }
+
     pub(super) async fn record_and_run(
         &self,
         mut cmd: PlanCommand,
@@ -1159,9 +1199,12 @@ impl RemediationCommandToolkit {
                         }
                     }
                 }
-                let _ = self
-                    .persist_executed_plan(PlanExecutionStatus::Running)
-                    .await;
+                self.persist_executed_plan_logged(
+                    PlanExecutionStatus::Running,
+                    "enqueue_failed",
+                    false,
+                )
+                .await;
                 return tool_error(format!(
                     "Command could not be handed to its agent (nothing ran): {message}"
                 ));
@@ -1178,9 +1221,12 @@ impl RemediationCommandToolkit {
                 }
             }
         }
-        let _ = self
-            .persist_executed_plan(PlanExecutionStatus::Running)
-            .await;
+        self.persist_executed_plan_logged(
+            PlanExecutionStatus::Running,
+            "record_runner_job_id",
+            true,
+        )
+        .await;
 
         // Release target slot lock now that RunnerJob row is committed.
         if let Some(lock) = slot_lock.take() {
@@ -1203,9 +1249,12 @@ impl RemediationCommandToolkit {
                             }
                         }
                     }
-                    let _ = self
-                        .persist_executed_plan(PlanExecutionStatus::Running)
-                        .await;
+                    self.persist_executed_plan_logged(
+                        PlanExecutionStatus::Running,
+                        "wait_lost_contact",
+                        true,
+                    )
+                    .await;
                     return tool_error(message);
                 }
             };
@@ -1267,9 +1316,12 @@ impl RemediationCommandToolkit {
             (job.succeeded(), clipped, run.error_message.clone())
         };
 
-        let _ = self
-            .persist_executed_plan(PlanExecutionStatus::Running)
-            .await;
+        self.persist_executed_plan_logged(
+            PlanExecutionStatus::Running,
+            "final_command_outcome",
+            true,
+        )
+        .await;
 
         if final_succeeded {
             RunToolOutcome {
