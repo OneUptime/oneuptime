@@ -1373,19 +1373,13 @@ services:
     # --disable-dev-shm-usage, so Chromium keeps its shared memory in the
     # per-execution run directory under /tmp, and Firefox uses memfd.
     shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
-    # The probe remains root so its trusted supervisor can assign a unique UID
-    # to every synthetic execution. Drop everything except the capabilities it
-    # needs to prepare, terminate, and clean up those workers (plus NET_RAW for
-    # ping/traceroute monitors). no-new-privileges is inherited by workers.
+    # The Rust probe runs as nonroot 65532:65532 (synthetic browsers run in
+    # the separate browser-runner sidecar). Drop all capabilities except
+    # NET_RAW for ping/traceroute/packet-capture monitors.
     cap_drop:
       - ALL
     cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - KILL
       - NET_RAW
-      - SETGID
-      - SETUID
     security_opt:
       - no-new-privileges:true
       # Playwright's official Docker profile
@@ -1553,12 +1547,7 @@ services:
     cap_drop:
       - ALL
     cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - KILL
       - NET_RAW
-      - SETGID
-      - SETUID
     security_opt:
       - no-new-privileges:true
       - seccomp=./packages/BrowserRunner/seccomp_profile.json

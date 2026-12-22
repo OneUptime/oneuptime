@@ -6,6 +6,7 @@ pub(super) struct StepExecCtx<'a> {
     pub(super) monitor_type: &'a str,
     pub(super) monitor_id: &'a str,
     pub(super) step: &'a Value,
+    pub(super) default_monitor_status_id: Option<&'a str>,
     pub(super) totp_secrets: BTreeMap<String, TotpSecretSpec>,
     pub(super) request_timeout: Duration,
     pub(super) retries: u32,
@@ -18,7 +19,8 @@ impl MonitorExecutor {
         resp: &mut ProbeMonitorResponse,
     ) -> Option<()> {
         let dest = extract_wrapped_str(ctx.step.get("monitorDestination")).unwrap_or_default();
-        let use_head = is_website_head_request(ctx.step);
+        let use_head = is_website_head_request(ctx.step, ctx.default_monitor_status_id);
+        let retry_hints = resolve_step_retry_hints(ctx.step, ctx.default_monitor_status_id);
         resp.monitor_destination = Some(TaggedDestination::Url(dest.clone()));
         let mut cfg = HttpMonitorRequestConfig::website(dest, use_head, self.ssrf_policy.clone())
             .with_private_network_hint(self.private_network_hint.clone());
@@ -32,9 +34,10 @@ impl MonitorExecutor {
         cfg.timeout = ctx.request_timeout;
         cfg.retries = ctx.retries;
         cfg.totp_secrets = ctx.totp_secrets;
-        cfg.healthy_error_status_codes =
-            parse_healthy_error_status_codes(ctx.step.get("healthyErrorStatusCodes"));
-        cfg.retry_slow_responses = ctx.step.get("retrySlowResponses").and_then(Value::as_bool);
+        cfg.healthy_error_status_codes = retry_hints.healthy_error_status_codes;
+        cfg.retry_slow_responses = retry_hints.retry_slow_responses;
+        cfg.monitor_id = (!ctx.monitor_id.is_empty()).then(|| ctx.monitor_id.to_string());
+        cfg.head_refusals = Some(Arc::clone(&self.head_refusals));
         let out = execute_http_monitor(&cfg).await;
         if !self.is_reportable(&out).await {
             return None;
@@ -75,6 +78,7 @@ impl MonitorExecutor {
             None | Some(Value::Null | Value::String(_)) => ApiRequestBody::None,
             Some(v) => ApiRequestBody::Json(v.clone()),
         };
+        let retry_hints = resolve_step_retry_hints(ctx.step, ctx.default_monitor_status_id);
         resp.monitor_destination = Some(TaggedDestination::Url(dest.clone()));
         let mut cfg =
             HttpMonitorRequestConfig::api(dest, method, headers, body, self.ssrf_policy.clone())
@@ -89,9 +93,10 @@ impl MonitorExecutor {
         cfg.timeout = ctx.request_timeout;
         cfg.retries = ctx.retries;
         cfg.totp_secrets = ctx.totp_secrets;
-        cfg.healthy_error_status_codes =
-            parse_healthy_error_status_codes(ctx.step.get("healthyErrorStatusCodes"));
-        cfg.retry_slow_responses = ctx.step.get("retrySlowResponses").and_then(Value::as_bool);
+        cfg.healthy_error_status_codes = retry_hints.healthy_error_status_codes;
+        cfg.retry_slow_responses = retry_hints.retry_slow_responses;
+        cfg.monitor_id = (!ctx.monitor_id.is_empty()).then(|| ctx.monitor_id.to_string());
+        cfg.head_refusals = Some(Arc::clone(&self.head_refusals));
         let out = execute_http_monitor(&cfg).await;
         if !self.is_reportable(&out).await {
             return None;
@@ -306,6 +311,14 @@ impl MonitorExecutor {
         resp: &mut ProbeMonitorResponse,
     ) -> Option<()> {
         let dest = extract_wrapped_str(ctx.step.get("monitorDestination")).unwrap_or_default();
+        if dest.trim().is_empty() {
+            // Node Monitor.ts: a step without a destination URL produces an explicit offline
+            // verdict without touching DNS/network.
+            resp.is_online = Some(false);
+            resp.failure_cause =
+                "SSL Certificate Monitor - destination URL is not specified.".to_string();
+            return Some(());
+        }
         let (host, port) = parse_host_port(&dest, 443);
         resp.monitor_destination = Some(TaggedDestination::Url(dest));
         let approved_ips = match self
@@ -1015,6 +1028,19 @@ impl MonitorExecutor {
                 return Some(());
             }
         };
+        if snmp_cfg.oids.is_empty()
+            && !snmp_cfg.monitor_interfaces
+            && !snmp_cfg.collect_transceivers
+            && !snmp_cfg.collect_endpoints
+            && snmp_cfg.tables.is_empty()
+        {
+            // Node Monitor.ts: missing OIDs/interface monitoring leaves is_online unset
+            // rather than emitting a false offline alert.
+            resp.failure_cause =
+                "No OIDs configured for SNMP monitor. Configure OIDs or enable interface monitoring."
+                    .to_string();
+            return Some(());
+        }
         // Always pin the SSRF-validated IP address for hostnames — even when
         // `allow_private_networks` is enabled — so a DNS-rebinding record cannot
         // pivot to a forbidden address (loopback / 169.254.169.254) during SNMP polling.

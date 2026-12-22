@@ -12,6 +12,7 @@ pub mod network;
 pub(crate) mod online_check;
 pub(crate) mod ping;
 pub(crate) mod probe_egress;
+mod retry_hints;
 pub(crate) mod revocation;
 pub mod snmp;
 pub(crate) mod snmp_des;
@@ -45,6 +46,7 @@ use crate::monitors::network::{
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
 use crate::monitors::probe_egress::{CheckTarget, EgressReport};
+use crate::monitors::retry_hints::{criteria_array, resolve_step_retry_hints, retry_hints_of};
 use crate::monitors::revocation::RevocationEgress;
 use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::sql::js_truthy;
@@ -58,8 +60,8 @@ use crate::monitors::step_limits::{
 use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint, BrowserRunnerKey};
 use crate::monitors::totp::{TotpAlgorithm, TotpSecretSpec};
 use crate::monitors::website_api::{
-    execute_http_monitor, validate_target_host, ApiRequestBody, HttpMonitorRequestConfig,
-    StatusCodeRange, TargetHostCheck, MONITOR_TARGET_LABEL,
+    execute_http_monitor, validate_target_host, ApiRequestBody, HeadRequestRefusals,
+    HttpMonitorRequestConfig, StatusCodeRange, TargetHostCheck, MONITOR_TARGET_LABEL,
 };
 use crate::network_device::DeviceReachabilityCheck;
 use crate::outbound_proxy::ProbeProxy;
@@ -126,6 +128,8 @@ pub struct MonitorExecutor {
     online_check: OnlineCheck,
     /// Each Database monitor's counters at its last check, for the next check's ratios.
     database_counters: CounterHistory,
+    /// Targets that rejected `HEAD` with `405` or `501` within the last hour (`HeadRequestRefusals`).
+    head_refusals: Arc<HeadRequestRefusals>,
     /// What Ping and IP checks ping with.
     ping_program: PingProgram,
     /// Whether they can ping, or connect to their destination's port 80 instead.
@@ -184,6 +188,7 @@ impl MonitorExecutor {
             host_resolver: Arc::new(SystemResolver),
             online_check,
             database_counters: CounterHistory::default(),
+            head_refusals: Arc::new(HeadRequestRefusals::new()),
             ping_program: PingProgram::default(),
             icmp: IcmpCapability::default(),
         }
@@ -728,6 +733,10 @@ impl MonitorExecutor {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let default_monitor_status_id = monitor
+            .pointer("/monitorSteps/value/defaultMonitorStatusId")
+            .or_else(|| monitor.pointer("/monitorSteps/defaultMonitorStatusId"))
+            .and_then(|v| extract_id(Some(v)));
 
         let type_attribute = if monitor_type.is_empty() {
             "unknown"
@@ -755,12 +764,15 @@ impl MonitorExecutor {
             probe_egress::start_step(|| CheckTarget::of(&monitor_id, monitor_type, step_val));
             let step_id = extract_id(step_val.get("id")).unwrap_or_else(|| "step-0".to_string());
             let started = Instant::now();
-            let resp = Box::pin(self.execute_step(
-                monitor_type,
-                &project_id,
-                &monitor_id,
-                &step_id,
-                probe_id,
+            let resp = Box::pin(self.execute_step_with_meta(
+                StepMeta {
+                    monitor_type,
+                    project_id: &project_id,
+                    monitor_id: &monitor_id,
+                    step_id: &step_id,
+                    probe_id,
+                    default_monitor_status_id: default_monitor_status_id.as_deref(),
+                },
                 step_val,
             ))
             .await;
@@ -781,20 +793,45 @@ impl MonitorExecutor {
         probe_id: &str,
         step: &Value,
     ) -> Option<ProbeMonitorResponse> {
-        let mut resp = ProbeMonitorResponse::new(project_id, monitor_id, step_id, probe_id);
+        self.execute_step_with_meta(
+            StepMeta {
+                monitor_type,
+                project_id,
+                monitor_id,
+                step_id,
+                probe_id,
+                default_monitor_status_id: None,
+            },
+            step,
+        )
+        .await
+    }
+
+    async fn execute_step_with_meta(
+        &self,
+        meta: StepMeta<'_>,
+        step: &Value,
+    ) -> Option<ProbeMonitorResponse> {
+        let mut resp = ProbeMonitorResponse::new(
+            meta.project_id,
+            meta.monitor_id,
+            meta.step_id,
+            meta.probe_id,
+        );
         resp.monitored_at = Utc::now();
         // Monitor.ts: what the step sets for an attempt's time and the retries after a
         // failed one, else 60 seconds and the probe's PROBE_MONITOR_RETRY_LIMIT.
         let ctx = dispatch::StepExecCtx {
-            monitor_type,
-            monitor_id,
+            monitor_type: meta.monitor_type,
+            monitor_id: meta.monitor_id,
             step,
+            default_monitor_status_id: meta.default_monitor_status_id,
             totp_secrets: parse_totp_secrets(step.get("totpSecrets")),
             request_timeout: resolve_timeout(step, None, DEFAULT_REQUEST_TIMEOUT_MS),
             retries: resolve_retry_count(step, None, self.retry_limit, self.retry_limit),
         };
 
-        match monitor_type {
+        match meta.monitor_type {
             "Website" => self.execute_website_step(ctx, &mut resp).await?,
             "API" => self.execute_api_step(ctx, &mut resp).await?,
             "Port" => self.execute_port_step(&ctx, &mut resp).await?,
@@ -819,6 +856,16 @@ impl MonitorExecutor {
         }
         Some(resp)
     }
+}
+
+/// Metadata identifying the monitor step being executed.
+struct StepMeta<'a> {
+    monitor_type: &'a str,
+    project_id: &'a str,
+    monitor_id: &'a str,
+    step_id: &'a str,
+    probe_id: &'a str,
+    default_monitor_status_id: Option<&'a str>,
 }
 
 /// Why a non-HTTP monitor step refused to dial its target host.
@@ -1053,8 +1100,10 @@ fn apply_http_outcome(resp: &mut ProbeMonitorResponse, out: website_api::HttpMon
 
 /// Computes whether a Website step should be probed with `HEAD` first
 /// (`MonitorUtil.isHeadRequest`): prefers the server's precomputed `useHeadRequest` hint,
-/// then respects non-GET `requestType`, then checks inline `monitorCriteria` if present.
-fn is_website_head_request(step: &Value) -> bool {
+/// respects non-GET `requestType`, inspects inline `monitorCriteria` (including
+/// `expectsErrorStatus` for Test Monitor runs), and defaults to `true` when neither hint
+/// nor criteria are present.
+fn is_website_head_request(step: &Value, default_monitor_status_id: Option<&str>) -> bool {
     if let Some(hint) = step.get("useHeadRequest").and_then(Value::as_bool) {
         return hint;
     }
@@ -1066,29 +1115,23 @@ fn is_website_head_request(step: &Value) -> bool {
             return false;
         }
     }
-    let criteria_arr = step
-        .pointer("/monitorCriteria/value/monitorCriteriaInstanceArray")
-        .or_else(|| step.pointer("/monitorCriteria/monitorCriteriaInstanceArray"))
-        .and_then(Value::as_array);
-    if let Some(criteria) = criteria_arr {
-        if !criteria.is_empty() {
-            for instance in criteria {
-                let inner = instance.get("value").unwrap_or(instance);
-                if let Some(filters) = inner.get("filters").and_then(Value::as_array) {
-                    for filter in filters {
-                        if matches!(
-                            filter.get("checkOn").and_then(Value::as_str),
-                            Some("Response Body" | "JavaScript Expression")
-                        ) {
-                            return false;
-                        }
+    if let Some(criteria) = criteria_array(step) {
+        for instance in criteria {
+            let inner = instance.get("value").unwrap_or(instance);
+            if let Some(filters) = inner.get("filters").and_then(Value::as_array) {
+                for filter in filters {
+                    if matches!(
+                        filter.get("checkOn").and_then(Value::as_str),
+                        Some("Response Body" | "JavaScript Expression")
+                    ) {
+                        return false;
                     }
                 }
             }
-            return true;
         }
+        return !retry_hints_of(step, default_monitor_status_id).expects_error_status();
     }
-    false
+    true
 }
 
 /// Applies Website/API step TLS, redirect, and revocation options onto `cfg`

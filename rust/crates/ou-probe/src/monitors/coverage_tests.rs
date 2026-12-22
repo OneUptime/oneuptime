@@ -7,14 +7,18 @@ use crate::monitors::status_page::{
     ONEUPTIME_PRIVATE_MESSAGE,
 };
 use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint};
-use crate::monitors::website_api::validate_target_host;
+use crate::monitors::website_api::{
+    validate_target_host, HeadRequestRefusals, HEAD_REFUSALS_MAX_ENTRIES, HEAD_REFUSAL_TTL,
+};
 use crate::network_device::{poll_network_device, run_network_device_diagnostic, DevicePollConfig};
 use crate::outbound_proxy::ProbeProxy;
+use crate::test_support::loopback_ssrf_policy;
 use crate::trusted_ca::TrustedCas;
 use crate::wire::ExternalStatusPageProviderType;
 use async_trait::async_trait;
 use ou_config::EnvSource;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use parking_lot::Mutex;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
@@ -466,19 +470,38 @@ async fn monitors_b8_covers_dispatch_port_ping_localhost_and_ssrf_private_hints(
     }
 
     // 5. is_website_head_request all branches
-    assert!(is_website_head_request(&json!({"useHeadRequest": true})));
-    assert!(!is_website_head_request(&json!({"useHeadRequest": false})));
-    assert!(is_website_head_request(&json!({"requestType": "HEAD"})));
-    assert!(!is_website_head_request(&json!({"requestType": "POST"})));
-    assert!(!is_website_head_request(&json!({
-        "requestType": "GET",
-        "monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [{"value": {"filters": [{"checkOn": "Response Body"}]}}]}}
-    })));
-    assert!(is_website_head_request(&json!({
-        "requestType": "GET",
-        "monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [{"value": {"filters": [{"checkOn": "Response Status Code"}]}}]}}
-    })));
-    assert!(!is_website_head_request(&json!({})));
+    assert!(is_website_head_request(
+        &json!({"useHeadRequest": true}),
+        None
+    ));
+    assert!(!is_website_head_request(
+        &json!({"useHeadRequest": false}),
+        None
+    ));
+    assert!(is_website_head_request(
+        &json!({"requestType": "HEAD"}),
+        None
+    ));
+    assert!(!is_website_head_request(
+        &json!({"requestType": "POST"}),
+        None
+    ));
+    assert!(!is_website_head_request(
+        &json!({
+            "requestType": "GET",
+            "monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [{"value": {"filters": [{"checkOn": "Response Body"}]}}]}}
+        }),
+        None,
+    ));
+    assert!(is_website_head_request(
+        &json!({
+            "requestType": "GET",
+            "monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [{"value": {"filters": [{"checkOn": "Response Status Code"}]}}]}}
+        }),
+        None,
+    ));
+    // Matches Node Monitor.ts:852: bare Website steps without useHeadRequest/criteria default to HEAD.
+    assert!(is_website_head_request(&json!({}), None));
 
     acc.abort();
     Ok(())
@@ -1250,5 +1273,271 @@ async fn ssl_dnssec_and_snmp_suppress_failures_when_probe_offline_but_report_ssr
     let snmp_refused = exec.execute_monitor_json(&ssrf_snmp, "p-off").await;
     assert_eq!(snmp_refused.len(), 1);
     assert_eq!(snmp_refused[0].is_online, Some(false));
+    Ok(())
+}
+
+/// Regression tests for `#16621` (`R3-T8-12`):
+/// 1. `HeadRequestRefusals` caches 405/501 HEAD refusals for 1 hour (10,000 FIFO cap, hashed keys)
+///    so subsequent Website/API HEAD checks skip HEAD and issue GET directly.
+/// 2. Inline `monitorCriteria` on Test Monitor steps derives `expectsErrorStatus`,
+///    `healthyErrorStatusCodes`, and `retrySlowResponses` using `defaultMonitorStatusId`.
+#[tokio::test]
+async fn website_head_refusals_cache_and_inline_retry_hints_match_node() -> TestResult {
+    // 1. HeadRequestRefusals unit behavior: 405/501 only, 1h TTL, missing monitor_id ignored, FIFO cap.
+    assert!(HeadRequestRefusals::is_refusal_status(405));
+    assert!(HeadRequestRefusals::is_refusal_status(501));
+    assert!(!HeadRequestRefusals::is_refusal_status(404));
+    assert!(!HeadRequestRefusals::is_refusal_status(500));
+
+    let cache = HeadRequestRefusals::new();
+    let t0 = Instant::now();
+    cache.note_at(None, "https://example.test/a", t0);
+    assert_eq!(cache.count_remembered(), 0);
+    assert!(!cache.is_refused_at(None, "https://example.test/a", t0));
+
+    cache.note_at(Some("mon-1"), "https://example.test/?token=secret123", t0);
+    assert_eq!(cache.count_remembered(), 1);
+    assert!(cache.is_refused_at(
+        Some("mon-1"),
+        "https://example.test/?token=secret123",
+        t0 + HEAD_REFUSAL_TTL - Duration::from_secs(1),
+    ));
+    assert!(!cache.is_refused_at(Some("mon-2"), "https://example.test/?token=secret123", t0,));
+    // Expires at exact 1-hour boundary and cleans up entry.
+    assert!(!cache.is_refused_at(
+        Some("mon-1"),
+        "https://example.test/?token=secret123",
+        t0 + HEAD_REFUSAL_TTL,
+    ));
+    assert_eq!(cache.count_remembered(), 0);
+
+    // FIFO eviction at HEAD_REFUSALS_MAX_ENTRIES.
+    for i in 0..=HEAD_REFUSALS_MAX_ENTRIES {
+        cache.note_at(Some("mon-cap"), &format!("https://example.test/{i}"), t0);
+    }
+    assert_eq!(cache.count_remembered(), HEAD_REFUSALS_MAX_ENTRIES);
+    assert!(!cache.is_refused_at(Some("mon-cap"), "https://example.test/0", t0));
+    assert!(cache.is_refused_at(
+        Some("mon-cap"),
+        &format!("https://example.test/{HEAD_REFUSALS_MAX_ENTRIES}"),
+        t0,
+    ));
+
+    // 2. End-to-end HTTP test: 405 on HEAD falls back to GET and caches refusal so the 2nd check
+    // sends GET directly without another HEAD round-trip.
+    let methods_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let ms = Arc::clone(&methods_seen);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let ms = Arc::clone(&ms);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = tokio::io::AsyncReadExt::read(&mut s, &mut buf)
+                    .await
+                    .unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let method = first_line
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let is_expect_404 = first_line.contains("/expect-404");
+                ms.lock().push(method.clone());
+                let resp = if is_expect_404 {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
+                } else if method == "HEAD" {
+                    "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                };
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut s, resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let mut env_map = BTreeMap::new();
+    env_map.insert(
+        "PROBE_ID".to_string(),
+        "11111111-2222-3333-4444-555555555555".to_string(),
+    );
+    env_map.insert(
+        "PROBE_KEY".to_string(),
+        "k-valid-1234567890abcdef".to_string(),
+    );
+    env_map.insert(
+        "ONEUPTIME_URL".to_string(),
+        "http://127.0.0.1:9".to_string(),
+    );
+    env_map.insert("PROBE_MONITOR_RETRY_LIMIT".to_string(), "2".to_string());
+    let cfg = ProbeConfig::from_env(&EnvSource::from_pairs(env_map), None)?;
+    let exec = MonitorExecutor::from_config(&cfg).with_ssrf_policy(loopback_ssrf_policy());
+
+    let mon_head_405 = json!({
+        "_id": "mon-head-405",
+        "projectId": "proj-1",
+        "monitorType": "Website",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "step-1",
+                "monitorDestination": { "_type": "URL", "value": format!("http://127.0.0.1:{port}/site") }
+            }
+        }] } }
+    });
+    // First check: defaults to HEAD -> gets 405 -> falls back to GET -> returns 200.
+    let first = exec.execute_monitor_json(&mon_head_405, "p-1").await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].response_code, Some(200));
+    assert_eq!(*methods_seen.lock(), vec!["HEAD", "GET"]);
+
+    // Second check: skips HEAD straight to GET because 405 was remembered!
+    methods_seen.lock().clear();
+    let second = exec.execute_monitor_json(&mon_head_405, "p-1").await;
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].response_code, Some(200));
+    assert_eq!(*methods_seen.lock(), vec!["GET"]);
+
+    // 3. Test Monitor inline criteria expecting 404 only:
+    // - is_website_head_request returns false (`expectsErrorStatus`), so probe sends GET directly.
+    // - healthyErrorStatusCodes = [[404, 404]], so probe does NOT retry 404 despite retry_limit=2!
+    methods_seen.lock().clear();
+    let mon_expect_404 = json!({
+        "_id": "mon-expect-404",
+        "projectId": "proj-1",
+        "monitorType": "Website",
+        "monitorSteps": {
+            "value": {
+                "defaultMonitorStatusId": { "_type": "ObjectID", "value": "status-online" },
+                "monitorStepsInstanceArray": [{
+                    "value": {
+                        "id": "step-1",
+                        "monitorDestination": { "_type": "URL", "value": format!("http://127.0.0.1:{port}/expect-404") },
+                        "monitorCriteria": {
+                            "value": {
+                                "monitorCriteriaInstanceArray": [
+                                    {
+                                        "value": {
+                                            "filterCondition": "All",
+                                            "filters": [
+                                                { "checkOn": "Response Status Code", "filterType": "Equal To", "value": "404" }
+                                            ],
+                                            "changeMonitorStatus": true,
+                                            "monitorStatusId": { "_type": "ObjectID", "value": "status-online" }
+                                        }
+                                    },
+                                    {
+                                        "value": {
+                                            "filterCondition": "Any",
+                                            "filters": [
+                                                { "checkOn": "Response Status Code", "filterType": "Not Equal To", "value": "404" },
+                                                { "checkOn": "Is Online", "filterType": "False" }
+                                            ],
+                                            "changeMonitorStatus": true,
+                                            "monitorStatusId": { "_type": "ObjectID", "value": "status-offline" },
+                                            "createIncidents": true,
+                                            "incidents": [{ "title": "unexpected status" }]
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }]
+            }
+        }
+    });
+    let step_expect_404 =
+        &mon_expect_404["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"];
+    assert!(!is_website_head_request(
+        step_expect_404,
+        Some("status-online")
+    ));
+    let hints = resolve_step_retry_hints(step_expect_404, Some("status-online"));
+    assert_eq!(
+        hints.healthy_error_status_codes,
+        Some(vec![StatusCodeRange { min: 404, max: 404 }])
+    );
+    assert_eq!(hints.retry_slow_responses, Some(false));
+
+    let res_404 = exec.execute_monitor_json(&mon_expect_404, "p-1").await;
+    assert_eq!(res_404.len(), 1);
+    assert_eq!(res_404[0].response_code, Some(404));
+    assert_eq!(res_404[0].total_attempts, Some(1));
+    assert_eq!(*methods_seen.lock(), vec!["GET"]);
+
+    srv.abort();
+    Ok(())
+}
+
+/// Regression test for `#16626` (`R3-T8-17`):
+/// Empty SSL destination produces an explicit offline verdict with Node's exact message;
+/// empty SNMP OIDs (without interface/table/transceiver/endpoint monitoring) leaves
+/// `is_online` unset with Node's exact message.
+#[tokio::test]
+async fn ssl_and_snmp_empty_config_parity() -> TestResult {
+    let mut env_map = BTreeMap::new();
+    env_map.insert(
+        "PROBE_ID".to_string(),
+        "11111111-2222-3333-4444-555555555555".to_string(),
+    );
+    env_map.insert(
+        "PROBE_KEY".to_string(),
+        "k-valid-1234567890abcdef".to_string(),
+    );
+    env_map.insert(
+        "ONEUPTIME_URL".to_string(),
+        "http://127.0.0.1:9".to_string(),
+    );
+    let cfg = ProbeConfig::from_env(&EnvSource::from_pairs(env_map), None)?;
+    let exec = MonitorExecutor::from_config(&cfg);
+
+    let ssl_empty = json!({
+        "_id": "m-ssl-empty",
+        "projectId": "p-1",
+        "monitorType": "SSL Certificate",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": { "id": "s1" }
+        }] } }
+    });
+    let ssl_res = exec.execute_monitor_json(&ssl_empty, "probe-1").await;
+    assert_eq!(ssl_res.len(), 1);
+    assert_eq!(ssl_res[0].is_online, Some(false));
+    assert_eq!(
+        ssl_res[0].failure_cause,
+        "SSL Certificate Monitor - destination URL is not specified."
+    );
+    assert!(ssl_res[0].ssl_response.is_none());
+
+    let snmp_no_oids = json!({
+        "_id": "m-snmp-no-oids",
+        "projectId": "p-1",
+        "monitorType": "SNMP",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "s1",
+                "snmpMonitor": {
+                    "hostname": "93.184.216.34",
+                    "port": 161,
+                    "snmpVersion": "v2c",
+                    "communityString": "public",
+                    "oids": [],
+                    "monitorInterfaces": false
+                }
+            }
+        }] } }
+    });
+    let snmp_res = exec.execute_monitor_json(&snmp_no_oids, "probe-1").await;
+    assert_eq!(snmp_res.len(), 1);
+    assert_eq!(snmp_res[0].is_online, None);
+    assert_eq!(
+        snmp_res[0].failure_cause,
+        "No OIDs configured for SNMP monitor. Configure OIDs or enable interface monitoring."
+    );
+    assert!(snmp_res[0].snmp_response.is_none());
     Ok(())
 }

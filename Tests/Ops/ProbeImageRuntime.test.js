@@ -71,14 +71,9 @@ const SECCOMP_PROFILE = path.join(
   "seccomp_profile.json",
 );
 // The capabilities docker-compose.base.yml leaves a probe (checked below).
-const CAPABILITIES = [
-  "CHOWN",
-  "DAC_OVERRIDE",
-  "KILL",
-  "NET_RAW",
-  "SETGID",
-  "SETUID",
-];
+// The Rust probe runs as nonroot 65532:65532 and only requires NET_RAW for
+// ping/traceroute/packet-capture monitors (browsers run in browser-runner).
+const CAPABILITIES = ["NET_RAW"];
 
 // How docker-compose.base.yml runs a probe, as `docker run` flags.
 function composeRuntimeFlags() {

@@ -454,15 +454,15 @@ impl TotpCodeIssuer {
     }
 }
 
-/// Expands `{{timestamp}}` (UTC epoch ms) and `{{random}}` (16-char lowercase hex)
-/// placeholders inside Website/API monitor URLs, headers, and bodies.
+/// Expands `{{timestamp}}` (UTC Unix epoch seconds) and `{{random}}` (16-char lowercase hex)
+/// placeholders inside Website/API monitor URLs, headers, and bodies (`Monitor.ts`).
 pub fn expand_dynamic_placeholders(input: &str) -> String {
     if !input.contains("{{") {
         return input.to_string();
     }
     let mut out = input.to_string();
     if out.contains("{{timestamp}}") {
-        let ts = Utc::now().timestamp_millis().to_string();
+        let ts = Utc::now().timestamp().to_string();
         out = out.replace("{{timestamp}}", &ts);
     }
     while out.contains("{{random}}") {
@@ -596,11 +596,28 @@ mod tests {
         assert_eq!(deserialized.period, 30);
         assert_eq!(deserialized.algorithm, TotpAlgorithm::Sha1);
 
+        let before_secs = Utc::now().timestamp();
         let expanded = expand_dynamic_placeholders(
             "https://a.test/?t={{timestamp}}&r={{random}}&r2={{random}}",
         );
+        let after_secs = Utc::now().timestamp();
         assert!(!expanded.contains("{{timestamp}}"));
         assert!(!expanded.contains("{{random}}"));
+        let ts_raw = expanded
+            .split("t=")
+            .nth(1)
+            .and_then(|rest| rest.split('&').next())
+            .ok_or("missing timestamp query value")?;
+        let parsed_secs: i64 = ts_raw.parse()?;
+        assert!(
+            parsed_secs >= before_secs && parsed_secs <= after_secs,
+            "expected Unix seconds in [{before_secs}, {after_secs}], got {parsed_secs}"
+        );
+        // Must be Unix seconds (10 digits), never milliseconds (13 digits).
+        assert!(
+            ts_raw.len() <= 11,
+            "timestamp should be Unix seconds, got {ts_raw}"
+        );
         assert_eq!(expand_dynamic_placeholders("plain"), "plain");
         Ok(())
     }

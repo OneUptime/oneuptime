@@ -1217,22 +1217,14 @@ services:
     # which it fits to this limit. 0, when empty: no limit.
     mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
     shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
-    # As the full install's probe (docker-compose.base.yml): root, so its
-    # supervisor can give every synthetic check a user of its own, with every
-    # capability dropped but those it needs for them (and NET_RAW for ping),
-    # and no new privileges for the checks. The seccomp profile is the full
-    # install's (packages/Probe/seccomp_profile.json): it allows the user
-    # namespace and the chroot inside it that Chromium's and Firefox's
-    # sandboxes need, so the Chromium sandbox stays on.
+    # As the full install's probe (docker-compose.base.yml): nonroot 65532:65532
+    # (synthetic browsers run in browser-runner), with every capability dropped
+    # except NET_RAW for ping/traceroute/packet-capture monitors, and no new
+    # privileges.
     cap_drop:
       - ALL
     cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - KILL
       - NET_RAW
-      - SETGID
-      - SETUID
     security_opt:
       - no-new-privileges:true
       - seccomp=./compose.quickstart.seccomp.json
