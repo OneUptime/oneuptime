@@ -2017,6 +2017,71 @@ mod coverage_push_tests {
             .await
             .is_err());
 
+        // 4. Azure test_azure_connection: unreachable Entra ID + non-2xx subscriptions (403/429/500)
+        let az_cfg = Map::from_iter([
+            (
+                "tenantId".into(),
+                json!("11111111-2222-3333-4444-555555555555"),
+            ),
+            (
+                "clientId".into(),
+                json!("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            ),
+        ]);
+        let az_sec = Map::from_iter([("clientSecret".into(), json!("super-secret-az"))]);
+        let dead_az = test_azure_connection(
+            &http,
+            &az_cfg,
+            &az_sec,
+            Some("http://127.0.0.1:1"),
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(dead_az["failureKind"], "unavailable");
+        assert!(!dead_az["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("super-secret-az"));
+
+        // Local mock where Entra returns 200 access_token, then /subscriptions returns 403 / 429 / 500
+        let sub_status = Arc::new(std::sync::atomic::AtomicU16::new(403));
+        let sub_status_srv = Arc::clone(&sub_status);
+        let az_app = Router::new().route(
+            "/{*rest}",
+            axum::routing::post(|| async {
+                (
+                    StatusCode::OK,
+                    json!({"access_token": "tok-az-1"}).to_string(),
+                )
+            })
+            .get(move || {
+                let st = sub_status_srv.load(std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    (
+                        StatusCode::from_u16(st).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                        json!({"error": {"message": "sub error"}}).to_string(),
+                    )
+                }
+            }),
+        );
+        let az_l = TcpListener::bind("127.0.0.1:0").await?;
+        let az_base = format!("http://{}", az_l.local_addr()?);
+        let az_srv = tokio::spawn(async move {
+            let _ = axum::serve(az_l, az_app).await;
+        });
+        for (code, kind) in [
+            (401u16, "authentication"),
+            (403, "permission"),
+            (429, "rate-limited"),
+            (500, "unavailable"),
+        ] {
+            sub_status.store(code, std::sync::atomic::Ordering::SeqCst);
+            let r = test_azure_connection(&http, &az_cfg, &az_sec, Some(&az_base), Instant::now())
+                .await;
+            assert_eq!(r["failureKind"], kind);
+        }
+        az_srv.abort();
+
         srv.abort();
         Ok(())
     }

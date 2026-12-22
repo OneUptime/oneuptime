@@ -1168,7 +1168,10 @@ mod extra_unit_tests {
         let mut ga_cfg = GoogleAnalyticsMpConfig::from_env(&ga_env);
         assert!(format!("{ga_cfg:?}").contains("has_api_secret"));
         ga_cfg.endpoint_url = format!("{base}/mp/collect");
-        let ga = GoogleAnalyticsMpClient::new(ga_cfg);
+        let ga = GoogleAnalyticsMpClient::new(ga_cfg.clone());
+        assert!(format!("{ga:?}").contains("GoogleAnalyticsMpClient"));
+        assert!(!GoogleAnalyticsMpClient::default().is_configured());
+        assert!(GoogleAnalyticsMpClient::from_env(&ga_env).is_configured());
         assert!(ga.is_configured());
         assert!(GoogleAnalyticsMpClient::has_attribution(&row));
         assert!(!GoogleAnalyticsMpClient::has_attribution(
@@ -1176,7 +1179,11 @@ mod extra_unit_tests {
         ));
         assert!(GoogleAnalyticsMpClient::campaign_details(&AttributionRow::default()).is_none());
         let gads_only = AttributionRow {
-            click_ids: Map::from_iter([("gclid".into(), json!("abc"))]),
+            click_ids: Map::from_iter([
+                ("gclid".into(), json!("abc")),
+                ("gbraid".into(), json!(true)),
+                ("wbraid".into(), json!(null)),
+            ]),
             gad_campaign_id: Some("camp-77".into()),
             ..AttributionRow::default()
         };
@@ -1184,6 +1191,11 @@ mod extra_unit_tests {
             GoogleAnalyticsMpClient::campaign_details(&gads_only).ok_or("gads details")?;
         assert_eq!(details.get("source"), Some(&json!("google")));
         assert_eq!(details.get("campaign_id"), Some(&json!("camp-77")));
+        let gads_num = AttributionRow {
+            click_ids: Map::from_iter([("gclid".into(), json!(123))]),
+            ..AttributionRow::default()
+        };
+        assert!(GoogleAnalyticsMpClient::campaign_details(&gads_num).is_some());
 
         let purchase = GoogleAnalyticsPurchase {
             user_id: "u-1".into(),
@@ -1208,6 +1220,20 @@ mod extra_unit_tests {
             ..purchase.clone()
         };
         assert!(ga.send_purchase(&fail_p).await.is_err());
+
+        // Unreachable endpoint scrubs api_secret from error
+        let dead_ga = GoogleAnalyticsMpClient::new(GoogleAnalyticsMpConfig {
+            endpoint_url: "http://127.0.0.1:1/mp/collect".into(),
+            ..ga_cfg
+        });
+        let dead_err = dead_ga
+            .send_purchase(&purchase)
+            .await
+            .err()
+            .unwrap_or_default();
+        assert!(dead_err.contains("failed to send purchase"));
+        assert!(!dead_err.contains("ga-sec"));
+
         ga.send_purchase_in_background(purchase);
         Ok(())
     }

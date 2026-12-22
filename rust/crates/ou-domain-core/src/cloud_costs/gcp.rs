@@ -1316,6 +1316,55 @@ mod tests {
             Err(ReadError::BudgetSpent)
         ));
 
+        // describe_cost_failure: 403 empty query_project, 403 named query_project, 500 Failed
+        let (st_own, msg_own) = describe_cost_failure(
+            &ReadError::Cloud(CloudError::from_status("denied", 403, String::new())),
+            "p.ds.tbl",
+            "",
+        );
+        assert_eq!(st_own, CostState::NotAllowed);
+        assert!(msg_own.contains("its own project"));
+        let (st_500, _) = describe_cost_failure(
+            &ReadError::Cloud(CloudError::from_status("boom", 500, String::new())),
+            "p.ds.tbl",
+            "p",
+        );
+        assert_eq!(st_500, CostState::Failed);
+
+        // read_costs: missing billing export table, invalid table format, and failed query
+        let now = DateTime::parse_from_rfc3339("2026-12-18T12:00:00Z")?.with_timezone(&Utc);
+        let win = Window {
+            start: chrono::NaiveDate::from_ymd_opt(2026, 12, 1).ok_or("d1")?,
+            end: chrono::NaiveDate::from_ymd_opt(2026, 12, 18).ok_or("d2")?,
+        };
+        let conn_no_tbl = settings(
+            json!({"projectId": "p1"}),
+            json!({"serviceAccountJson": json!({"client_email":"a@b","private_key":pem,"project_id":"p1"}).to_string()}),
+        );
+        let r_no_tbl = read_costs(&clouds, &conn_no_tbl, &mut Map::new(), win, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(r_no_tbl.accounts[0].state, CostState::NotSetUp);
+
+        let conn_bad_tbl = settings(
+            json!({"projectId": "p1", "billingExportTable": "not_three_parts"}),
+            json!({"serviceAccountJson": json!({"client_email":"a@b","private_key":pem,"project_id":"p1"}).to_string()}),
+        );
+        let r_bad_tbl = read_costs(&clouds, &conn_bad_tbl, &mut Map::new(), win, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(r_bad_tbl.accounts[0].state, CostState::NotSetUp);
+
+        let conn_fail_tbl = settings(
+            json!({"projectId": "shop-prod", "billingExportTable": "shop-prod.billing.gcp_billing_export_v1_012345_6789AB_CDEF01"}),
+            json!({"serviceAccountJson": json!({"client_email":"a@b","private_key":pem,"project_id":"shop-prod"}).to_string()}),
+        );
+        let r_fail = read_costs(&dead, &conn_fail_tbl, &mut Map::new(), win, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(r_fail.accounts[0].state, CostState::Failed);
+        assert!(!r_fail.warnings.is_empty());
+
         srv.abort();
         Ok(())
     }

@@ -1354,6 +1354,21 @@ mod coverage_push_tests {
                 .is_empty()
         );
 
+        // Closed pool triggers GlobalConfig read error warning branch cleanly
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let closed_service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(closed, None)),
+            PgServiceConfig::default(),
+        );
+        assert!(
+            apply_server_retention_defaults(&closed_service, project_table, &pid.to_string())
+                .await
+                .is_empty()
+        );
+
         Ok(())
     }
 }

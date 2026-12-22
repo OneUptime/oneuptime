@@ -1624,6 +1624,28 @@ mod tests {
         .map_err(|e| e.message)?;
         assert!(!ov.complete);
 
+        // GovCloud read_costs returns NotSetUp immediately
+        let mut gov_settings = base_settings.clone();
+        gov_settings.config.insert(
+            "roleArn".into(),
+            json!("arn:aws-us-gov:iam::111111111111:role/Read"),
+        );
+        gov_settings
+            .config
+            .insert("regions".into(), json!("us-gov-west-1"));
+        let gov = read_costs(
+            &clouds,
+            &gov_settings,
+            &mut Map::new(),
+            window,
+            &[],
+            now,
+            &budget,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(gov.accounts[0].state, CostState::NotSetUp);
+
         srv.abort();
         Ok(())
     }

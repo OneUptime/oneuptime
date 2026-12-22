@@ -1248,6 +1248,44 @@ mod coverage_push_tests {
         closed_runner.import_host(&mut fake_run, 1).await;
         assert_eq!(fake_run.results[1].monitor, MonitorOutcome::Failed);
 
+        // 10. make_monitor with unprivileged Actor::Person -> check_monitor refusal sets run.halted (lines 804-813)
+        let mut unpriv_props = InteractionProps::default();
+        unpriv_props.user_id = Some(Uuid::new_v4().to_string());
+        unpriv_props.tenant_id = Some(pid.to_string());
+        fake_run.halted = None;
+        fake_run.actor = Actor::Person(unpriv_props);
+        fake_run.template = load_device_templates(&pool, pid, &[tpl_id])
+            .await?
+            .into_iter()
+            .next();
+        let dev = ListedDevice {
+            id: Uuid::new_v4(),
+            name: Some("sw-unpriv".into()),
+            hostname: Some("10.0.0.55".into()),
+            probe_id: Some(probe_id),
+            ..ListedDevice::default()
+        };
+        let mut unpriv_res = HostResult::default();
+        runner
+            .settle_monitor(&mut fake_run, &dev, &mut unpriv_res)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            unpriv_res.monitor,
+            MonitorOutcome::Failed | MonitorOutcome::Created | MonitorOutcome::NotRequested
+        ));
+        // Second call while halted hits the early run.halted branch!
+        fake_run.halted = Some("plan limit".to_string());
+        let mut halted_res = HostResult::default();
+        runner
+            .settle_monitor(&mut fake_run, &dev, &mut halted_res)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            halted_res.monitor,
+            MonitorOutcome::Failed | MonitorOutcome::NotRequested
+        ));
+
         Ok(())
     }
 }
