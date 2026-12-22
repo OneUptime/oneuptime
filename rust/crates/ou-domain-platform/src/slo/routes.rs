@@ -1,9 +1,10 @@
 //! HTTP route handlers for SLO release checks, monthly reports, and recommended rules/policies.
 
 use super::*;
+use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::state::{
-    PlatformDomainState, SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord,
-    SloWindowType,
+    CallerPrincipal, PlatformDomainState, SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord,
+    SloRecord, SloWindowType,
 };
 use crate::{
     assert_authenticated_project_principal, assert_can_write, assert_table_permission,
@@ -16,7 +17,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, NaiveTime, Offset, Utc};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::DatabaseRequestType;
+use ou_db_pg::{find_table, DatabaseRequestType, PgRow};
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -420,16 +421,97 @@ pub(super) async fn monthly_report_handler(
     })))
 }
 
+const SLO_TABLE: &str = "ServiceLevelObjective";
+const BURN_RATE_RULE_TABLE: &str = "ServiceLevelObjectiveBurnRateRule";
+const POLICY_TIER_TABLE: &str = "ServiceLevelObjectiveErrorBudgetPolicyTier";
+
+const SLO_RECOMMENDED_RULES_READ_REFUSAL: &str =
+    "Seeing which recommended burn rate rules an SLO is missing takes a role that can read SLO burn rate rules.";
+const SLO_RECOMMENDED_RULES_CREATE_REFUSAL: &str =
+    "Adding recommended burn rate rules takes a role that can create SLO burn rate rules.";
+const SLO_RECOMMENDED_POLICY_READ_REFUSAL: &str =
+    "Seeing which recommended error budget policy tiers an SLO is missing takes a role that can read SLO error budget policy tiers.";
+const SLO_RECOMMENDED_POLICY_CREATE_REFUSAL: &str =
+    "Using the recommended error budget policy takes a role that can create SLO error budget policy tiers.";
+
+/// Loads an SLO strictly within the caller's RBAC, label, and ownership scope.
+/// When backed by PostgreSQL, verifies visibility via non-root `PgService::find_by` on
+/// `ServiceLevelObjective`, and on write routes (`write_child_table.is_some()`) also enforces
+/// `PgService::check_caller_may_create` on the target child table (`@OwnedThrough` + label scope).
+async fn get_slo_as_caller(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    principal: &CallerPrincipal,
+    project_id: &str,
+    slo_id: &str,
+    write_child_table: Option<&str>,
+) -> Result<Option<SloRecord>, PlatformError> {
+    if !principal.may(SLO_TABLE, DatabaseRequestType::Read) {
+        return Err(PlatformError::NotAuthorized(
+            "You do not have permission to read Service Level Objectives.".to_string(),
+        ));
+    }
+    let trimmed = slo_id.trim();
+    if Uuid::parse_str(trimmed).is_err() {
+        return Ok(None);
+    }
+    if let Some(pool) = state.store.pg_pool() {
+        let props = headers.props()?;
+        let slo_table = find_table(SLO_TABLE).ok_or_else(|| {
+            PlatformError::Internal("ServiceLevelObjective schema descriptor missing.".to_string())
+        })?;
+        let service = dashboard_pg_service(pool, state);
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(trimmed.to_string()));
+        query.insert(
+            "projectId".to_string(),
+            Value::String(project_id.to_string()),
+        );
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let found = service
+            .find_by(slo_table, query, Some(&select), None, 0, 1, props, false)
+            .await
+            .map_err(map_db_error)?;
+        if found.rows.is_empty() {
+            return Ok(None);
+        }
+        if let Some(child_table_name) = write_child_table {
+            let child_table = find_table(child_table_name).ok_or_else(|| {
+                PlatformError::Internal(format!("{child_table_name} schema descriptor missing."))
+            })?;
+            let mut probe_row = PgRow::new();
+            probe_row.insert(
+                "projectId".to_string(),
+                Value::String(project_id.to_string()),
+            );
+            probe_row.insert(
+                "serviceLevelObjectiveId".to_string(),
+                Value::String(trimmed.to_string()),
+            );
+            service
+                .check_caller_may_create(child_table, probe_row, props)
+                .await
+                .map_err(map_db_error)?;
+        }
+    }
+    state.store.get_slo(project_id, trimmed).await
+}
+
 pub(super) async fn recommended_rules_handler(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        BURN_RATE_RULE_TABLE,
+        DatabaseRequestType::Read,
+        SLO_RECOMMENDED_RULES_READ_REFUSAL,
+    )?;
     let slo_id = required_body_string(&body, "serviceLevelObjectiveId")?;
-    let slo = state
-        .store
-        .get_slo(&project_id, &slo_id)
+    let slo = get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id, None)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
     let existing = state.store.list_burn_rate_rules(&slo.id).await?;
@@ -452,12 +534,23 @@ pub(super) async fn add_recommended_rules_handler(
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state.assert_product_is_on(ProductKey::Slos).await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        BURN_RATE_RULE_TABLE,
+        DatabaseRequestType::Create,
+        SLO_RECOMMENDED_RULES_CREATE_REFUSAL,
+    )?;
     let slo_id = required_body_string(&body, "serviceLevelObjectiveId")?;
-    let slo = state
-        .store
-        .get_slo(&project_id, &slo_id)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
+    let slo = get_slo_as_caller(
+        &state,
+        &headers,
+        &principal,
+        &project_id,
+        &slo_id,
+        Some(BURN_RATE_RULE_TABLE),
+    )
+    .await?
+    .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
 
     let existing = state.store.list_burn_rate_rules(&slo.id).await?;
     let missing = missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
@@ -492,13 +585,25 @@ pub(super) async fn bulk_recommended_rules_handler(
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        BURN_RATE_RULE_TABLE,
+        DatabaseRequestType::Read,
+        SLO_RECOMMENDED_RULES_READ_REFUSAL,
+    )?;
     let slo_ids = read_bulk_slo_ids(&body)?;
     let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await? else {
-            results.push(refused_bulk_result(&slo_id, "rules"));
-            continue;
+        let slo = match get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id, None)
+            .await
+        {
+            Ok(Some(slo)) => slo,
+            Ok(None) | Err(PlatformError::NotAuthorized(_)) => {
+                results.push(refused_bulk_result(&slo_id, "rules"));
+                continue;
+            }
+            Err(err) => return Err(err),
         };
         let existing = state.store.list_burn_rate_rules(&slo.id).await?;
         let missing =
@@ -526,12 +631,31 @@ pub(super) async fn bulk_add_recommended_rules_handler(
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state.assert_product_is_on(ProductKey::Slos).await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        BURN_RATE_RULE_TABLE,
+        DatabaseRequestType::Create,
+        SLO_RECOMMENDED_RULES_CREATE_REFUSAL,
+    )?;
     let slo_ids = read_bulk_slo_ids(&body)?;
     let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await? else {
-            results.push(refused_bulk_result(&slo_id, "rules"));
-            continue;
+        let slo = match get_slo_as_caller(
+            &state,
+            &headers,
+            &principal,
+            &project_id,
+            &slo_id,
+            Some(BURN_RATE_RULE_TABLE),
+        )
+        .await
+        {
+            Ok(Some(slo)) => slo,
+            Ok(None) | Err(PlatformError::NotAuthorized(_)) => {
+                results.push(refused_bulk_result(&slo_id, "rules"));
+                continue;
+            }
+            Err(err) => return Err(err),
         };
         let existing = state.store.list_burn_rate_rules(&slo.id).await?;
         let created: Vec<SloBurnRateRuleRecord> =
@@ -562,7 +686,9 @@ pub(super) async fn bulk_add_recommended_rules_handler(
             "rules": created,
             "message": null,
         }));
-        state.store.add_burn_rate_rules(created).await?;
+        if !created.is_empty() {
+            state.store.add_burn_rate_rules(created).await?;
+        }
     }
     Ok(Json(json!({ "results": results })))
 }
@@ -572,11 +698,15 @@ pub(super) async fn recommended_policy_handler(
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        POLICY_TIER_TABLE,
+        DatabaseRequestType::Read,
+        SLO_RECOMMENDED_POLICY_READ_REFUSAL,
+    )?;
     let slo_id = required_body_string(&body, "serviceLevelObjectiveId")?;
-    let slo = state
-        .store
-        .get_slo(&project_id, &slo_id)
+    let slo = get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id, None)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
     let existing = state.store.list_policy_tiers(&slo.id).await?;
@@ -599,12 +729,23 @@ pub(super) async fn add_recommended_policy_handler(
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state.assert_product_is_on(ProductKey::Slos).await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        POLICY_TIER_TABLE,
+        DatabaseRequestType::Create,
+        SLO_RECOMMENDED_POLICY_CREATE_REFUSAL,
+    )?;
     let slo_id = required_body_string(&body, "serviceLevelObjectiveId")?;
-    let slo = state
-        .store
-        .get_slo(&project_id, &slo_id)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
+    let slo = get_slo_as_caller(
+        &state,
+        &headers,
+        &principal,
+        &project_id,
+        &slo_id,
+        Some(POLICY_TIER_TABLE),
+    )
+    .await?
+    .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
 
     let existing = state.store.list_policy_tiers(&slo.id).await?;
     let missing = missing_recommended_policy_tiers(&existing);
@@ -635,13 +776,25 @@ pub(super) async fn bulk_recommended_policy_handler(
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        POLICY_TIER_TABLE,
+        DatabaseRequestType::Read,
+        SLO_RECOMMENDED_POLICY_READ_REFUSAL,
+    )?;
     let slo_ids = read_bulk_slo_ids(&body)?;
     let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await? else {
-            results.push(refused_bulk_result(&slo_id, "tiers"));
-            continue;
+        let slo = match get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id, None)
+            .await
+        {
+            Ok(Some(slo)) => slo,
+            Ok(None) | Err(PlatformError::NotAuthorized(_)) => {
+                results.push(refused_bulk_result(&slo_id, "tiers"));
+                continue;
+            }
+            Err(err) => return Err(err),
         };
         let existing = state.store.list_policy_tiers(&slo.id).await?;
         let missing = missing_recommended_policy_tiers(&existing);
@@ -668,12 +821,31 @@ pub(super) async fn bulk_add_recommended_policy_handler(
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state.assert_product_is_on(ProductKey::Slos).await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        POLICY_TIER_TABLE,
+        DatabaseRequestType::Create,
+        SLO_RECOMMENDED_POLICY_CREATE_REFUSAL,
+    )?;
     let slo_ids = read_bulk_slo_ids(&body)?;
     let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await? else {
-            results.push(refused_bulk_result(&slo_id, "tiers"));
-            continue;
+        let slo = match get_slo_as_caller(
+            &state,
+            &headers,
+            &principal,
+            &project_id,
+            &slo_id,
+            Some(POLICY_TIER_TABLE),
+        )
+        .await
+        {
+            Ok(Some(slo)) => slo,
+            Ok(None) | Err(PlatformError::NotAuthorized(_)) => {
+                results.push(refused_bulk_result(&slo_id, "tiers"));
+                continue;
+            }
+            Err(err) => return Err(err),
         };
         let existing = state.store.list_policy_tiers(&slo.id).await?;
         let created: Vec<SloErrorBudgetPolicyTierRecord> =
@@ -700,7 +872,9 @@ pub(super) async fn bulk_add_recommended_policy_handler(
             "tiers": created,
             "message": null,
         }));
-        state.store.add_policy_tiers(created).await?;
+        if !created.is_empty() {
+            state.store.add_policy_tiers(created).await?;
+        }
     }
     Ok(Json(json!({ "results": results })))
 }
