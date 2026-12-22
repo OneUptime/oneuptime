@@ -1801,7 +1801,6 @@ impl BootCoordinator {
     /// - `ClickhouseSchemaSync` and `DataMigrations` run ONLY when
     ///   `run_database_migrations_on_boot == true`.
     /// - `StartupMigrations` ALWAYS run on every boot (idempotent, non-fatal per item).
-    #[allow(clippy::too_many_arguments)]
     pub async fn run_boot(
         &self,
         postgres_connected: bool,

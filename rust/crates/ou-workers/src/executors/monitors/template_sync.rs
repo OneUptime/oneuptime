@@ -642,17 +642,29 @@ pub(super) fn worker_extract_removed_auto_resolve(
     (removed_incidents, removed_alerts)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct RemovedCriteriaContext<'a> {
+    pub(super) project_id: Uuid,
+    pub(super) monitor_id: Uuid,
+    pub(super) monitor_name: &'a str,
+    pub(super) template_name: &'a str,
+    pub(super) because: WorkerCriteriaReplacedBecause,
+    pub(super) old_steps: Option<&'a Value>,
+    pub(super) new_steps: Option<&'a Value>,
+}
+
 pub(super) async fn resolve_removed_criteria_in_worker(
     pool: &PgPool,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    monitor_name: &str,
-    template_name: &str,
-    because: WorkerCriteriaReplacedBecause,
-    old_steps: Option<&Value>,
-    new_steps: Option<&Value>,
+    ctx: &RemovedCriteriaContext<'_>,
 ) -> (u64, u64) {
+    let RemovedCriteriaContext {
+        project_id,
+        monitor_id,
+        monitor_name,
+        template_name,
+        because,
+        old_steps,
+        new_steps,
+    } = *ctx;
     let (removed_incidents, removed_alerts) =
         worker_extract_removed_auto_resolve(old_steps, new_steps);
     if removed_incidents.is_empty() && removed_alerts.is_empty() {

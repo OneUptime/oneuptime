@@ -1072,7 +1072,6 @@ pub(crate) fn partly_ported_words(partly: &[&'static NotPortedJob]) -> String {
 /// or 19 Community placeholders when `!ee_enabled`) into `dictionary`, but for
 /// the jobs this server does not run ([`DomainExecutorRegistry::runs`]): those
 /// are listed in the summary's `unported`, neither scheduled nor taken.
-#[allow(clippy::too_many_arguments)]
 pub fn register_catalog(
     dictionary: &JobDictionary,
     executors: Arc<DomainExecutorRegistry>,

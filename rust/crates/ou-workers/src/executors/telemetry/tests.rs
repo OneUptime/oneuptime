@@ -937,13 +937,15 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
         });
         let _ = evaluate_log_recording_rule(
             &ch,
-            project_id,
-            Uuid::new_v4(),
-            "derived.log.agg",
-            Some(&def),
-            w_start,
-            w_end,
-            15,
+            &RecordingRuleEvalContext {
+                project_id,
+                rule_id: Uuid::new_v4(),
+                output_name: "derived.log.agg",
+                def: Some(&def),
+                window_start: w_start,
+                window_end: w_end,
+                retention_days: 15,
+            },
         )
         .await;
     }
@@ -970,15 +972,18 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
     )
     .await?;
     let deps_bad_ch = test_deps(pool.clone()).with_clickhouse(unreachable_ch_client()?);
+    let bad_def = json!({ "aggregationType": "Count" });
     let ok_flag = compute_single_recording_rule(
         &deps_bad_ch,
-        RecordingRuleSource::Logs,
-        "LogRecordingRule",
-        bad_ch_rule,
-        project_id,
-        "derived.bad.ch",
-        None,
-        Some(&json!({ "aggregationType": "Count" })),
+        RecordingRuleJobRow {
+            source: RecordingRuleSource::Logs,
+            table: "LogRecordingRule",
+            rule_id: bad_ch_rule,
+            project_id,
+            output_name: "derived.bad.ch",
+            prev_until: None,
+            def: Some(&bad_def),
+        },
         w_end,
     )
     .await?;

@@ -7,7 +7,7 @@ use crate::executors::owner_events::{Naming, Notice, Sentence};
 use crate::executors::support::ExecutorDeps;
 use crate::owner_words::{
     call, push_incident_note_posted, push_incident_state_changed, push_record_created,
-    uppercase_first, OwnerPush, PushRecordKind, RecordNoun,
+    uppercase_first, IncidentStateChangedPushInput, OwnerPush, PushRecordKind, RecordNoun,
 };
 use crate::user_notifications::{
     NotificationAbout, EVENT_ALERT_CREATED_OWNER, EVENT_ALERT_NOTE_POSTED,
@@ -605,20 +605,20 @@ pub(super) async fn incident_state_changed(
         call: call(&format!(
             "Incident {identifier} state changed{from} to {state}."
         )),
-        push: push_incident_state_changed(
-            &hash_number(incident.number),
-            &incident.title,
-            &incident.project_name,
-            state,
-            previous
+        push: push_incident_state_changed(&IncidentStateChangedPushInput {
+            number_label: &hash_number(incident.number),
+            title: &incident.title,
+            project_name: &incident.project_name,
+            new_state: state,
+            previous_state: previous
                 .as_ref()
                 .map(Previous::name)
                 .filter(|name| !name.is_empty())
                 .as_deref(),
-            &link,
-            &incident.id.to_string(),
-            &notice.project_id.to_string(),
-        ),
+            view_link: &link,
+            incident_id: &incident.id.to_string(),
+            project_id: &notice.project_id.to_string(),
+        }),
         whatsapp: whatsapp(
             WhatsAppTemplateId::IncidentStateChangedOwnerNotification,
             &[

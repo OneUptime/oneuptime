@@ -26,6 +26,38 @@ use std::collections::HashMap;
 use std::time::Duration;
 use uuid::Uuid;
 
+struct WhatsAppTemplateMessage<'a> {
+    to_number: &'a str,
+    template_name: &'a str,
+    language: &'a str,
+    body_template: &'a str,
+    var_order: &'a [String],
+    vars: &'a HashMap<String, String>,
+    rendered_preview: &'a str,
+}
+
+struct WhatsAppLogEntry<'a> {
+    to_number: &'a str,
+    from_number: Option<&'a str>,
+    message_text: &'a str,
+    status: &'a str,
+    status_message: &'a str,
+    cost_cents: i32,
+    whatsapp_message_id: Option<&'a str>,
+    attempts: i32,
+}
+
+struct TelegramLogEntry<'a> {
+    to_chat_id: &'a str,
+    from_bot_username: Option<&'a str>,
+    message_text: &'a str,
+    status: &'a str,
+    status_message: &'a str,
+    cost_cents: i32,
+    telegram_message_id: Option<&'a str>,
+    attempts: i32,
+}
+
 /// Browser Web Push / UnifiedPush presentation fields carried alongside [`ExpoPushTarget`]
 /// (`PushNotificationMessage.tag`, `icon`, `badge`, `requireInteraction`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -111,7 +143,6 @@ impl ChannelDispatcher {
         outcome
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn send_push_measured(
         &self,
         target: ExpoPushTarget,
@@ -286,13 +317,15 @@ impl ChannelDispatcher {
         let mut delivery = self.start_delivery(DeliveryChannel::WhatsApp, about);
         let outcome = self
             .send_whatsapp_measured(
-                to_number,
-                template_name,
-                language,
-                body_template,
-                var_order,
-                vars,
-                rendered_preview,
+                &WhatsAppTemplateMessage {
+                    to_number,
+                    template_name,
+                    language,
+                    body_template,
+                    var_order,
+                    vars,
+                    rendered_preview,
+                },
                 about,
                 &mut delivery,
             )
@@ -301,19 +334,21 @@ impl ChannelDispatcher {
         outcome
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn send_whatsapp_measured(
         &self,
-        to_number: &str,
-        template_name: &str,
-        language: &str,
-        body_template: &str,
-        var_order: &[String],
-        vars: &HashMap<String, String>,
-        rendered_preview: &str,
+        msg: &WhatsAppTemplateMessage<'_>,
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
+        let WhatsAppTemplateMessage {
+            to_number,
+            template_name,
+            language,
+            body_template,
+            var_order,
+            vars,
+            rendered_preview,
+        } = *msg;
         let cost_cents = self.costs.whatsapp_default_cents;
         let should_charge = self.billing_enabled;
 
@@ -341,14 +376,16 @@ impl ChannelDispatcher {
 
         let log_id = self
             .insert_whatsapp_log(
-                to_number,
-                Some(&phone_number_id),
-                rendered_preview,
-                "Queued",
-                "Sending WhatsApp message...",
-                0,
-                None,
-                1,
+                &WhatsAppLogEntry {
+                    to_number,
+                    from_number: Some(&phone_number_id),
+                    message_text: rendered_preview,
+                    status: "Queued",
+                    status_message: "Sending WhatsApp message...",
+                    cost_cents: 0,
+                    whatsapp_message_id: None,
+                    attempts: 1,
+                },
                 about,
             )
             .await
@@ -481,14 +518,16 @@ impl ChannelDispatcher {
                 let msg = "Project is blocked.".to_string();
                 let _ = self
                     .insert_whatsapp_log(
-                        to_number,
-                        None,
-                        rendered_preview,
-                        "Error",
-                        &msg,
-                        0,
-                        None,
-                        0,
+                        &WhatsAppLogEntry {
+                            to_number,
+                            from_number: None,
+                            message_text: rendered_preview,
+                            status: "Error",
+                            status_message: &msg,
+                            cost_cents: 0,
+                            whatsapp_message_id: None,
+                            attempts: 0,
+                        },
                         about,
                     )
                     .await;
@@ -505,14 +544,16 @@ impl ChannelDispatcher {
             Ok(ChannelGateOutcome::ChannelDisabled(msg)) => {
                 let _ = self
                     .insert_whatsapp_log(
-                        to_number,
-                        None,
-                        rendered_preview,
-                        "Error",
-                        &msg,
-                        0,
-                        None,
-                        0,
+                        &WhatsAppLogEntry {
+                            to_number,
+                            from_number: None,
+                            message_text: rendered_preview,
+                            status: "Error",
+                            status_message: &msg,
+                            cost_cents: 0,
+                            whatsapp_message_id: None,
+                            attempts: 0,
+                        },
                         about,
                     )
                     .await;
@@ -532,14 +573,16 @@ impl ChannelDispatcher {
                     .to_string();
                 let _ = self
                     .insert_whatsapp_log(
-                        to_number,
-                        None,
-                        rendered_preview,
-                        "Low Balance",
-                        &msg,
-                        0,
-                        None,
-                        0,
+                        &WhatsAppLogEntry {
+                            to_number,
+                            from_number: None,
+                            message_text: rendered_preview,
+                            status: "Low Balance",
+                            status_message: &msg,
+                            cost_cents: 0,
+                            whatsapp_message_id: None,
+                            attempts: 0,
+                        },
                         about,
                     )
                     .await;
@@ -598,14 +641,16 @@ impl ChannelDispatcher {
         };
         let _ = self
             .insert_whatsapp_log(
-                to_number,
-                None,
-                rendered_preview,
-                "Error",
-                &err_msg,
-                0,
-                None,
-                0,
+                &WhatsAppLogEntry {
+                    to_number,
+                    from_number: None,
+                    message_text: rendered_preview,
+                    status: "Error",
+                    status_message: &err_msg,
+                    cost_cents: 0,
+                    whatsapp_message_id: None,
+                    attempts: 0,
+                },
                 about,
             )
             .await;
@@ -621,19 +666,21 @@ impl ChannelDispatcher {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn insert_whatsapp_log(
         &self,
-        to_number: &str,
-        from_number: Option<&str>,
-        message_text: &str,
-        status: &str,
-        status_message: &str,
-        cost_cents: i32,
-        whatsapp_message_id: Option<&str>,
-        attempts: i32,
+        entry: &WhatsAppLogEntry<'_>,
         about: &NotificationAbout,
     ) -> Result<Uuid, sqlx::Error> {
+        let WhatsAppLogEntry {
+            to_number,
+            from_number,
+            message_text,
+            status,
+            status_message,
+            cost_cents,
+            whatsapp_message_id,
+            attempts,
+        } = *entry;
         let Some(project_id) = about.project_id else {
             return Ok(Uuid::nil());
         };
@@ -700,7 +747,6 @@ impl ChannelDispatcher {
         outcome
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn send_telegram_measured(
         &self,
         chat_id: &str,
@@ -731,14 +777,16 @@ impl ChannelDispatcher {
                     let msg = "Project is blocked.".to_string();
                     let _ = self
                         .insert_telegram_log(
-                            chat_id,
-                            None,
-                            message_text,
-                            "Error",
-                            &msg,
-                            0,
-                            None,
-                            0,
+                            &TelegramLogEntry {
+                                to_chat_id: chat_id,
+                                from_bot_username: None,
+                                message_text,
+                                status: "Error",
+                                status_message: &msg,
+                                cost_cents: 0,
+                                telegram_message_id: None,
+                                attempts: 0,
+                            },
                             about,
                         )
                         .await;
@@ -755,14 +803,16 @@ impl ChannelDispatcher {
                 Ok(ChannelGateOutcome::ChannelDisabled(msg)) => {
                     let _ = self
                         .insert_telegram_log(
-                            chat_id,
-                            None,
-                            message_text,
-                            "Error",
-                            &msg,
-                            0,
-                            None,
-                            0,
+                            &TelegramLogEntry {
+                                to_chat_id: chat_id,
+                                from_bot_username: None,
+                                message_text,
+                                status: "Error",
+                                status_message: &msg,
+                                cost_cents: 0,
+                                telegram_message_id: None,
+                                attempts: 0,
+                            },
                             about,
                         )
                         .await;
@@ -782,14 +832,16 @@ impl ChannelDispatcher {
                         .to_string();
                     let _ = self
                         .insert_telegram_log(
-                            chat_id,
-                            None,
-                            message_text,
-                            "Low Balance",
-                            &msg,
-                            0,
-                            None,
-                            0,
+                            &TelegramLogEntry {
+                                to_chat_id: chat_id,
+                                from_bot_username: None,
+                                message_text,
+                                status: "Low Balance",
+                                status_message: &msg,
+                                cost_cents: 0,
+                                telegram_message_id: None,
+                                attempts: 0,
+                            },
                             about,
                         )
                         .await;
@@ -837,14 +889,16 @@ impl ChannelDispatcher {
                     let msg = "Telegram bot token is not configured.".to_string();
                     let _ = self
                         .insert_telegram_log(
-                            chat_id,
-                            None,
-                            message_text,
-                            "Error",
-                            &msg,
-                            0,
-                            None,
-                            0,
+                            &TelegramLogEntry {
+                                to_chat_id: chat_id,
+                                from_bot_username: None,
+                                message_text,
+                                status: "Error",
+                                status_message: &msg,
+                                cost_cents: 0,
+                                telegram_message_id: None,
+                                attempts: 0,
+                            },
                             about,
                         )
                         .await;
@@ -864,14 +918,16 @@ impl ChannelDispatcher {
                 let msg = "Telegram bot token is not configured.".to_string();
                 let _ = self
                     .insert_telegram_log(
-                        chat_id,
-                        None,
-                        message_text,
-                        "Error",
-                        &msg,
-                        0,
-                        None,
-                        0,
+                        &TelegramLogEntry {
+                            to_chat_id: chat_id,
+                            from_bot_username: None,
+                            message_text,
+                            status: "Error",
+                            status_message: &msg,
+                            cost_cents: 0,
+                            telegram_message_id: None,
+                            attempts: 0,
+                        },
                         about,
                     )
                     .await;
@@ -900,14 +956,16 @@ impl ChannelDispatcher {
                 let msg = format!("Telegram message sent ({msg_id_str}).");
                 let _ = self
                     .insert_telegram_log(
-                        chat_id,
-                        bot_username.as_deref(),
-                        message_text,
-                        "Sent",
-                        &msg,
-                        charged,
-                        Some(&msg_id_str),
-                        1,
+                        &TelegramLogEntry {
+                            to_chat_id: chat_id,
+                            from_bot_username: bot_username.as_deref(),
+                            message_text,
+                            status: "Sent",
+                            status_message: &msg,
+                            cost_cents: charged,
+                            telegram_message_id: Some(&msg_id_str),
+                            attempts: 1,
+                        },
                         about,
                     )
                     .await;
@@ -946,14 +1004,16 @@ impl ChannelDispatcher {
                 .await;
                 let _ = self
                     .insert_telegram_log(
-                        chat_id,
-                        bot_username.as_deref(),
-                        message_text,
-                        "Error",
-                        &msg,
-                        0,
-                        None,
-                        1,
+                        &TelegramLogEntry {
+                            to_chat_id: chat_id,
+                            from_bot_username: bot_username.as_deref(),
+                            message_text,
+                            status: "Error",
+                            status_message: &msg,
+                            cost_cents: 0,
+                            telegram_message_id: None,
+                            attempts: 1,
+                        },
                         about,
                     )
                     .await;
@@ -971,19 +1031,21 @@ impl ChannelDispatcher {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn insert_telegram_log(
         &self,
-        to_chat_id: &str,
-        from_bot_username: Option<&str>,
-        message_text: &str,
-        status: &str,
-        status_message: &str,
-        cost_cents: i32,
-        telegram_message_id: Option<&str>,
-        attempts: i32,
+        entry: &TelegramLogEntry<'_>,
         about: &NotificationAbout,
     ) -> Result<Uuid, sqlx::Error> {
+        let TelegramLogEntry {
+            to_chat_id,
+            from_bot_username,
+            message_text,
+            status,
+            status_message,
+            cost_cents,
+            telegram_message_id,
+            attempts,
+        } = *entry;
         let Some(project_id) = about.project_id else {
             return Ok(Uuid::nil());
         };
@@ -1056,7 +1118,6 @@ impl ChannelDispatcher {
     /// [`Self::send_webhook`], counted for OneUptime Health > Delivery on `channel`: a
     /// person's webhook (`Webhook`, on its own endpoint, as the Node release's `WebhookService`
     /// counted it), or a custom channel's (`CustomChannel`, the server's own).
-    #[allow(clippy::too_many_arguments)]
     pub async fn send_webhook_on(
         &self,
         channel: DeliveryChannel,

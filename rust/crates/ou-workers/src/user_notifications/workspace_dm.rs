@@ -12,6 +12,14 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+struct WorkspaceDmPayload<'a> {
+    workspace_type: &'a str,
+    target_channel_or_user: &'a str,
+    title: &'a str,
+    markdown_message: &'a str,
+    dm_blocks: Option<&'a WorkspaceDirectMessageBlocks>,
+}
+
 impl ChannelDispatcher {
     /// Sends a direct message via Slack, Microsoft Teams, or Mattermost, writes
     /// `"WorkspaceNotificationLog"` (`actionType = 'SendMessage'`), and updates
@@ -58,11 +66,13 @@ impl ChannelDispatcher {
             .on_settings(DeliveryConfig::Project);
         let outcome = self
             .send_workspace_dm_measured(
-                workspace_type,
-                target_channel_or_user,
-                title,
-                markdown_message,
-                dm_blocks,
+                &WorkspaceDmPayload {
+                    workspace_type,
+                    target_channel_or_user,
+                    title,
+                    markdown_message,
+                    dm_blocks,
+                },
                 about,
                 &mut delivery,
             )
@@ -73,17 +83,19 @@ impl ChannelDispatcher {
         outcome
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn send_workspace_dm_measured(
         &self,
-        workspace_type: &str,
-        target_channel_or_user: &str,
-        title: &str,
-        markdown_message: &str,
-        dm_blocks: Option<&WorkspaceDirectMessageBlocks>,
+        payload: &WorkspaceDmPayload<'_>,
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
+        let WorkspaceDmPayload {
+            workspace_type,
+            target_channel_or_user,
+            markdown_message,
+            dm_blocks,
+            ..
+        } = *payload;
         let Some(project_id) = about.project_id else {
             let msg = "Project ID is required for workspace messages.".to_string();
             return ChannelDeliveryOutcome {
@@ -110,16 +122,8 @@ impl ChannelDispatcher {
                 .await
             }
             "MicrosoftTeams" => {
-                self.dispatch_teams_dm(
-                    project_id,
-                    target_channel_or_user,
-                    title,
-                    markdown_message,
-                    dm_blocks,
-                    about,
-                    &mut kept_dm_target,
-                )
-                .await
+                self.dispatch_teams_dm(project_id, payload, about, &mut kept_dm_target)
+                    .await
             }
             "Mattermost" => {
                 self.dispatch_mattermost_dm(project_id, target_channel_or_user, markdown_message)
@@ -277,17 +281,20 @@ impl ChannelDispatcher {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn dispatch_teams_dm(
         &self,
         project_id: Uuid,
-        target_channel_or_user: &str,
-        title: &str,
-        markdown_message: &str,
-        dm_blocks: Option<&WorkspaceDirectMessageBlocks>,
+        payload: &WorkspaceDmPayload<'_>,
         about: &NotificationAbout,
         kept_dm_target: &mut Option<(String, String, Option<String>, Option<String>)>,
     ) -> Result<(Option<String>, String), String> {
+        let WorkspaceDmPayload {
+            target_channel_or_user,
+            title,
+            markdown_message,
+            dm_blocks,
+            ..
+        } = *payload;
         let token_row: Option<(String, Value, Option<String>)> = sqlx::query_as(
             r#"SELECT "authToken", "miscData", "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
                WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams'

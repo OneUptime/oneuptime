@@ -1158,116 +1158,97 @@ impl ComputedStatusPageReport {
             children_by_parent.entry(parent).or_default().push(g.id);
         }
 
-        let mut rows: Vec<Value> = ungrouped_resources.clone();
-        let mut visited: HashSet<Uuid> = HashSet::new();
+        struct GroupTreeBuilder<'a> {
+            group_by_id: &'a HashMap<Uuid, &'a ReportGroupRow>,
+            group_metrics: &'a HashMap<Uuid, ComputedGroupMetrics>,
+            resources_by_group: &'a HashMap<Uuid, Vec<Value>>,
+            children_by_parent: &'a HashMap<Option<Uuid>, Vec<Uuid>>,
+            language: &'a str,
+            visited: HashSet<Uuid>,
+            rows: Vec<Value>,
+        }
 
-        #[allow(clippy::too_many_arguments)]
-        fn push_group_rows(
-            gid: Uuid,
-            depth: i64,
-            group_by_id: &HashMap<Uuid, &ReportGroupRow>,
-            group_metrics: &HashMap<Uuid, ComputedGroupMetrics>,
-            resources_by_group: &HashMap<Uuid, Vec<Value>>,
-            children_by_parent: &HashMap<Option<Uuid>, Vec<Uuid>>,
-            visited: &mut HashSet<Uuid>,
-            rows: &mut Vec<Value>,
-            language: &str,
-        ) {
-            if !visited.insert(gid) {
-                return;
-            }
-            let Some(group) = group_by_id.get(&gid) else {
-                return;
-            };
-            let metrics = group_metrics.get(&gid);
-            rows.push(json!({
-                "isGroup": true,
-                "name": group.name,
-                "depth": depth,
-                "indentInPixels": depth * REPORT_GROUP_INDENT_PX,
-                "totalResources": metrics.map_or(0, |m| m.total_resources),
-                "uptimePercentAsString": metrics.map_or_else(
-                    || EMPTY_VALUE_MARK.to_string(),
-                    |m| write_percent(&m.uptime_percent_as_string, language),
-                ),
-                "downtimeInHoursAndMinutes":
-                    write_downtime(metrics.and_then(|m| m.downtime_minutes), language),
-                "totalIncidentCount": metrics.map_or(0, |m| m.total_incident_count),
-            }));
-            if let Some(group_res) = resources_by_group.get(&gid) {
-                for r in group_res {
-                    let mut r_obj = r.clone();
-                    if let Some(map) = r_obj.as_object_mut() {
-                        map.insert("depth".to_string(), json!(depth + 1));
-                        map.insert(
-                            "indentInPixels".to_string(),
-                            json!((depth + 1) * REPORT_GROUP_INDENT_PX),
-                        );
-                    }
-                    rows.push(r_obj);
+        impl GroupTreeBuilder<'_> {
+            fn push_group_rows(&mut self, gid: Uuid, depth: i64) {
+                if !self.visited.insert(gid) {
+                    return;
                 }
-            }
-            if let Some(sub_ids) = children_by_parent.get(&Some(gid)) {
-                for sub_id in sub_ids {
-                    push_group_rows(
-                        *sub_id,
-                        depth + 1,
-                        group_by_id,
-                        group_metrics,
-                        resources_by_group,
-                        children_by_parent,
-                        visited,
-                        rows,
-                        language,
-                    );
+                let Some(group) = self.group_by_id.get(&gid) else {
+                    return;
+                };
+                let metrics = self.group_metrics.get(&gid);
+                self.rows.push(json!({
+                    "isGroup": true,
+                    "name": group.name,
+                    "depth": depth,
+                    "indentInPixels": depth * REPORT_GROUP_INDENT_PX,
+                    "totalResources": metrics.map_or(0, |m| m.total_resources),
+                    "uptimePercentAsString": metrics.map_or_else(
+                        || EMPTY_VALUE_MARK.to_string(),
+                        |m| write_percent(&m.uptime_percent_as_string, self.language),
+                    ),
+                    "downtimeInHoursAndMinutes":
+                        write_downtime(metrics.and_then(|m| m.downtime_minutes), self.language),
+                    "totalIncidentCount": metrics.map_or(0, |m| m.total_incident_count),
+                }));
+                if let Some(group_res) = self.resources_by_group.get(&gid) {
+                    for r in group_res {
+                        let mut r_obj = r.clone();
+                        if let Some(map) = r_obj.as_object_mut() {
+                            map.insert("depth".to_string(), json!(depth + 1));
+                            map.insert(
+                                "indentInPixels".to_string(),
+                                json!((depth + 1) * REPORT_GROUP_INDENT_PX),
+                            );
+                        }
+                        self.rows.push(r_obj);
+                    }
+                }
+                if let Some(sub_ids) = self.children_by_parent.get(&Some(gid)) {
+                    for sub_id in sub_ids {
+                        self.push_group_rows(*sub_id, depth + 1);
+                    }
                 }
             }
         }
 
+        let mut tree = GroupTreeBuilder {
+            group_by_id: &group_by_id,
+            group_metrics: &self.group_metrics,
+            resources_by_group: &resources_by_group,
+            children_by_parent: &children_by_parent,
+            language,
+            visited: HashSet::new(),
+            rows: ungrouped_resources.clone(),
+        };
+
         if let Some(roots) = children_by_parent.get(&None) {
             for root_id in roots {
-                push_group_rows(
-                    *root_id,
-                    0,
-                    &group_by_id,
-                    &self.group_metrics,
-                    &resources_by_group,
-                    &children_by_parent,
-                    &mut visited,
-                    &mut rows,
-                    language,
-                );
+                tree.push_group_rows(*root_id, 0);
             }
         }
         // Promote any cyclic groups so none silently disappear.
         for g in &self.groups {
-            if !visited.contains(&g.id) {
-                push_group_rows(
-                    g.id,
-                    0,
-                    &group_by_id,
-                    &self.group_metrics,
-                    &resources_by_group,
-                    &children_by_parent,
-                    &mut visited,
-                    &mut rows,
-                    language,
-                );
+            if !tree.visited.contains(&g.id) {
+                tree.push_group_rows(g.id, 0);
             }
         }
 
-        let mut vars = build_status_page_report_template_vars(
+        let period_texts = period.texts(translator);
+        let average_uptime = write_percent(&self.average_uptime_percent, language);
+        let total_downtime = write_downtime(self.total_downtime_minutes, language);
+        let mut vars = build_status_page_report_template_vars(StatusPageReportTemplateInput {
             page,
-            &period.texts(translator),
-            &period.timezone,
-            &write_percent(&self.average_uptime_percent, language),
-            &write_downtime(self.total_downtime_minutes, language),
-            self.total_incidents,
-            self.total_resources > 0,
-            self.has_uptime,
-            resource_values,
-            rows,
-        );
+            period: &period_texts,
+            report_timezone: &period.timezone,
+            average_uptime_percent: &average_uptime,
+            total_downtime_in_hours_and_minutes: &total_downtime,
+            total_incidents: self.total_incidents,
+            has_resources: self.total_resources > 0,
+            has_uptime: self.has_uptime,
+            report_resources: resource_values,
+            report_rows: tree.rows,
+        });
         if let Some(Value::Object(ref mut rep)) = vars.get_mut("report") {
             rep.insert("hasGroups".to_string(), json!(self.has_groups));
         }
@@ -1804,19 +1785,34 @@ fn compute_report_group_metrics(
     group_metrics
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct StatusPageReportTemplateInput<'a> {
+    pub(super) page: &'a LoadedStatusPage,
+    pub(super) period: &'a StatusPageReportPeriodTexts,
+    pub(super) report_timezone: &'a str,
+    pub(super) average_uptime_percent: &'a str,
+    pub(super) total_downtime_in_hours_and_minutes: &'a str,
+    pub(super) total_incidents: i64,
+    pub(super) has_resources: bool,
+    pub(super) has_uptime: bool,
+    pub(super) report_resources: Vec<Value>,
+    pub(super) report_rows: Vec<Value>,
+}
+
 pub(super) fn build_status_page_report_template_vars(
-    page: &LoadedStatusPage,
-    period: &StatusPageReportPeriodTexts,
-    report_timezone: &str,
-    average_uptime_percent: &str,
-    total_downtime_in_hours_and_minutes: &str,
-    total_incidents: i64,
-    has_resources: bool,
-    has_uptime: bool,
-    report_resources: Vec<Value>,
-    report_rows: Vec<Value>,
+    input: StatusPageReportTemplateInput<'_>,
 ) -> Map<String, Value> {
+    let StatusPageReportTemplateInput {
+        page,
+        period,
+        report_timezone,
+        average_uptime_percent,
+        total_downtime_in_hours_and_minutes,
+        total_incidents,
+        has_resources,
+        has_uptime,
+        report_resources,
+        report_rows,
+    } = input;
     let total_resources = report_resources.len();
     let mut vars = Map::new();
     vars.insert("statusPageName".to_string(), json!(page.name));

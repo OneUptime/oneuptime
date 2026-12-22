@@ -11,6 +11,38 @@ struct RecordedPipelineRun {
     stored_error: Option<String>,
 }
 
+pub(super) struct PipelineRunRecordInput<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) run_id: &'a str,
+    pub(super) event_state: &'a str,
+    pub(super) event_time: DateTime<Utc>,
+    pub(super) meta: PipelineRunMeta<'a>,
+    pub(super) inputs: &'a [String],
+    pub(super) outputs: &'a [String],
+    pub(super) output_asset_ids: &'a [Uuid],
+    pub(super) retention_days: i64,
+}
+
+struct NormalizedPipelineRun<'a> {
+    project_id: &'a str,
+    run_id_trimmed: &'a str,
+    state_upper: &'a str,
+    is_final: bool,
+    is_failed: bool,
+    event_time: DateTime<Utc>,
+}
+
+pub(super) struct DbtTablesRecordInput<'a> {
+    pub(super) project_id: Uuid,
+    pub(super) manifest: &'a DbtManifestRead,
+    pub(super) project_name: &'a str,
+    pub(super) matched: &'a [(String, Uuid)],
+    pub(super) matched_by_uid: &'a HashMap<String, Uuid>,
+    pub(super) results: &'a HashMap<&'a str, &'a DbtNodeResult>,
+    pub(super) pipeline_id: Uuid,
+    pub(super) now: DateTime<Utc>,
+}
+
 impl PgSecondaryFeedStore {
     pub(super) async fn upsert_pipeline(
         &self,
@@ -162,72 +194,61 @@ impl PgSecondaryFeedStore {
         Ok(typical_duration_in_seconds(&durations))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn record_pipeline_run(
         &self,
-        project_id: &str,
         pipeline: &mut KeptPipeline,
-        run_id: &str,
-        event_state: &str,
-        event_time: DateTime<Utc>,
-        meta: PipelineRunMeta<'_>,
-        inputs: &[String],
-        outputs: &[String],
-        output_asset_ids: &[Uuid],
+        input: &PipelineRunRecordInput<'_>,
         metric_rows: &mut Vec<Value>,
-        retention_days: i64,
     ) -> Result<(), sqlx::Error> {
-        let run_id_trimmed = truncate_chars(run_id, 100);
-        let state_upper = truncate_chars(&event_state.trim().to_ascii_uppercase(), 100);
-        let is_final = is_final_run_state(&state_upper);
-        let is_failed = is_failed_run_state(&state_upper);
+        let run_id_trimmed = truncate_chars(input.run_id, 100);
+        let state_upper = truncate_chars(&input.event_state.trim().to_ascii_uppercase(), 100);
+        let run = NormalizedPipelineRun {
+            project_id: input.project_id,
+            run_id_trimmed: &run_id_trimmed,
+            state_upper: &state_upper,
+            is_final: is_final_run_state(&state_upper),
+            is_failed: is_failed_run_state(&state_upper),
+            event_time: input.event_time,
+        };
 
         let recorded = self
             .upsert_pipeline_run_row(
-                project_id,
                 pipeline.id,
-                &run_id_trimmed,
-                &state_upper,
-                is_final,
-                is_failed,
-                event_time,
-                meta,
-                inputs,
-                outputs,
-                output_asset_ids,
+                &run,
+                &input.meta,
+                input.inputs,
+                input.outputs,
+                input.output_asset_ids,
             )
             .await?;
 
         self.update_pipeline_summary_and_metrics(
-            project_id,
             pipeline,
-            &run_id_trimmed,
-            &state_upper,
-            is_final,
-            is_failed,
-            event_time,
+            &run,
             recorded,
             metric_rows,
-            retention_days,
+            input.retention_days,
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn upsert_pipeline_run_row(
         &self,
-        project_id: &str,
         pipeline_id: Uuid,
-        run_id_trimmed: &str,
-        state_upper: &str,
-        is_final: bool,
-        is_failed: bool,
-        event_time: DateTime<Utc>,
-        meta: PipelineRunMeta<'_>,
+        run: &NormalizedPipelineRun<'_>,
+        meta: &PipelineRunMeta<'_>,
         inputs: &[String],
         outputs: &[String],
         output_asset_ids: &[Uuid],
     ) -> Result<RecordedPipelineRun, sqlx::Error> {
+        let NormalizedPipelineRun {
+            project_id,
+            run_id_trimmed,
+            state_upper,
+            is_final,
+            is_failed,
+            event_time,
+        } = *run;
         let existing = sqlx::query(
             r#"SELECT "_id" AS id,
                       "state" AS state,
@@ -396,20 +417,22 @@ impl PgSecondaryFeedStore {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn update_pipeline_summary_and_metrics(
         &self,
-        project_id: &str,
         pipeline: &mut KeptPipeline,
-        run_id_trimmed: &str,
-        state_upper: &str,
-        is_final: bool,
-        is_failed: bool,
-        event_time: DateTime<Utc>,
+        run: &NormalizedPipelineRun<'_>,
         recorded: RecordedPipelineRun,
         metric_rows: &mut Vec<Value>,
         retention_days: i64,
     ) -> Result<(), sqlx::Error> {
+        let NormalizedPipelineRun {
+            project_id,
+            run_id_trimmed,
+            state_upper,
+            is_final,
+            is_failed,
+            event_time,
+        } = *run;
         // Update pipeline's latest run summary, schedule learning, and circuit-breaker state.
         let is_latest = pipeline.last_run_started_at.is_none()
             || pipeline.last_run_id.as_deref() == Some(run_id_trimmed)
@@ -1007,18 +1030,19 @@ impl PgSecondaryFeedStore {
     /// `DbtIngest.recordTables`: each matched table's dbt node, dbt's description of it where
     /// none is written, and then the lineage dbt says each model, seed and snapshot is built
     /// from. A table or an edge that cannot be written is said, and the upload goes on.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn record_dbt_tables(
         &self,
-        project_id: Uuid,
-        manifest: &DbtManifestRead,
-        project_name: &str,
-        matched: &[(String, Uuid)],
-        matched_by_uid: &HashMap<String, Uuid>,
-        results: &HashMap<&str, &DbtNodeResult>,
-        pipeline_id: Uuid,
-        now: DateTime<Utc>,
+        input: &DbtTablesRecordInput<'_>,
     ) -> Result<(), sqlx::Error> {
+        let DbtTablesRecordInput {
+            project_id,
+            manifest,
+            matched,
+            matched_by_uid,
+            pipeline_id,
+            now,
+            ..
+        } = *input;
         let mut seen: HashSet<Uuid> = HashSet::new();
         let ids: Vec<Uuid> = matched
             .iter()
@@ -1040,17 +1064,7 @@ impl PgSecondaryFeedStore {
             described.extend(rows);
         }
 
-        let written = self
-            .write_dbt_nodes(
-                project_id,
-                manifest,
-                project_name,
-                matched,
-                results,
-                &mut described,
-                now,
-            )
-            .await;
+        let written = self.write_dbt_nodes(input, &mut described).await;
 
         // The upload's lineage, kept once its tables are written. A source is read by the
         // project, never written by it.
@@ -1112,17 +1126,20 @@ impl PgSecondaryFeedStore {
     /// description. A statement that fails is written again a table at a time, so only a table
     /// that cannot be written is not, and it is said. Answers the unique ids of the nodes
     /// written.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn write_dbt_nodes<'a>(
         &self,
-        project_id: Uuid,
-        manifest: &DbtManifestRead,
-        project_name: &str,
-        matched: &'a [(String, Uuid)],
-        results: &HashMap<&str, &DbtNodeResult>,
+        input: &DbtTablesRecordInput<'a>,
         described: &mut HashSet<Uuid>,
-        now: DateTime<Utc>,
     ) -> HashSet<&'a str> {
+        let DbtTablesRecordInput {
+            project_id,
+            manifest,
+            project_name,
+            matched,
+            results,
+            now,
+            ..
+        } = *input;
         let mut chunks: Vec<Vec<(&'a str, Uuid)>> = Vec::new();
         let mut tables_of_chunk: HashSet<Uuid> = HashSet::new();
         for (unique_id, asset_id) in matched {

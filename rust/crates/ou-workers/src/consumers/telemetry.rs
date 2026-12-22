@@ -284,32 +284,22 @@ impl WorkerJobHandler for TelemetryConsumer {
 
         let pipeline = self.pipeline_deps();
 
+        let payload_input = TelemetryPayloadInput {
+            data,
+            plain_bytes: plain_bytes.as_deref(),
+            inline_value: inline_value.as_ref(),
+        };
+
         // 2. Dispatch: OTLP protobuf/JSON payloads run through the full `ou-telemetry`
         //    ingest pipeline; pre-normalized row arrays resolve real project retention.
         match kind {
             TelemetryKind::Otlp(signal) => {
-                self.handle_otlp_or_rows(
-                    ch,
-                    pipeline,
-                    signal,
-                    &meta,
-                    data,
-                    plain_bytes.as_deref(),
-                    inline_value.as_ref(),
-                )
-                .await?;
+                self.handle_otlp_or_rows(ch, pipeline, signal, &meta, &payload_input)
+                    .await?;
             }
             TelemetryKind::LogOrRows => {
-                self.handle_otlp_or_rows(
-                    ch,
-                    pipeline,
-                    BudgetSignal::Logs,
-                    &meta,
-                    data,
-                    plain_bytes.as_deref(),
-                    inline_value.as_ref(),
-                )
-                .await?;
+                self.handle_otlp_or_rows(ch, pipeline, BudgetSignal::Logs, &meta, &payload_input)
+                    .await?;
             }
             TelemetryKind::RowsOnly {
                 table,
@@ -326,11 +316,13 @@ impl WorkerJobHandler for TelemetryConsumer {
                         &self.deps,
                         pipeline,
                         ch,
-                        telemetry_type,
-                        table,
-                        pillar,
-                        signal,
-                        project_id,
+                        &PreNormalizedInsertTarget {
+                            telemetry_type,
+                            target_table: table,
+                            pillar,
+                            signal,
+                            project_id,
+                        },
                         &val,
                     )
                     .await?;
@@ -346,18 +338,34 @@ impl WorkerJobHandler for TelemetryConsumer {
     }
 }
 
+struct TelemetryPayloadInput<'a> {
+    data: &'a Value,
+    plain_bytes: Option<&'a [u8]>,
+    inline_value: Option<&'a Value>,
+}
+
+struct PreNormalizedInsertTarget<'a> {
+    telemetry_type: &'a str,
+    target_table: &'a str,
+    pillar: TelemetryPillar,
+    signal: BudgetSignal,
+    project_id: &'a str,
+}
+
 impl TelemetryConsumer {
-    #[allow(clippy::too_many_arguments)]
     async fn handle_otlp_or_rows(
         &self,
         ch: &ClickHouseClient,
         pipeline: &TelemetryPipelineDeps,
         signal: BudgetSignal,
         meta: &JobMetadata<'_>,
-        data: &Value,
-        plain_bytes: Option<&[u8]>,
-        inline_value: Option<&Value>,
+        input: &TelemetryPayloadInput<'_>,
     ) -> Result<(), HandlerError> {
+        let TelemetryPayloadInput {
+            data,
+            plain_bytes,
+            inline_value,
+        } = *input;
         let (bytes_owned, is_protobuf, pre_normalized_json) = match (plain_bytes, inline_value) {
             (Some(bytes), _) => {
                 let is_pb = detect_protobuf(data, bytes);
@@ -395,11 +403,13 @@ impl TelemetryConsumer {
                 &self.deps,
                 pipeline,
                 ch,
-                meta.telemetry_type,
-                table,
-                pillar,
-                signal,
-                meta.project_id,
+                &PreNormalizedInsertTarget {
+                    telemetry_type: meta.telemetry_type,
+                    target_table: table,
+                    pillar,
+                    signal,
+                    project_id: meta.project_id,
+                },
                 &rows_envelope,
             )
             .await;
@@ -510,18 +520,20 @@ async fn ingest_otlp_payload(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn insert_pre_normalized_rows(
     deps: &ExecutorDeps,
     pipeline: &TelemetryPipelineDeps,
     ch: &ClickHouseClient,
-    telemetry_type: &str,
-    target_table: &str,
-    pillar: TelemetryPillar,
-    signal: BudgetSignal,
-    project_id: &str,
+    target: &PreNormalizedInsertTarget<'_>,
     payload: &Value,
 ) -> Result<(), HandlerError> {
+    let PreNormalizedInsertTarget {
+        telemetry_type,
+        target_table,
+        pillar,
+        signal,
+        project_id,
+    } = *target;
     let cfg = pipeline
         .pipeline_config
         .get_project_config(project_id, signal)

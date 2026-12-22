@@ -15,6 +15,18 @@ use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
+struct XcpNgCollectionContext<'a> {
+    project_id: Uuid,
+    connection_id: Uuid,
+    probe_id: Uuid,
+    connection_name: &'a str,
+    collection: &'a Value,
+    is_xapi: bool,
+    is_success: bool,
+    is_current: bool,
+    collected_at: DateTime<Utc>,
+}
+
 impl ProbeIngestQueueConsumer {
     pub(super) async fn handle_connection_test(
         &self,
@@ -112,20 +124,23 @@ impl ProbeIngestQueueConsumer {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn persist_xcp_ng_collection_status(
         &self,
-        connection_id: Uuid,
-        probe_id: Uuid,
-        collection: &Value,
+        ctx: &XcpNgCollectionContext<'_>,
         status: &str,
         counts_as_successful: bool,
-        is_success: bool,
-        is_current: bool,
-        is_xapi: bool,
         is_api_token_set: bool,
-        collected_at: DateTime<Utc>,
     ) -> Result<(), HandlerError> {
+        let XcpNgCollectionContext {
+            connection_id,
+            probe_id,
+            collection,
+            is_xapi,
+            is_success,
+            is_current,
+            collected_at,
+            ..
+        } = *ctx;
         let error_code = if is_success {
             None
         } else {
@@ -276,19 +291,21 @@ impl ProbeIngestQueueConsumer {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn ingest_xcp_ng_collection_telemetry(
         &self,
-        project_id: Uuid,
-        connection_id: Uuid,
-        probe_id: Uuid,
-        connection_name: &str,
-        collection: &Value,
-        is_xapi: bool,
-        is_success: bool,
-        is_current: bool,
-        collected_at: DateTime<Utc>,
+        ctx: &XcpNgCollectionContext<'_>,
     ) -> Result<(), HandlerError> {
+        let XcpNgCollectionContext {
+            project_id,
+            connection_id,
+            probe_id,
+            connection_name,
+            collection,
+            is_xapi,
+            is_success,
+            is_current,
+            collected_at,
+        } = *ctx;
         let mut env_warnings = Vec::new();
         let telemetry_disabled = self.deps.env.parse_switch(
             "DISABLE_TELEMETRY_INGESTION",
@@ -517,33 +534,28 @@ impl ProbeIngestQueueConsumer {
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
         let is_xapi = connection_type == "Xapi";
-
-        self.persist_xcp_ng_collection_status(
-            connection_id,
-            probe_id,
-            collection,
-            status,
-            counts_as_successful,
-            is_success,
-            is_current,
-            is_xapi,
-            is_api_token_set,
-            collected_at,
-        )
-        .await?;
-
-        self.ingest_xcp_ng_collection_telemetry(
+        let collection_ctx = XcpNgCollectionContext {
             project_id,
             connection_id,
             probe_id,
-            &connection_name,
+            connection_name: &connection_name,
             collection,
             is_xapi,
             is_success,
             is_current,
             collected_at,
+        };
+
+        self.persist_xcp_ng_collection_status(
+            &collection_ctx,
+            status,
+            counts_as_successful,
+            is_api_token_set,
         )
-        .await
+        .await?;
+
+        self.ingest_xcp_ng_collection_telemetry(&collection_ctx)
+            .await
     }
 
     pub(super) async fn update_xcp_ng_token_expiry_from_test(

@@ -416,19 +416,40 @@ pub fn push_record_created(
     }
 }
 
+/// Inputs for [`push_incident_state_changed`].
+#[derive(Debug, Clone, Copy)]
+pub struct IncidentStateChangedPushInput<'a> {
+    /// Formatted incident number label (e.g. `"#7"`).
+    pub number_label: &'a str,
+    /// Incident title.
+    pub title: &'a str,
+    /// Project name.
+    pub project_name: &'a str,
+    /// New incident state name.
+    pub new_state: &'a str,
+    /// Previous state name, when known.
+    pub previous_state: Option<&'a str>,
+    /// Dashboard link to view the incident.
+    pub view_link: &'a str,
+    /// Incident ID.
+    pub incident_id: &'a str,
+    /// Owning project ID.
+    pub project_id: &'a str,
+}
+
 /// `createIncidentStateChangedNotification`: "Incident #12 Updated: {title}" / "Incident #12
 /// ({title}) state changed from A to B in {project}. Click to view details."
-#[allow(clippy::too_many_arguments)]
-pub fn push_incident_state_changed(
-    number_label: &str,
-    title: &str,
-    project_name: &str,
-    new_state: &str,
-    previous_state: Option<&str>,
-    view_link: &str,
-    incident_id: &str,
-    project_id: &str,
-) -> OwnerPush {
+pub fn push_incident_state_changed(input: &IncidentStateChangedPushInput<'_>) -> OwnerPush {
+    let IncidentStateChangedPushInput {
+        number_label,
+        title,
+        project_name,
+        new_state,
+        previous_state,
+        view_link,
+        incident_id,
+        project_id,
+    } = *input;
     let incident = identifier(number_label, title);
     let change = match previous_state.filter(|state| !state.is_empty()) {
         Some(previous) => {
@@ -734,16 +755,16 @@ mod tests {
             owner_added_push_tag("on-call policy"),
             "on-call-policy-owner-added"
         );
-        let state = push_incident_state_changed(
-            "#7",
-            "DB down",
-            "Acme",
-            "Resolved",
-            Some("Acknowledged"),
-            "",
-            "i",
-            "p",
-        );
+        let state = push_incident_state_changed(&IncidentStateChangedPushInput {
+            number_label: "#7",
+            title: "DB down",
+            project_name: "Acme",
+            new_state: "Resolved",
+            previous_state: Some("Acknowledged"),
+            view_link: "",
+            incident_id: "i",
+            project_id: "p",
+        });
         assert_eq!(state.title, "Incident #7 Updated: DB down");
         assert_eq!(state.tag.as_deref(), Some("incident-state-changed"));
         assert!(state.require_interaction);

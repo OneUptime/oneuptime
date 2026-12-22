@@ -72,12 +72,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "Ceph:CleanupStaleResources" => {
                 cleanup_connected_parent_children(
                     &self.deps,
-                    "CephCluster",
-                    "CephResource",
-                    "cephClusterId",
-                    "CEPH_INVENTORY_STALE_MINUTES",
-                    5,
-                    None,
+                    &ParentChildCleanupTarget {
+                        parent_table: "CephCluster",
+                        child_table: "CephResource",
+                        parent_fk_col: "cephClusterId",
+                        env_key: "CEPH_INVENTORY_STALE_MINUTES",
+                        min_minutes: 5,
+                        container_counts: None,
+                    },
                     &ctx.deadline,
                 )
                 .await?
@@ -85,12 +87,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "Docker:CleanupStaleResources" => {
                 cleanup_connected_parent_children(
                     &self.deps,
-                    "DockerHost",
-                    "DockerResource",
-                    "dockerHostId",
-                    "DOCKER_INVENTORY_STALE_MINUTES",
-                    5,
-                    Some(&DOCKER_CONTAINER_COUNTS),
+                    &ParentChildCleanupTarget {
+                        parent_table: "DockerHost",
+                        child_table: "DockerResource",
+                        parent_fk_col: "dockerHostId",
+                        env_key: "DOCKER_INVENTORY_STALE_MINUTES",
+                        min_minutes: 5,
+                        container_counts: Some(&DOCKER_CONTAINER_COUNTS),
+                    },
                     &ctx.deadline,
                 )
                 .await?
@@ -98,12 +102,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "DockerSwarm:CleanupStaleResources" => {
                 cleanup_connected_parent_children(
                     &self.deps,
-                    "DockerSwarmCluster",
-                    "DockerSwarmResource",
-                    "dockerSwarmClusterId",
-                    "DOCKER_SWARM_INVENTORY_STALE_MINUTES",
-                    5,
-                    None,
+                    &ParentChildCleanupTarget {
+                        parent_table: "DockerSwarmCluster",
+                        child_table: "DockerSwarmResource",
+                        parent_fk_col: "dockerSwarmClusterId",
+                        env_key: "DOCKER_SWARM_INVENTORY_STALE_MINUTES",
+                        min_minutes: 5,
+                        container_counts: None,
+                    },
                     &ctx.deadline,
                 )
                 .await?
@@ -124,12 +130,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "Podman:CleanupStaleResources" => {
                 cleanup_connected_parent_children(
                     &self.deps,
-                    "PodmanHost",
-                    "PodmanResource",
-                    "podmanHostId",
-                    "PODMAN_INVENTORY_STALE_MINUTES",
-                    5,
-                    Some(&PODMAN_CONTAINER_COUNTS),
+                    &ParentChildCleanupTarget {
+                        parent_table: "PodmanHost",
+                        child_table: "PodmanResource",
+                        parent_fk_col: "podmanHostId",
+                        env_key: "PODMAN_INVENTORY_STALE_MINUTES",
+                        min_minutes: 5,
+                        container_counts: Some(&PODMAN_CONTAINER_COUNTS),
+                    },
                     &ctx.deadline,
                 )
                 .await?
@@ -137,12 +145,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "Serverless:CleanupStaleResources" => {
                 cleanup_connected_parent_children(
                     &self.deps,
-                    "ServerlessFunction",
-                    "ServerlessFunctionInstance",
-                    "serverlessFunctionId",
-                    "SERVERLESS_INSTANCE_STALE_MINUTES",
-                    10,
-                    None,
+                    &ParentChildCleanupTarget {
+                        parent_table: "ServerlessFunction",
+                        child_table: "ServerlessFunctionInstance",
+                        parent_fk_col: "serverlessFunctionId",
+                        env_key: "SERVERLESS_INSTANCE_STALE_MINUTES",
+                        min_minutes: 10,
+                        container_counts: None,
+                    },
                     &ctx.deadline,
                 )
                 .await?
@@ -161,12 +171,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "VMware:CleanupStaleResources" => {
                 cleanup_connected_parent_children(
                     &self.deps,
-                    "VMwareVCenter",
-                    "VMwareResource",
-                    "vmwareVCenterId",
-                    "VMWARE_INVENTORY_STALE_MINUTES",
-                    5,
-                    None,
+                    &ParentChildCleanupTarget {
+                        parent_table: "VMwareVCenter",
+                        child_table: "VMwareResource",
+                        parent_fk_col: "vmwareVCenterId",
+                        env_key: "VMWARE_INVENTORY_STALE_MINUTES",
+                        min_minutes: 5,
+                        container_counts: None,
+                    },
                     &ctx.deadline,
                 )
                 .await?
@@ -368,17 +380,28 @@ async fn fetch_connected_parents(
 /// is not in it. The one exception is a function's warm environments: its platform
 /// recycles them all, and a function its platform's own metrics keep alive has none
 /// once it scaled to zero (Node's rule, checked again for `#14502`).
-#[allow(clippy::too_many_arguments)]
+struct ParentChildCleanupTarget {
+    parent_table: &'static str,
+    child_table: &'static str,
+    parent_fk_col: &'static str,
+    env_key: &'static str,
+    min_minutes: i64,
+    container_counts: Option<&'static ContainerCountTables>,
+}
+
 async fn cleanup_connected_parent_children(
     deps: &ExecutorDeps,
-    parent_table: &str,
-    child_table: &str,
-    parent_fk_col: &str,
-    env_key: &str,
-    min_minutes: i64,
-    container_counts: Option<&ContainerCountTables>,
+    target: &ParentChildCleanupTarget,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
+    let ParentChildCleanupTarget {
+        parent_table,
+        child_table,
+        parent_fk_col,
+        env_key,
+        min_minutes,
+        container_counts,
+    } = *target;
     if deadline.has_passed() {
         return Ok(0);
     }

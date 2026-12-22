@@ -1086,7 +1086,18 @@ impl MqttBroker {
             PublishOutcome::Refused
         }
     }
+}
 
+#[derive(Default)]
+pub(super) struct MqttSessionState {
+    auth: Option<MqttSessionAuth>,
+    will: Option<(String, Vec<u8>)>,
+    suppress_will: bool,
+    keep_alive_secs: u16,
+    qos2_inflight: HashSet<u16>,
+}
+
+impl MqttBroker {
     /// Handles a raw TCP (or any `AsyncRead + AsyncWrite`) MQTT v3.1.1 connection.
     pub async fn handle_stream<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
@@ -1097,17 +1108,19 @@ impl MqttBroker {
         self.run_stream_session(&mut stream, over_limit).await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn process_session_packet(
         &self,
         pkt: MqttPacket,
         over_limit: bool,
-        auth: &mut Option<MqttSessionAuth>,
-        will: &mut Option<(String, Vec<u8>)>,
-        suppress_will: &mut bool,
-        keep_alive_secs: &mut u16,
-        qos2_inflight: &mut HashSet<u16>,
+        session: &mut MqttSessionState,
     ) -> (Option<MqttPacket>, bool) {
+        let MqttSessionState {
+            auth,
+            will,
+            suppress_will,
+            keep_alive_secs,
+            qos2_inflight,
+        } = session;
         match pkt {
             MqttPacket::Connect {
                 username,
@@ -1238,15 +1251,11 @@ impl MqttBroker {
     ) -> std::io::Result<()> {
         let mut buf = Vec::with_capacity(4096);
         let mut chunk = [0u8; 4096];
-        let mut auth: Option<MqttSessionAuth> = None;
-        let mut will: Option<(String, Vec<u8>)> = None;
-        let mut suppress_will = false;
-        let mut keep_alive_secs: u16 = 0;
-        let mut qos2_inflight: HashSet<u16> = HashSet::new();
+        let mut session = MqttSessionState::default();
         let mut ready = ReadyClient::default();
 
         'session: loop {
-            let idle_limit = self.read_timeout(&auth, keep_alive_secs);
+            let idle_limit = self.read_timeout(&session.auth, session.keep_alive_secs);
             let n = match tokio::time::timeout(idle_limit, stream.read(&mut chunk)).await {
                 Ok(res) => res?,
                 Err(_) => break 'session,
@@ -1263,17 +1272,9 @@ impl MqttBroker {
                     Ok((pkt, used)) => {
                         buf.drain(..used);
                         let (reply, should_close) = self
-                            .process_session_packet(
-                                pkt,
-                                over_limit,
-                                &mut auth,
-                                &mut will,
-                                &mut suppress_will,
-                                &mut keep_alive_secs,
-                                &mut qos2_inflight,
-                            )
+                            .process_session_packet(pkt, over_limit, &mut session)
                             .await;
-                        ready.note(&auth);
+                        ready.note(&session.auth);
                         if let Some(out) = reply {
                             stream.write_all(&out.encode()).await?;
                         }
@@ -1287,8 +1288,8 @@ impl MqttBroker {
             }
         }
 
-        if !suppress_will {
-            if let (Some(ctx), Some((w_topic, w_payload))) = (auth, will) {
+        if !session.suppress_will {
+            if let (Some(ctx), Some((w_topic, w_payload))) = (session.auth, session.will) {
                 let _ = self.ingest_publish(&ctx, &w_topic, &w_payload).await;
             }
         }
@@ -1319,16 +1320,12 @@ impl MqttBroker {
     pub async fn handle_websocket(&self, mut ws: WebSocket) {
         let _slot = self.claim_connection_slot();
         let over_limit = _slot.is_none();
-        let mut auth: Option<MqttSessionAuth> = None;
-        let mut will: Option<(String, Vec<u8>)> = None;
-        let mut suppress_will = false;
-        let mut keep_alive_secs: u16 = 0;
-        let mut qos2_inflight: HashSet<u16> = HashSet::new();
+        let mut session = MqttSessionState::default();
         let mut buf = Vec::new();
         let mut ready = ReadyClient::default();
 
         'ws: loop {
-            let idle_limit = self.read_timeout(&auth, keep_alive_secs);
+            let idle_limit = self.read_timeout(&session.auth, session.keep_alive_secs);
             let next_msg = match tokio::time::timeout(idle_limit, ws.recv()).await {
                 Ok(opt) => opt,
                 Err(_) => break 'ws,
@@ -1347,17 +1344,9 @@ impl MqttBroker {
                             Ok((pkt, used)) => {
                                 buf.drain(..used);
                                 let (reply, should_close) = self
-                                    .process_session_packet(
-                                        pkt,
-                                        over_limit,
-                                        &mut auth,
-                                        &mut will,
-                                        &mut suppress_will,
-                                        &mut keep_alive_secs,
-                                        &mut qos2_inflight,
-                                    )
+                                    .process_session_packet(pkt, over_limit, &mut session)
                                     .await;
-                                ready.note(&auth);
+                                ready.note(&session.auth);
                                 if let Some(out) = reply {
                                     if ws
                                         .send(WsMessage::Binary(out.encode().into()))
@@ -1383,8 +1372,8 @@ impl MqttBroker {
             }
         }
 
-        if !suppress_will {
-            if let (Some(ctx), Some((w_topic, w_payload))) = (auth, will) {
+        if !session.suppress_will {
+            if let (Some(ctx), Some((w_topic, w_payload))) = (session.auth, session.will) {
                 let _ = self.ingest_publish(&ctx, &w_topic, &w_payload).await;
             }
         }

@@ -46,6 +46,19 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// Inputs for assembling per-group allocation rows.
+struct GroupAllocationInputs<'a> {
+    groups: &'a [LoadedGroup],
+    asked: Option<usize>,
+    buckets: &'a [NaiveDate],
+    now_figures: &'a Figures,
+    previous_figures: Option<&'a Figures>,
+    would_match: Option<&'a [f64]>,
+    group_services: Option<Vec<AllocationShare>>,
+    group_resources: Option<Vec<AllocationShare>>,
+    group_accounts: Option<Vec<AllocationShare>>,
+}
+
 /// How many of each kind the unallocated spend lists, and a group's page (`CLOUD_COST_TOP_COUNT`).
 pub const TOP_COUNT: usize = 10;
 
@@ -1027,18 +1040,18 @@ impl<'a> AllocationReader<'a> {
             .collect())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build_group_allocations(
-        groups: &[LoadedGroup],
-        asked: Option<usize>,
-        buckets: &[NaiveDate],
-        now_figures: &Figures,
-        previous_figures: Option<&Figures>,
-        would_match: Option<&[f64]>,
-        mut group_services: Option<Vec<AllocationShare>>,
-        mut group_resources: Option<Vec<AllocationShare>>,
-        mut group_accounts: Option<Vec<AllocationShare>>,
-    ) -> Vec<GroupAllocation> {
+    fn build_group_allocations(input: GroupAllocationInputs<'_>) -> Vec<GroupAllocation> {
+        let GroupAllocationInputs {
+            groups,
+            asked,
+            buckets,
+            now_figures,
+            previous_figures,
+            would_match,
+            mut group_services,
+            mut group_resources,
+            mut group_accounts,
+        } = input;
         let count = groups.len();
         let covered_by = groups_that_never_match(&rules_of(groups));
         let id_of = |place: usize| groups.get(place).map(|group| group.id.clone());
@@ -1301,17 +1314,17 @@ impl<'a> AllocationReader<'a> {
         });
 
         let buckets = interval.buckets(window);
-        let results = Self::build_group_allocations(
-            &groups,
+        let results = Self::build_group_allocations(GroupAllocationInputs {
+            groups: &groups,
             asked,
-            &buckets,
-            &now_figures,
-            previous_figures.as_ref(),
-            would_match.as_deref(),
+            buckets: &buckets,
+            now_figures: &now_figures,
+            previous_figures: previous_figures.as_ref(),
+            would_match: would_match.as_deref(),
             group_services,
             group_resources,
             group_accounts,
-        );
+        });
 
         let cloud = Figures::whole(&now_figures.cloud);
         let line_items = Figures::whole(&now_figures.items);

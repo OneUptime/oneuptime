@@ -93,22 +93,24 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                 let trace_id = read_openlineage_trace_id(ev, facets);
 
                 self.record_pipeline_run(
-                    project_id,
                     &mut pipeline,
-                    run_id,
-                    event_type,
-                    event_time,
-                    PipelineRunMeta {
-                        error_message,
-                        scheduled_at,
-                        attempt_number,
-                        trace_id: trace_id.as_deref(),
+                    &PipelineRunRecordInput {
+                        project_id,
+                        run_id,
+                        event_state: event_type,
+                        event_time,
+                        meta: PipelineRunMeta {
+                            error_message,
+                            scheduled_at,
+                            attempt_number,
+                            trace_id: trace_id.as_deref(),
+                        },
+                        inputs: &input_labels,
+                        outputs: &output_labels,
+                        output_asset_ids: &output_asset_ids,
+                        retention_days,
                     },
-                    &input_labels,
-                    &output_labels,
-                    &output_asset_ids,
                     &mut metric_rows,
-                    retention_days,
                 )
                 .await?;
             }
@@ -187,34 +189,38 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             if let Some(invocation_id) = results.invocation_id.as_deref() {
                 let outcome = dbt_invocation_outcome(results);
                 self.record_pipeline_run(
-                    project_id,
                     &mut pipeline,
-                    invocation_id,
-                    "START",
-                    outcome.started_at,
-                    PipelineRunMeta::default(),
-                    &[],
-                    &[],
-                    &[],
+                    &PipelineRunRecordInput {
+                        project_id,
+                        run_id: invocation_id,
+                        event_state: "START",
+                        event_time: outcome.started_at,
+                        meta: PipelineRunMeta::default(),
+                        inputs: &[],
+                        outputs: &[],
+                        output_asset_ids: &[],
+                        retention_days,
+                    },
                     &mut pipeline_metric_rows,
-                    retention_days,
                 )
                 .await?;
                 self.record_pipeline_run(
-                    project_id,
                     &mut pipeline,
-                    invocation_id,
-                    outcome.state,
-                    outcome.ended_at,
-                    PipelineRunMeta {
-                        error_message: outcome.error_message.as_deref(),
-                        ..PipelineRunMeta::default()
+                    &PipelineRunRecordInput {
+                        project_id,
+                        run_id: invocation_id,
+                        event_state: outcome.state,
+                        event_time: outcome.ended_at,
+                        meta: PipelineRunMeta {
+                            error_message: outcome.error_message.as_deref(),
+                            ..PipelineRunMeta::default()
+                        },
+                        inputs: &[],
+                        outputs: &[],
+                        output_asset_ids: &[],
+                        retention_days,
                     },
-                    &[],
-                    &[],
-                    &[],
                     &mut pipeline_metric_rows,
-                    retention_days,
                 )
                 .await?;
                 run_state = Some(outcome.state);
@@ -251,16 +257,16 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         }
         let matched_by_uid: HashMap<String, Uuid> = matched.iter().cloned().collect();
         if let Some(read) = manifest_read.as_ref() {
-            self.record_dbt_tables(
-                project_uuid,
-                read,
-                pipeline_name,
-                &matched,
-                &matched_by_uid,
-                &results,
-                pipeline.id,
+            self.record_dbt_tables(&DbtTablesRecordInput {
+                project_id: project_uuid,
+                manifest: read,
+                project_name: pipeline_name,
+                matched: &matched,
+                matched_by_uid: &matched_by_uid,
+                results: &results,
+                pipeline_id: pipeline.id,
                 now,
-            )
+            })
             .await?;
         }
 
@@ -403,20 +409,22 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
 
         let mut metric_rows = Vec::new();
         self.record_pipeline_run(
-            project_id,
             &mut pipeline,
-            &run_id,
-            state,
-            at,
-            PipelineRunMeta {
-                error_message: error_message.as_deref(),
-                ..PipelineRunMeta::default()
+            &PipelineRunRecordInput {
+                project_id,
+                run_id: &run_id,
+                event_state: state,
+                event_time: at,
+                meta: PipelineRunMeta {
+                    error_message: error_message.as_deref(),
+                    ..PipelineRunMeta::default()
+                },
+                inputs: &[],
+                outputs: &[],
+                output_asset_ids: &output_asset_ids,
+                retention_days,
             },
-            &[],
-            &[],
-            &output_asset_ids,
             &mut metric_rows,
-            retention_days,
         )
         .await?;
 
@@ -539,34 +547,38 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
 
         let mut metric_rows = Vec::new();
         self.record_pipeline_run(
-            project_id,
             &mut pipeline,
-            &run_id,
-            "START",
-            started_at,
-            PipelineRunMeta::default(),
-            &[],
-            &[],
-            &[],
+            &PipelineRunRecordInput {
+                project_id,
+                run_id: &run_id,
+                event_state: "START",
+                event_time: started_at,
+                meta: PipelineRunMeta::default(),
+                inputs: &[],
+                outputs: &[],
+                output_asset_ids: &[],
+                retention_days,
+            },
             &mut metric_rows,
-            retention_days,
         )
         .await?;
         self.record_pipeline_run(
-            project_id,
             &mut pipeline,
-            &run_id,
-            if success { "COMPLETE" } else { "FAIL" },
-            finished_at,
-            PipelineRunMeta {
-                error_message: error_message.as_deref(),
-                ..PipelineRunMeta::default()
+            &PipelineRunRecordInput {
+                project_id,
+                run_id: &run_id,
+                event_state: if success { "COMPLETE" } else { "FAIL" },
+                event_time: finished_at,
+                meta: PipelineRunMeta {
+                    error_message: error_message.as_deref(),
+                    ..PipelineRunMeta::default()
+                },
+                inputs: &[],
+                outputs: &[],
+                output_asset_ids: &[],
+                retention_days,
             },
-            &[],
-            &[],
-            &[],
             &mut metric_rows,
-            retention_days,
         )
         .await?;
         Ok(PipelineIngestOutcome {

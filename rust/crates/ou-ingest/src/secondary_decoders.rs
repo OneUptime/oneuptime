@@ -313,22 +313,43 @@ pub fn decompress_pyroscope_if_needed(
     Ok((raw.to_vec(), 0))
 }
 
+/// Inputs for decoding a single Pyroscope profile payload under bounded decompression limits.
+#[derive(Debug, Clone, Copy)]
+pub struct PyroscopeDecodeInput<'a> {
+    /// Service name to attach as `service.name`.
+    pub service_name: &'a str,
+    /// Pyroscope profiler/spy name (e.g. `gospy`, `pyroscope-push`).
+    pub spy_name: &'a str,
+    /// Optional format hint (e.g. `"folded"` or `""`).
+    pub format_hint: &'a str,
+    /// Additional resource labels extracted from the Pyroscope selector.
+    pub extra_labels: &'a [(String, String)],
+    /// Raw (possibly gzip-compressed) profile payload bytes.
+    pub raw: &'a [u8],
+    /// Maximum decompressed bytes permitted for this single profile.
+    pub max_profile_bytes: usize,
+    /// Timestamp to stamp on the decoded OTLP profile.
+    pub now: DateTime<Utc>,
+}
+
 /// Decodes a Pyroscope profile payload (gzipped or raw pprof protobuf, or folded stack text)
 /// into a complete [`OtlpProfilesRequest`], enforcing both per-profile and aggregate
 /// per-request decompression budgets. Deducts inflated bytes from `remaining_request_budget`
 /// immediately after decompression (even if subsequent pprof/folded parsing fails) so an
 /// attacker cannot bypass the aggregate budget by sending unparseable zero-filled gzip bombs.
-#[allow(clippy::too_many_arguments)]
 pub fn decode_pyroscope_payload_to_otlp_bounded(
-    service_name: &str,
-    spy_name: &str,
-    format_hint: &str,
-    extra_labels: &[(String, String)],
-    raw: &[u8],
-    max_profile_bytes: usize,
+    input: &PyroscopeDecodeInput<'_>,
     remaining_request_budget: &mut usize,
-    now: DateTime<Utc>,
 ) -> Result<(OtlpProfilesRequest, usize), PyroscopeDecodeError> {
+    let PyroscopeDecodeInput {
+        service_name,
+        spy_name,
+        format_hint,
+        extra_labels,
+        raw,
+        max_profile_bytes,
+        now,
+    } = *input;
     if raw.is_empty() {
         return Err(PyroscopeDecodeError::Invalid(
             "Empty Pyroscope profile payload.".to_string(),
@@ -374,14 +395,16 @@ pub fn decode_pyroscope_payload_to_otlp(
 ) -> Result<(OtlpProfilesRequest, usize), String> {
     let mut budget = max_decoded_bytes;
     decode_pyroscope_payload_to_otlp_bounded(
-        service_name,
-        spy_name,
-        format_hint,
-        extra_labels,
-        raw,
-        max_decoded_bytes,
+        &PyroscopeDecodeInput {
+            service_name,
+            spy_name,
+            format_hint,
+            extra_labels,
+            raw,
+            max_profile_bytes: max_decoded_bytes,
+            now,
+        },
         &mut budget,
-        now,
     )
     .map_err(|err| err.to_string())
 }

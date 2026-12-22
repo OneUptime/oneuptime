@@ -62,6 +62,49 @@ pub fn session_replay_blob_key(
     format!("session-replay/{project}/{session}/{tab}/{chunk_index}")
 }
 
+/// Policy and request parameters for [`SessionReplayChunkStorage::store_frame_inner`].
+pub(super) struct StoreFrameOptions<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) rum_application_id: &'a str,
+    pub(super) retention_days: i64,
+    pub(super) masking_mode: &'a str,
+    pub(super) capture_user_identity: bool,
+    pub(super) sample_percentage: f64,
+    pub(super) encryption_secret: &'a str,
+    pub(super) country_code: &'a str,
+    pub(super) rules: &'a Arc<Vec<CompiledScrubRule>>,
+}
+
+/// Inputs for [`SessionReplayChunkStorage::build_and_update_provisional_header`].
+pub(super) struct ProvisionalHeaderInput<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) rum_application_id: &'a str,
+    pub(super) scrubbed_tags: Option<&'a BTreeMap<String, String>>,
+    pub(super) capture_user_identity: bool,
+    pub(super) sample_percentage: f64,
+    pub(super) encryption_secret: &'a str,
+    pub(super) country_code: &'a str,
+    pub(super) env: &'a SessionReplayChunkEnvelope,
+    pub(super) chunk_url: &'a str,
+    pub(super) chunk_routes: &'a [String],
+    pub(super) session_start_dt: DateTime<Utc>,
+    pub(super) client_reported_dt: DateTime<Utc>,
+    pub(super) clock_skew_ms: i64,
+    pub(super) created_at_str: &'a str,
+    pub(super) retention_str: &'a str,
+    pub(super) version: u64,
+}
+
+/// Charge parameters for [`SessionReplayChunkStorage::consume_chunk_limits`].
+pub(super) struct ChunkLimitCharge<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) policy: &'a SessionReplayGatePolicy,
+    pub(super) chunk_count: i64,
+    pub(super) bytes: i64,
+    pub(super) max_daily_bytes: i64,
+    pub(super) now: DateTime<Utc>,
+}
+
 /// Manages session replay chunk persistence: scrubs and writes real ClickHouse
 /// `RumSessionChunkV1` + `RumSessionV1` rows, offloads large raw payloads to
 /// tab-scoped `ou-blob` keys, and maintains bounded per-session carry, form-field
@@ -158,16 +201,19 @@ impl SessionReplayChunkStorage {
         project_id: &str,
         frame: &ParsedSessionReplayFrame,
     ) -> Result<StoredChunkRecord, String> {
+        let empty_rules = Arc::new(Vec::new());
         self.store_frame_inner(
-            project_id,
-            &frame.envelope.app_identifier,
-            FALLBACK_RETENTION_DAYS,
-            "MaskSensitiveInputsOnly",
-            true,
-            100.0,
-            "",
-            "",
-            &Arc::new(Vec::new()),
+            &StoreFrameOptions {
+                project_id,
+                rum_application_id: &frame.envelope.app_identifier,
+                retention_days: FALLBACK_RETENTION_DAYS,
+                masking_mode: "MaskSensitiveInputsOnly",
+                capture_user_identity: true,
+                sample_percentage: 100.0,
+                encryption_secret: "",
+                country_code: "",
+                rules: &empty_rules,
+            },
             frame,
         )
         .await?
@@ -218,34 +264,38 @@ impl SessionReplayChunkStorage {
     ) -> Result<Option<StoredChunkRecord>, String> {
         let country_code = if policy.capture_geo { country_code } else { "" };
         self.store_frame_inner(
-            project_id,
-            &policy.rum_application_id,
-            policy.retention_in_days,
-            policy.masking_mode,
-            policy.capture_user_identity,
-            policy.sample_percentage,
-            encryption_secret,
-            country_code,
-            rules,
+            &StoreFrameOptions {
+                project_id,
+                rum_application_id: &policy.rum_application_id,
+                retention_days: policy.retention_in_days,
+                masking_mode: policy.masking_mode,
+                capture_user_identity: policy.capture_user_identity,
+                sample_percentage: policy.sample_percentage,
+                encryption_secret,
+                country_code,
+                rules,
+            },
             frame,
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn store_frame_inner(
         &self,
-        project_id: &str,
-        rum_application_id: &str,
-        retention_days: i64,
-        masking_mode: &str,
-        capture_user_identity: bool,
-        sample_percentage: f64,
-        encryption_secret: &str,
-        country_code: &str,
-        rules: &Arc<Vec<CompiledScrubRule>>,
+        opts: &StoreFrameOptions<'_>,
         frame: &ParsedSessionReplayFrame,
     ) -> Result<Option<StoredChunkRecord>, String> {
+        let StoreFrameOptions {
+            project_id,
+            rum_application_id,
+            retention_days,
+            masking_mode,
+            capture_user_identity,
+            sample_percentage,
+            encryption_secret,
+            country_code,
+            rules,
+        } = *opts;
         let env = &frame.envelope;
         let now = Utc::now();
         let scrub = ReplayScrubRules {
@@ -473,24 +523,24 @@ impl SessionReplayChunkStorage {
             .meta
             .as_ref()
             .map(|meta| scrub_replay_tags(&meta.tags, scrub));
-        let header_row = self.build_and_update_provisional_header(
+        let header_row = self.build_and_update_provisional_header(&ProvisionalHeaderInput {
             project_id,
             rum_application_id,
-            scrubbed_tags.as_ref(),
+            scrubbed_tags: scrubbed_tags.as_ref(),
             capture_user_identity,
             sample_percentage,
             encryption_secret,
             country_code,
             env,
-            &chunk_url,
-            &chunk_routes,
+            chunk_url: &chunk_url,
+            chunk_routes: &chunk_routes,
             session_start_dt,
             client_reported_dt,
             clock_skew_ms,
-            &created_at_str,
-            &retention_str,
+            created_at_str: &created_at_str,
+            retention_str: &retention_str,
             version,
-        );
+        });
         write_ch_rows(self.ingest_buffer.as_ref(), "RumSessionV1", &[header_row])
             .await
             .map_err(|e| format!("session header write failed: {e}"))?;
@@ -547,26 +597,28 @@ impl SessionReplayChunkStorage {
         result.is_complete
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_and_update_provisional_header(
         &self,
-        project_id: &str,
-        rum_application_id: &str,
-        scrubbed_tags: Option<&BTreeMap<String, String>>,
-        capture_user_identity: bool,
-        sample_percentage: f64,
-        encryption_secret: &str,
-        country_code: &str,
-        env: &SessionReplayChunkEnvelope,
-        chunk_url: &str,
-        chunk_routes: &[String],
-        session_start_dt: DateTime<Utc>,
-        client_reported_dt: DateTime<Utc>,
-        clock_skew_ms: i64,
-        created_at_str: &str,
-        retention_str: &str,
-        version: u64,
+        input: &ProvisionalHeaderInput<'_>,
     ) -> Value {
+        let ProvisionalHeaderInput {
+            project_id,
+            rum_application_id,
+            scrubbed_tags,
+            capture_user_identity,
+            sample_percentage,
+            encryption_secret,
+            country_code,
+            env,
+            chunk_url,
+            chunk_routes,
+            session_start_dt,
+            client_reported_dt,
+            clock_skew_ms,
+            created_at_str,
+            retention_str,
+            version,
+        } = *input;
         let carry_key = format!("{project_id}:{rum_application_id}:{}", env.session_id);
         let carry = {
             let mut guard = self.memo.lock();
@@ -835,17 +887,19 @@ impl SessionReplayChunkStorage {
     /// own (`SessionReplayRateLimiter.consumeChunk`), before anything is
     /// stored: the answer to one a limit refuses. Without the counters no
     /// limit can be kept, so the recorder is told to try again.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn consume_chunk_limits(
         &self,
         valkey: Option<&dyn ReplayValkey>,
-        project_id: &str,
-        policy: &SessionReplayGatePolicy,
-        chunk_count: i64,
-        bytes: i64,
-        max_daily_bytes: i64,
-        now: DateTime<Utc>,
+        charge: &ChunkLimitCharge<'_>,
     ) -> Result<(), GateDecision> {
+        let ChunkLimitCharge {
+            project_id,
+            policy,
+            chunk_count,
+            bytes,
+            max_daily_bytes,
+            now,
+        } = *charge;
         let mut counters = vec![
             ReplayCounter {
                 key: format!(
@@ -1084,11 +1138,17 @@ mod tests {
         .with_max_chunks_per_minute(100);
         let policy = base_policy();
         let now = Utc::now();
+        let charge = ChunkLimitCharge {
+            project_id: "p1",
+            policy: &policy,
+            chunk_count: 1,
+            bytes: 512,
+            max_daily_bytes: 10_000,
+            now,
+        };
 
         // No Valkey -> StorageUnavailable
-        let err_none = storage
-            .consume_chunk_limits(None, "p1", &policy, 1, 512, 10_000, now)
-            .await;
+        let err_none = storage.consume_chunk_limits(None, &charge).await;
         assert!(matches!(
             err_none,
             Err(GateDecision {
@@ -1101,16 +1161,14 @@ mod tests {
         // Allowed
         let ok_vk = StubReplayValkey::new(Ok(None));
         assert!(storage
-            .consume_chunk_limits(Some(&ok_vk), "p1", &policy, 1, 512, 10_000, now)
+            .consume_chunk_limits(Some(&ok_vk), &charge)
             .await
             .is_ok());
 
         // Rate limited (place 0)
         let rl_vk = StubReplayValkey::new(Ok(Some(0)));
         assert!(matches!(
-            storage
-                .consume_chunk_limits(Some(&rl_vk), "p1", &policy, 1, 512, 10_000, now)
-                .await,
+            storage.consume_chunk_limits(Some(&rl_vk), &charge).await,
             Err(GateDecision {
                 outcome: GateOutcome::RateLimited,
                 reason: "rate-limited",
@@ -1121,9 +1179,7 @@ mod tests {
         // Daily budget exhausted (place 1)
         let daily_vk = StubReplayValkey::new(Ok(Some(1)));
         assert!(matches!(
-            storage
-                .consume_chunk_limits(Some(&daily_vk), "p1", &policy, 1, 512, 10_000, now)
-                .await,
+            storage.consume_chunk_limits(Some(&daily_vk), &charge).await,
             Err(GateDecision {
                 reason: BUDGET_EXHAUSTED_DISABLED_REASON,
                 ..
@@ -1134,7 +1190,7 @@ mod tests {
         let monthly_vk = StubReplayValkey::new(Ok(Some(2)));
         assert!(matches!(
             storage
-                .consume_chunk_limits(Some(&monthly_vk), "p1", &policy, 1, 512, 10_000, now)
+                .consume_chunk_limits(Some(&monthly_vk), &charge)
                 .await,
             Err(GateDecision {
                 reason: "app-monthly-budget-exhausted",
@@ -1148,9 +1204,7 @@ mod tests {
             error: "valkey down".to_string(),
         }));
         assert!(matches!(
-            storage
-                .consume_chunk_limits(Some(&err_vk), "p1", &policy, 1, 512, 10_000, now)
-                .await,
+            storage.consume_chunk_limits(Some(&err_vk), &charge).await,
             Err(GateDecision {
                 outcome: GateOutcome::StorageUnavailable,
                 reason: "budget-counter-unavailable",
@@ -1246,24 +1300,24 @@ mod tests {
                 identified_user_traits: BTreeMap::from([("plan".to_string(), "pro".to_string())]),
             }),
         };
-        let h1 = storage.build_and_update_provisional_header(
-            "p1",
-            "app-1",
-            None,
-            true,
-            100.0,
-            "sec",
-            "US",
-            &env,
-            "https://example.com/start",
-            &["/start".to_string()],
-            now,
-            now,
-            0,
-            "2026-05-01 00:00:00",
-            "2026-05-08 00:00:00",
-            1,
-        );
+        let h1 = storage.build_and_update_provisional_header(&ProvisionalHeaderInput {
+            project_id: "p1",
+            rum_application_id: "app-1",
+            scrubbed_tags: None,
+            capture_user_identity: true,
+            sample_percentage: 100.0,
+            encryption_secret: "sec",
+            country_code: "US",
+            env: &env,
+            chunk_url: "https://example.com/start",
+            chunk_routes: &["/start".to_string()],
+            session_start_dt: now,
+            client_reported_dt: now,
+            clock_skew_ms: 0,
+            created_at_str: "2026-05-01 00:00:00",
+            retention_str: "2026-05-08 00:00:00",
+            version: 1,
+        });
         assert_eq!(
             h1.get("identifiedUserLabel"),
             Some(&json!("alice@example.com"))
@@ -1279,24 +1333,24 @@ mod tests {
             meta.identified_user_traits =
                 BTreeMap::from([("tier".to_string(), "gold".to_string())]);
         }
-        let h2 = storage.build_and_update_provisional_header(
-            "p1",
-            "app-1",
-            None,
-            true,
-            100.0,
-            "sec",
-            "US",
-            &env,
-            "https://example.com/next",
-            &[],
-            now,
-            now,
-            0,
-            "2026-05-01 00:00:00",
-            "2026-05-08 00:00:00",
-            2,
-        );
+        let h2 = storage.build_and_update_provisional_header(&ProvisionalHeaderInput {
+            project_id: "p1",
+            rum_application_id: "app-1",
+            scrubbed_tags: None,
+            capture_user_identity: true,
+            sample_percentage: 100.0,
+            encryption_secret: "sec",
+            country_code: "US",
+            env: &env,
+            chunk_url: "https://example.com/next",
+            chunk_routes: &[],
+            session_start_dt: now,
+            client_reported_dt: now,
+            clock_skew_ms: 0,
+            created_at_str: "2026-05-01 00:00:00",
+            retention_str: "2026-05-08 00:00:00",
+            version: 2,
+        });
         assert_eq!(
             h2.get("identifiedUserTraits"),
             Some(&json!({"tier": "gold"}))
@@ -1307,24 +1361,24 @@ mod tests {
             meta.identified_user_ref = Some("bob@example.com".to_string());
             meta.identified_user_traits.clear();
         }
-        let h3 = storage.build_and_update_provisional_header(
-            "p1",
-            "app-1",
-            None,
-            true,
-            100.0,
-            "sec",
-            "US",
-            &env,
-            "https://example.com/bob",
-            &[],
-            now,
-            now,
-            0,
-            "2026-05-01 00:00:00",
-            "2026-05-08 00:00:00",
-            3,
-        );
+        let h3 = storage.build_and_update_provisional_header(&ProvisionalHeaderInput {
+            project_id: "p1",
+            rum_application_id: "app-1",
+            scrubbed_tags: None,
+            capture_user_identity: true,
+            sample_percentage: 100.0,
+            encryption_secret: "sec",
+            country_code: "US",
+            env: &env,
+            chunk_url: "https://example.com/bob",
+            chunk_routes: &[],
+            session_start_dt: now,
+            client_reported_dt: now,
+            clock_skew_ms: 0,
+            created_at_str: "2026-05-01 00:00:00",
+            retention_str: "2026-05-08 00:00:00",
+            version: 3,
+        });
         assert_eq!(
             h3.get("identifiedUserLabel"),
             Some(&json!("bob@example.com"))

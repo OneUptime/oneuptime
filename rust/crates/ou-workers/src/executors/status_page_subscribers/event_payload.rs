@@ -47,31 +47,28 @@ pub async fn run_subscriber_notification_job(
     let job_name = kind.job_name();
     let first_error: Arc<TokioMutex<Option<HandlerError>>> = Arc::new(TokioMutex::new(None));
 
+    let run_ctx = PendingSubscriberEventRunContext {
+        deps,
+        dispatcher: &dispatcher,
+        semaphore: &semaphore,
+        deadline,
+        kind,
+        meta,
+        job_name,
+        max_per_project,
+        now,
+        processed: &processed,
+    };
+
     stream::iter(pending_rows)
         .for_each_concurrent(batch_concurrency, |row| {
-            let processed = Arc::clone(&processed);
-            let dispatcher = &dispatcher;
-            let semaphore = &semaphore;
+            let run_ctx = &run_ctx;
             let first_error = Arc::clone(&first_error);
             async move {
-                if deadline.has_passed() {
+                if run_ctx.deadline.has_passed() {
                     return;
                 }
-                if let Err(err) = process_pending_subscriber_event_row(
-                    deps,
-                    dispatcher,
-                    semaphore,
-                    deadline,
-                    kind,
-                    meta,
-                    job_name,
-                    max_per_project,
-                    now,
-                    row,
-                    &processed,
-                )
-                .await
-                {
+                if let Err(err) = process_pending_subscriber_event_row(run_ctx, row).await {
                     let mut slot = first_error.lock().await;
                     if slot.is_none() {
                         *slot = Some(err);
@@ -199,20 +196,35 @@ async fn select_pending_subscriber_event_rows(
         .map_err(failed)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn process_pending_subscriber_event_row(
-    deps: &ExecutorDeps,
-    dispatcher: &ChannelDispatcher,
-    semaphore: &Semaphore,
-    deadline: &JobDeadline,
+struct PendingSubscriberEventRunContext<'a> {
+    deps: &'a ExecutorDeps,
+    dispatcher: &'a ChannelDispatcher,
+    semaphore: &'a Semaphore,
+    deadline: &'a JobDeadline,
     kind: SubscriberNotificationJobKind,
     meta: JobMetadata,
-    job_name: &str,
+    job_name: &'a str,
     max_per_project: usize,
     now: DateTime<Utc>,
+    processed: &'a AtomicU64,
+}
+
+async fn process_pending_subscriber_event_row(
+    ctx: &PendingSubscriberEventRunContext<'_>,
     row: sqlx::postgres::PgRow,
-    processed: &AtomicU64,
 ) -> Result<(), HandlerError> {
+    let PendingSubscriberEventRunContext {
+        deps,
+        dispatcher,
+        semaphore,
+        deadline,
+        kind,
+        meta,
+        job_name,
+        max_per_project,
+        now,
+        processed,
+    } = *ctx;
     let id: Uuid = row.try_get("_id").map_err(failed)?;
     let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
     let version: i32 = row.try_get("version").unwrap_or(1);

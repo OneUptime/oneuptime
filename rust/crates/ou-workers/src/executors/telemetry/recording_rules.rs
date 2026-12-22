@@ -511,17 +511,39 @@ pub(super) fn rule_query_settings() -> QuerySettings {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct RecordingRuleEvalContext<'a> {
+    pub(super) project_id: Uuid,
+    pub(super) rule_id: Uuid,
+    pub(super) output_name: &'a str,
+    pub(super) def: Option<&'a Value>,
+    pub(super) window_start: DateTime<Utc>,
+    pub(super) window_end: DateTime<Utc>,
+    pub(super) retention_days: i64,
+}
+
+pub(super) struct RecordingRuleJobRow<'a> {
+    pub(super) source: RecordingRuleSource,
+    pub(super) table: &'a str,
+    pub(super) rule_id: Uuid,
+    pub(super) project_id: Uuid,
+    pub(super) output_name: &'a str,
+    pub(super) prev_until: Option<DateTime<Utc>>,
+    pub(super) def: Option<&'a Value>,
+}
+
 pub(super) async fn evaluate_log_recording_rule(
     ch: &ou_db_ch::ClickHouseClient,
-    project_id: Uuid,
-    rule_id: Uuid,
-    output_name: &str,
-    def: Option<&Value>,
-    window_start: DateTime<Utc>,
-    window_end: DateTime<Utc>,
-    retention_days: i64,
+    eval: &RecordingRuleEvalContext<'_>,
 ) -> Result<(Vec<Value>, Option<String>), String> {
+    let RecordingRuleEvalContext {
+        project_id,
+        rule_id,
+        output_name,
+        def,
+        window_start,
+        window_end,
+        retention_days,
+    } = *eval;
     let normalized = unwrap_recording_rule_definition(def).ok();
     let def = normalized.as_ref();
     let agg_type = def
@@ -754,18 +776,20 @@ pub(super) async fn evaluate_log_recording_rule(
     Ok((out, unit))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn evaluate_metric_or_trace_recording_rule(
     ch: &ou_db_ch::ClickHouseClient,
     source_kind: RecordingRuleSource,
-    project_id: Uuid,
-    rule_id: Uuid,
-    output_name: &str,
-    def: Option<&Value>,
-    window_start: DateTime<Utc>,
-    window_end: DateTime<Utc>,
-    retention_days: i64,
+    eval: &RecordingRuleEvalContext<'_>,
 ) -> Result<(Vec<Value>, Option<String>), String> {
+    let RecordingRuleEvalContext {
+        project_id,
+        rule_id,
+        output_name,
+        def,
+        window_start,
+        window_end,
+        retention_days,
+    } = *eval;
     let Ok(normalized) = unwrap_recording_rule_definition(def) else {
         return Ok((Vec::new(), None));
     };
@@ -1104,13 +1128,15 @@ pub(super) async fn compute_recording_rules(
                 |(rule_id, project_id, output_name, prev_until, def)| {
                     compute_single_recording_rule(
                         deps,
-                        source,
-                        table,
-                        *rule_id,
-                        *project_id,
-                        output_name.as_str(),
-                        *prev_until,
-                        def.as_ref(),
+                        RecordingRuleJobRow {
+                            source,
+                            table,
+                            rule_id: *rule_id,
+                            project_id: *project_id,
+                            output_name: output_name.as_str(),
+                            prev_until: *prev_until,
+                            def: def.as_ref(),
+                        },
                         window_end,
                     )
                 },
@@ -1165,18 +1191,20 @@ async fn rollback_recording_rule_watermark(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn compute_single_recording_rule(
     deps: &ExecutorDeps,
-    source: RecordingRuleSource,
-    table: &str,
-    rule_id: Uuid,
-    project_id: Uuid,
-    output_name: &str,
-    prev_until: Option<DateTime<Utc>>,
-    def: Option<&Value>,
+    rule: RecordingRuleJobRow<'_>,
     window_end: DateTime<Utc>,
 ) -> Result<bool, HandlerError> {
+    let RecordingRuleJobRow {
+        source,
+        table,
+        rule_id,
+        project_id,
+        output_name,
+        prev_until,
+        def,
+    } = rule;
     let min_start = window_end - ChronoDuration::minutes(RECORDING_RULE_MAX_CATCHUP_MINUTES);
     let window_start = prev_until
         .map(|p| p.max(min_start))
@@ -1227,33 +1255,19 @@ pub(super) async fn compute_single_recording_rule(
     }
 
     let retention_days = fetch_project_metric_retention_days(&deps.pool, project_id).await;
+    let eval_ctx = RecordingRuleEvalContext {
+        project_id,
+        rule_id,
+        output_name,
+        def: Some(&normalized_def),
+        window_start,
+        window_end,
+        retention_days,
+    };
     let eval_res = match source {
-        RecordingRuleSource::Logs => {
-            evaluate_log_recording_rule(
-                ch,
-                project_id,
-                rule_id,
-                output_name,
-                Some(&normalized_def),
-                window_start,
-                window_end,
-                retention_days,
-            )
-            .await
-        }
+        RecordingRuleSource::Logs => evaluate_log_recording_rule(ch, &eval_ctx).await,
         RecordingRuleSource::Metrics | RecordingRuleSource::Traces => {
-            evaluate_metric_or_trace_recording_rule(
-                ch,
-                source,
-                project_id,
-                rule_id,
-                output_name,
-                Some(&normalized_def),
-                window_start,
-                window_end,
-                retention_days,
-            )
-            .await
+            evaluate_metric_or_trace_recording_rule(ch, source, &eval_ctx).await
         }
     };
 

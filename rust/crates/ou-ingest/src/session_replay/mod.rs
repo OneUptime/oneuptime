@@ -562,13 +562,15 @@ impl SessionReplayEnvelopeParser {
 
             let envelope = build_replay_chunk_envelope(
                 obj,
-                wire_v as u32,
-                app_id,
-                session_id,
-                tab_id,
-                chunk_index,
-                payload_encoding,
-                declared_bytes,
+                ReplayChunkEnvelopeHeader {
+                    v: wire_v as u32,
+                    app_identifier: app_id,
+                    session_id,
+                    tab_id,
+                    chunk_index,
+                    payload_encoding,
+                    payload_bytes: declared_bytes,
+                },
             );
 
             frames.push(ParsedSessionReplayFrame {
@@ -646,9 +648,7 @@ fn decode_replay_frame_payload(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_replay_chunk_envelope(
-    obj: &Map<String, Value>,
+struct ReplayChunkEnvelopeHeader {
     v: u32,
     app_identifier: String,
     session_id: String,
@@ -656,7 +656,21 @@ fn build_replay_chunk_envelope(
     chunk_index: u32,
     payload_encoding: String,
     payload_bytes: usize,
+}
+
+fn build_replay_chunk_envelope(
+    obj: &Map<String, Value>,
+    header: ReplayChunkEnvelopeHeader,
 ) -> SessionReplayChunkEnvelope {
+    let ReplayChunkEnvelopeHeader {
+        v,
+        app_identifier,
+        session_id,
+        tab_id,
+        chunk_index,
+        payload_encoding,
+        payload_bytes,
+    } = header;
     let recorder_kind = match obj.get("recorderKind").and_then(Value::as_str) {
         Some("rn-view-tree") => "rn-view-tree".to_string(),
         _ => "dom".to_string(),

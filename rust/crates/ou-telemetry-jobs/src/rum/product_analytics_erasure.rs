@@ -198,20 +198,45 @@ pub fn batch_filters(
     }
 }
 
+/// Inputs describing the subject of a product analytics erasure pass.
+#[derive(Debug, Clone, Copy)]
+pub struct SubjectFiltersInput<'a> {
+    /// Owning project.
+    pub project_id: Uuid,
+    /// Kind of erasure request.
+    pub request_type: ErasureRequestType,
+    /// Optional RUM application scope.
+    pub rum_application_id: Option<Uuid>,
+    /// Primary target identifier (`sessionId`, `identifiedUserKey`, or `rumApplicationId`).
+    pub target_value: &'a str,
+    /// Additional user keys discovered for the subject across passes.
+    pub other_user_keys: &'a [String],
+    /// Optional lower date bound for application-level erasure.
+    pub start_date: Option<DateTime<Utc>>,
+    /// Optional upper date bound for application-level erasure.
+    pub end_date: Option<DateTime<Utc>>,
+    /// Session IDs discovered for this pass.
+    pub session_ids: &'a [String],
+    /// Whether this pass is the final pass (allowing user-key event/month deletes).
+    pub is_final_pass: bool,
+}
+
 /// What a request's subject leaves in product analytics once its
 /// recordings are erased (`buildProductAnalyticsErasureFilters`).
-#[allow(clippy::too_many_arguments)]
 pub fn subject_filters(
-    project_id: Uuid,
-    request_type: ErasureRequestType,
-    rum_application_id: Option<Uuid>,
-    target_value: &str,
-    other_user_keys: &[String],
-    start_date: Option<DateTime<Utc>>,
-    end_date: Option<DateTime<Utc>>,
-    session_ids: &[String],
-    is_final_pass: bool,
+    input: &SubjectFiltersInput<'_>,
 ) -> Result<Vec<ProductAnalyticsFilter>, String> {
+    let SubjectFiltersInput {
+        project_id,
+        request_type,
+        rum_application_id,
+        target_value,
+        other_user_keys,
+        start_date,
+        end_date,
+        session_ids,
+        is_final_pass,
+    } = *input;
     let by_session_ids = || {
         session_id_filters(
             project_id,
@@ -409,17 +434,19 @@ mod tests {
 
     #[test]
     fn a_users_last_pass_takes_their_months_and_events_by_every_key() -> Result<(), String> {
-        let filters = subject_filters(
-            Uuid::nil(),
-            ErasureRequestType::ByIdentifiedUserKey,
-            None,
-            " k1 ",
-            &["k2".to_string(), "k1".to_string()],
-            None,
-            None,
-            &ids(2),
-            true,
-        )?;
+        let user_ids = ids(2);
+        let extra_keys = ["k2".to_string(), "k1".to_string()];
+        let filters = subject_filters(&SubjectFiltersInput {
+            project_id: Uuid::nil(),
+            request_type: ErasureRequestType::ByIdentifiedUserKey,
+            rum_application_id: None,
+            target_value: " k1 ",
+            other_user_keys: &extra_keys,
+            start_date: None,
+            end_date: None,
+            session_ids: &user_ids,
+            is_final_pass: true,
+        })?;
         assert_eq!(filters.len(), 4);
         assert_eq!(filters[2].table, USER_TABLE);
         assert!(filters[2]
@@ -428,30 +455,30 @@ mod tests {
             .values()
             .any(|value| value.contains("u:k2")));
         assert_eq!(filters[3].table, EVENT_TABLE);
-        let not_last = subject_filters(
-            Uuid::nil(),
-            ErasureRequestType::ByIdentifiedUserKey,
-            None,
-            "k1",
-            &[],
-            None,
-            None,
-            &ids(2),
-            false,
-        )?;
+        let not_last = subject_filters(&SubjectFiltersInput {
+            project_id: Uuid::nil(),
+            request_type: ErasureRequestType::ByIdentifiedUserKey,
+            rum_application_id: None,
+            target_value: "k1",
+            other_user_keys: &[],
+            start_date: None,
+            end_date: None,
+            session_ids: &user_ids,
+            is_final_pass: false,
+        })?;
         assert_eq!(not_last.len(), 2);
         assert!(user_keys_of("  ", &[]).is_err());
-        let app = subject_filters(
-            Uuid::nil(),
-            ErasureRequestType::ByRumApplication,
-            None,
-            "",
-            &[],
-            None,
-            None,
-            &[],
-            true,
-        );
+        let app = subject_filters(&SubjectFiltersInput {
+            project_id: Uuid::nil(),
+            request_type: ErasureRequestType::ByRumApplication,
+            rum_application_id: None,
+            target_value: "",
+            other_user_keys: &[],
+            start_date: None,
+            end_date: None,
+            session_ids: &[],
+            is_final_pass: true,
+        });
         assert!(app.is_err());
         Ok(())
     }

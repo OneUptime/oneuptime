@@ -61,16 +61,18 @@ pub(super) async fn apply_health_notification_state_machine(
         if is_open {
             insert_health_log_with_words(
                 &deps.pool,
-                eval.kind.event_type(),
-                "Resolved",
-                log_templates::DISABLED,
-                Some((log_templates::DISABLED.to_string(), json!({}))),
-                Some(now),
-                None,
-                None,
-                None,
-                eval.threshold_percent,
-                json!({ "resolutionReason": "NotificationsDisabled" }),
+                &HealthLogEntry {
+                    event_type: eval.kind.event_type(),
+                    status: "Resolved",
+                    message: log_templates::DISABLED,
+                    words: Some((log_templates::DISABLED.to_string(), json!({}))),
+                    completed_at: Some(now),
+                    next_check_at: None,
+                    capacity_before: None,
+                    capacity_after: None,
+                    threshold_percent: eval.threshold_percent,
+                    metadata: json!({ "resolutionReason": "NotificationsDisabled" }),
+                },
             )
             .await?;
             return Ok(true);
@@ -99,25 +101,28 @@ pub(super) async fn apply_health_notification_state_machine(
     if is_breaching && !is_active && told_elsewhere {
         let breach_msg = english_breach_message(eval);
         let words = breach_log_words(&eval.result, log_templates::TOLD_ELSEWHERE, None);
+        let told_msg = format!(
+            "{breach_msg} Not emailed: another notification already told the master admins of it."
+        );
         insert_health_log_with_words(
             &deps.pool,
-            eval.kind.event_type(),
-            "NotificationActive",
-            &format!(
-                "{breach_msg} Not emailed: another notification already told the master admins of it."
-            ),
-            Some(words),
-            None,
-            None,
-            eval.observed_percent,
-            None,
-            eval.threshold_percent,
-            json!({
-                "toldElsewhere": true,
-                "notifiedAsCritical": eval.is_critical,
-                "incidentStartedAt": now.to_rfc3339(),
-                "capacityCheck": eval.metadata,
-            }),
+            &HealthLogEntry {
+                event_type: eval.kind.event_type(),
+                status: "NotificationActive",
+                message: &told_msg,
+                words: Some(words),
+                completed_at: None,
+                next_check_at: None,
+                capacity_before: eval.observed_percent,
+                capacity_after: None,
+                threshold_percent: eval.threshold_percent,
+                metadata: json!({
+                    "toldElsewhere": true,
+                    "notifiedAsCritical": eval.is_critical,
+                    "incidentStartedAt": now.to_rfc3339(),
+                    "capacityCheck": eval.metadata,
+                }),
+            },
         )
         .await?;
         return Ok(true);
@@ -179,16 +184,18 @@ async fn handle_capacity_breach(
     // Step 5a: Durable pending row BEFORE sending email.
     let log_id = insert_health_log_with_words(
         &deps.pool,
-        eval.kind.event_type(),
-        "Running",
-        &pending_msg,
-        Some(pending_words),
-        None,
-        Some(next_retry),
-        eval.observed_percent,
-        None,
-        eval.threshold_percent,
-        meta.clone(),
+        &HealthLogEntry {
+            event_type: eval.kind.event_type(),
+            status: "Running",
+            message: &pending_msg,
+            words: Some(pending_words),
+            completed_at: None,
+            next_check_at: Some(next_retry),
+            capacity_before: eval.observed_percent,
+            capacity_after: None,
+            threshold_percent: eval.threshold_percent,
+            metadata: meta.clone(),
+        },
     )
     .await?;
 
@@ -281,16 +288,18 @@ async fn handle_capacity_resolved(
     let resolved_words = resolved_log_words(&eval.result);
     let resolved_id = insert_health_log_with_words(
         &deps.pool,
-        eval.kind.event_type(),
-        "Resolved",
-        &resolved_msg,
-        Some(resolved_words),
-        Some(now),
-        None,
-        None,
-        eval.observed_percent,
-        eval.threshold_percent,
-        meta.clone(),
+        &HealthLogEntry {
+            event_type: eval.kind.event_type(),
+            status: "Resolved",
+            message: &resolved_msg,
+            words: Some(resolved_words),
+            completed_at: Some(now),
+            next_check_at: None,
+            capacity_before: None,
+            capacity_after: eval.observed_percent,
+            threshold_percent: eval.threshold_percent,
+            metadata: meta.clone(),
+        },
     )
     .await?;
 
@@ -345,26 +354,26 @@ pub async fn insert_health_log(
 ) -> Result<Uuid, sqlx::Error> {
     insert_health_log_with_words(
         pool,
-        event_type,
-        status,
-        message,
-        None,
-        completed_at,
-        next_check_at,
-        capacity_before,
-        capacity_after,
-        threshold_percent,
-        metadata,
+        &HealthLogEntry {
+            event_type,
+            status,
+            message,
+            words: None,
+            completed_at,
+            next_check_at,
+            capacity_before,
+            capacity_after,
+            threshold_percent,
+            metadata,
+        },
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn insert_health_log_with_words(
-    pool: &PgPool,
-    event_type: &str,
-    status: &str,
-    message: &str,
+struct HealthLogEntry<'a> {
+    event_type: &'a str,
+    status: &'a str,
+    message: &'a str,
     words: Option<(String, Value)>,
     completed_at: Option<DateTime<Utc>>,
     next_check_at: Option<DateTime<Utc>>,
@@ -372,10 +381,15 @@ async fn insert_health_log_with_words(
     capacity_after: Option<f64>,
     threshold_percent: Option<i32>,
     metadata: Value,
+}
+
+async fn insert_health_log_with_words(
+    pool: &PgPool,
+    entry: &HealthLogEntry<'_>,
 ) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
-    let (message_template, message_values) = match words {
-        Some((tpl, vals)) => (Some(tpl), Some(vals)),
+    let (message_template, message_values) = match entry.words.as_ref() {
+        Some((tpl, vals)) => (Some(tpl.as_str()), Some(vals)),
         None => (None, None),
     };
     sqlx::query(
@@ -390,17 +404,17 @@ async fn insert_health_log_with_words(
                    $9::float8::numeric, $10::float8::numeric, $11, $12)"#,
     )
     .bind(id)
-    .bind(event_type)
-    .bind(status)
-    .bind(message)
+    .bind(entry.event_type)
+    .bind(entry.status)
+    .bind(entry.message)
     .bind(message_template)
     .bind(message_values)
-    .bind(completed_at)
-    .bind(next_check_at)
-    .bind(capacity_before)
-    .bind(capacity_after)
-    .bind(threshold_percent)
-    .bind(metadata)
+    .bind(entry.completed_at)
+    .bind(entry.next_check_at)
+    .bind(entry.capacity_before)
+    .bind(entry.capacity_after)
+    .bind(entry.threshold_percent)
+    .bind(&entry.metadata)
     .execute(pool)
     .await?;
     Ok(id)
