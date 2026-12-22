@@ -730,4 +730,101 @@ mod tests {
         }
         Ok(())
     }
+
+    #[tokio::test]
+    async fn live_clients_meraki_saved_inputs_and_scope_guard_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let cid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'MerakiSave', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("ms-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkControllerConnection" (
+                   "_id", "projectId", "name", "provider", "config", "secrets", "isEnabled",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES (
+                   $1, $2, 'Saved Meraki', 'meraki',
+                   '{"organizationId":"org-1","region":"global"}'::jsonb,
+                   '{"apiKey":"mk-saved"}'::jsonb, TRUE, NOW(), NOW(), 1
+               )"#,
+        )
+        .bind(cid)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let client = LiveControllerProber::new(pool).with_encryption_secrets("test-sec", None);
+        client.ensure_jobs_schema().await?;
+
+        // 1. load_saved_meraki: with project_id, without project_id, missing
+        assert!(client
+            .load_saved_meraki(cid, Some(pid), None, None)
+            .await?
+            .is_some());
+        assert!(client
+            .load_saved_meraki(cid, None, None, None)
+            .await?
+            .is_some());
+        assert!(client
+            .load_saved_meraki(Uuid::new_v4(), Some(pid), None, None)
+            .await?
+            .is_none());
+
+        let ctx = ConnectionTestContext {
+            project_id: Some(pid.to_string()),
+            ..ConnectionTestContext::default()
+        };
+
+        // 2. Bad UUID & NotFound
+        assert!(client
+            .resolve_meraki_test_inputs(&ctx, &json!({"connectionId": "bad-uuid"}))
+            .await
+            .is_err());
+        assert!(client
+            .resolve_meraki_test_inputs(&ctx, &json!({"connectionId": Uuid::new_v4().to_string()}))
+            .await
+            .is_err());
+
+        // 3. Changing organizationId, unsupported region, changing region -> Ok(Err(fail json))
+        let changed_org = client
+            .resolve_meraki_test_inputs(
+                &ctx,
+                &json!({"connectionId": cid.to_string(), "config": {"organizationId": "org-2"}}),
+            )
+            .await?;
+        assert!(changed_org.is_err());
+        let bad_region = client
+            .resolve_meraki_test_inputs(
+                &ctx,
+                &json!({"connectionId": cid.to_string(), "config": {"region": "mars"}}),
+            )
+            .await?;
+        assert!(bad_region.is_err());
+        let changed_region = client
+            .resolve_meraki_test_inputs(
+                &ctx,
+                &json!({"connectionId": cid.to_string(), "config": {"region": "china"}}),
+            )
+            .await?;
+        assert!(changed_region.is_err());
+
+        // 4. Same org + same region merges cleanly
+        let ok = client
+            .resolve_meraki_test_inputs(
+                &ctx,
+                &json!({"connectionId": cid.to_string(), "config": {"organizationId": "org-1", "region": "global"}}),
+            )
+            .await?;
+        assert!(ok.is_ok());
+        Ok(())
+    }
 }

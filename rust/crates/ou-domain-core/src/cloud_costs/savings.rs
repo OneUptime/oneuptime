@@ -1482,4 +1482,167 @@ mod tests {
             Some(refused)
         );
     }
+
+    #[tokio::test]
+    async fn cloud_costs_savings_run_savings_and_keep_commitments_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+        let acct_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'SavCo', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("sav-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "secrets", "isEnabled", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'AWS Sav', 'aws', '{}'::jsonb, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(conn_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" (
+                   "_id", "projectId", "cloudConnectionId", "name", "provider", "accountId", "environment",
+                   "isAiInvestigationEnabled", "isAiLogReadEnabled", "aiRemediationMode",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, 'Prod', 'aws', '111122223333', 'Production', FALSE, FALSE, 'Off', NOW(), NOW(), 1)"#,
+        )
+        .bind(acct_id)
+        .bind(pid)
+        .bind(conn_id)
+        .execute(&pool)
+        .await?;
+
+        let service = std::sync::Arc::new(ou_db_pg::PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: std::sync::Arc<dyn ou_cache::CacheBackend> =
+            std::sync::Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ou_workers::ExecutorDeps::new(pool.clone(), service, cache);
+        let clouds = crate::cloud_savings::clouds::Clouds::local(
+            "http://127.0.0.1:1",
+            crate::cloud_savings::aws::AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let now = Utc::now();
+
+        // 1. Unsupported provider & duration=None early exits
+        let bad_provider = crate::cloud_savings::cloud::ConnectionSettings {
+            project_id: pid,
+            connection_id: conn_id,
+            provider: "digitalocean".into(),
+            config: Map::new(),
+            secrets: Map::new(),
+        };
+        let mut st = Map::new();
+        let lane_bad = CostLane {
+            deps: &deps,
+            clouds: &clouds,
+            settings: &bad_provider,
+            connection_name: "DO",
+            base_url: "https://oneuptime.test",
+            accounts: &[],
+            read_interval: chrono::Duration::hours(1),
+            evaluate_budgets: false,
+        };
+        assert!(
+            !run_savings(&lane_bad, &mut st, now, Some(Duration::from_secs(5)))
+                .await
+                .map_err(|e| e.message)?
+                .ran
+        );
+
+        let aws_settings = crate::cloud_savings::cloud::ConnectionSettings {
+            project_id: pid,
+            connection_id: conn_id,
+            provider: "aws".into(),
+            config: Map::from_iter([("authMethod".into(), json!("aws-access-key"))]),
+            secrets: Map::from_iter([
+                ("accessKeyId".into(), json!("AKIA")),
+                ("secretAccessKey".into(), json!("SECRET")),
+            ]),
+        };
+        let accounts = vec!["111122223333".to_string()];
+        let lane = CostLane {
+            deps: &deps,
+            clouds: &clouds,
+            settings: &aws_settings,
+            connection_name: "AWS Sav",
+            base_url: "https://oneuptime.test",
+            accounts: &accounts,
+            read_interval: chrono::Duration::hours(1),
+            evaluate_budgets: false,
+        };
+        assert!(
+            !run_savings(&lane, &mut st, now, None)
+                .await
+                .map_err(|e| e.message)?
+                .ran
+        );
+
+        // 2. Unreachable endpoint returns warning + sets retry_soon in state
+        let out_warn = run_savings(&lane, &mut st, now, Some(Duration::from_secs(5)))
+            .await
+            .map_err(|e| e.message)?;
+        assert!(out_warn.ran);
+        assert!(!out_warn.warnings.is_empty());
+
+        // 3. keep_savings directly with commitment_inventory & Reading account covers lines 1155-1215
+        let read = SavingsRead {
+            accounts: vec![crate::cloud_costs::records::AccountOutcome::new(
+                "111122223333",
+                CostState::Reading,
+                None,
+            )],
+            recommendations: Vec::new(),
+            commitments: vec![(
+                "111122223333".into(),
+                summary(json!({"state": "reading", "kinds": []})),
+            )],
+            commitment_inventory: Some(CommitmentInventoryRead {
+                state: CostState::Reading,
+                records: Vec::new(),
+                complete: true,
+                message: None,
+            }),
+            warnings: Vec::new(),
+            complete: true,
+        };
+        let kept = keep_savings(&lane, &read, now).await?;
+        assert_eq!(kept, (0, 0));
+
+        // 4. Closed pool triggers load_known_resources error branch in run_savings cleanly
+        let closed_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed_pool.close().await;
+        let closed_deps = ou_workers::ExecutorDeps::new(
+            closed_pool,
+            std::sync::Arc::clone(&deps.service),
+            std::sync::Arc::clone(&deps.cache),
+        );
+        let closed_lane = CostLane {
+            deps: &closed_deps,
+            ..lane
+        };
+        let mut st2 = Map::new();
+        let closed_out = run_savings(&closed_lane, &mut st2, now, Some(Duration::from_secs(5)))
+            .await
+            .map_err(|e| e.message)?;
+        assert!(closed_out.ran);
+        assert!(!closed_out.warnings.is_empty());
+        Ok(())
+    }
 }

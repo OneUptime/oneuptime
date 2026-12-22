@@ -1156,6 +1156,86 @@ mod tests {
             .failed
             .push((pid, WatchError::Settings("boom".to_string())));
         assert!(run_result(&ok_rep).is_err());
+
+        // Seed CloudRequiredTag + CloudResource + run_all & WatchCloudTagsExecutor -> inserts then updates CloudTagCoverageDay!
+        let tag_id = Uuid::new_v4();
+        let res_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudRequiredTag" ("_id", "projectId", "tagKey", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'owner', 1, NOW(), NOW())"#,
+        )
+        .bind(tag_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" (
+                   "_id", "projectId", "name", "slug", "resourceIdentifier", "providerResourceId",
+                   "cloudProvider", "cloudResourceType", "cloudAccountId", "cloudRegion",
+                   "cloudTags", "createdAt", "updatedAt", "version"
+               ) VALUES (
+                   $1, $2, 'untagged-vm', $3, 'arn:aws:ec2:us-east-1:123456789012:instance/i-untagged',
+                   'arn:aws:ec2:us-east-1:123456789012:instance/i-untagged', 'aws', 'aws_ec2_instance',
+                   '123456789012', 'us-east-1', '{}'::jsonb, NOW(), NOW(), 1
+               )"#,
+        )
+        .bind(res_id)
+        .bind(pid)
+        .bind(format!("ut-{}", res_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+
+        let spec = ou_workers::catalog::find_job_spec(WATCH_CLOUD_TAGS_JOB, false)
+            .or_else(|| ou_workers::catalog::find_job_spec(WATCH_CLOUD_TAGS_JOB, true))
+            .ok_or("missing watch cloud tags spec")?;
+        let exec = WatchCloudTagsExecutor { deps: deps.clone() };
+
+        // 1. Expired deadline records left_for_later = 1
+        let expired =
+            ou_workers::execution::JobDeadline::with_timeout(std::time::Duration::from_secs(10));
+        expired.end(ou_workers::execution::DeadlineReason::Timeout(
+            "test".into(),
+        ));
+        let exp_ctx = WorkerJobContext::new(
+            WATCH_CLOUD_TAGS_JOB,
+            ou_workers::queues::QueueName::Worker,
+            json!({}),
+            expired,
+        );
+        let exp_rep = run_all(&deps, Utc::now(), &exp_ctx).await?;
+        assert_eq!(exp_rep.left_for_later, 1);
+
+        // 2. First live run inserts CloudTagCoverageDay & creates finding
+        let ok_ctx = WorkerJobContext::new(
+            WATCH_CLOUD_TAGS_JOB,
+            ou_workers::queues::QueueName::Worker,
+            json!({}),
+            ou_workers::execution::JobDeadline::with_timeout(std::time::Duration::from_secs(30)),
+        );
+        let exec_res = exec.execute(spec, &ok_ctx).await?;
+        assert_eq!(exec_res.records_processed, 1);
+
+        // 3. Clear lastCountedDay in watchState and run again to cover UPDATE branch of keep_count!
+        sqlx::query(
+            r#"UPDATE "CloudTagSetting" SET "watchState" = '{}'::jsonb WHERE "projectId" = $1"#,
+        )
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        let second = run_for_project(&deps, pid, Utc::now())
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(second.days_counted, 1);
         Ok(())
     }
 }

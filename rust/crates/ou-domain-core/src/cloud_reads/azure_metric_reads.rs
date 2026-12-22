@@ -2223,15 +2223,181 @@ mod tests {
                     &[
                         request(place("r-omit", "westeurope"), vec![m_cpu.clone()]),
                         request(place("r-unres", "westeurope"), vec![m_cpu.clone()]),
-                        request(place("r-retry", "global"), vec![m_cpu]),
+                        request(place("r-retry", "global"), vec![m_cpu.clone()]),
                     ],
                     true,
                 )
                 .await,
         );
+        assert!(format!("{reader5:?}").contains("MetricReader"));
         assert_eq!(res5.reads.len(), 3);
         assert!(edge_api.singles.lock().contains(&"r-omit".to_string()));
         assert!(edge_api.singles.lock().contains(&"r-unres".to_string()));
         assert!(edge_api.singles.lock().contains(&"r-retry".to_string()));
+
+        // Extra edge coverage: single-call refusal, unresolved, auth failure, multi-agg unsupported retry,
+        // and tight deadline forcing give_up(busy) & give_up(non-busy)
+        #[derive(Default)]
+        struct FailureEdgeApi;
+        #[async_trait::async_trait]
+        impl MetricsApi for FailureEdgeApi {
+            fn can_batch_metrics(&self, _region: &str) -> bool {
+                false
+            }
+            async fn sign_in_for_batches(&self) -> Result<(), CloudError> {
+                Ok(())
+            }
+            async fn get_metrics(
+                &self,
+                resource_id: &str,
+                _group: &CallGroup,
+                metrics: &[SelectedMetric],
+            ) -> Result<MetricsAnswer, CallFailure> {
+                let name = short_name(resource_id);
+                if name == "r-refuse" {
+                    return Err(CallFailure::Failed {
+                        error: CloudError::from_status(
+                            "metrics unsupported",
+                            400,
+                            r#"{"code":"BadRequest","message":"Failed to find metric configuration for provider."}"#.into(),
+                        ),
+                        retry_after_ms: None,
+                    });
+                }
+                if name == "r-unres-single" {
+                    return Err(CallFailure::Failed {
+                        error: CloudError::from_status(
+                            "not found",
+                            404,
+                            r#"{"code":"ResourceNotFound","message":"The resource could not be found."}"#.into(),
+                        ),
+                        retry_after_ms: None,
+                    });
+                }
+                if name == "r-auth" {
+                    return Err(CallFailure::Failed {
+                        error: CloudError {
+                            message: "expired token".into(),
+                            kind: FailureKind::Authentication,
+                            status: Some(401),
+                            body: String::new(),
+                        },
+                        retry_after_ms: None,
+                    });
+                }
+                if name == "r-busy-drop" {
+                    return Err(CallFailure::Failed {
+                        error: CloudError::from_status("busy", 429, "TooManyRequests".into()),
+                        retry_after_ms: None,
+                    });
+                }
+                if name == "r-multi-agg" {
+                    return Ok(MetricsAnswer {
+                        series: Vec::new(),
+                        failures: metrics
+                            .iter()
+                            .map(|m| MetricFailure {
+                                metric_name: m.name.clone(),
+                                code: "UnsupportedMetric".into(),
+                                message: "Metric not supported".into(),
+                            })
+                            .collect(),
+                        capped: Vec::new(),
+                    });
+                }
+                Ok(answer_of(metrics, &HashMap::new()))
+            }
+            async fn get_metrics_batch(
+                &self,
+                _place: &MetricPlace,
+                resource_ids: &[String],
+                _group: &CallGroup,
+                metrics: &[SelectedMetric],
+            ) -> Result<HashMap<String, MetricsAnswer>, CallFailure> {
+                let mut out = HashMap::new();
+                for id in resource_ids {
+                    out.insert(
+                        id.to_lowercase(),
+                        MetricsAnswer {
+                            series: Vec::new(),
+                            failures: vec![MetricFailure {
+                                metric_name: metrics[0].name.clone(),
+                                code: "ResourceNotFound".into(),
+                                message: "The resource could not be resolved.".into(),
+                            }],
+                            capped: Vec::new(),
+                        },
+                    );
+                }
+                Ok(out)
+            }
+        }
+        let fail_api = FailureEdgeApi;
+        let never_batch = |_: &MetricPlace| false;
+        let budget6 = budget();
+        let reader6 = MetricReader::new(&fail_api, &budget6, &never_batch);
+        let m_total = metric("Network In Total", "Total", &[]);
+        let res6 = reader6
+            .read(
+                &[
+                    request(place("r-refuse", "global"), vec![m_cpu.clone()]),
+                    request(place("r-unres-single", "global"), vec![m_cpu.clone()]),
+                    request(place("r-auth", "global"), vec![m_cpu.clone()]),
+                    request(place("r-multi-agg", "global"), vec![m_cpu.clone(), m_total]),
+                ],
+                false,
+            )
+            .await;
+        assert!(res6.is_err());
+
+        let res6_ok = settled(
+            reader6
+                .read(
+                    &[
+                        request(place("r-refuse", "global"), vec![m_cpu.clone()]),
+                        request(place("r-unres-single", "global"), vec![m_cpu.clone()]),
+                        request(
+                            place("r-multi-agg", "global"),
+                            vec![m_cpu.clone(), metric("Network Out Total", "Total", &[])],
+                        ),
+                    ],
+                    false,
+                )
+                .await,
+        );
+        assert!(res6_ok.reads[0].refusal.is_some());
+        assert!(!res6_ok.reads[1].not_read.is_empty());
+
+        // Tiny duration (1ms) triggers !self.can_wait(wait) -> give_up on busy piece!
+        let short_budget = ReadBudget::new(20, Duration::from_millis(1));
+        let reader7 = MetricReader::new(&fail_api, &short_budget, &never_batch);
+        let res7 = settled(
+            reader7
+                .read(
+                    &[request(place("r-busy-drop", "global"), vec![m_cpu.clone()])],
+                    false,
+                )
+                .await,
+        );
+        assert!(!res7.reads[0].not_read.is_empty());
+
+        // Last round batch unresolved failure records NotReadKind::Failed when no rounds remain
+        let mut tiny_pieces = vec![Piece {
+            index: 0,
+            group: group(vec![m_cpu]),
+            is_single: false,
+            is_busy: false,
+            own_aggregation_only: HashSet::new(),
+            last_failure: HashMap::new(),
+        }];
+        let mut fake_res = ReadResult {
+            reads: vec![ResourceRead::of(place("r-giveup", "westeurope"))],
+            ..ReadResult::default()
+        };
+        give_up(&mut fake_res, &tiny_pieces);
+        assert_eq!(fake_res.reads[0].not_read[0].kind, NotReadKind::Failed);
+        tiny_pieces[0].is_busy = true;
+        give_up(&mut fake_res, &tiny_pieces);
+        assert_eq!(fake_res.reads[0].not_read[1].kind, NotReadKind::Throttled);
     }
 }

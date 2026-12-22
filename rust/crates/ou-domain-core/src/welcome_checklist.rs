@@ -1323,6 +1323,7 @@ mod tests {
     use crate::state::{
         CoreDomainConfig, CoreStore, InMemoryCoreStore, ProjectRecord, TeamMemberRecord,
     };
+    use crate::ProjectStore;
     use axum::body::Body;
     use axum::http::{Method, Request, StatusCode};
     use http_body_util::BodyExt;
@@ -1333,6 +1334,7 @@ mod tests {
         PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
     };
     use tower::ServiceExt;
+    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1941,5 +1943,69 @@ mod tests {
         });
         let extracted = extract_operative_on_call_policy_ids(&steps);
         assert_eq!(extracted, vec!["pol-1", "pol-2", "pol-3"]);
+    }
+
+    #[tokio::test]
+    async fn welcome_checklist_outcomes_finished_more_steps_and_invited_member_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(InMemoryCoreStore::new());
+        let pid = Uuid::new_v4().to_string();
+        let owner_id = Uuid::new_v4().to_string();
+        let invited_id = Uuid::new_v4().to_string();
+        store.upsert_project(ProjectRecord::new(&pid, "WC")).await?;
+        store
+            .mutate_project_welcome_checklist(
+                &pid,
+                WelcomeChecklistMutation::ChooseGoals {
+                    goals: vec!["uptime".to_string()],
+                    user_id: owner_id.clone(),
+                    at_iso: "2026-12-18T10:00:00.000Z".to_string(),
+                },
+            )
+            .await?;
+        store
+            .mutate_project_welcome_checklist(
+                &pid,
+                WelcomeChecklistMutation::MarkFinished {
+                    finished_by: "outcomes".to_string(),
+                    at_iso: "2026-12-18T10:05:00.000Z".to_string(),
+                },
+            )
+            .await?;
+
+        let auth = Arc::new(InMemoryAuthResolver::new("wc-secret"));
+        let state =
+            CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), auth, store);
+
+        // 1. Invited member (not master admin, not set_up) -> invited_member branch
+        let mut invited_props = InteractionProps::default();
+        invited_props.user_id = Some(invited_id.clone());
+        invited_props.tenant_id = Some(pid.clone());
+        let inv_ans =
+            build_welcome_checklist_answer(&state, &pid, &invited_id, &invited_props).await?;
+        assert_eq!(inv_ans.audience, "invited_member");
+        assert!(inv_ans.is_finished);
+
+        // 2. Owner on outcomes-finished project -> enters is_finished() && finished_by == "outcomes" -> add_more_steps!
+        let mut owner_props = InteractionProps::default();
+        owner_props.user_id = Some(owner_id.clone());
+        owner_props.tenant_id = Some(pid.clone());
+        owner_props.is_master_admin = true;
+        let fin_ans = build_welcome_checklist_answer(&state, &pid, &owner_id, &owner_props).await?;
+        assert!(fin_ans.is_finished);
+        assert!(!fin_ans.more_steps.is_empty());
+
+        // 3. Missing project -> NotFound
+        assert!(matches!(
+            build_welcome_checklist_answer(
+                &state,
+                &Uuid::new_v4().to_string(),
+                &owner_id,
+                &owner_props
+            )
+            .await,
+            Err(DomainError::NotFound(_))
+        ));
+        Ok(())
     }
 }

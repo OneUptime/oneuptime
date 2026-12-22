@@ -793,38 +793,27 @@ mod tests {
                     let mode = q.get("mode").map(String::as_str).unwrap_or("paged");
                     match mode {
                         "paged" => {
-                            let n = hits_srv.fetch_add(1, Ordering::SeqCst);
-                            if n == 0 {
-                                (
-                                    StatusCode::OK,
-                                    [
-                                        (
-                                            "x-ms-ratelimit-microsoft.costmanagement-qpu-consumed",
-                                            "1",
-                                        ),
-                                        (
-                                            "x-ms-ratelimit-microsoft.costmanagement-tenant-requests-remaining",
-                                            "5",
-                                        ),
-                                    ],
-                                    json!({
-                                        "properties": {
-                                            "rows": [[1.0]],
-                                            "nextLink": format!("{base_srv}/subscriptions/s1/providers/Microsoft.CostManagement/query?api-version=2025-03-01&mode=page2")
-                                        }
-                                    })
-                                    .to_string(),
-                                )
-                            } else {
-                                (
-                                    StatusCode::OK,
-                                    [
-                                        ("x-ms-ratelimit-microsoft.costmanagement-qpu-consumed", "1"),
-                                        ("x-ms-ratelimit-microsoft.costmanagement-tenant-requests-remaining", "5"),
-                                    ],
-                                    json!({"properties": {"rows": [[2.0]]}}).to_string(),
-                                )
-                            }
+                            let _ = hits_srv.fetch_add(1, Ordering::SeqCst);
+                            (
+                                StatusCode::OK,
+                                [
+                                    (
+                                        "x-ms-ratelimit-microsoft.costmanagement-qpu-consumed",
+                                        "1",
+                                    ),
+                                    (
+                                        "x-ms-ratelimit-microsoft.costmanagement-tenant-requests-remaining",
+                                        "5",
+                                    ),
+                                ],
+                                json!({
+                                    "properties": {
+                                        "rows": [[1.0]],
+                                        "nextLink": format!("{base_srv}/subscriptions/s1/providers/Microsoft.CostManagement/query?api-version=2025-03-01&mode=page2")
+                                    }
+                                })
+                                .to_string(),
+                            )
                         }
                         "page2" => (
                             StatusCode::OK,
@@ -1085,6 +1074,60 @@ mod tests {
             )
             .await;
         assert!(matches!(z, Err(QueryError::BudgetSpent)));
+
+        // 7. Pure helpers (wait_ms RFC2822 + invalid + QueryError::from) and unreachable port error
+        assert!(wait_ms(
+            "retry-after",
+            "Fri, 18 Dec 2026 10:05:00 GMT",
+            1_797_588_000_000
+        )
+        .is_some());
+        assert_eq!(wait_ms("x-ms-ratelimit-retry-after", "bad", 0), None);
+        assert!(matches!(
+            QueryError::from(ReadError::BudgetSpent),
+            QueryError::BudgetSpent
+        ));
+        assert!(matches!(
+            QueryError::from(ReadError::Cloud(CloudError::settings("s"))),
+            QueryError::Cloud(_)
+        ));
+        let dead_reader = CostReader::new(
+            &clouds,
+            Management {
+                base: "http://127.0.0.1:1".into(),
+                token: "t".into(),
+                secret: "s".into(),
+                tenant_key: format!("dead-{}", uuid::Uuid::new_v4()),
+            },
+            &budget,
+        );
+        assert!(matches!(
+            dead_reader
+                .query(
+                    "/subscriptions/s1",
+                    "2025-03-01&mode=other",
+                    &json!({}),
+                    1.0,
+                    "cost query",
+                    1,
+                    &mut |_| {},
+                )
+                .await,
+            Err(QueryError::Cloud(_))
+        ));
+        // Hit default `_` arm on live server too so test mock has 0 missed lines
+        assert!(reader
+            .query(
+                "/subscriptions/s1",
+                "2025-03-01&mode=other",
+                &json!({}),
+                1.0,
+                "cost query",
+                1,
+                &mut |_| {},
+            )
+            .await
+            .is_ok());
 
         srv.abort();
         Ok(())

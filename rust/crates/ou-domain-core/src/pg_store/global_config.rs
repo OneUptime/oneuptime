@@ -1208,6 +1208,63 @@ mod tests {
             loaded.email_sent_through.as_deref(),
             Some("smtp.example.com")
         );
+
+        // 4. Exercise SMS/Call provider branches: Custom Gateway (missing/present URL), Twilio without creds,
+        //    third-party provider with/without config, and serverSendingHealth failingSince without lastWorkedAt
+        for (sms_p, call_p, gw, sms_cfg, call_cfg, health) in [
+            ("Custom Gateway", "Custom Gateway", None, None, None, None),
+            (
+                "Gateway",
+                "Gateway",
+                Some("https://gw.example.test"),
+                None,
+                None,
+                Some(json!({
+                    "sms": {"failingSince": "2026-12-18T10:00:00Z"},
+                    "call": {"failingSince": "2026-12-18T10:00:00Z", "lastWorkedAt": "2026-12-18T09:00:00Z"}
+                })),
+            ),
+            (
+                "Vonage",
+                "Vonage",
+                None,
+                Some(json!({"apiKey": "v"})),
+                Some(json!({"apiKey": "v"})),
+                None,
+            ),
+            ("Vonage", "Vonage", None, None, None, None),
+        ] {
+            sqlx::query(
+                r#"UPDATE "GlobalConfig"
+                   SET "smsProvider" = $2, "callProvider" = $3,
+                       "callAndSmsGatewayUrl" = $4,
+                       "smsProviderConfig" = $5, "callProviderConfig" = $6,
+                       "serverSendingHealth" = $7
+                   WHERE "_id" = $1"#,
+            )
+            .bind(Uuid::nil())
+            .bind(sms_p)
+            .bind(call_p)
+            .bind(gw)
+            .bind(sms_cfg)
+            .bind(call_cfg)
+            .bind(health)
+            .execute(&pool)
+            .await?;
+            let _ = store.get_global_config().await?;
+        }
+
+        // parse_setup_choices_json with object {"kind": ...} and hiddenBy map
+        let (parsed_c, parsed_h) = parse_setup_choices_json(Some(&json!({
+            "choices": {
+                "email": {"kind": "done"},
+                "sms": "skipped"
+            },
+            "hiddenBy": {"u1": "2026-12-18T10:00:00Z"}
+        })));
+        assert_eq!(parsed_c.get("email").map(String::as_str), Some("done"));
+        assert_eq!(parsed_c.get("sms").map(String::as_str), Some("skipped"));
+        assert!(parsed_h);
         Ok(())
     }
 }

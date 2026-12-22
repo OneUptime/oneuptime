@@ -695,4 +695,161 @@ mod tests {
             5
         );
     }
+
+    #[tokio::test]
+    async fn network_controller_runner_pg_skip_not_in_plan_and_live_meraki_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure error/log helpers
+        assert!(did_not_complete("timeout".into())
+            .message
+            .contains("timeout"));
+        not_recorded(Uuid::new_v4(), Err(sqlx::Error::RowNotFound));
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let cid = Uuid::new_v4();
+        let dev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'MerakiRun', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("mr-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" (
+                   "_id", "projectId", "name", "slug", "hostname", "serialNumber",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'mx-1', $3, '10.1.1.1', 'Q2XX-1111-2222', NOW(), NOW(), 1)"#,
+        )
+        .bind(dev_id)
+        .bind(pid)
+        .bind(format!("mx-{}", dev_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkControllerConnection" (
+                   "_id", "projectId", "name", "provider", "config", "secrets", "isEnabled",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES (
+                   $1, $2, 'Branch Meraki', 'meraki',
+                   '{"organizationId":"org-1","region":"global"}'::jsonb,
+                   '{"apiKey":"mk-test-key"}'::jsonb, TRUE, NOW(), NOW(), 1
+               )"#,
+        )
+        .bind(cid)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        // 1. Missing connection -> Skipped
+        let env_ok = EnvSource::from_pairs(Vec::<(String, String)>::new());
+        let reader_empty = ControllerReader {
+            pool: &pool,
+            clickhouse: None,
+            env: &env_ok,
+            meraki: Some(MerakiEndpoint::fixed("http://127.0.0.1:1")),
+        };
+        assert!(matches!(
+            reader_empty.run(Uuid::new_v4(), now()).await?,
+            ReadOutcome::Skipped
+        ));
+
+        // 2. Telemetry disabled -> updates lastError = NOT_IN_PLAN and returns Skipped
+        let env_off = EnvSource::from_pairs([("DISABLE_TELEMETRY_INGESTION", "true")]);
+        let reader_off = ControllerReader {
+            pool: &pool,
+            clickhouse: None,
+            env: &env_off,
+            meraki: Some(MerakiEndpoint::fixed("http://127.0.0.1:1")),
+        };
+        assert!(matches!(
+            reader_off.run(cid, now()).await?,
+            ReadOutcome::Skipped
+        ));
+        let last_err: Option<String> = sqlx::query_scalar(
+            r#"SELECT "lastError" FROM "NetworkControllerConnection" WHERE "_id" = $1"#,
+        )
+        .bind(cid)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(last_err.as_deref(), Some(NOT_IN_PLAN));
+
+        // 3. match_appliances empty + non-empty matched by serial
+        assert!(match_appliances(&pool, pid, &[])
+            .await?
+            .by_serial
+            .is_empty());
+        let app_dev = ControllerDevice {
+            serial: "Q2XX-1111-2222".into(),
+            controller_network_id: "N_1".into(),
+            ..ControllerDevice::default()
+        };
+        let matched = match_appliances(&pool, pid, &[app_dev]).await?;
+        assert_eq!(matched.by_serial.get("Q2XX-1111-2222"), Some(&dev_id));
+        assert_eq!(matched.by_network.get("N_1"), Some(&dev_id));
+
+        // 4. Local Axum mock Meraki server + real run() (fails cleanly when clickhouse is None -> records failure,
+        //    and with a ClickHouse client exercises record_devices + record_inventory + record_topology + find_holders!)
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let meraki_app = axum::Router::new().route(
+            "/{*rest}",
+            axum::routing::get(|axum::extract::Path(rest): axum::extract::Path<String>| async move {
+                if rest.ends_with("organizations/org-1") {
+                    return (
+                        axum::http::StatusCode::OK,
+                        json!({"id": "org-1", "name": "Acme Org"}).to_string(),
+                    );
+                }
+                if rest.ends_with("organizations/org-1/networks") {
+                    return (
+                        axum::http::StatusCode::OK,
+                        json!([{"id": "N_1", "name": "HQ", "productTypes": ["appliance", "switch"]}]).to_string(),
+                    );
+                }
+                if rest.ends_with("organizations/org-1/devices") {
+                    return (
+                        axum::http::StatusCode::OK,
+                        json!([{
+                            "serial": "Q2XX-1111-2222",
+                            "name": "mx-1",
+                            "model": "MX68",
+                            "networkId": "N_1",
+                            "productType": "appliance",
+                            "lanIp": "10.1.1.1",
+                            "mac": "aa:bb:cc:dd:ee:01"
+                        }]).to_string(),
+                    );
+                }
+                (axum::http::StatusCode::OK, "[]".to_string())
+            }),
+        );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, meraki_app).await;
+        });
+
+        let reader_no_ch = ControllerReader {
+            pool: &pool,
+            clickhouse: None,
+            env: &env_ok,
+            meraki: Some(MerakiEndpoint::fixed(&format!("http://{addr}"))),
+        };
+        let _ = reader_no_ch.run(cid, now()).await?;
+
+        let ch = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        let reader_with_ch = ControllerReader {
+            pool: &pool,
+            clickhouse: Some(&ch),
+            env: &env_ok,
+            meraki: Some(MerakiEndpoint::fixed(&format!("http://{addr}"))),
+        };
+        let _ = reader_with_ch.run(cid, now()).await?;
+
+        srv.abort();
+        Ok(())
+    }
 }

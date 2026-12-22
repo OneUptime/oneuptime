@@ -1410,6 +1410,11 @@ mod tests {
 
     #[test]
     fn a_filter_names_the_metric_and_its_labels_in_order() {
+        let mut custom = metric("custom.googleapis.com/demo/metric");
+        custom.metric_labels = [("env".to_string(), "prod".to_string())]
+            .into_iter()
+            .collect();
+        assert!(build_filter(&custom).contains("custom.googleapis.com/demo/metric"));
         let mut memory = metric("agent.googleapis.com/memory/percent_used");
         memory.metric_labels = [
             ("state".to_string(), "used".to_string()),
@@ -1528,7 +1533,24 @@ mod tests {
                         json!({"access_token": "gcp-read-tok", "expires_in": 3600}).to_string(),
                     );
                 }
-                (StatusCode::OK, json!({"data": {"result": []}}).to_string())
+                (
+                    StatusCode::OK,
+                    json!({
+                        "status": "success",
+                        "data": {
+                            "resultType": "vector",
+                            "result": [{
+                                "metric": {
+                                    "route": "/health",
+                                    "instance_id": "1001",
+                                    "zone": "us-central1-a"
+                                },
+                                "value": [1766052000, "12"]
+                            }]
+                        }
+                    })
+                    .to_string(),
+                )
             })
             .get(
                 |Path(rest): Path<String>, Query(q): Query<HashMap<String, String>>| async move {
@@ -1988,6 +2010,65 @@ mod tests {
         .map_err(|e| format!("{e:?}"))?;
         assert!(!res2.complete);
         assert!(res2.warnings.iter().any(|w| w == GCP_BUDGET_SPENT_WARNING));
+
+        // 0-call budget exhausts inside sign_in (hits BudgetSpent sign_in early return)
+        let zero_budget = ReadBudget::new(0, std::time::Duration::from_secs(10));
+        let res_zero = read_projects(GcpReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &res.next_state,
+            service_name: "gcp-org",
+            connection_id: "conn-org",
+            now,
+            budget: &zero_budget,
+            added_metrics: &[],
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(!res_zero.complete);
+        assert!(res_zero
+            .warnings
+            .iter()
+            .any(|w| w == GCP_BUDGET_SPENT_WARNING));
+
+        // Resource-scoped split-by addition filters learned values to the named resource (hits of_ask Some(resources))
+        let res_scoped = vec![CloudAddedMetric {
+            key: "k-res-split".into(),
+            provider: "gcp".into(),
+            scope: "resource".into(),
+            resource_type: "gce_instance".into(),
+            cloud_resource_id: Some("res-1".into()),
+            azure_resource_id: None,
+            account_id: Some("shop-prod".into()),
+            region: None,
+            dimensions: None,
+            resource_labels: Some(BTreeMap::from([
+                ("instance_id".into(), "1001".into()),
+                ("zone".into(), "us-central1-a".into()),
+            ])),
+            namespace: None,
+            name: "custom.googleapis.com/ranked_metric".into(),
+            aggregation: "ALIGN_MEAN".into(),
+            grain: None,
+            unit: "1".into(),
+            split_by: Some("route".into()),
+            resource_label_keys: Some(vec!["instance_id".into(), "zone".into()]),
+            added_at: "2026-12-01T00:00:00Z".into(),
+            added_by_user_id: None,
+        }];
+        let res_scoped_out = read_projects(GcpReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &initial_state,
+            service_name: "gcp-org",
+            connection_id: "conn-org",
+            now,
+            budget: &budget,
+            added_metrics: &res_scoped,
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(res_scoped_out.next_state.contains_key("gcpSplitValues"));
 
         srv.abort();
         Ok(())

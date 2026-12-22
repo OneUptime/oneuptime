@@ -969,21 +969,24 @@ mod coverage_push_tests {
 
         // 5. Esper full run: exercises look_up_check_ins (device without heartbeat) & read_apps (Android)
         let esper_transport = QueueTransport::new(vec![
-            // enterprise lookup
-            Ok(Answer::new(200, json!({"results": [{"id": "ent-1111-2222-3333"}]}).to_string())),
+            // /user_info/ enterprise lookup
+            Ok(Answer::new(
+                200,
+                json!({"content": {"profile": {"enterprise": "1a2b3c4d-0000-1111", "role": "Admin"}}}).to_string(),
+            )),
             // devices list
             Ok(Answer::new(
                 200,
-                json!({"results": [{"id": "dev-1111-2222-3333", "name": "kiosk-1", "platform": "ANDROID", "status": 1}]}).to_string(),
+                json!({"content": {"results": [{"id": "11112222-3333-4444", "device_name": "kiosk-1", "platform": "ANDROID", "status": 1}]}}).to_string(),
             )),
             // groups list
-            Ok(Answer::new(200, json!({"results": [{"id": "grp-1", "name": "Lobby"}]}).to_string())),
-            // telemetry/events (empty -> triggers look_up_check_ins for dev-1111-2222-3333!)
-            Ok(Answer::new(200, json!({"results": []}).to_string())),
-            // read_check_in for dev-1111-2222-3333
-            Ok(Answer::new(200, json!({"results": [{"timestamp": synced}]}).to_string())),
-            // read_apps for dev-1111-2222-3333
-            Ok(Answer::new(200, json!({"results": [{"app_name": "Kiosk", "version_name": "2.0", "package_name": "com.kiosk"}]}).to_string())),
+            Ok(Answer::new(200, json!({"content": {"results": [{"id": "grp-1", "name": "Lobby"}]}}).to_string())),
+            // telemetry/events (empty -> triggers look_up_check_ins for 11112222-3333-4444!)
+            Ok(Answer::new(200, json!({"content": {"results": []}}).to_string())),
+            // read_check_in for 11112222-3333-4444
+            Ok(Answer::new(200, json!({"content": {"results": [{"timestamp": synced}]}}).to_string())),
+            // read_apps for 11112222-3333-4444
+            Ok(Answer::new(200, json!({"content": {"results": [{"app_name": "Kiosk", "version_name": "2.0", "package_name": "com.kiosk"}]}}).to_string())),
         ]);
         let esper_reader = FleetReader {
             pool: &pool,
@@ -995,24 +998,27 @@ mod coverage_push_tests {
         let esper_out = esper_reader.run(conn_esper, now).await?;
         assert!(matches!(esper_out, FleetOutcome::Ran(_)));
 
-        // 6. Plan disables telemetry ingestion -> Skipped and updates connection with NOT_IN_PLAN
-        sqlx::query(
-            r#"UPDATE "Project" SET "isFeatureFlagMonitorGroupsEnabled" = FALSE WHERE "_id" = $1"#,
-        )
-        .bind(pid)
-        .execute(&pool)
-        .await
-        .ok();
-        let mut billing_env = env.clone();
-        billing_env.set("BILLING_ENABLED", "true");
+        // 6. DISABLE_TELEMETRY_INGESTION=true -> Skipped and updates connection with NOT_IN_PLAN
+        let mut gated_env = env.clone();
+        gated_env.set("DISABLE_TELEMETRY_INGESTION", "true");
         let gated_reader = FleetReader {
             pool: &pool,
             clickhouse: None,
-            env: &billing_env,
+            env: &gated_env,
             transport: QueueTransport::new(vec![]),
             longest_pause: Some(StdDuration::from_millis(1)),
         };
-        let _ = gated_reader.run(conn_esper, now).await?;
+        assert!(matches!(
+            gated_reader.run(conn_esper, now).await?,
+            FleetOutcome::Skipped
+        ));
+        let last_err: Option<String> = sqlx::query_scalar(
+            r#"SELECT "lastError" FROM "DeviceManagementConnection" WHERE "_id" = $1"#,
+        )
+        .bind(conn_esper)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(last_err.as_deref(), Some(NOT_IN_PLAN));
 
         Ok(())
     }

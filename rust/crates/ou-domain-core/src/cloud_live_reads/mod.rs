@@ -1357,7 +1357,9 @@ mod tests {
                 project_id: pid,
                 resource_type: AiResourceType::AwsAccount,
                 cloud_account_id: Uuid::new_v4(),
-                command: "cloud describe --resource arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0".into(),
+                command:
+                    "cloud describe arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0"
+                        .into(),
             },
         )
         .await;
@@ -1369,11 +1371,254 @@ mod tests {
                 project_id: pid,
                 resource_type: AiResourceType::AwsAccount,
                 cloud_account_id: acct_id,
-                command: "cloud describe --resource arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0".into(),
+                command:
+                    "cloud describe arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0"
+                        .into(),
             },
         )
         .await;
         assert!(!disabled_conn.ok);
+
+        // read-logs refused when isAiLogReadEnabled = false
+        let logs_off = run(
+            &pg_deps,
+            &LiveReadRequest {
+                project_id: pid,
+                resource_type: AiResourceType::AwsAccount,
+                cloud_account_id: acct_id,
+                command: "cloud read-logs arn:aws:lambda:us-east-1:111122223333:function:demo"
+                    .into(),
+            },
+        )
+        .await;
+        assert!(!logs_off.ok);
+        assert!(logs_off
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("logs"));
+
+        // Resource in another account -> !is_in_account refusal (both another account and no account)
+        let other_acct_res = run(
+            &pg_deps,
+            &LiveReadRequest {
+                project_id: pid,
+                resource_type: AiResourceType::AwsAccount,
+                cloud_account_id: acct_id,
+                command:
+                    "cloud describe arn:aws:ec2:us-east-1:999988887777:instance/i-0123456789abcdef0"
+                        .into(),
+            },
+        )
+        .await;
+        assert!(!other_acct_res.ok);
+        assert!(other_acct_res
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("another account"));
+
+        // Account with no cloudConnectionId -> refused
+        let unlinked_acct = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" (
+                   "_id", "projectId", "name", "provider", "accountId", "environment",
+                   "isAiInvestigationEnabled", "isAiLogReadEnabled", "aiRemediationMode",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, '222233334444', 'aws', '222233334444', 'Production', TRUE, TRUE, 'Off', NOW(), NOW(), 1)"#,
+        )
+        .bind(unlinked_acct)
+        .bind(pid)
+        .execute(&pg_deps.pool)
+        .await?;
+        let no_conn = run(
+            &pg_deps,
+            &LiveReadRequest {
+                project_id: pid,
+                resource_type: AiResourceType::AwsAccount,
+                cloud_account_id: unlinked_acct,
+                command:
+                    "cloud describe arn:aws:ec2:us-east-1:222233334444:instance/i-0123456789abcdef0"
+                        .into(),
+            },
+        )
+        .await;
+        assert!(!no_conn.ok);
+
+        // Enable AWS connection with roleArn naming ANOTHER account -> hits read_aws non-org account mismatch!
+        sqlx::query(
+            r#"UPDATE "CloudConnection"
+               SET "isEnabled" = TRUE,
+                   "config" = '{"roleArn":"arn:aws:iam::999988887777:role/OneUptime"}'::jsonb,
+                   "secrets" = '{}'::jsonb
+               WHERE "_id" = $1"#,
+        )
+        .bind(conn_id)
+        .execute(&pg_deps.pool)
+        .await?;
+        let wrong_aws = run(
+            &pg_deps,
+            &LiveReadRequest {
+                project_id: pid,
+                resource_type: AiResourceType::AwsAccount,
+                cloud_account_id: acct_id,
+                command:
+                    "cloud describe arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0"
+                        .into(),
+            },
+        )
+        .await;
+        assert!(!wrong_aws.ok);
+        assert!(wrong_aws
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("999988887777"));
+
+        // Switch AWS connection to org mode without listing 111122223333 -> hits read_aws org refusal!
+        sqlx::query(
+            r#"UPDATE "CloudConnection"
+               SET "config" = '{"readScope":"organization","roleArn":"arn:aws:iam::999988887777:role/Org"}'::jsonb,
+                   "pullState" = '{"accounts":[]}'::jsonb
+               WHERE "_id" = $1"#,
+        )
+        .bind(conn_id)
+        .execute(&pg_deps.pool)
+        .await?;
+        let wrong_org = run(
+            &pg_deps,
+            &LiveReadRequest {
+                project_id: pid,
+                resource_type: AiResourceType::AwsAccount,
+                cloud_account_id: acct_id,
+                command:
+                    "cloud describe arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0"
+                        .into(),
+            },
+        )
+        .await;
+        assert!(!wrong_org.ok);
+        assert!(wrong_org
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("AWS Organization"));
+
+        // Switch AWS connection to matching roleArn -> enters sign_in and hits Settings/Auth failure wrapping!
+        sqlx::query(
+            r#"UPDATE "CloudConnection"
+               SET "config" = '{"roleArn":"arn:aws:iam::111122223333:role/OneUptime"}'::jsonb
+               WHERE "_id" = $1"#,
+        )
+        .bind(conn_id)
+        .execute(&pg_deps.pool)
+        .await?;
+        let sign_in_err = run(
+            &pg_deps,
+            &LiveReadRequest {
+                project_id: pid,
+                resource_type: AiResourceType::AwsAccount,
+                cloud_account_id: acct_id,
+                command:
+                    "cloud describe arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0"
+                        .into(),
+            },
+        )
+        .await;
+        assert!(!sign_in_err.ok);
+
+        // GCP + Azure not_read_by_connection refusals
+        let gcp_conn = Uuid::new_v4();
+        let gcp_acct = Uuid::new_v4();
+        let az_conn = Uuid::new_v4();
+        let az_acct = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "config", "secrets", "isEnabled", "createdAt", "updatedAt", "version")
+               VALUES
+                 ($1, $3, 'GCPConn', 'gcp', '{"projectIds":"other-proj"}'::jsonb, '{}'::jsonb, TRUE, NOW(), NOW(), 1),
+                 ($2, $3, 'AzConn', 'azure', '{"subscriptionIds":"other-sub"}'::jsonb, '{}'::jsonb, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(gcp_conn)
+        .bind(az_conn)
+        .bind(pid)
+        .execute(&pg_deps.pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" (
+                   "_id", "projectId", "cloudConnectionId", "name", "provider", "accountId", "environment",
+                   "isAiInvestigationEnabled", "isAiLogReadEnabled", "aiRemediationMode",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES
+                 ($1, $5, $2, 'MyGCP', 'gcp', 'shop-prod', 'Production', TRUE, TRUE, 'Off', NOW(), NOW(), 1),
+                 ($3, $5, $4, 'MyAz', 'azure', 'sub-1', 'Production', TRUE, TRUE, 'Off', NOW(), NOW(), 1)"#,
+        )
+        .bind(gcp_acct)
+        .bind(gcp_conn)
+        .bind(az_acct)
+        .bind(az_conn)
+        .bind(pid)
+        .execute(&pg_deps.pool)
+        .await?;
+        let gcp_refused = run(
+            &pg_deps,
+            &LiveReadRequest {
+                project_id: pid,
+                resource_type: AiResourceType::GoogleCloudProject,
+                cloud_account_id: gcp_acct,
+                command: "cloud describe //compute.googleapis.com/projects/shop-prod/zones/us-central1-a/instances/vm1".into(),
+            },
+        )
+        .await;
+        assert!(!gcp_refused.ok);
+        assert!(gcp_refused
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("shop-prod"));
+        let az_refused = run(
+            &pg_deps,
+            &LiveReadRequest {
+                project_id: pid,
+                resource_type: AiResourceType::AzureSubscription,
+                cloud_account_id: az_acct,
+                command: "cloud describe /subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1".into(),
+            },
+        )
+        .await;
+        assert!(!az_refused.ok);
+        assert!(az_refused
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("sub-1"));
+
+        // Closed pool triggers internal(sqlx::Error) closure cleanly
+        let closed_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed_pool.close().await;
+        let closed_deps = LiveReadDeps {
+            pool: closed_pool,
+            ..pg_deps
+        };
+        let internal_err = run(
+            &closed_deps,
+            &LiveReadRequest {
+                project_id: pid,
+                resource_type: AiResourceType::AwsAccount,
+                cloud_account_id: acct_id,
+                command:
+                    "cloud describe arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0"
+                        .into(),
+            },
+        )
+        .await;
+        assert!(!internal_err.ok);
+        assert!(internal_err
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("before the cloud answered"));
         Ok(())
     }
 }

@@ -2096,6 +2096,47 @@ mod tests {
         assert!(org_res.warnings.iter().any(|w| w.contains("StackSet")));
         assert!(org_res.warnings.iter().any(|w| w.contains("333333333333")));
 
+        // 3. Auto-region sweep with existing activePairs + 1-call budget triggers BudgetSpent in sweep/list/get_metric_data
+        let mut auto_settings = single_settings.clone();
+        auto_settings.config.remove("regions");
+        let pre_state = Map::from_iter([
+            ("fullSweepAt".into(), json!("2026-12-18T09:30:00.000Z")),
+            ("inventoryAt".into(), json!("2026-12-18T08:00:00.000Z")),
+            ("activePairs".into(), json!(["us-east-1|AWS/EC2"])),
+        ]);
+        let auto_res = read_aws(AwsReadAsk {
+            clouds: &clouds,
+            settings: &auto_settings,
+            state: &pre_state,
+            service_name: "aws-auto",
+            connection_id: "conn-auto",
+            now,
+            budget: &budget,
+            added_metrics: &added,
+            aws_stream_coverage: None,
+            aws_streamed_reading_sources: None,
+        })
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(auto_res.accounts, vec!["111111111111"]);
+
+        let tight_budget = ReadBudget::new(1, std::time::Duration::from_secs(10));
+        let tight_res = read_aws(AwsReadAsk {
+            clouds: &clouds,
+            settings: &auto_settings,
+            state: &pre_state,
+            service_name: "aws-tight",
+            connection_id: "conn-tight",
+            now,
+            budget: &tight_budget,
+            added_metrics: &added,
+            aws_stream_coverage: None,
+            aws_streamed_reading_sources: None,
+        })
+        .await
+        .map_err(|e| e.message)?;
+        assert!(!tight_res.complete);
+
         srv.abort();
         Ok(())
     }

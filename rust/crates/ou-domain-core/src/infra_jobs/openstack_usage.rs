@@ -956,3 +956,138 @@ pub async fn read_waste_rows(
         snapshot_row_count: count_of(snapshot_count),
     })
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_workers::execution::{DeadlineReason, JobDeadline};
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration as StdDuration;
+
+    #[tokio::test]
+    async fn openstack_usage_summary_refresh_and_runner_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. UsageRun::summary all branches + now_to_the_millisecond
+        let run = UsageRun {
+            clouds: 3,
+            refreshed: 1,
+            read_elsewhere: 1,
+            failed: vec!["cloud x: boom".into()],
+        };
+        let summary = run.summary();
+        assert!(summary.contains("1 of 3"));
+        assert!(summary.contains("another run first"));
+        assert!(summary.contains("1 could not be read"));
+        assert_eq!(
+            now_to_the_millisecond().timestamp_subsec_nanos() % 1_000_000,
+            0
+        );
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let cloud_id = Uuid::new_v4();
+        let now = now_to_the_millisecond();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'OSUsage', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("osu-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "OpenStackCloud" (
+                   "_id", "projectId", "name", "slug", "otelCollectorStatus",
+                   "usageReadAt", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'Prod OS', $3, 'connected', $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(cloud_id)
+        .bind(pid)
+        .bind(format!("osc-{}", cloud_id.simple()))
+        .bind(now - chrono::Duration::days(2))
+        .execute(&pool)
+        .await?;
+
+        // Seed OpenStackResource rows across Project, Instance, Volume, Image, Snapshot, FloatingIp
+        for (kind, ext_id, status, facts) in [
+            (
+                "Project",
+                "os-proj-1",
+                "active",
+                json!({"domainId": "dom-1"}),
+            ),
+            (
+                "Instance",
+                "inst-1",
+                "SHUTOFF",
+                json!({"vcpus": 4, "ramMb": 8192, "imageId": "img-1", "flavorName": "m1.large"}),
+            ),
+            (
+                "Volume",
+                "vol-1",
+                "available",
+                json!({"sizeGb": 50, "isBootable": true}),
+            ),
+            ("Image", "img-1", "active", json!({"sizeBytes": 1073741824})),
+            ("Snapshot", "snap-1", "available", json!({"sizeGb": 20})),
+            ("FloatingIp", "fip-1", "DOWN", json!({})),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "OpenStackResource" (
+                       "_id", "projectId", "openStackCloudId", "kind", "externalId",
+                       "name", "status", "openStackProjectId", "facts", "lastSeenAt",
+                       "createdAt", "updatedAt", "version"
+                   ) VALUES ($1, $2, $3, $4, $5, $5, $6, 'os-proj-1', $7, NOW(), NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(cloud_id)
+            .bind(kind)
+            .bind(ext_id)
+            .bind(status)
+            .bind(facts)
+            .execute(&pool)
+            .await?;
+        }
+
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+
+        // Expired deadline stops before refreshing any cloud
+        let expired = JobDeadline::with_timeout(StdDuration::from_secs(10));
+        expired.end(DeadlineReason::Timeout("test".into()));
+        let stopped = run_openstack_refresh_usage(&deps, &expired, || now).await?;
+        assert_eq!(stopped.refreshed, 0);
+
+        // Live run refreshes cloud, writes OpenStackProjectUsage, evaluates waste + comparison + budgets
+        let live_deadline = JobDeadline::with_timeout(StdDuration::from_secs(30));
+        let res = run_openstack_refresh_usage(&deps, &live_deadline, || now).await?;
+        assert_eq!(res.clouds, 1);
+        assert_eq!(res.refreshed, 1);
+
+        // Second refresh with stale last_read_at hits was_saved = false (read_elsewhere path)
+        let (_, saved_again) = refresh_cloud(
+            &pool,
+            CloudReading {
+                project_id: pid,
+                cloud_id,
+                last_read_at: Some(now - chrono::Duration::days(5)),
+                previous: None,
+                price_list: None,
+                now: now + chrono::Duration::minutes(5),
+            },
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(!saved_again);
+        Ok(())
+    }
+}

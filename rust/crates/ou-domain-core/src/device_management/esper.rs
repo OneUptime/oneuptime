@@ -600,6 +600,7 @@ mod tests {
     use parking_lot::Mutex;
     use serde_json::json;
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -818,5 +819,151 @@ mod tests {
             assert!(!is_id(wrong), "{wrong}");
         }
         assert_eq!(compact(Some(&json!("In Progress"))), "inprogress");
+    }
+
+    #[tokio::test]
+    async fn esper_read_list_probe_and_fleet_edge_paths_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Debug)]
+        struct FakeEsper {
+            mode: &'static str,
+            calls: AtomicUsize,
+        }
+        #[async_trait]
+        impl Transport for FakeEsper {
+            async fn send(&self, request: Request) -> Result<Answer, Unsent> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                let url = request.url.as_str();
+                if self.mode == "bad_enterprise" {
+                    return Ok(Answer::new(
+                        200,
+                        json!({"content": {"profile": {"enterprise": "bad"}}}).to_string(),
+                    ));
+                }
+                if self.mode == "non_list" {
+                    return Ok(Answer::new(
+                        200,
+                        json!({"content": {"not_results": true}}).to_string(),
+                    ));
+                }
+                if self.mode == "paged" {
+                    if n == 0 {
+                        return Ok(Answer::new(
+                            200,
+                            json!({
+                                "content": {
+                                    "results": [{"id": "a"}],
+                                    "next": "https://acme-api.esper.cloud/api/v2/devices/?page=2"
+                                }
+                            })
+                            .to_string(),
+                        ));
+                    }
+                    return Ok(Answer::new(
+                        200,
+                        json!({"content": {"results": [{"id": "b"}]}}).to_string(),
+                    ));
+                }
+                if url.contains("/user_info/") {
+                    return Ok(Answer::new(
+                        200,
+                        json!({"content": {"profile": {"enterprise": "1a2b3c4d-0000-1111", "role": "Admin"}}}).to_string(),
+                    ));
+                }
+                if url.contains("/v2/devices/") {
+                    return Ok(Answer::new(
+                        200,
+                        json!({
+                            "content": {
+                                "count": 1,
+                                "results": [{
+                                    "id": "11112222-3333-4444",
+                                    "platform": "ANDROID",
+                                    "device_name": "pos-1",
+                                    "status": 1
+                                }]
+                            }
+                        })
+                        .to_string(),
+                    ));
+                }
+                Ok(Answer::new(
+                    200,
+                    json!({"content": {"results": []}}).to_string(),
+                ))
+            }
+        }
+
+        let make_api = |mode: &'static str, max_requests: usize| -> Result<Api, String> {
+            Api::new(
+                Settings {
+                    provider: Provider::Esper,
+                    tenant: "acme".into(),
+                    credentials: Credentials::Esper {
+                        api_key: "esper-key".into(),
+                    },
+                },
+                Arc::new(FakeEsper {
+                    mode,
+                    calls: AtomicUsize::new(0),
+                }),
+                Budget {
+                    max_requests,
+                    max_duration: Duration::from_secs(10),
+                    longest_pause: Duration::from_millis(1),
+                },
+            )
+            .map_err(|e| e.message)
+        };
+
+        // 1. max_pages == 1 truncates pagination; max_pages == 2 follows next page; BudgetSpent with may_be_cut_short
+        let mut api_trunc = make_api("paged", 10)?;
+        let list_trunc = read_list(&mut api_trunc, "/v2/devices/", &[], "devices", 1, true)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(list_trunc.is_truncated);
+        assert_eq!(list_trunc.items.len(), 1);
+
+        let mut api_full = make_api("paged", 10)?;
+        let list_full = read_list(&mut api_full, "/v2/devices/", &[], "devices", 5, false)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!list_full.is_truncated);
+        assert_eq!(list_full.items.len(), 2);
+
+        let mut api_budget = make_api("paged", 1)?;
+        let list_cut = read_list(&mut api_budget, "/v2/devices/", &[], "devices", 5, true)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(list_cut.is_budget_spent);
+        assert!(list_cut.is_truncated);
+
+        // 2. Non-list response returns Failure
+        let mut api_bad_list = make_api("non_list", 5)?;
+        assert!(
+            read_list(&mut api_bad_list, "/v2/devices/", &[], "devices", 5, false)
+                .await
+                .is_err()
+        );
+
+        // 3. probe_connection & read_fleet bad enterprise ID errors + valid probe & fleet read
+        let mut api_bad_ent = make_api("bad_enterprise", 5)?;
+        assert!(probe_connection(&mut api_bad_ent).await.is_err());
+        let mut api_bad_ent2 = make_api("bad_enterprise", 5)?;
+        assert!(read_fleet(&mut api_bad_ent2, Utc::now()).await.is_err());
+
+        let mut api_ok = make_api("ok", 20)?;
+        let (count, role) = probe_connection(&mut api_ok)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(count, Some(1));
+        assert_eq!(role.as_deref(), Some("Admin"));
+
+        let mut api_fleet = make_api("ok", 20)?;
+        let fleet = read_fleet(&mut api_fleet, Utc::now())
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(fleet.devices.len(), 1);
+        Ok(())
     }
 }

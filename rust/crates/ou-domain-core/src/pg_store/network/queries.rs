@@ -902,3 +902,168 @@ pub(super) fn collect_host_attention_reasons(row: &PgRow) -> Result<Vec<String>,
     }
     Ok(reasons)
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn pg_store_network_queries_probe_metrics_and_host_attention_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. extract_probe_metrics: pingResponse, websiteResponse, direct fields, non-object entry
+        let summary = json!({
+            "non_obj": "skip",
+            "p1": {
+                "monitoredAt": "2026-12-18T10:00:00Z",
+                "pingResponse": { "responseTimeInMs": 12.5, "isOnline": true }
+            },
+            "p2": {
+                "monitoredAt": "2026-12-18T10:05:00Z",
+                "websiteResponse": { "responseTimeInMs": 45.0 },
+                "isOnline": false
+            }
+        });
+        let (rt, online, at) = extract_matrix_cell(Some(&summary));
+        assert_eq!(rt, Some(45.0));
+        assert_eq!(online, Some(false));
+        assert_eq!(at.as_deref(), Some("2026-12-18T10:05:00Z"));
+        let ping_only = json!({
+            "p1": {
+                "monitoredAt": "2026-12-18T10:00:00Z",
+                "pingResponse": { "responseTimeInMs": 8.0, "isOnline": true }
+            }
+        });
+        assert_eq!(
+            extract_matrix_cell(Some(&ping_only)),
+            (Some(8.0), Some(true), Some("2026-12-18T10:00:00Z".into()))
+        );
+
+        // 2. Real PG: collect_host_attention_reasons hitting all 10 conditions + host/vm link loaders
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let host_id = Uuid::new_v4();
+        let vm_aws = Uuid::new_v4();
+        let vm_gcp = Uuid::new_v4();
+        let vm_az = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'NetQ', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("nq-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Host" (
+                   "_id", "projectId", "name", "slug", "hostIdentifier", "hostId",
+                   "otelCollectorStatus", "lastSeenAt", "latestDiskPercent", "latestInodesPercent",
+                   "latestMemoryPercent", "latestSwapPercent", "latestLoadAverage15m", "cpuCores",
+                   "failedSystemdUnitCount", "collectorConfigStatus", "isCollectorHealthy",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES (
+                   $1, $2, 'sick-host', $3, 'sick-id', 'i-sick',
+                   'disconnected', NULL, 91.0, 92.0, 95.0, 88.0, 10.0, 2, 3, 'failed', FALSE,
+                   NOW(), NOW(), 1
+               )"#,
+        )
+        .bind(host_id)
+        .bind(pid)
+        .bind(format!("sh-{}", host_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let row = sqlx::query(
+            r#"SELECT "otelCollectorStatus", "lastSeenAt",
+                      "latestDiskPercent"::float8, "latestInodesPercent"::float8,
+                      "latestMemoryPercent"::float8, "latestSwapPercent"::float8,
+                      "latestLoadAverage15m"::float8, "cpuCores",
+                      "failedSystemdUnitCount", "collectorConfigStatus", "isCollectorHealthy"
+               FROM "Host" WHERE "_id" = $1"#,
+        )
+        .bind(host_id)
+        .fetch_one(&pool)
+        .await?;
+        let reasons = collect_host_attention_reasons(&row)?;
+        assert_eq!(reasons.len(), 10);
+
+        assert!(load_host_link_candidate(&pool, pid, host_id)
+            .await?
+            .is_some());
+        assert_eq!(load_hosts_claiming(&pool, pid, "i-sick").await?.len(), 1);
+
+        // CloudResource rows for AWS, GCP, and Azure VMs
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" (
+                   "_id", "projectId", "name", "slug", "resourceIdentifier", "providerResourceId",
+                   "cloudProvider", "cloudResourceType", "cloudAccountId", "cloudRegion",
+                   "telemetryAttributes", "cloudProperties", "createdAt", "updatedAt", "version"
+               ) VALUES
+                 ($1, $4, 'ec2-1', 'ec2-1', 'arn:aws:ec2:us-east-1:111122223333:instance/i-sick',
+                  'arn:aws:ec2:us-east-1:111122223333:instance/i-sick', 'aws', 'AWS::EC2::Instance',
+                  '111122223333', 'us-east-1', '{}'::jsonb, '{}'::jsonb, NOW(), NOW(), 1),
+                 ($2, $4, 'gce-1', 'gce-1', 'gce-1', 'projects/p/zones/z/instances/gce-1',
+                  'gcp', 'gce_instance', 'p', 'us-central1',
+                  '{"resource.instance_id":"99999"}'::jsonb, '{}'::jsonb, NOW(), NOW(), 1),
+                 ($3, $4, 'az-1', 'az-1', 'az-1', '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1',
+                  'azure', 'Microsoft.Compute/virtualMachines', 's', 'eastus',
+                  '{}'::jsonb, '{"vmId":"vm-guid-1"}'::jsonb, NOW(), NOW(), 1)"#,
+        )
+        .bind(vm_aws)
+        .bind(vm_gcp)
+        .bind(vm_az)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        assert!(load_vm_link_candidate(&pool, pid, vm_aws).await?.is_some());
+        assert_eq!(
+            load_vms_of_identity(
+                &pool,
+                pid,
+                &CloudMachineIdentity {
+                    provider: CloudHostProvider::Aws,
+                    account_id: "111122223333".into(),
+                    region: "us-east-1".into(),
+                    instance_id: "i-sick".into(),
+                }
+            )
+            .await?
+            .len(),
+            1
+        );
+        assert_eq!(
+            load_vms_of_identity(
+                &pool,
+                pid,
+                &CloudMachineIdentity {
+                    provider: CloudHostProvider::Gcp,
+                    account_id: "p".into(),
+                    region: "us-central1".into(),
+                    instance_id: "99999".into(),
+                }
+            )
+            .await?
+            .len(),
+            1
+        );
+        assert_eq!(
+            load_vms_of_identity(
+                &pool,
+                pid,
+                &CloudMachineIdentity {
+                    provider: CloudHostProvider::Azure,
+                    account_id: "s".into(),
+                    region: "eastus".into(),
+                    instance_id: "vm-guid-1".into(),
+                }
+            )
+            .await?
+            .len(),
+            1
+        );
+        Ok(())
+    }
+}
