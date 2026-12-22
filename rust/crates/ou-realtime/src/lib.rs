@@ -80,6 +80,6 @@ pub use rooms::{
     POSTMORTEM_DOCUMENT_ROOM_TABLE, PROJECT_USAGE_ROOM_SUFFIX,
 };
 pub use server::{
-    EngineTimings, PostmortemWriteBackTimings, RealtimeServer, RealtimeServerBuilder,
-    REALTIME_SOCKET_PATH,
+    EngineTimings, PostmortemWriteBackTimings, RealtimeServer, RealtimeServerBuilder, SocketLimits,
+    DEFAULT_MAX_OUTBOUND_QUEUE_LEN, DEFAULT_MAX_ROOMS_PER_SOCKET, REALTIME_SOCKET_PATH,
 };

@@ -67,6 +67,35 @@ use transport::*;
 /// Default Socket.IO / Engine.IO mount path matching OneUptime Nginx & client config.
 pub const REALTIME_SOCKET_PATH: &str = "/realtime/socket";
 
+/// Default maximum outbound Engine.IO packets buffered per socket before the
+/// stalled connection is disconnected.
+pub const DEFAULT_MAX_OUTBOUND_QUEUE_LEN: usize = 1_024;
+
+/// Default maximum distinct rooms a single socket may join simultaneously.
+pub const DEFAULT_MAX_ROOMS_PER_SOCKET: usize = 1_000;
+
+/// Per-socket payload, outbound queue, and room membership caps enforced by
+/// [`RealtimeServer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SocketLimits {
+    /// Maximum inbound HTTP long-polling body or WebSocket frame/message size in bytes.
+    pub max_payload_bytes: usize,
+    /// Maximum outbound Engine.IO packets buffered per socket before disconnecting it.
+    pub max_outbound_queue_len: usize,
+    /// Maximum distinct rooms a single socket may subscribe to simultaneously.
+    pub max_rooms_per_socket: usize,
+}
+
+impl Default for SocketLimits {
+    fn default() -> Self {
+        Self {
+            max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            max_outbound_queue_len: DEFAULT_MAX_OUTBOUND_QUEUE_LEN,
+            max_rooms_per_socket: DEFAULT_MAX_ROOMS_PER_SOCKET,
+        }
+    }
+}
+
 /// How a server keeps its Engine.IO sessions: engine.io's `pingInterval`, `pingTimeout` and
 /// `upgradeTimeout`, and how long a request relayed to the replica holding its session waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,7 +167,7 @@ struct ScheduledSessionClose {
 /// Where a connected client's packets go: its WebSocket, or the queue its next poll takes.
 #[derive(Debug)]
 enum SocketSink {
-    WebSocket(mpsc::UnboundedSender<EnginePacket>),
+    WebSocket(mpsc::Sender<EnginePacket>),
     Polling(VecDeque<EnginePacket>),
 }
 
@@ -168,6 +197,7 @@ struct ConnectedSocket {
     socket_id: String,
     creds: HandshakeCredentials,
     sink: Mutex<SocketSink>,
+    max_outbound_queue_len: usize,
     connected_namespace: Mutex<bool>,
     /// Wakes a waiting poll: packets came, the socket moved to a WebSocket, or it closed.
     wakeup: Notify,
@@ -184,11 +214,17 @@ struct ConnectedSocket {
 }
 
 impl ConnectedSocket {
-    fn new(socket_id: String, creds: HandshakeCredentials, sink: SocketSink) -> Self {
+    fn new(
+        socket_id: String,
+        creds: HandshakeCredentials,
+        sink: SocketSink,
+        max_outbound_queue_len: usize,
+    ) -> Self {
         Self {
             socket_id,
             creds,
             sink: Mutex::new(sink),
+            max_outbound_queue_len: max_outbound_queue_len.max(1),
             connected_namespace: Mutex::new(false),
             wakeup: Notify::new(),
             pong: Notify::new(),
@@ -200,13 +236,31 @@ impl ConnectedSocket {
     }
 
     fn send_engine(&self, packet: EnginePacket) {
-        match &mut *self.sink.lock() {
-            SocketSink::WebSocket(tx) => {
-                let _ = tx.send(packet);
-            }
-            SocketSink::Polling(queue) => queue.push_back(packet),
+        if self.is_closed() {
+            return;
         }
-        self.wakeup.notify_waiters();
+        let overflowed = {
+            let mut sink = self.sink.lock();
+            match &mut *sink {
+                SocketSink::WebSocket(tx) => {
+                    matches!(tx.try_send(packet), Err(mpsc::error::TrySendError::Full(_)))
+                }
+                SocketSink::Polling(queue) => {
+                    if queue.len() >= self.max_outbound_queue_len {
+                        queue.clear();
+                        true
+                    } else {
+                        queue.push_back(packet);
+                        false
+                    }
+                }
+            }
+        };
+        if overflowed {
+            self.close();
+        } else {
+            self.wakeup.notify_waiters();
+        }
     }
 
     /// What waits for a poll, taken.
@@ -230,16 +284,29 @@ impl ConnectedSocket {
 
     /// Moves a long-polling socket to the WebSocket `out`, which sends what waited first; a
     /// poll waiting is let go.
-    fn move_to_websocket(&self, out: mpsc::UnboundedSender<EnginePacket>) {
-        let mut sink = self.sink.lock();
-        let waiting = sink.take_queued().unwrap_or_default();
-        // A noop was for a poll only, to let it go.
-        for packet in waiting.into_iter().filter(|p| *p != EnginePacket::Noop) {
-            let _ = out.send(packet);
+    fn move_to_websocket(&self, out: mpsc::Sender<EnginePacket>) {
+        let overflowed = {
+            let mut sink = self.sink.lock();
+            let waiting = sink.take_queued().unwrap_or_default();
+            let mut overflow = false;
+            // A noop was for a poll only, to let it go.
+            for packet in waiting.into_iter().filter(|p| *p != EnginePacket::Noop) {
+                if matches!(
+                    out.try_send(packet),
+                    Err(mpsc::error::TrySendError::Full(_))
+                ) {
+                    overflow = true;
+                    break;
+                }
+            }
+            *sink = SocketSink::WebSocket(out);
+            overflow
+        };
+        if overflowed {
+            self.close();
+        } else {
+            self.wakeup.notify_waiters();
         }
-        *sink = SocketSink::WebSocket(out);
-        drop(sink);
-        self.wakeup.notify_waiters();
     }
 
     fn close(&self) {
@@ -361,6 +428,7 @@ pub struct RealtimeServer {
     bus: RealtimeBus,
     sockets: Mutex<HashMap<String, Arc<ConnectedSocket>>>,
     timings: EngineTimings,
+    limits: SocketLimits,
     postmortem_timings: PostmortemWriteBackTimings,
     relays: Mutex<HashMap<String, RelayWaiter>>,
     /// Whether `start_cluster_listeners` has subscribed to the cluster bus.
@@ -410,6 +478,7 @@ pub struct RealtimeServerBuilder {
     postmortem_store: Arc<dyn PostmortemDocumentStore>,
     bus: RealtimeBus,
     timings: EngineTimings,
+    limits: SocketLimits,
     postmortem_timings: PostmortemWriteBackTimings,
     session_tick: Duration,
     connection_counts: Option<Arc<RealtimeConnectionCounts>>,
@@ -429,6 +498,7 @@ impl RealtimeServerBuilder {
             postmortem_store,
             bus,
             timings: EngineTimings::default(),
+            limits: SocketLimits::default(),
             postmortem_timings: PostmortemWriteBackTimings::default(),
             session_tick: Duration::from_secs(1),
             connection_counts: None,
@@ -459,6 +529,13 @@ impl RealtimeServerBuilder {
         self
     }
 
+    /// Configures per-socket payload, outbound queue, and room membership caps.
+    #[must_use]
+    pub fn socket_limits(mut self, limits: SocketLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
     /// Configures collaborative postmortem write-back and session-close timings.
     #[must_use]
     pub fn postmortem_timings(mut self, timings: PostmortemWriteBackTimings) -> Self {
@@ -484,6 +561,7 @@ impl RealtimeServerBuilder {
             ),
             self.postmortem_store,
             self.timings,
+            self.limits,
             self.postmortem_timings,
             self.session_cache,
         );
@@ -540,17 +618,20 @@ impl RealtimeServer {
             (readers, sessions),
             postmortem_store,
             EngineTimings::default(),
+            SocketLimits::default(),
             PostmortemWriteBackTimings::default(),
             None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn assemble(
         provider: Arc<dyn RealtimeAuthProvider>,
         bus: RealtimeBus,
         (readers, sessions): (Arc<RealtimeReaders>, Arc<RealtimeSessions>),
         postmortem_store: Arc<dyn PostmortemDocumentStore>,
         timings: EngineTimings,
+        limits: SocketLimits,
         postmortem_timings: PostmortemWriteBackTimings,
         session_cache: Option<SessionCache>,
     ) -> Arc<Self> {
@@ -567,6 +648,7 @@ impl RealtimeServer {
             bus,
             sockets: Mutex::new(HashMap::new()),
             timings,
+            limits,
             postmortem_timings,
             relays: Mutex::new(HashMap::new()),
             cluster_listening: AtomicBool::new(false),

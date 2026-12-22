@@ -230,12 +230,17 @@ pub struct EngineAnswer {
 // ActiveRoomRegistry
 // ============================================================================
 
+#[derive(Debug, Default)]
+struct RoomMaps {
+    room_to_sockets: HashMap<String, HashSet<String>>,
+    socket_to_rooms: HashMap<String, HashSet<String>>,
+}
+
 /// Bidirectional in-process registry mapping `room <-> socket_id` for O(1) fan-out
 /// and short-circuiting when zero local sockets are listening to a room.
 #[derive(Debug, Default)]
 pub struct ActiveRoomRegistry {
-    room_to_sockets: Mutex<HashMap<String, HashSet<String>>>,
-    socket_to_rooms: Mutex<HashMap<String, HashSet<String>>>,
+    maps: Mutex<RoomMaps>,
 }
 
 impl ActiveRoomRegistry {
@@ -246,36 +251,71 @@ impl ActiveRoomRegistry {
 
     /// Adds `socket_id` to `room`.
     pub fn join(&self, socket_id: &str, room: &str) {
-        self.room_to_sockets
-            .lock()
+        let mut maps = self.maps.lock();
+        maps.room_to_sockets
             .entry(room.to_string())
             .or_default()
             .insert(socket_id.to_string());
-        self.socket_to_rooms
-            .lock()
+        maps.socket_to_rooms
             .entry(socket_id.to_string())
             .or_default()
             .insert(room.to_string());
     }
 
+    /// Returns `true` if `socket_id` is already in `room` or currently holds fewer
+    /// than `max_rooms_per_socket` distinct rooms.
+    pub fn can_join(&self, socket_id: &str, room: &str, max_rooms_per_socket: usize) -> bool {
+        let maps = self.maps.lock();
+        match maps.socket_to_rooms.get(socket_id) {
+            Some(rooms) => rooms.contains(room) || rooms.len() < max_rooms_per_socket,
+            None => max_rooms_per_socket > 0,
+        }
+    }
+
+    /// Atomically adds `socket_id` to `room` if it is already in `room` or currently
+    /// holds fewer than `max_rooms_per_socket` distinct rooms. Returns `false` when
+    /// the socket is at its room limit.
+    pub fn try_join(&self, socket_id: &str, room: &str, max_rooms_per_socket: usize) -> bool {
+        let mut maps = self.maps.lock();
+        if let Some(rooms) = maps.socket_to_rooms.get(socket_id) {
+            if rooms.contains(room) {
+                return true;
+            }
+            if rooms.len() >= max_rooms_per_socket {
+                return false;
+            }
+        } else if max_rooms_per_socket == 0 {
+            return false;
+        }
+        maps.room_to_sockets
+            .entry(room.to_string())
+            .or_default()
+            .insert(socket_id.to_string());
+        maps.socket_to_rooms
+            .entry(socket_id.to_string())
+            .or_default()
+            .insert(room.to_string());
+        true
+    }
+
     /// Removes `socket_id` from `room`.
     pub fn leave(&self, socket_id: &str, room: &str) {
-        remove_member(&mut self.room_to_sockets.lock(), room, socket_id);
-        remove_member(&mut self.socket_to_rooms.lock(), socket_id, room);
+        let mut maps = self.maps.lock();
+        remove_member(&mut maps.room_to_sockets, room, socket_id);
+        remove_member(&mut maps.socket_to_rooms, socket_id, room);
     }
 
     /// Removes `socket_id` from every room it joined, returning the removed room names.
     pub fn leave_all(&self, socket_id: &str) -> Vec<String> {
-        let rooms: Vec<String> = self
+        let mut maps = self.maps.lock();
+        let rooms: Vec<String> = maps
             .socket_to_rooms
-            .lock()
             .remove(socket_id)
             .map(|set| set.into_iter().collect())
             .unwrap_or_default();
 
-        let mut r2s = self.room_to_sockets.lock();
         for room in &rooms {
-            remove_member(&mut r2s, room, socket_id);
+            remove_member(&mut maps.room_to_sockets, room, socket_id);
         }
         rooms
     }
@@ -284,19 +324,20 @@ impl ActiveRoomRegistry {
     /// returning the removed room names.
     pub fn leave_project_rooms(&self, socket_id: &str, tenant_id: &str) -> Vec<String> {
         let target = tenant_id.trim().to_ascii_lowercase();
-        let matching: Vec<String> = {
-            let s2r = self.socket_to_rooms.lock();
-            s2r.get(socket_id)
-                .map(|set| {
-                    set.iter()
-                        .filter(|room| room_tenant_id(room).as_deref() == Some(target.as_str()))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
+        let mut maps = self.maps.lock();
+        let matching: Vec<String> = maps
+            .socket_to_rooms
+            .get(socket_id)
+            .map(|set| {
+                set.iter()
+                    .filter(|room| room_tenant_id(room).as_deref() == Some(target.as_str()))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         for room in &matching {
-            self.leave(socket_id, room);
+            remove_member(&mut maps.room_to_sockets, room, socket_id);
+            remove_member(&mut maps.socket_to_rooms, socket_id, room);
         }
         matching
     }
@@ -304,8 +345,9 @@ impl ActiveRoomRegistry {
     /// The scopes, a project's table, that at least one socket follows here
     /// (`activeRoomScopeCounts.size`).
     pub fn scope_count(&self) -> usize {
-        self.room_to_sockets
+        self.maps
             .lock()
+            .room_to_sockets
             .iter()
             .filter(|(_, sockets)| !sockets.is_empty())
             .filter_map(|(room, _)| room_scope(room))
@@ -315,8 +357,9 @@ impl ActiveRoomRegistry {
 
     /// Returns all socket IDs currently subscribed to `room`.
     pub fn sockets_in_room(&self, room: &str) -> Vec<String> {
-        self.room_to_sockets
+        self.maps
             .lock()
+            .room_to_sockets
             .get(room)
             .map(|set| set.iter().cloned().collect())
             .unwrap_or_default()
@@ -326,8 +369,9 @@ impl ActiveRoomRegistry {
     /// (or any room at all when `tenant_id` is `None`).
     pub fn sockets_in_project(&self, tenant_id: Option<&str>) -> Vec<String> {
         let target = tenant_id.map(|t| t.trim().to_ascii_lowercase());
-        let s2r = self.socket_to_rooms.lock();
-        s2r.iter()
+        let maps = self.maps.lock();
+        maps.socket_to_rooms
+            .iter()
             .filter_map(|(sid, rooms)| {
                 let matches = match target.as_deref() {
                     Some(t) => rooms
@@ -342,16 +386,26 @@ impl ActiveRoomRegistry {
 
     /// Returns `true` if `socket_id` is currently joined to `room`.
     pub fn is_in_room(&self, socket_id: &str, room: &str) -> bool {
-        self.socket_to_rooms
+        self.maps
             .lock()
+            .socket_to_rooms
             .get(socket_id)
             .is_some_and(|set| set.contains(room))
     }
 
+    /// Returns the number of distinct rooms `socket_id` currently listens to.
+    pub fn socket_room_count(&self, socket_id: &str) -> usize {
+        self.maps
+            .lock()
+            .socket_to_rooms
+            .get(socket_id)
+            .map_or(0, HashSet::len)
+    }
+
     /// Returns all distinct lowercased project IDs that `socket_id` currently listens to.
     pub fn projects_of_socket(&self, socket_id: &str) -> Vec<String> {
-        let s2r = self.socket_to_rooms.lock();
-        let Some(rooms) = s2r.get(socket_id) else {
+        let maps = self.maps.lock();
+        let Some(rooms) = maps.socket_to_rooms.get(socket_id) else {
             return Vec::new();
         };
         let mut projects: HashSet<String> = HashSet::new();
@@ -370,9 +424,9 @@ impl ActiveRoomRegistry {
         project_id: Option<&str>,
     ) -> Vec<(String, String, String, String)> {
         let target = project_id.map(|p| p.trim().to_ascii_lowercase());
-        let r2s = self.room_to_sockets.lock();
+        let maps = self.maps.lock();
         let mut matches = Vec::new();
-        for (room, sockets) in r2s.iter() {
+        for (room, sockets) in &maps.room_to_sockets {
             let Some(ParsedRoom::PostmortemDocument {
                 tenant_id,
                 incident_id,
@@ -397,7 +451,7 @@ impl ActiveRoomRegistry {
 
     /// Returns the number of active rooms with at least one listener.
     pub fn active_room_count(&self) -> usize {
-        self.room_to_sockets.lock().len()
+        self.maps.lock().room_to_sockets.len()
     }
 }
 

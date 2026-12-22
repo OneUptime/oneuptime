@@ -1,4 +1,5 @@
 use super::*;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 #[tokio::test]
 async fn realtime_comprehensive_branch_coverage_and_transport_paths(
@@ -789,6 +790,404 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
         .await?
         .contains("AuthenticationRequired"));
     let _ = ws_exp.close(None).await;
+
+    handle.abort();
+    Ok(())
+}
+
+/// Sends a minimal HTTP/1.1 request over loopback TCP (`Connection: close`) and returns
+/// `(status_code, body)` without instantiating raw `reqwest::Client::new()`.
+async fn raw_loopback_http(
+    port: u16,
+    method: &str,
+    path_and_query: &str,
+    cookie: Option<&str>,
+    body: &[u8],
+) -> Result<(u16, String), Box<dyn std::error::Error>> {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    let mut header = format!(
+        "{method} {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    if let Some(cookie) = cookie {
+        header.push_str(&format!("Cookie: {cookie}\r\n"));
+    }
+    header.push_str("\r\n");
+    stream.write_all(header.as_bytes()).await?;
+    if !body.is_empty() {
+        stream.write_all(body).await?;
+    }
+    stream.shutdown().await?;
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await?;
+    let raw = String::from_utf8_lossy(&response).into_owned();
+    let (head, resp_body) = raw
+        .split_once("\r\n\r\n")
+        .ok_or("malformed HTTP response from realtime server")?;
+    let status_code: u16 = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .ok_or("missing HTTP status code")?
+        .parse()?;
+    Ok((status_code, resp_body.to_string()))
+}
+
+#[tokio::test]
+async fn polling_accepts_large_postmortem_update_and_ws_rejects_oversized_frame(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let clock = Arc::new(SystemRealtimeClock);
+    let provider = MockAuthProvider::new(clock);
+    let server = RealtimeServerBuilder::new(
+        provider.clone(),
+        Arc::new(InMemoryPostmortemDocumentStore::default()),
+        RealtimeBus::in_memory(),
+    )
+    .build();
+    let (port, handle) = spawn_server(server).await?;
+
+    // 1. Long-polling OPEN advertises 6 MiB payload limit aligned with 4 MiB Yjs updates.
+    let (status, open_txt) = raw_loopback_http(
+        port,
+        "GET",
+        &format!("{REALTIME_SOCKET_PATH}?EIO=4&transport=polling"),
+        Some("user-token=tok-user-1"),
+        b"",
+    )
+    .await?;
+    assert_eq!(status, 200);
+    let EnginePacket::Open(open) = EnginePacket::decode(&open_txt)? else {
+        return Err(format!("expected Engine Open, got {open_txt}").into());
+    };
+    assert_eq!(open.max_payload, DEFAULT_MAX_PAYLOAD_BYTES);
+    assert!(open.max_payload >= 6 * 1024 * 1024);
+    let sid = open.sid;
+
+    // Connect namespace & join postmortem document over polling.
+    let join_batch = EnginePacket::encode_polling_batch(&[
+        EnginePacket::Message(
+            SocketPacket::Connect {
+                namespace: "/".to_string(),
+                data: None,
+            }
+            .encode(),
+        ),
+        EnginePacket::Message(
+            SocketPacket::Event {
+                namespace: "/".to_string(),
+                ack_id: Some(1),
+                event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
+                args: vec![json!({
+                    "tenantId": TENANT_1,
+                    "incidentId": INCIDENT_1,
+                    "stateVector": ""
+                })],
+            }
+            .encode(),
+        ),
+    ]);
+    let (status, _) = raw_loopback_http(
+        port,
+        "POST",
+        &format!("{REALTIME_SOCKET_PATH}?EIO=4&transport=polling&sid={sid}"),
+        None,
+        join_batch.as_bytes(),
+    )
+    .await?;
+    assert_eq!(status, 200);
+    let (status, join_ack) = raw_loopback_http(
+        port,
+        "GET",
+        &format!("{REALTIME_SOCKET_PATH}?EIO=4&transport=polling&sid={sid}"),
+        None,
+        b"",
+    )
+    .await?;
+    assert_eq!(status, 200);
+    assert!(join_ack.contains("\"isJoined\":true"), "{join_ack}");
+
+    // 2. Post a legitimate >1.5 MiB base64 Yjs postmortem update (exceeded old 1 MiB cap!).
+    let large_update = yjs_edit(&"x".repeat(1_200_000));
+    assert!(large_update.len() > 1_500_000);
+    let update_frame = EnginePacket::Message(
+        SocketPacket::Event {
+            namespace: "/".to_string(),
+            ack_id: Some(2),
+            event: client_events::POSTMORTEM_DOCUMENT_UPDATE.to_string(),
+            args: vec![json!({
+                "tenantId": TENANT_1,
+                "incidentId": INCIDENT_1,
+                "update": large_update
+            })],
+        }
+        .encode(),
+    )
+    .encode();
+    let (status, _) = raw_loopback_http(
+        port,
+        "POST",
+        &format!("{REALTIME_SOCKET_PATH}?EIO=4&transport=polling&sid={sid}"),
+        None,
+        update_frame.as_bytes(),
+    )
+    .await?;
+    assert_eq!(
+        status, 200,
+        "1.6 MiB base64 Yjs update must not be rejected with 413"
+    );
+    let (status, update_ack) = raw_loopback_http(
+        port,
+        "GET",
+        &format!("{REALTIME_SOCKET_PATH}?EIO=4&transport=polling&sid={sid}"),
+        None,
+        b"",
+    )
+    .await?;
+    assert_eq!(status, 200);
+    assert!(update_ack.contains("\"isSaved\":true"), "{update_ack}");
+
+    // 3. Payloads strictly exceeding DEFAULT_MAX_PAYLOAD_BYTES are rejected with 413.
+    let too_big = vec![b'a'; DEFAULT_MAX_PAYLOAD_BYTES + 32];
+    let (status, _) = raw_loopback_http(
+        port,
+        "POST",
+        &format!("{REALTIME_SOCKET_PATH}?EIO=4&transport=polling&sid={sid}"),
+        None,
+        &too_big,
+    )
+    .await?;
+    assert_eq!(status, 413);
+
+    // 4. WebSocket frames exceeding max_payload_bytes are rejected by axum/tungstenite.
+    let capped_server = RealtimeServerBuilder::new(
+        provider,
+        Arc::new(InMemoryPostmortemDocumentStore::default()),
+        RealtimeBus::in_memory(),
+    )
+    .socket_limits(SocketLimits {
+        max_payload_bytes: 4_096,
+        ..SocketLimits::default()
+    })
+    .build();
+    let (capped_port, capped_handle) = spawn_server(capped_server.clone()).await?;
+    let mut ws = connect_ws(
+        capped_port,
+        "EIO=4&transport=websocket",
+        Some("user-token=tok-user-1"),
+        None,
+    )
+    .await?;
+    let _ws_sid = handshake_socketio_ws(&mut ws).await?;
+    assert_eq!(capped_server.connected_socket_count(), 1);
+    let oversized_ws = format!("42[\"noop\",\"{}\"]", "a".repeat(8_192));
+    let _ = ws.send(ClientWsMessage::Text(oversized_ws.into())).await;
+    // Server must close/drop the WebSocket rather than accept the oversized frame.
+    let closed_or_err = tokio::time::timeout(Duration::from_secs(2), ws.next()).await?;
+    assert!(
+        matches!(
+            closed_or_err,
+            None | Some(Err(_)) | Some(Ok(ClientWsMessage::Close(_)))
+        ),
+        "expected WebSocket close/error on oversized frame, got {closed_or_err:?}"
+    );
+    until(|| capped_server.connected_socket_count() == 0).await?;
+
+    capped_handle.abort();
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn per_socket_room_cap_and_outbound_queue_overflow_protect_server(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let clock = Arc::new(SystemRealtimeClock);
+    let provider = MockAuthProvider::new(clock);
+    let server = RealtimeServerBuilder::new(
+        provider,
+        Arc::new(InMemoryPostmortemDocumentStore::default()),
+        RealtimeBus::in_memory(),
+    )
+    .socket_limits(SocketLimits {
+        max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+        max_outbound_queue_len: 4,
+        max_rooms_per_socket: 2,
+    })
+    .build();
+    let (port, handle) = spawn_server(server.clone()).await?;
+
+    // 1. Per-socket room cap: allow 2 distinct rooms, allow idempotent re-join, refuse 3rd.
+    let mut ws = connect_ws(
+        port,
+        "EIO=4&transport=websocket",
+        Some("user-token=tok-user-1"),
+        None,
+    )
+    .await?;
+    let ws_sid = handshake_socketio_ws(&mut ws).await?;
+
+    let send_join = |ack: u64, model: &str| {
+        ClientWsMessage::Text(
+            SocketPacket::Event {
+                namespace: "/".to_string(),
+                ack_id: Some(ack),
+                event: client_events::LISTEN_TO_MODEL_EVENT.to_string(),
+                args: vec![json!({
+                    "modelName": model,
+                    "modelType": "Postgres",
+                    "eventType": "Create",
+                    "tenantId": TENANT_1
+                })],
+            }
+            .encode_engine_frame()
+            .into(),
+        )
+    };
+
+    ws.send(send_join(1, "Incident")).await?;
+    assert!(recv_text(&mut ws).await?.contains("\"Joined\""));
+    ws.send(send_join(2, "Alert")).await?;
+    assert!(recv_text(&mut ws).await?.contains("\"Joined\""));
+    assert_eq!(server.rooms().socket_room_count(&ws_sid), 2);
+
+    // Re-joining an already-joined room remains idempotent even at the cap.
+    ws.send(send_join(3, "Incident")).await?;
+    assert!(recv_text(&mut ws).await?.contains("\"Joined\""));
+    assert_eq!(server.rooms().socket_room_count(&ws_sid), 2);
+
+    // 3rd distinct model room, project usage room, and postmortem room are all refused.
+    ws.send(send_join(4, "Monitor")).await?;
+    assert!(recv_text(&mut ws).await?.contains("\"Failed\""));
+
+    ws.send(ClientWsMessage::Text(
+        SocketPacket::Event {
+            namespace: "/".to_string(),
+            ack_id: Some(5),
+            event: client_events::LISTEN_TO_PROJECT_USAGE.to_string(),
+            args: vec![json!({ "tenantId": TENANT_1 })],
+        }
+        .encode_engine_frame()
+        .into(),
+    ))
+    .await?;
+    assert!(recv_text(&mut ws).await?.contains("\"Failed\""));
+
+    ws.send(ClientWsMessage::Text(
+        SocketPacket::Event {
+            namespace: "/".to_string(),
+            ack_id: Some(6),
+            event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
+            args: vec![json!({
+                "tenantId": TENANT_1,
+                "incidentId": INCIDENT_1,
+                "stateVector": ""
+            })],
+        }
+        .encode_engine_frame()
+        .into(),
+    ))
+    .await?;
+    let pm_ack = recv_text(&mut ws).await?;
+    assert!(pm_ack.contains("\"isJoined\":false"), "{pm_ack}");
+    assert!(pm_ack.contains("\"Failed\""), "{pm_ack}");
+    assert_eq!(server.rooms().socket_room_count(&ws_sid), 2);
+
+    // Leaving one room frees a slot for a new room.
+    ws.send(ClientWsMessage::Text(
+        SocketPacket::Event {
+            namespace: "/".to_string(),
+            ack_id: None,
+            event: client_events::STOP_LISTEN_TO_MODEL_EVENT.to_string(),
+            args: vec![json!({
+                "modelName": "Alert",
+                "modelType": "Postgres",
+                "eventType": "Create",
+                "tenantId": TENANT_1
+            })],
+        }
+        .encode_engine_frame()
+        .into(),
+    ))
+    .await?;
+    until(|| server.rooms().socket_room_count(&ws_sid) == 1).await?;
+    ws.send(send_join(7, "Monitor")).await?;
+    assert!(recv_text(&mut ws).await?.contains("\"Joined\""));
+    assert_eq!(server.rooms().socket_room_count(&ws_sid), 2);
+    let _ = ws.close(None).await;
+    until(|| server.connected_socket_count() == 0).await?;
+
+    // 2. Stalled polling socket whose outbound queue overflows is closed and evicted.
+    let (status, open_txt) = raw_loopback_http(
+        port,
+        "GET",
+        &format!("{REALTIME_SOCKET_PATH}?EIO=4&transport=polling"),
+        Some("user-token=tok-user-1"),
+        b"",
+    )
+    .await?;
+    assert_eq!(status, 200);
+    let EnginePacket::Open(open) = EnginePacket::decode(&open_txt)? else {
+        return Err(format!("expected Engine Open, got {open_txt}").into());
+    };
+    let poll_sid = open.sid;
+    let connect_and_join = EnginePacket::encode_polling_batch(&[
+        EnginePacket::Message(
+            SocketPacket::Connect {
+                namespace: "/".to_string(),
+                data: None,
+            }
+            .encode(),
+        ),
+        EnginePacket::Message(
+            SocketPacket::Event {
+                namespace: "/".to_string(),
+                ack_id: Some(1),
+                event: client_events::LISTEN_TO_PROJECT_USAGE.to_string(),
+                args: vec![json!({ "tenantId": TENANT_1 })],
+            }
+            .encode(),
+        ),
+    ]);
+    let (status, _) = raw_loopback_http(
+        port,
+        "POST",
+        &format!("{REALTIME_SOCKET_PATH}?EIO=4&transport=polling&sid={poll_sid}"),
+        None,
+        connect_and_join.as_bytes(),
+    )
+    .await?;
+    assert_eq!(status, 200);
+    // Drain initial connect + join ack so queue starts at 0.
+    let (status, _) = raw_loopback_http(
+        port,
+        "GET",
+        &format!("{REALTIME_SOCKET_PATH}?EIO=4&transport=polling&sid={poll_sid}"),
+        None,
+        b"",
+    )
+    .await?;
+    assert_eq!(status, 200);
+    assert_eq!(server.connected_socket_count(), 1);
+
+    // Emit more events than max_outbound_queue_len (4) while the polling client never polls.
+    for _ in 0..6 {
+        server.emit_project_usage_changed(TENANT_1).await;
+    }
+
+    // The stalled socket must be closed and evicted from sockets & rooms automatically.
+    until(|| server.connected_socket_count() == 0).await?;
+    assert_eq!(server.rooms().socket_room_count(&poll_sid), 0);
+
+    // Subsequent poll for the evicted session receives 400 Session ID unknown.
+    let (status, body) = raw_loopback_http(
+        port,
+        "GET",
+        &format!("{REALTIME_SOCKET_PATH}?EIO=4&transport=polling&sid={poll_sid}"),
+        None,
+        b"",
+    )
+    .await?;
+    assert_eq!(status, 400);
+    assert_eq!(body, "Session ID unknown");
 
     handle.abort();
     Ok(())

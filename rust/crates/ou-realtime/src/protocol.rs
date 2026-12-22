@@ -17,8 +17,11 @@ pub const DEFAULT_PING_INTERVAL_MS: u64 = 25_000;
 /// Default Engine.IO heartbeat ping timeout (`20_000 ms`).
 pub const DEFAULT_PING_TIMEOUT_MS: u64 = 20_000;
 
-/// Default Engine.IO max single packet payload (`1_000_000` bytes).
-pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 1_000_000;
+/// Default Engine.IO max single packet payload (`6 MiB`): accommodates a
+/// maximum-size collaborative postmortem Yjs update (`4 MiB` raw, ~`5.33 MiB`
+/// base64 plus JSON framing) over both HTTP long-polling and WebSocket while
+/// bounding WebSocket frames well below tungstenite's 64 MiB default.
+pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
 
 /// Errors returned while decoding Engine.IO v4 or Socket.IO v4 wire frames.
 #[derive(Debug, Error, PartialEq, Eq)]
