@@ -1454,29 +1454,35 @@ mod tests {
             .any(|p| matches!(p, SqlParam::Text(s) if s == "%50\\%\\_off%")));
 
         // Additional operators: GreaterThan, LessThan, LessThanOrEqual, NotWildcard, MultiSearch,
-        // IncludesAll, OnWatchlist, NotOnWatchlist
+        // IncludesAll
         let q2 = json!({
             "incidentNumber": {"_type": "GreaterThan", "value": 5},
             "version": {"_type": "LessThan", "value": 9},
             "title": {"_type": "NotWildcard", "value": "tmp-*"},
             "slug": {"_type": "IncludesAll", "value": ["a"]},
-            "description": {"_type": "OnWatchlist", "value": U1},
-            "remediationNotes": {"_type": "NotOnWatchlist", "value": U2},
             "_search": {"_type": "MultiSearch", "value": "outage", "fields": ["title", "description"]}
         });
         let mut b2 = ParamBinder::new();
         let sql2 = compile_branches_where(incident, "t0", &[branch(q2)], &props, true, &mut b2)?;
-        assert!(sql2.contains("SecurityWatchlistItem"));
-        assert!(
-            sql2.contains(".\"securityWatchlistId\" ="),
-            "expected securityWatchlistId column in SQL: {sql2}"
-        );
-        assert!(
-            !sql2.contains(".\"watchlistId\""),
-            "must not reference nonexistent watchlistId column in SQL: {sql2}"
-        );
         assert!(sql2.contains("NOT ILIKE"));
         assert!(sql2.contains("CAST(t0.\"title\" AS TEXT) ILIKE"));
+
+        // OnWatchlist / NotOnWatchlist must be rejected on PostgreSQL tables (#16526)
+        for op_name in ["OnWatchlist", "NotOnWatchlist"] {
+            let wl_q = json!({
+                "description": {"_type": op_name, "value": U1}
+            });
+            let mut b_wl = ParamBinder::new();
+            let err =
+                compile_branches_where(incident, "t0", &[branch(wl_q)], &props, true, &mut b_wl)
+                    .err()
+                    .ok_or_else(|| format!("expected {op_name} to fail on PG"))?;
+            assert_eq!(err.http_status(), 400);
+            assert_eq!(
+                err.to_string(),
+                "A watchlist is matched only in a search of security events."
+            );
+        }
 
         // Wildcard limit (>50 patterns) refused with 400
         let too_many: Vec<String> = (0..51).map(|i| format!("p-{i}*")).collect();
@@ -2675,7 +2681,11 @@ mod tests {
             ),
             (
                 "OnWatchlist",
-                "OnWatchlist requires a watchlist UUID string.",
+                "A watchlist is matched only in a search of security events.",
+            ),
+            (
+                "NotOnWatchlist",
+                "A watchlist is matched only in a search of security events.",
             ),
         ] {
             let filter = column(json!({"_type": op, "value": 5}));
