@@ -22,6 +22,14 @@ use crate::hosts::writes::{
 /// The permissions a repository's contents are written with.
 pub const CODE_WRITE_PERMISSIONS: &[(&str, &str)] = &[("contents", "write"), ("metadata", "read")];
 
+/// A single entry in a GitHub git tree (`mode`, `type`, `sha`).
+#[derive(Debug, Clone)]
+struct TreeEntry {
+    mode: String,
+    kind: String,
+    sha: String,
+}
+
 /// A repository's writer: the App, with a token for its contents.
 pub struct CodeWriter<'a> {
     app: &'a GitHubApp,
@@ -392,35 +400,52 @@ impl CodeWriter<'_> {
             return Err(self.refused("the tree", &tree));
         }
         let is_truncated = tree.body.get("truncated") == Some(&Value::Bool(true));
-        let entries: HashMap<String, (String, String, String)> = tree
-            .body
-            .get("tree")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| {
-                let text = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_string);
-                Some((
-                    text("path")?,
-                    (
-                        text("mode").unwrap_or_default(),
-                        text("type").unwrap_or_default(),
-                        text("sha").unwrap_or_default(),
-                    ),
-                ))
-            })
-            .collect();
+        let mut entries = parse_tree_entries(&tree.body);
+        if is_truncated {
+            let mut missing_paths: Vec<String> = Vec::new();
+            for file in files {
+                if !entries.contains_key(&file.file_path)
+                    && !missing_paths.contains(&file.file_path)
+                {
+                    missing_paths.push(file.file_path.clone());
+                }
+            }
+            for held in expected {
+                let is_written = files.iter().any(|file| file.file_path == held.file_path);
+                if is_written
+                    && !entries.contains_key(&held.file_path)
+                    && !missing_paths.contains(&held.file_path)
+                {
+                    missing_paths.push(held.file_path.clone());
+                }
+            }
+            let mut dir_tree_cache: HashMap<String, HashMap<String, TreeEntry>> = HashMap::new();
+            for path in missing_paths {
+                if let Some(resolved) = self
+                    .resolve_truncated_path(
+                        &base_commit_sha,
+                        &base_tree_sha,
+                        &entries,
+                        &mut dir_tree_cache,
+                        &path,
+                    )
+                    .await?
+                {
+                    entries.insert(path, resolved);
+                }
+            }
+        }
         // Each file it is held to, as this head has it: one not as it was read is refused.
         let mut moved: Vec<String> = Vec::new();
         for held in expected {
             let is_written = files.iter().any(|file| file.file_path == held.file_path);
-            let entry = entries.get(&held.file_path);
-            if !is_written || (entry.is_none() && is_truncated) {
+            if !is_written {
                 continue;
             }
+            let entry = entries.get(&held.file_path);
             let there = entry
-                .filter(|(_, kind, _)| kind == "blob")
-                .map(|(_, _, sha)| sha.clone());
+                .filter(|entry| entry.kind == "blob")
+                .map(|entry| entry.sha.clone());
             if there != held.blob_sha {
                 moved.push(held.file_path.clone());
             }
@@ -464,7 +489,7 @@ impl CodeWriter<'_> {
             };
             let mode = entries
                 .get(&file.file_path)
-                .map(|(mode, _, _)| mode.as_str())
+                .map(|entry| entry.mode.as_str())
                 .filter(|mode| !mode.is_empty());
             // A symlink or a submodule is no text file to write over.
             if let Some(kind @ ("120000" | "160000")) = mode {
@@ -542,4 +567,179 @@ impl CodeWriter<'_> {
             commit_sha,
         }))
     }
+
+    /// Resolves a single path omitted from a truncated recursive tree via GitHub's Contents API
+    /// at `base_commit_sha` (failing closed on errors, folders, or unknown types) and walks
+    /// non-recursive directory trees from `base_tree_sha` to preserve file mode (`100755`).
+    async fn resolve_truncated_path(
+        &self,
+        base_commit_sha: &str,
+        base_tree_sha: &str,
+        known_entries: &HashMap<String, TreeEntry>,
+        dir_tree_cache: &mut HashMap<String, HashMap<String, TreeEntry>>,
+        file_path: &str,
+    ) -> Result<Option<TreeEntry>, GitHubAppError> {
+        let answer = self
+            .call(
+                reqwest::Method::GET,
+                &format!(
+                    "/contents/{}?ref={}",
+                    encode_path(file_path),
+                    encode(base_commit_sha)
+                ),
+                None,
+                "for a file's version",
+            )
+            .await?;
+        if answer.status == 404 {
+            return Ok(None);
+        }
+        if !answer.is_success() {
+            return Err(self.refused("a file's version", &answer));
+        }
+        if answer.body.is_array() || answer.body.get("type").and_then(Value::as_str) == Some("dir")
+        {
+            return Err(GitHubAppError::Failed(format!(
+                "\"{file_path}\" is a folder, which cannot be rewritten as a text file."
+            )));
+        }
+        let kind = answer
+            .body
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let sha = answer
+            .body
+            .get("sha")
+            .and_then(Value::as_str)
+            .filter(|sha| !sha.is_empty())
+            .map(str::to_string);
+        match kind {
+            "symlink" => Ok(Some(TreeEntry {
+                mode: "120000".to_string(),
+                kind: "blob".to_string(),
+                sha: sha.unwrap_or_default(),
+            })),
+            "submodule" => Ok(Some(TreeEntry {
+                mode: "160000".to_string(),
+                kind: "commit".to_string(),
+                sha: sha.unwrap_or_default(),
+            })),
+            "file" => {
+                let Some(blob_sha) = sha else {
+                    return Err(GitHubAppError::Failed(format!(
+                        "GitHub did not say which version \"{file_path}\" is."
+                    )));
+                };
+                let mode = self
+                    .lookup_mode_in_tree(base_tree_sha, known_entries, dir_tree_cache, file_path)
+                    .await?
+                    .unwrap_or_else(|| "100644".to_string());
+                Ok(Some(TreeEntry {
+                    mode,
+                    kind: "blob".to_string(),
+                    sha: blob_sha,
+                }))
+            }
+            other => Err(GitHubAppError::Failed(format!(
+                "\"{file_path}\" is an unsupported GitHub entry type \"{other}\"."
+            ))),
+        }
+    }
+
+    async fn lookup_mode_in_tree(
+        &self,
+        base_tree_sha: &str,
+        known_entries: &HashMap<String, TreeEntry>,
+        dir_tree_cache: &mut HashMap<String, HashMap<String, TreeEntry>>,
+        file_path: &str,
+    ) -> Result<Option<String>, GitHubAppError> {
+        let segments: Vec<&str> = file_path
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        let Some((&leaf, dirs)) = segments.split_last() else {
+            return Ok(None);
+        };
+        let mut current_tree_sha = base_tree_sha.to_string();
+        let mut prefix = String::new();
+        for &dir in dirs {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(dir);
+            if let Some(entry) = known_entries.get(&prefix) {
+                if entry.kind == "tree" && !entry.sha.is_empty() {
+                    current_tree_sha = entry.sha.clone();
+                    continue;
+                }
+            }
+            let Some(children) = self
+                .fetch_dir_tree(&current_tree_sha, dir_tree_cache)
+                .await?
+            else {
+                return Ok(None);
+            };
+            match children.get(dir) {
+                Some(entry) if entry.kind == "tree" && !entry.sha.is_empty() => {
+                    current_tree_sha = entry.sha.clone();
+                }
+                _ => return Ok(None),
+            }
+        }
+        let Some(children) = self
+            .fetch_dir_tree(&current_tree_sha, dir_tree_cache)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(children
+            .get(leaf)
+            .map(|entry| entry.mode.clone())
+            .filter(|mode| !mode.is_empty()))
+    }
+
+    async fn fetch_dir_tree<'a>(
+        &self,
+        tree_sha: &str,
+        cache: &'a mut HashMap<String, HashMap<String, TreeEntry>>,
+    ) -> Result<Option<&'a HashMap<String, TreeEntry>>, GitHubAppError> {
+        if !cache.contains_key(tree_sha) {
+            let answer = self
+                .call(
+                    reqwest::Method::GET,
+                    &format!("/git/trees/{}", encode(tree_sha)),
+                    None,
+                    "for a directory tree",
+                )
+                .await?;
+            if answer.status == 404 {
+                return Ok(None);
+            }
+            if !answer.is_success() {
+                return Err(self.refused("the directory tree", &answer));
+            }
+            cache.insert(tree_sha.to_string(), parse_tree_entries(&answer.body));
+        }
+        Ok(cache.get(tree_sha))
+    }
+}
+
+fn parse_tree_entries(body: &Value) -> HashMap<String, TreeEntry> {
+    body.get("tree")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let text = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_string);
+            Some((
+                text("path")?,
+                TreeEntry {
+                    mode: text("mode").unwrap_or_default(),
+                    kind: text("type").unwrap_or_default(),
+                    sha: text("sha").unwrap_or_default(),
+                },
+            ))
+        })
+        .collect()
 }
