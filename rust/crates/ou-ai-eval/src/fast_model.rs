@@ -666,4 +666,90 @@ mod tests {
         );
         assert!(!FastModelEval::is_passing(&summary));
     }
+
+    #[test]
+    fn read_models_edge_branches_and_text_reports_cover_pass_fail_and_errors() {
+        let empty_env = EvalEnvironment::new();
+        // No provider configured -> Skipped
+        assert!(matches!(
+            read_fast_model_eval_models(&[], &empty_env),
+            Ok(FastModelEvalModelsRead::Skipped(_))
+        ));
+
+        // --llm-type given without --fast-model -> error
+        let argv_no_fast = vec![
+            "--llm-type=openai".to_string(),
+            "--model=gpt-4o".to_string(),
+        ];
+        assert!(read_fast_model_eval_models(&argv_no_fast, &empty_env).is_err());
+
+        // --llm-type=openai + --fast-model without API key -> Skipped
+        let argv_missing_key = vec![
+            "--llm-type=openai".to_string(),
+            "--model=gpt-4o".to_string(),
+            "--fast-model=gpt-4o-mini".to_string(),
+        ];
+        assert!(matches!(
+            read_fast_model_eval_models(&argv_missing_key, &empty_env),
+            Ok(FastModelEvalModelsRead::Skipped(_))
+        ));
+
+        // Global provider without fast model name -> error
+        let mut env_no_fast = EvalEnvironment::new();
+        env_no_fast.insert(GLOBAL_PROVIDER_TYPE_ENV.to_string(), "openai".to_string());
+        assert!(read_fast_model_eval_models(&[], &env_no_fast).is_err());
+
+        // Global provider with fast model name but missing API key -> Skipped
+        env_no_fast.insert(
+            GLOBAL_PROVIDER_FAST_MODEL_NAME_ENV.to_string(),
+            "gpt-4o-mini".to_string(),
+        );
+        assert!(matches!(
+            read_fast_model_eval_models(&[], &env_no_fast),
+            Ok(FastModelEvalModelsRead::Skipped(_))
+        ));
+
+        // describe_result + build_text_report passing vs failing & unreadable answers
+        let ok_res = FastModelEvalResult {
+            case_id: "c1".to_string(),
+            kind: FastModelEvalKind::Classification,
+            title: "t".to_string(),
+            expected: "CODE_FIX".to_string(),
+            model: Some("CODE_FIX".to_string()),
+            fast_model: Some("CODE_FIX".to_string()),
+        };
+        assert_eq!(
+            FastModelEval::describe_result(&ok_res),
+            "both right (CODE_FIX)"
+        );
+
+        let bad_res = FastModelEvalResult {
+            case_id: "g1".to_string(),
+            kind: FastModelEvalKind::Grade,
+            title: "t".to_string(),
+            expected: "Match".to_string(),
+            model: None,
+            fast_model: Some("Mismatch".to_string()),
+        };
+        let desc = FastModelEval::describe_result(&bad_res);
+        assert!(desc.contains("(unreadable)") && desc.contains("Mismatch"));
+
+        let pass_summary = FastModelEval::summarize(std::slice::from_ref(&ok_res));
+        let pass_report =
+            FastModelEval::build_text_report("m1", "f1", &[ok_res], &pass_summary, "out.json")
+                .join("\n");
+        assert!(pass_report.contains("The fast model passes"));
+        assert!(pass_report.contains("-")); // 0 cases for Grade
+
+        let fail_summary = FastModelEval::summarize(std::slice::from_ref(&bad_res));
+        let fail_report =
+            FastModelEval::build_text_report("m1", "f1", &[bad_res], &fail_summary, "out.json")
+                .join("\n");
+        assert!(fail_report.contains("The fast model fails"));
+        assert!(fail_report.contains("Wrong answers:"));
+
+        assert_eq!(auto_grade_name(AutoGrade::Match), "Match");
+        assert_eq!(auto_grade_name(AutoGrade::Partial), "Partial");
+        assert_eq!(auto_grade_name(AutoGrade::Mismatch), "Mismatch");
+    }
 }
