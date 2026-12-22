@@ -1647,6 +1647,13 @@ async fn list_inventory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::Router;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1788,5 +1795,229 @@ mod tests {
             ),
             vec!["/c".to_string(), "/a".to_string(), "/b".to_string()]
         );
+        assert_eq!(describe_networks_past_expanded_rows(&[]), "");
+        assert!(is_budget_spent(&budget_spent()));
+        assert!(!is_budget_spent(&CloudError::settings("other")));
+    }
+
+    #[tokio::test]
+    async fn coverage_push_azure_inventory_local_server() -> TestResult {
+        let sub1 = "11111111-1111-1111-1111-111111111111";
+        let sub2 = "22222222-2222-2222-2222-222222222222";
+        let rg_calls = Arc::new(AtomicUsize::new(0));
+        let rg_calls_ref = Arc::clone(&rg_calls);
+        let base_slot = Arc::new(parking_lot::Mutex::new(String::new()));
+        let base_slot_ref = Arc::clone(&base_slot);
+
+        let app = Router::new().fallback(any(move |uri: axum::http::Uri, body: Bytes| {
+            let rg_calls = Arc::clone(&rg_calls_ref);
+            let base_slot = Arc::clone(&base_slot_ref);
+            async move {
+                let path = uri.path().to_string();
+                let query = uri.query().unwrap_or_default().to_string();
+                let body_str = String::from_utf8_lossy(&body).to_string();
+                let base = base_slot.lock().clone();
+
+                // Entra token
+                if path.contains("/azure-login/") {
+                    return (
+                        StatusCode::OK,
+                        json!({"access_token": "secret-tok", "expires_in": 3600}).to_string(),
+                    );
+                }
+                // Subscriptions with pagination + disabled/deleted filtering + foreign nextLink
+                if path == "/azure/subscriptions" {
+                    if query.contains("page=2") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "value": [
+                                    {"subscriptionId": sub2, "displayName": "DisabledSub", "state": "Disabled"},
+                                    {"subscriptionId": "", "displayName": "Blank", "state": "Enabled"}
+                                ],
+                                "nextLink": "https://evil.example.com/steal"
+                            })
+                            .to_string(),
+                        );
+                    }
+                    return (
+                        StatusCode::OK,
+                        json!({
+                            "value": [
+                                {"subscriptionId": sub1, "displayName": "ProdSub", "state": "Enabled"}
+                            ],
+                            "nextLink": format!("{base}/azure/subscriptions?page=2")
+                        })
+                        .to_string(),
+                    );
+                }
+                // Activity log (paged + foreign nextLink stop)
+                if path.contains("/eventtypes/management/values") {
+                    if query.contains("page=2") {
+                        return (
+                            StatusCode::OK,
+                            json!({"value": [{"id": "ev2"}], "nextLink": "https://other.host/p3"}).to_string(),
+                        );
+                    }
+                    return (
+                        StatusCode::OK,
+                        json!({"value": [{"id": "ev1"}], "nextLink": format!("{base}{path}?page=2")}).to_string(),
+                    );
+                }
+                // Resource Graph
+                if path.contains("/Microsoft.ResourceGraph/resources") {
+                    let n = rg_calls.fetch_add(1, Ordering::Relaxed);
+                    // First call triggers 429 retry!
+                    if n == 0 {
+                        return (StatusCode::TOO_MANY_REQUESTS, r#"{"error":{"message":"slow down"}}"#.to_string());
+                    }
+                    if body_str.contains("mv-expand subnet") {
+                        if body_str.contains(sub2) {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":{"message":"subnet query failed secret-tok"}}"#.to_string());
+                        }
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "data": [
+                                    {
+                                        "id": format!("/subscriptions/{sub1}/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/vnet1/subnets/s1"),
+                                        "name": "vnet1/s1",
+                                        "type": "microsoft.network/virtualnetworks/subnets",
+                                        "location": "eastus",
+                                        "resourceGroup": "rg",
+                                        "subscriptionId": sub1,
+                                        "networkSubnetCount": 2005
+                                    }
+                                ]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    // Main inventory query: 2 pages via $skipToken + non-object row
+                    if !body_str.contains("$skipToken") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "data": [
+                                    {
+                                        "id": format!("/subscriptions/{sub1}/resourceGroups/rg/providers/Microsoft.Network/networkInterfaces/nic-pe"),
+                                        "name": "nic-pe",
+                                        "type": "microsoft.network/networkinterfaces",
+                                        "location": "eastus",
+                                        "resourceGroup": "rg",
+                                        "subscriptionId": sub1,
+                                        "privateEndpointId": "/subscriptions/x/pe/1"
+                                    },
+                                    "not-an-object"
+                                ],
+                                "$skipToken": "tok-2"
+                            })
+                            .to_string(),
+                        );
+                    }
+                    return (StatusCode::OK, json!({"data": []}).to_string());
+                }
+                (StatusCode::NOT_FOUND, r#"{"error":{"message":"not found"}}"#.to_string())
+            }
+        }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base = format!("http://{addr}");
+        *base_slot.lock() = base.clone();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            crate::cloud_savings::aws::AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let make_settings = |cfg: Value| ConnectionSettings {
+            project_id: uuid::Uuid::new_v4(),
+            connection_id: uuid::Uuid::new_v4(),
+            provider: "azure".to_string(),
+            config: cfg.as_object().cloned().unwrap_or_default(),
+            secrets: json!({"clientSecret": "my-secret"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        };
+        let settings_auto = make_settings(json!({"tenantId": sub1, "clientId": sub2}));
+        let budget = ReadBudget::new(50, std::time::Duration::from_secs(60));
+
+        // 1. Auto-discovered subscriptions + 429 retry + $skipToken + crowded subnet warning
+        let mut state = Map::new();
+        let inv = read_inventory(&clouds, &settings_auto, &mut state, &budget)
+            .await
+            .map_err(|e| e.message)?;
+        assert_eq!(inv.accounts.len(), 1);
+        assert_eq!(inv.accounts[0].name.as_deref(), Some("ProdSub"));
+        assert!(!inv.warnings.is_empty());
+        assert!(state.get("azureResourcesWithoutMetrics").is_some());
+
+        // 2. Named subscription where subnet query returns 500 -> scrubbed warning, inventory succeeds
+        let settings_named =
+            make_settings(json!({"tenantId": sub1, "clientId": sub2, "subscriptionIds": sub2}));
+        let inv2 = read_inventory(&clouds, &settings_named, &mut state, &budget)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(!inv2.warnings.is_empty());
+        assert!(!inv2.warnings[0].contains("secret-tok"));
+
+        // 3. Invalid GUID fails with Settings error
+        let settings_bad = make_settings(
+            json!({"tenantId": sub1, "clientId": sub2, "subscriptionIds": "not-a-guid"}),
+        );
+        assert!(read_inventory(&clouds, &settings_bad, &mut state, &budget)
+            .await
+            .is_err());
+
+        // 4. Arm helper methods: signed_in, subscriptions, management, cost_management, list_activity_log (valid + bad GUID), budget spent
+        let arm = Arm::signed_in(&clouds, &settings_auto, &budget)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(!arm.management().is_empty());
+        let _cm = arm.cost_management(&settings_auto);
+        assert_eq!(
+            arm.subscriptions(&settings_auto)
+                .await
+                .map_err(|e| e.message)?,
+            vec![sub1.to_string()]
+        );
+        assert_eq!(
+            arm.subscriptions(&settings_named)
+                .await
+                .map_err(|e| e.message)?,
+            vec![sub2.to_string()]
+        );
+        assert!(arm
+            .list_activity_log("bad-guid", "2026-01-01", "2026-01-02")
+            .await
+            .is_err());
+        let (evs, done) = arm
+            .list_activity_log(sub1, "2026-01-01", "2026-01-02")
+            .await
+            .map_err(|e| e.message)?;
+        assert_eq!(evs.len(), 2);
+        assert!(done);
+
+        let zero_budget = ReadBudget::new(0, std::time::Duration::from_secs(60));
+        let arm_spent = Arm::signed_in(&clouds, &settings_auto, &zero_budget)
+            .await
+            .map_err(|e| e.message)?;
+        let err = arm_spent
+            .subscriptions(&settings_auto)
+            .await
+            .err()
+            .ok_or("expected budget err")?;
+        assert!(is_budget_spent(&err));
+
+        server.abort();
+        Ok(())
     }
 }

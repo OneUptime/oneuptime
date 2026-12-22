@@ -1468,3 +1468,350 @@ pub(super) async fn run_auto_import_rule(
         "matchedIpAddressSample": [],
     })))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::pg_store::PgCoreStore;
+    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore, NetworkDeviceRecord};
+    use crate::NetworkInventoryStore;
+    use axum::http::HeaderValue;
+    use ou_base_api::{
+        AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
+    };
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn owner_state_and_headers(
+        project_id: &str,
+        user_id: &str,
+        store: Arc<dyn CoreStore>,
+    ) -> Result<(Arc<CoreDomainState>, HeaderMap), Box<dyn std::error::Error>> {
+        let resolver = Arc::new(InMemoryAuthResolver::new("disc-test-key"));
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_global_permissions(
+            user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            user_id,
+            project_id,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![Uuid::new_v4().to_string()],
+        );
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: Some("sess-d".to_string()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}"))?,
+        );
+        headers.insert(HEADER_PROJECT_ID, HeaderValue::from_str(project_id)?);
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            resolver as Arc<dyn AuthResolver>,
+            store,
+        ));
+        Ok((state, headers))
+    }
+
+    #[tokio::test]
+    async fn coverage_push_traffic_link_unlink_add_devices_and_rules() -> TestResult {
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let dev1 = Uuid::new_v4();
+        let dev2 = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+
+        // 1. In-memory traffic link/unlink/usage + read_boolean_flag + ask_refusal
+        assert!(read_boolean_flag(
+            &json!({"flag": "true"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            "flag"
+        )
+        .is_err());
+        assert!(matches!(
+            ask_refusal(AskRefusal::BadData("x".to_string())),
+            DomainError::BadData(_)
+        ));
+        assert!(matches!(
+            ask_refusal(AskRefusal::NotAuthorized("y".to_string())),
+            DomainError::NotAuthorized(_)
+        ));
+
+        let mem = Arc::new(InMemoryCoreStore::new());
+        mem.upsert_network_device(NetworkDeviceRecord {
+            id: dev1.to_string(),
+            project_id: pid.to_string(),
+            name: "MX-1".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            status: "Up".to_string(),
+            ..NetworkDeviceRecord::default()
+        })
+        .await?;
+        mem.upsert_network_device(NetworkDeviceRecord {
+            id: dev2.to_string(),
+            project_id: pid.to_string(),
+            name: "MX-2".to_string(),
+            ip_address: "10.0.0.2".to_string(),
+            status: "Up".to_string(),
+            serial_number: Some("Q2HP-2222-2222".to_string()),
+            ..NetworkDeviceRecord::default()
+        })
+        .await?;
+        mem.set_linked_appliance(&pid.to_string(), "Q2HP-2222-2222", Some(dev2.to_string()))
+            .await?;
+        let (mem_state, headers) = owner_state_and_headers(
+            &pid.to_string(),
+            &uid.to_string(),
+            mem as Arc<dyn CoreStore>,
+        )?;
+
+        // traffic_usage_appliances
+        let Json(usage) = traffic_usage_appliances(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"networkDeviceId": dev1.to_string()}).to_string()),
+        )
+        .await?;
+        assert!(usage.is_object());
+
+        // traffic_link_appliance: conflict with dev2 -> BadData; valid link on dev1 -> OK; relink different serial -> BadData
+        assert!(traffic_link_appliance(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(
+                json!({"networkDeviceId": dev1.to_string(), "deviceSerial": "Q2HP-2222-2222"})
+                    .to_string()
+            ),
+        )
+        .await
+        .is_err());
+        let Json(linked) = traffic_link_appliance(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(
+                json!({"networkDeviceId": dev1.to_string(), "deviceSerial": "Q2HP-1111-1111"})
+                    .to_string(),
+            ),
+        )
+        .await?;
+        assert_eq!(linked["deviceSerial"], "Q2HP-1111-1111");
+        assert!(traffic_link_appliance(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(
+                json!({"networkDeviceId": dev1.to_string(), "deviceSerial": "Q2HP-9999-9999"})
+                    .to_string()
+            ),
+        )
+        .await
+        .is_err());
+
+        // traffic_unlink_appliance: valid -> OK, second unlink -> BadData
+        let Json(unlinked) = traffic_unlink_appliance(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"networkDeviceId": dev1.to_string()}).to_string()),
+        )
+        .await?;
+        assert_eq!(unlinked["deviceSerial"], "Q2HP-1111-1111");
+        assert!(traffic_unlink_appliance(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"networkDeviceId": dev1.to_string()}).to_string()),
+        )
+        .await
+        .is_err());
+
+        // In-memory rules fallback + controller_connection_add_devices without PG -> ServiceUnavailable
+        let _ = run_site_assignment_rule(
+            State(Arc::clone(&mem_state)),
+            Path(Uuid::new_v4().to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        let _ = run_label_rule(
+            State(Arc::clone(&mem_state)),
+            Path(Uuid::new_v4().to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        let _ = run_auto_import_rule(
+            State(Arc::clone(&mem_state)),
+            Path(Uuid::new_v4().to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        assert!(controller_connection_add_devices(
+            State(Arc::clone(&mem_state)),
+            Path(conn_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"productTypes": ["switch"]}).to_string()),
+        )
+        .await
+        .is_err());
+
+        // 2. Real PG: controller_connection_add_devices, run_site_assignment_rule, run_label_rule
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        ou_jobs::PgJobQueue::new(pool.clone())
+            .ensure_schema()
+            .await?;
+        let sfx = pid.simple().to_string();
+        let site1 = Uuid::new_v4();
+        let site2 = Uuid::new_v4();
+        let high_rule = Uuid::new_v4();
+        let target_rule = Uuid::new_v4();
+        let label_id = Uuid::new_v4();
+        let label_rule = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'RuleCo', $2, 1)"#)
+            .bind(pid).bind(format!("rc-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, 'u@acme.test', 'U', $2, 1)"#)
+            .bind(uid).bind(format!("u-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version") VALUES ($1, $2, 'P', $3, $3, '1.0', FALSE, 1)"#)
+            .bind(probe_id).bind(pid).bind(format!("p-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkControllerConnection" ("_id", "projectId", "name", "provider", "isEnabled", "secrets", "version") VALUES ($1, $2, 'M', 'Meraki', TRUE, '{}', 1)"#)
+            .bind(conn_id).bind(pid).execute(&pool).await?;
+        for (sid, nm) in [(site1, "BranchA"), (site2, "BranchB")] {
+            sqlx::query(r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, $3, $4, 1)"#)
+                .bind(sid).bind(pid).bind(nm).bind(format!("{nm}-{}", sid.simple())).execute(&pool).await?;
+        }
+        sqlx::query(r#"INSERT INTO "NetworkSiteAssignmentRule" ("_id", "projectId", "siteId", "subnetCidr", "priority", "version") VALUES ($1, $2, $3, '10.1.0.1/32', 1, 1)"#)
+            .bind(high_rule).bind(pid).bind(site2).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkSiteAssignmentRule" ("_id", "projectId", "siteId", "subnetCidr", "hostnamePattern", "priority", "version") VALUES ($1, $2, $3, '10.1.0.0/24', 'sw-*', 5, 1)"#)
+            .bind(target_rule).bind(pid).bind(site1).execute(&pool).await?;
+
+        for (nm, ip, sid) in [
+            ("sw-claimed", "10.1.0.1", None),
+            ("sw-already", "10.1.0.2", Some(site1)),
+            ("sw-other", "10.1.0.3", Some(site2)),
+            ("sw-assign", "10.1.0.4", None),
+            ("rtr-nomatch", "192.168.1.1", None),
+        ] {
+            let id = Uuid::new_v4();
+            sqlx::query(r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "siteId", "name", "slug", "hostname", "description", "isArchived", "version") VALUES ($1, $2, $3, $4, $5, $6, 'edge switch', FALSE, 1)"#)
+                .bind(id).bind(pid).bind(sid).bind(nm).bind(format!("{nm}-{}", id.simple())).bind(ip)
+                .execute(&pool).await?;
+        }
+
+        sqlx::query(r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version") VALUES ($1, $2, 'Edge', $3, '#0000ff', 1)"#)
+            .bind(label_id).bind(pid).bind(format!("edge-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkDeviceLabelRule" ("_id", "projectId", "name", "networkDeviceNamePattern", "networkDeviceDescriptionPattern", "version") VALUES ($1, $2, 'Tag Edge', 'sw-*', '*edge*', 1)"#)
+            .bind(label_rule).bind(pid).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkDeviceLabelRuleLabelToAdd" ("networkDeviceLabelRuleId", "labelId") VALUES ($1, $2)"#)
+            .bind(label_rule).bind(label_id).execute(&pool).await?;
+
+        let pg_store = Arc::new(PgCoreStore::new(pool));
+        let (pg_state, _) = owner_state_and_headers(
+            &pid.to_string(),
+            &uid.to_string(),
+            pg_store as Arc<dyn CoreStore>,
+        )?;
+
+        // controller_connection_add_devices: unknown conn -> NotAuthorized, bad probe -> BadData, valid -> OK
+        assert!(controller_connection_add_devices(
+            State(Arc::clone(&pg_state)),
+            Path(Uuid::new_v4().to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"productTypes": ["switch"]}).to_string()),
+        )
+        .await
+        .is_err());
+        assert!(controller_connection_add_devices(
+            State(Arc::clone(&pg_state)),
+            Path(conn_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(
+                json!({"productTypes": ["switch"], "probeId": Uuid::new_v4().to_string()})
+                    .to_string()
+            ),
+        )
+        .await
+        .is_err());
+        let Json(asked) = controller_connection_add_devices(
+            State(Arc::clone(&pg_state)),
+            Path(conn_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(
+                json!({"productTypes": ["switch"], "probeId": probe_id.to_string()}).to_string(),
+            ),
+        )
+        .await?;
+        assert!(asked["lastDeviceAdd"].is_object());
+
+        // run_site_assignment_rule (overwrite=false then overwrite=true)
+        let Json(sr1) = run_site_assignment_rule(
+            State(Arc::clone(&pg_state)),
+            Path(target_rule.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"overwriteExisting": false}).to_string()),
+        )
+        .await?;
+        assert_eq!(sr1["devicesAssigned"], 1);
+        assert_eq!(sr1["devicesAlreadyInRuleSite"], 1);
+        assert_eq!(sr1["devicesSkippedAlreadyInAnotherSite"], 1);
+        assert_eq!(sr1["devicesClaimedByHigherPriorityRule"], 1);
+        let Json(sr2) = run_site_assignment_rule(
+            State(Arc::clone(&pg_state)),
+            Path(target_rule.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"overwriteExisting": true}).to_string()),
+        )
+        .await?;
+        assert_eq!(sr2["devicesAssigned"], 1);
+
+        // run_label_rule
+        let Json(lr) = run_label_rule(
+            State(Arc::clone(&pg_state)),
+            Path(label_rule.to_string()),
+            headers,
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        assert_eq!(lr["devicesLabeled"], 4);
+
+        Ok(())
+    }
+}

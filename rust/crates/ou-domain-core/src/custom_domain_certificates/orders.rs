@@ -1444,3 +1444,484 @@ mod tests {
         assert_eq!(order_time_limit(over_dns, Some(&far), now), over_dns);
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_workers::execution::DeadlineReason;
+    use parking_lot::Mutex;
+    use uuid::Uuid;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[derive(Debug)]
+    struct MockCa {
+        lets_encrypt: bool,
+        refusal: Mutex<Option<String>>,
+        fail: Mutex<Option<CertificateOrderError>>,
+        delay: Mutex<Duration>,
+    }
+
+    impl MockCa {
+        fn ok(lets_encrypt: bool) -> Self {
+            Self {
+                lets_encrypt,
+                refusal: Mutex::new(None),
+                fail: Mutex::new(None),
+                delay: Mutex::new(Duration::ZERO),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl CertificateAuthority for MockCa {
+        fn is_lets_encrypt(&self) -> bool {
+            self.lets_encrypt
+        }
+
+        fn refusal(&self) -> Option<String> {
+            self.refusal.lock().clone()
+        }
+
+        fn order_limit(&self, _domain: &str) -> OrderLimit {
+            OrderLimit {
+                timeout: Duration::from_millis(40),
+                what_to_check: "Check port 80.".to_string(),
+            }
+        }
+
+        async fn order_and_store(&self, _domain: &str) -> Result<(), CertificateOrderError> {
+            let d = *self.delay.lock();
+            if !d.is_zero() {
+                tokio::time::sleep(d).await;
+            }
+            if let Some(err) = self.fail.lock().clone() {
+                return Err(err);
+            }
+            Ok(())
+        }
+    }
+
+    struct ConstCname(bool);
+
+    #[async_trait]
+    impl CnameCheck for ConstCname {
+        async fn is_cname_valid(&self, _domain: &str) -> bool {
+            self.0
+        }
+    }
+
+    struct CountingRecord(Mutex<usize>);
+
+    #[async_trait]
+    impl RecordAsOrdered for CountingRecord {
+        async fn record_as_ordered(&self) -> Result<(), String> {
+            *self.0.lock() += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn coverage_push_enum_strings_and_debug() {
+        for r in [
+            CertificateOrderReason::Renewal,
+            CertificateOrderReason::PrimaryHost,
+            CertificateOrderReason::FirstCertificate,
+            CertificateOrderReason::Reissue,
+        ] {
+            assert!(!r.as_str().is_empty());
+            assert!(r.limit() >= NEW_CERTIFICATE_ORDERS_PER_WINDOW);
+        }
+        for o in [
+            CertificateOrderOutcome::Ordered,
+            CertificateOrderOutcome::AlreadyIssued,
+            CertificateOrderOutcome::NotOrderedNow,
+            CertificateOrderOutcome::LimitReached,
+        ] {
+            assert!(!o.as_str().is_empty());
+        }
+        assert_eq!(OrderFailure::NotEligible("nope".to_string()).said(), "nope");
+        assert_eq!(
+            OrderFailure::Failed(CertificateOrderError {
+                message: "dns err".to_string(),
+                cause: CertificateOrderFailureCause::Dns,
+            })
+            .said(),
+            "dns err"
+        );
+        assert_eq!(
+            OrderFailure::Failed(CertificateOrderError {
+                message: "   ".to_string(),
+                cause: CertificateOrderFailureCause::Other,
+            })
+            .said(),
+            DEFAULT_FAILURE_ERROR
+        );
+        assert_eq!(
+            OrderFailure::Unavailable("db down".to_string()).said(),
+            DEFAULT_FAILURE_ERROR
+        );
+        let oc = OrderCert {
+            domain: "a.test",
+            reason: CertificateOrderReason::FirstCertificate,
+            validate_cname: None,
+            lock: None,
+            share: None,
+            deadline: None,
+        };
+        assert!(format!("{oc:?}").contains("OrderCert"));
+        let fo = FirstOrder {
+            domain: "a.test",
+            renew_if_expired: false,
+            validate_cname: None,
+            share: None,
+            deadline: None,
+        };
+        assert!(format!("{fo:?}").contains("FirstOrder"));
+        assert!(!is_due_for_renewal(
+            &StoredCertificate {
+                domain: String::new(),
+                issued_at: None,
+                expires_at: Utc::now(),
+            },
+            Utc::now()
+        ));
+        assert_eq!(lead_time_in_ms(1000.0, None, Utc::now()), 1000.0);
+    }
+
+    #[tokio::test]
+    async fn coverage_push_orders_locks_budgets_on_demand_and_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let cache = Arc::new(LocalCacheBackend::new(10_000));
+        let ca = Arc::new(MockCa::ok(true));
+
+        // 1. No-counters orders: take_share, take_allowance, claim_on_demand, release_on_demand
+        let no_valkey = CertificateOrders::new(
+            pool.clone(),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            None,
+            Semaphore::in_process(),
+            Arc::clone(&ca) as Arc<dyn CertificateAuthority>,
+        );
+        assert!(format!("{no_valkey:?}").contains("CertificateOrders"));
+        assert!(
+            !no_valkey
+                .take_share(OrderShare::OnDemand { project_id: None }, Utc::now())
+                .await
+        );
+        assert!(
+            !no_valkey
+                .take_allowance(CertificateOrderReason::Renewal, Utc::now(), "x.test")
+                .await
+        );
+        assert_eq!(
+            no_valkey.claim_on_demand("x.test").await,
+            OnDemandClaim::Taken { last_error: None }
+        );
+        no_valkey.release_on_demand("x.test").await;
+
+        // 2. Full orders with counters
+        let orders = CertificateOrders::new(
+            pool.clone(),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
+            Semaphore::in_process(),
+            Arc::clone(&ca) as Arc<dyn CertificateAuthority>,
+        );
+        // On-demand claim -> taken while ordering -> release -> claim again -> record failure -> taken with error
+        assert_eq!(
+            orders.claim_on_demand("od.test").await,
+            OnDemandClaim::Granted
+        );
+        assert_eq!(
+            orders.claim_on_demand("od.test").await,
+            OnDemandClaim::Taken { last_error: None }
+        );
+        orders.release_on_demand("od.test").await;
+        assert_eq!(
+            orders.claim_on_demand("od.test").await,
+            OnDemandClaim::Granted
+        );
+        orders.record_on_demand_failure("od.test", "   ").await;
+        assert_eq!(
+            orders.claim_on_demand("od.test").await,
+            OnDemandClaim::Taken {
+                last_error: Some(DEFAULT_FAILURE_ERROR.to_string())
+            }
+        );
+        orders
+            .record_on_demand_failure("od.test", "CAA blocked")
+            .await;
+        assert_eq!(
+            orders.claim_on_demand("od.test").await,
+            OnDemandClaim::Taken {
+                last_error: Some("CAA blocked".to_string())
+            }
+        );
+
+        // Lock acquisition & contention & mismatched lock domain
+        let held = orders.try_lock("lock.test").await.ok_or("lock failed")?;
+        assert!(held.is_held());
+        assert!(orders.try_lock("lock.test").await.is_none());
+        let mismatch = orders
+            .order_cert(OrderCert {
+                domain: "other.test",
+                reason: CertificateOrderReason::Reissue,
+                validate_cname: None,
+                lock: Some(&held),
+                share: None,
+                deadline: None,
+            })
+            .await;
+        assert!(matches!(mismatch, Err(OrderFailure::Unavailable(_))));
+        orders.release(held).await;
+
+        // Expired deadline -> NotOrderedNow
+        let expired = JobDeadline::new(Some(Utc::now() - ChronoDuration::seconds(5)));
+        expired.end(DeadlineReason::Timeout("time up".to_string()));
+        assert_eq!(
+            orders
+                .order_cert(OrderCert {
+                    domain: "dl.test",
+                    reason: CertificateOrderReason::Renewal,
+                    validate_cname: None,
+                    lock: None,
+                    share: None,
+                    deadline: Some(&expired),
+                })
+                .await?,
+            CertificateOrderOutcome::NotOrderedNow
+        );
+
+        // CNAME invalid -> NotEligible
+        let bad_cname = ConstCname(false);
+        assert!(matches!(
+            orders
+                .order_cert(OrderCert {
+                    domain: "badcname.test",
+                    reason: CertificateOrderReason::FirstCertificate,
+                    validate_cname: Some(&bad_cname),
+                    lock: None,
+                    share: None,
+                    deadline: None,
+                })
+                .await,
+            Err(OrderFailure::NotEligible(_))
+        ));
+
+        // Share exhausted -> LimitReached
+        assert_eq!(
+            orders
+                .order_cert(OrderCert {
+                    domain: "cap.test",
+                    reason: CertificateOrderReason::FirstCertificate,
+                    validate_cname: None,
+                    lock: None,
+                    share: Some(OrderShare::Sweep {
+                        budget: "TinyBudget",
+                        max_per_window: 0,
+                    }),
+                    deadline: None,
+                })
+                .await?,
+            CertificateOrderOutcome::LimitReached
+        );
+
+        // Authority refusal -> Failed + recorded
+        *ca.refusal.lock() = Some("No account key".to_string());
+        assert!(matches!(
+            orders
+                .order_cert(OrderCert {
+                    domain: "refuse.test",
+                    reason: CertificateOrderReason::FirstCertificate,
+                    validate_cname: None,
+                    lock: None,
+                    share: None,
+                    deadline: None,
+                })
+                .await,
+            Err(OrderFailure::Failed(_))
+        ));
+        *ca.refusal.lock() = None;
+
+        // Timeout -> Failed + recorded, then success clears failure
+        *ca.delay.lock() = Duration::from_millis(120);
+        assert!(matches!(
+            orders
+                .order_cert(OrderCert {
+                    domain: "slow.test",
+                    reason: CertificateOrderReason::FirstCertificate,
+                    validate_cname: None,
+                    lock: None,
+                    share: None,
+                    deadline: None,
+                })
+                .await,
+            Err(OrderFailure::Failed(_))
+        ));
+        *ca.delay.lock() = Duration::ZERO;
+        // Second failure increments count & preserves firstFailedAt; empty error uses default
+        record_failure(cache.as_ref(), "slow.test", "   ", None, Utc::now()).await;
+        let fails = failures_of(
+            cache.as_ref(),
+            &[
+                String::new(),
+                "slow.test".to_string(),
+                "SLOW.TEST".to_string(),
+            ],
+        )
+        .await;
+        assert_eq!(fails.get("slow.test").map(|f| f.failures), Some(2));
+        assert!(orders
+            .order_cert(OrderCert {
+                domain: "slow.test",
+                reason: CertificateOrderReason::FirstCertificate,
+                validate_cname: None,
+                lock: None,
+                share: Some(OrderShare::OnDemand {
+                    project_id: Some("proj-1")
+                }),
+                deadline: None,
+            })
+            .await
+            .is_ok());
+
+        // Exhaust LE allowance for FirstCertificate (12) -> LimitReached
+        for i in 0..13 {
+            let _ = orders
+                .take_allowance(
+                    CertificateOrderReason::FirstCertificate,
+                    Utc::now(),
+                    &format!("a{i}.test"),
+                )
+                .await;
+        }
+        assert_eq!(
+            orders
+                .order_cert(OrderCert {
+                    domain: "over.test",
+                    reason: CertificateOrderReason::FirstCertificate,
+                    validate_cname: None,
+                    lock: None,
+                    share: None,
+                    deadline: None,
+                })
+                .await?,
+            CertificateOrderOutcome::LimitReached
+        );
+
+        // Non-LE CA bypasses LE allowance
+        let custom_ca = Arc::new(MockCa::ok(false));
+        let custom_orders = CertificateOrders::new(
+            pool.clone(),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
+            Semaphore::in_process(),
+            custom_ca,
+        );
+        assert_eq!(
+            custom_orders
+                .order_cert(OrderCert {
+                    domain: "nonle.test",
+                    reason: CertificateOrderReason::PrimaryHost,
+                    validate_cname: None,
+                    lock: None,
+                    share: None,
+                    deadline: None,
+                })
+                .await?,
+            CertificateOrderOutcome::Ordered
+        );
+
+        // PG cert lookup: duplicate rows (picks later expiry), internal record filtered, order_if_missing, remove_certificate
+        let now = Utc::now();
+        for (dom, exp) in [
+            ("dup.test", now + ChronoDuration::days(10)),
+            ("dup.test", now + ChronoDuration::days(60)),
+            ("expired.test", now - ChronoDuration::days(2)),
+            (
+                "__oneuptime_internal__.test",
+                now + ChronoDuration::days(30),
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "AcmeCertificate" ("_id", "domain", "certificate", "certificateKey", "issuedAt", "expiresAt", "version")
+                   VALUES ($1, $2, 'c', 'k', $3, $4, 1)"#,
+            )
+            .bind(Uuid::new_v4()).bind(dom).bind(now - ChronoDuration::days(5)).bind(exp)
+            .execute(&pool).await?;
+        }
+        let found = find_certificates_by_domain(
+            &pool,
+            &[
+                "dup.test".to_string(),
+                "dup.test".to_string(),
+                String::new(),
+            ],
+        )
+        .await?;
+        assert!(found
+            .get("dup.test")
+            .is_some_and(|c| c.expires_at > now + ChronoDuration::days(50)));
+        let expiring = certificates_expiring_before(&pool, now + ChronoDuration::days(20)).await?;
+        assert!(expiring.iter().any(|c| c.domain == "expired.test"));
+
+        let rec = CountingRecord(Mutex::new(0));
+        assert_eq!(
+            custom_orders
+                .order_if_missing(
+                    FirstOrder {
+                        domain: "dup.test",
+                        renew_if_expired: true,
+                        validate_cname: None,
+                        share: None,
+                        deadline: None,
+                    },
+                    &rec,
+                )
+                .await?,
+            CertificateOrderOutcome::AlreadyIssued
+        );
+        assert_eq!(*rec.0.lock(), 1);
+        assert_eq!(
+            custom_orders
+                .order_if_missing(
+                    FirstOrder {
+                        domain: "expired.test",
+                        renew_if_expired: true,
+                        validate_cname: None,
+                        share: None,
+                        deadline: None,
+                    },
+                    &rec,
+                )
+                .await?,
+            CertificateOrderOutcome::Ordered
+        );
+        assert_eq!(remove_certificate(&pool, "expired.test").await?, 1);
+
+        // without_those_waiting_to_retry empty & for_each_with_concurrency
+        assert!(without_those_waiting_to_retry(
+            cache.as_ref(),
+            Vec::<String>::new(),
+            Clone::clone,
+            now
+        )
+        .await
+        .is_empty());
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        for_each_with_concurrency(vec![1usize, 2, 3], 2, |_| {
+            let c = &count;
+            async move {
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        })
+        .await;
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+        Ok(())
+    }
+}

@@ -665,3 +665,259 @@ mod tests {
         assert_eq!(grouped(1_234_567), "1,234,567");
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::network_import::model::{DeviceOutcome, HostResult, MonitorOutcome};
+    use crate::network_import::store::{end_import, read_import};
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn coverage_push_validation_bounds() {
+        let too_many_devs: Vec<Value> = (0..=MAX_DEVICES_PER_MONITOR_CREATION)
+            .map(|_| json!(Uuid::new_v4().to_string()))
+            .collect();
+        assert!(read_device_ids(Some(&Value::Array(too_many_devs))).is_err());
+        assert!(read_device_ids(Some(&json!(["not-a-uuid"]))).is_err());
+        let too_many_eps: Vec<Value> = (0..=MAX_HOSTS_PER_IMPORT)
+            .map(|_| json!(Uuid::new_v4().to_string()))
+            .collect();
+        assert!(read_endpoint_ids(Some(&Value::Array(too_many_eps))).is_err());
+        if let Some(pending_scan) = ImportScan::of_row(
+            &json!({"_id": Uuid::new_v4().to_string(), "projectId": Uuid::new_v4().to_string(), "status": "Pending"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        ) {
+            assert!(check_has_results(&pending_scan).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn coverage_push_asker_scan_endpoints_devices_retry_stop_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        ou_jobs::PgJobQueue::new(pool.clone())
+            .ensure_schema()
+            .await?;
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let role_id = Uuid::new_v4();
+        let snmp_id = Uuid::new_v4();
+        let scan_id = Uuid::new_v4();
+        let dev_id = Uuid::new_v4();
+        let ep_ip_id = Uuid::new_v4();
+        let ep_no_ip_id = Uuid::new_v4();
+        let good_tpl_id = Uuid::new_v4();
+        let bad_tpl_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'StartCo', $2, 1)"#)
+            .bind(pid).bind(format!("st-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, 'st@acme.test', 'St', $2, 1)"#)
+            .bind(uid).bind(format!("st-u-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version") VALUES ($1, $2, 'P1', $3, $3, '1.0', FALSE, 1)"#)
+            .bind(probe_id).bind(pid).bind(format!("pr-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkDeviceRole" ("_id", "projectId", "name", "slug", "key", "version") VALUES ($1, $2, 'Router', $3, 'router', 1)"#)
+            .bind(role_id).bind(pid).bind(format!("rl-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkSnmpCredentialProfile" ("_id", "projectId", "name", "version") VALUES ($1, $2, 'SNMP', 1)"#)
+            .bind(snmp_id).bind(pid).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "probeId", "name", "slug", "hostname", "isArchived", "version")
+               VALUES ($1, $2, $3, 'core-rtr', $4, '10.70.0.1', FALSE, 1)"#,
+        )
+        .bind(dev_id).bind(pid).bind(probe_id).bind(format!("dev-{sfx}")).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkEndpoint" ("_id", "projectId", "attachedNetworkDeviceId", "macAddress", "ipAddress", "hostname", "version")
+               VALUES ($1, $2, $3, 'aa:bb:cc:00:00:01', '10.70.0.10', 'ep-1', 1)"#,
+        )
+        .bind(ep_ip_id).bind(pid).bind(dev_id).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkEndpoint" ("_id", "projectId", "attachedNetworkDeviceId", "macAddress", "version")
+               VALUES ($1, $2, $3, 'aa:bb:cc:00:00:02', 1)"#,
+        )
+        .bind(ep_no_ip_id).bind(pid).bind(dev_id).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate" ("_id", "projectId", "templateName", "slug", "monitorType", "version")
+               VALUES ($1, $2, 'Ping Tpl', $3, 'Ping', 1)"#,
+        )
+        .bind(good_tpl_id).bind(pid).bind(format!("gt-{sfx}")).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate" ("_id", "projectId", "templateName", "slug", "monitorType", "version")
+               VALUES ($1, $2, 'Manual Tpl', $3, 'Manual', 1)"#,
+        )
+        .bind(bad_tpl_id).bind(pid).bind(format!("bt-{sfx}")).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceDiscoveryScan"
+               ("_id", "projectId", "probeId", "cidr", "status", "discoveredDevices", "version")
+               VALUES ($1, $2, $3, '10.70.0.0/24', 'Completed', $4, 1)"#,
+        )
+        .bind(scan_id)
+        .bind(pid)
+        .bind(probe_id)
+        .bind(json!([{"ipAddress": "10.70.0.2", "hostname": "sw-2", "isReachable": true}]))
+        .execute(&pool)
+        .await?;
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let plans = MonitorPlanCheck::off();
+        let mut root_props = InteractionProps::root();
+        root_props.tenant_id = Some(pid.to_string());
+        root_props.user_id = Some(uid.to_string());
+        root_props.user_tenant_access_permission.insert(
+            pid.to_string(),
+            ou_db_pg::UserTenantAccessPermission {
+                permissions: vec![ou_db_pg::UserPermission {
+                    permission: "ProjectOwner".to_string(),
+                    label_ids: Vec::new(),
+                    is_block_permission: false,
+                    scope: None,
+                    team_id: None,
+                    team_name: None,
+                }],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let asker = Asker {
+            service: &service,
+            pool: &pool,
+            plans: &plans,
+            project_id: pid,
+            props: &root_props,
+        };
+        assert!(format!("{asker:?}").contains("Asker"));
+
+        // Missing user_id -> NotAuthorized
+        let no_user_asker = Asker {
+            props: &InteractionProps::root(),
+            ..asker
+        };
+        assert!(no_user_asker.import_scan(&Map::new()).await.is_err());
+
+        // import_scan: bad template type, missing template, empty match, valid
+        let body = |tpl: Uuid, ips: Value| {
+            json!({"scanId": scan_id.to_string(), "ipAddresses": ips, "settings": {"alerting": "MonitorTemplate", "monitorTemplateId": tpl.to_string()}})
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert!(asker
+            .import_scan(&body(bad_tpl_id, json!(["10.70.0.2"])))
+            .await
+            .is_err());
+        assert!(asker
+            .import_scan(&body(Uuid::new_v4(), json!(["10.70.0.2"])))
+            .await
+            .is_err());
+        assert!(asker
+            .import_scan(&body(good_tpl_id, json!(["10.70.0.99"])))
+            .await
+            .is_err());
+        let scan_imp = asker
+            .import_scan(&body(good_tpl_id, json!(["10.70.0.2"])))
+            .await;
+        assert!(scan_imp.is_ok());
+
+        // read_scan_hosts & read_endpoints
+        let (picked, _) = asker
+            .read_scan_hosts(&body(good_tpl_id, json!(["10.70.0.2"])))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(picked.len(), 1);
+        let (eps, listed) = asker
+            .read_endpoints(Some(&json!([
+                ep_ip_id.to_string(),
+                ep_no_ip_id.to_string()
+            ])))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!((eps.len(), listed), (1, 2));
+
+        // import_endpoints: missing role/snmp, missing endpoints, IP-less endpoint, valid
+        let ep_body = |ids: Value, settings: Value| {
+            json!({"endpointIds": ids, "settings": settings})
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert!(asker
+            .import_endpoints(&ep_body(
+                json!([ep_ip_id.to_string()]),
+                json!({"networkDeviceRoleId": Uuid::new_v4().to_string()})
+            ))
+            .await
+            .is_err());
+        assert!(asker
+            .import_endpoints(&ep_body(
+                json!([ep_ip_id.to_string()]),
+                json!({"snmpCredentialProfileId": Uuid::new_v4().to_string()})
+            ))
+            .await
+            .is_err());
+        assert!(asker
+            .import_endpoints(&ep_body(json!([Uuid::new_v4().to_string()]), json!({})))
+            .await
+            .is_err());
+        assert!(asker
+            .import_endpoints(&ep_body(json!([ep_no_ip_id.to_string()]), json!({})))
+            .await
+            .is_err());
+        let ep_imp_id = asker
+            .import_endpoints(&ep_body(
+                json!([ep_ip_id.to_string()]),
+                json!({
+                    "networkDeviceRoleId": role_id.to_string(),
+                    "snmpCredentialProfileId": snmp_id.to_string(),
+                    "monitorTemplateId": good_tpl_id.to_string()
+                }),
+            ))
+            .await
+            .ok()
+            .ok_or("ep import failed")?;
+
+        // monitor_devices: missing device -> BadData; valid -> Queued
+        assert!(asker.monitor_devices(&json!({"deviceIds": [Uuid::new_v4().to_string()], "monitorTemplateId": good_tpl_id.to_string()}).as_object().cloned().unwrap_or_default()).await.is_err());
+        let dev_imp_id = asker
+            .monitor_devices(&json!({"deviceIds": [dev_id.to_string()], "monitorTemplateId": good_tpl_id.to_string()}).as_object().cloned().unwrap_or_default())
+            .await
+            .ok()
+            .ok_or("dev import failed")?;
+
+        // retry on active import -> BadData; stop -> Stopped; retry on stopped with retryable host -> Queued; retry when all done -> BadData
+        let ep_row = read_import(&pool, ep_imp_id, true)
+            .await?
+            .ok_or("missing ep_row")?;
+        assert!(asker.retry(&ep_row).await.is_err());
+        assert!(asker.stop(&ep_row).await.is_ok());
+        let stopped_row = read_import(&pool, ep_imp_id, true)
+            .await?
+            .ok_or("missing stopped")?;
+        assert!(asker.stop(&stopped_row).await.is_ok());
+        assert!(asker.retry(&stopped_row).await.is_ok());
+
+        // Mark device import completed with no retryable hosts -> retry refused
+        let ok_res = [HostResult {
+            ip_address: "10.70.0.1".to_string(),
+            existing_device_id: Some(dev_id.to_string()),
+            device: DeviceOutcome::AlreadyAdded,
+            monitor: MonitorOutcome::Created,
+            ..HostResult::default()
+        }];
+        end_import(&pool, dev_imp_id, ImportStatus::Completed, &ok_res, None).await?;
+        let done_dev = read_import(&pool, dev_imp_id, true)
+            .await?
+            .ok_or("missing done_dev")?;
+        assert!(asker.retry(&done_dev).await.is_err());
+
+        Ok(())
+    }
+}

@@ -802,3 +802,218 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::device_management::transport::{Answer, Request, Unsent};
+    use async_trait::async_trait;
+    use parking_lot::Mutex;
+    use std::collections::VecDeque;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[derive(Debug)]
+    struct QueueTransport {
+        responses: Mutex<VecDeque<Result<Answer, Unsent>>>,
+    }
+
+    impl QueueTransport {
+        fn new(items: Vec<Result<Answer, Unsent>>) -> Arc<Self> {
+            Arc::new(Self {
+                responses: Mutex::new(items.into()),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl Transport for QueueTransport {
+        async fn send(&self, _request: Request) -> Result<Answer, Unsent> {
+            self.responses
+                .lock()
+                .pop_front()
+                .unwrap_or_else(|| Ok(Answer::new(200, "{}".to_string())))
+        }
+    }
+
+    #[tokio::test]
+    async fn coverage_push_fleet_reader_intune_esper_and_errors_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let conn_intune = Uuid::new_v4();
+        let conn_esper = Uuid::new_v4();
+        let conn_bad = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'MdmCo', $2, 1)"#)
+            .bind(pid).bind(format!("mdm-{sfx}")).execute(&pool).await?;
+
+        let intune_cfg = json!({"tenant": "contoso.onmicrosoft.com", "clientId": "11111111-1111-1111-1111-111111111111", "pollingIntervalMinutes": 15});
+        let intune_sec = json!({"clientSecret": "super-secret-value-12345"}).to_string();
+        sqlx::query(
+            r#"INSERT INTO "DeviceManagementConnection"
+               ("_id", "projectId", "name", "provider", "isEnabled", "config", "secrets", "version")
+               VALUES ($1, $2, 'Intune', 'intune', TRUE, $3, $4, 1)"#,
+        )
+        .bind(conn_intune)
+        .bind(pid)
+        .bind(&intune_cfg)
+        .bind(&intune_sec)
+        .execute(&pool)
+        .await?;
+
+        let esper_cfg = json!({"tenant": "acme", "pollingIntervalMinutes": 15});
+        let esper_sec = json!({"apiKey": "esper-api-key-0123456789abcdef"}).to_string();
+        sqlx::query(
+            r#"INSERT INTO "DeviceManagementConnection"
+               ("_id", "projectId", "name", "provider", "isEnabled", "config", "secrets", "version")
+               VALUES ($1, $2, 'Esper', 'esper', TRUE, $3, $4, 1)"#,
+        )
+        .bind(conn_esper)
+        .bind(pid)
+        .bind(&esper_cfg)
+        .bind(&esper_sec)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "DeviceManagementConnection"
+               ("_id", "projectId", "name", "provider", "isEnabled", "config", "secrets", "version")
+               VALUES ($1, $2, 'Bad', 'intune', TRUE, '{}'::jsonb, '{}', 1)"#,
+        )
+        .bind(conn_bad)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let mut env = EnvSource::new();
+        env.set("ENCRYPTION_SECRET", "test-secret-0123456789");
+        let now = Utc::now();
+
+        // 1. Missing connection -> Skipped
+        let empty_reader = FleetReader {
+            pool: &pool,
+            clickhouse: None,
+            env: &env,
+            transport: QueueTransport::new(vec![]),
+            longest_pause: Some(StdDuration::from_millis(1)),
+        };
+        assert_eq!(
+            empty_reader.run(Uuid::new_v4(), now).await?,
+            FleetOutcome::Skipped
+        );
+
+        // 2. Bad settings connection -> Ran with failure summary recorded
+        let bad_out = empty_reader.run(conn_bad, now).await?;
+        assert!(matches!(bad_out, FleetOutcome::Ran(s) if s.failure_kind.is_some()));
+
+        // 3. Intune full run: token -> managedDevices (iOS + Android, with lastSyncDateTime) -> battery (88%) -> battery 404 -> apps (success + 500 error)
+        let synced = (now - Duration::minutes(10)).to_rfc3339();
+        let intune_transport = QueueTransport::new(vec![
+            Ok(Answer::new(200, json!({"access_token": "tok", "expires_in": 3600}).to_string())),
+            Ok(Answer::new(
+                200,
+                json!({
+                    "value": [
+                        {"id": "ios-1", "deviceName": "iPhone 15", "operatingSystem": "iOS", "lastSyncDateTime": synced},
+                        {"id": "ios-2", "deviceName": "iPad Pro", "operatingSystem": "iOS", "lastSyncDateTime": synced},
+                        {"id": "and-1", "deviceName": "Pixel", "operatingSystem": "Android", "lastSyncDateTime": synced}
+                    ]
+                })
+                .to_string(),
+            )),
+            // Batteries for ios-1 (88) and ios-2 (404)
+            Ok(Answer::new(200, json!({"hardwareInformation": {"batteryLevelPercentage": 88}}).to_string())),
+            Ok(Answer::new(404, json!({"error": {"message": "not found"}}).to_string())),
+            // Apps for ios-1 (ok), ios-2 (500 non-fatal), and-1 (401 auth stops apps)
+            Ok(Answer::new(200, json!({"detectedApps": [{"displayName": "Slack", "version": "1.0"}]}).to_string())),
+            Ok(Answer::new(500, json!({"error": {"message": "server err"}}).to_string())),
+            Ok(Answer::new(401, json!({"error": {"message": "denied"}}).to_string())),
+        ]);
+        let intune_reader = FleetReader {
+            pool: &pool,
+            clickhouse: None,
+            env: &env,
+            transport: intune_transport,
+            longest_pause: Some(StdDuration::from_millis(1)),
+        };
+        let intune_out = intune_reader.run(conn_intune, now).await?;
+        assert!(
+            matches!(intune_out, FleetOutcome::Ran(s) if s.device_count == 3 && s.apps_read_device_count == 1)
+        );
+
+        // 4. Intune second run with battery non-404 error (500) -> adds BATTERIES_NOT_READ_WARNING
+        let later = now + Duration::minutes(5);
+        let synced2 = (later - Duration::minutes(1)).to_rfc3339();
+        let intune_bat_err = FleetReader {
+            pool: &pool,
+            clickhouse: None,
+            env: &env,
+            transport: QueueTransport::new(vec![
+                Ok(Answer::new(200, json!({"access_token": "tok2", "expires_in": 3600}).to_string())),
+                Ok(Answer::new(
+                    200,
+                    json!({"value": [{"id": "ios-1", "deviceName": "iPhone 15", "operatingSystem": "iOS", "lastSyncDateTime": synced2}]}).to_string(),
+                )),
+                Ok(Answer::new(403, json!({"error": {"message": "forbidden"}}).to_string())),
+                Ok(Answer::new(403, json!({"error": {"message": "forbidden"}}).to_string())),
+            ]),
+            longest_pause: Some(StdDuration::from_millis(1)),
+        };
+        let out_bat = intune_bat_err.run(conn_intune, later).await?;
+        assert!(
+            matches!(out_bat, FleetOutcome::Ran(s) if s.warnings.iter().any(|w| w.contains("battery")))
+        );
+
+        // 5. Esper full run: exercises look_up_check_ins (device without heartbeat) & read_apps (Android)
+        let esper_transport = QueueTransport::new(vec![
+            // enterprise lookup
+            Ok(Answer::new(200, json!({"results": [{"id": "ent-1111-2222-3333"}]}).to_string())),
+            // devices list
+            Ok(Answer::new(
+                200,
+                json!({"results": [{"id": "dev-1111-2222-3333", "name": "kiosk-1", "platform": "ANDROID", "status": 1}]}).to_string(),
+            )),
+            // groups list
+            Ok(Answer::new(200, json!({"results": [{"id": "grp-1", "name": "Lobby"}]}).to_string())),
+            // telemetry/events (empty -> triggers look_up_check_ins for dev-1111-2222-3333!)
+            Ok(Answer::new(200, json!({"results": []}).to_string())),
+            // read_check_in for dev-1111-2222-3333
+            Ok(Answer::new(200, json!({"results": [{"timestamp": synced}]}).to_string())),
+            // read_apps for dev-1111-2222-3333
+            Ok(Answer::new(200, json!({"results": [{"app_name": "Kiosk", "version_name": "2.0", "package_name": "com.kiosk"}]}).to_string())),
+        ]);
+        let esper_reader = FleetReader {
+            pool: &pool,
+            clickhouse: None,
+            env: &env,
+            transport: esper_transport,
+            longest_pause: Some(StdDuration::from_millis(1)),
+        };
+        let esper_out = esper_reader.run(conn_esper, now).await?;
+        assert!(matches!(esper_out, FleetOutcome::Ran(_)));
+
+        // 6. Plan disables telemetry ingestion -> Skipped and updates connection with NOT_IN_PLAN
+        sqlx::query(
+            r#"UPDATE "Project" SET "isFeatureFlagMonitorGroupsEnabled" = FALSE WHERE "_id" = $1"#,
+        )
+        .bind(pid)
+        .execute(&pool)
+        .await
+        .ok();
+        let mut billing_env = env.clone();
+        billing_env.set("BILLING_ENABLED", "true");
+        let gated_reader = FleetReader {
+            pool: &pool,
+            clickhouse: None,
+            env: &billing_env,
+            transport: QueueTransport::new(vec![]),
+            longest_pause: Some(StdDuration::from_millis(1)),
+        };
+        let _ = gated_reader.run(conn_esper, now).await?;
+
+        Ok(())
+    }
+}

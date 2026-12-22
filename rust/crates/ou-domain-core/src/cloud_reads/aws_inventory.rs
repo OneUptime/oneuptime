@@ -741,3 +741,264 @@ fn set_account_state(
         states.insert(account_id.to_string(), Value::Object(account_state));
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use axum::body::Bytes;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::any;
+    use axum::Router;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn coverage_push_aws_inventory_pure_helpers() {
+        assert_eq!(parse_properties(None), json!({}));
+        assert_eq!(parse_properties(Some(&json!("[1,2]"))), json!({}));
+        assert_eq!(parse_properties(Some(&json!("{\"k\":1}"))), json!({"k": 1}));
+
+        assert_eq!(
+            error_code(r#"{"__type":"com.amazon#TypeNotFoundException"}"#),
+            "TypeNotFoundException"
+        );
+        assert_eq!(
+            error_code(r#"{"code":"UnsupportedActionException"}"#),
+            "UnsupportedActionException"
+        );
+        assert_eq!(
+            error_code("<Error><Code>AccessDenied</Code></Error>"),
+            "AccessDenied"
+        );
+        assert_eq!(error_code("plain text"), "");
+
+        assert!(is_refused(&CloudError::from_status(
+            "m",
+            403,
+            String::new()
+        )));
+        assert!(is_refused(&CloudError::from_status(
+            "m",
+            400,
+            "User is not authorized".into()
+        )));
+        assert!(!is_refused(&CloudError::from_status(
+            "m",
+            500,
+            "oops".into()
+        )));
+        assert!(is_nothing_to_list(&CloudError::from_status(
+            "m",
+            400,
+            r#"{"__type":"UnsupportedActionException"}"#.into()
+        )));
+
+        assert_eq!(iam_region("aws-us-gov"), "us-gov-west-1");
+        assert_eq!(iam_region("aws-cn"), "cn-north-1");
+        assert_eq!(iam_region("aws"), "us-east-1");
+
+        assert!(!types_for("us-gov-west-1", "us-gov-west-1").is_empty());
+
+        let mut st = Map::new();
+        st.insert(
+            "activePairs".to_string(),
+            json!(["us-east-1|EC2", "us-east-1|RDS", "eu-west-1|EC2", "|bad"]),
+        );
+        assert_eq!(active_regions(&st), vec!["us-east-1", "eu-west-1"]);
+
+        // set_account_state repairs non-object accountStates
+        st.insert("accountStates".to_string(), json!("corrupt"));
+        set_account_state(&mut st, "123", Map::new());
+        assert!(st["accountStates"].is_object());
+    }
+
+    #[tokio::test]
+    async fn coverage_push_aws_inventory_local_server() -> TestResult {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+
+        let app = Router::new().fallback(any(
+            move |uri: axum::http::Uri, headers: HeaderMap, body: Bytes| {
+                let calls = Arc::clone(&calls_ref);
+                async move {
+                    let _ = calls.fetch_add(1, Ordering::Relaxed);
+                    let path = uri.path().to_string();
+                    let body_str = String::from_utf8_lossy(&body).to_string();
+                    let target = headers
+                        .get("x-amz-target")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+
+                    // STS AssumeRole & GetCallerIdentity
+                    if path.contains("/aws/sts/") {
+                        if body_str.contains("Action=AssumeRole") {
+                            let expected_ext = crate::cloud_savings::aws::external_id_for_project(
+                                &uuid::Uuid::nil().to_string(),
+                            );
+                            if !body_str.contains(&expected_ext) {
+                                return (
+                                    StatusCode::FORBIDDEN,
+                                    "<Error><Code>AccessDenied</Code><Message>ExternalId required</Message></Error>".to_string(),
+                                );
+                            }
+                            if body_str.contains("999999999999") {
+                                return (StatusCode::SERVICE_UNAVAILABLE, "transient".to_string());
+                            }
+                            return (
+                                StatusCode::OK,
+                                "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIA1</AccessKeyId><SecretAccessKey>SEC1</SecretAccessKey><SessionToken>TOK1</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>".to_string(),
+                            );
+                        }
+                        return (
+                            StatusCode::OK,
+                            "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:iam::123456789012:root</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>".to_string(),
+                        );
+                    }
+                    // IAM ListAccountAliases
+                    if path.contains("/aws/iam/") {
+                        return (
+                            StatusCode::OK,
+                            "<ListAccountAliasesResponse><ListAccountAliasesResult><AccountAliases><member>prod-alias</member></AccountAliases></ListAccountAliasesResult></ListAccountAliasesResponse>".to_string(),
+                        );
+                    }
+                    // CloudControl ListResources
+                    if path.contains("/aws/cloudcontrolapi/") && target == "CloudApiService.ListResources" {
+                        if path.contains("/eu-south-2/") {
+                            return (StatusCode::UNAUTHORIZED, r#"{"__type":"UnrecognizedClientException"}"#.to_string());
+                        }
+                        let parsed: Value = serde_json::from_str(&body_str).unwrap_or_default();
+                        let tname = parsed["TypeName"].as_str().unwrap_or_default();
+                        if tname == "AWS::ECS::Cluster" {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "ResourceDescriptions": [
+                                        {"Identifier": "arn:aws:ecs:us-east-1:123456789012:cluster/c1", "Properties": "{\"ClusterName\":\"c1\",\"ClusterArn\":\"arn:aws:ecs:us-east-1:123456789012:cluster/c1\"}"}
+                                    ]
+                                }).to_string(),
+                            );
+                        }
+                        if tname == "AWS::ECS::Service" {
+                            return (StatusCode::OK, json!({"ResourceDescriptions": []}).to_string());
+                        }
+                        if tname == "AWS::EC2::NatGateway" {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "ResourceDescriptions": [
+                                        {"Identifier": "nat-1", "Properties": "{\"NatGatewayId\":\"nat-1\"}"}
+                                    ]
+                                }).to_string(),
+                            );
+                        }
+                        if tname == "AWS::EC2::EIP" {
+                            return (StatusCode::FORBIDDEN, r#"{"__type":"AccessDeniedException"}"#.to_string());
+                        }
+                        if tname == "AWS::RDS::DBCluster" {
+                            return (StatusCode::BAD_REQUEST, r#"{"__type":"UnsupportedActionException"}"#.to_string());
+                        }
+                        if tname == "AWS::Lambda::Function" {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, r#"{"message":"boom"}"#.to_string());
+                        }
+                        return (StatusCode::OK, json!({"ResourceDescriptions": []}).to_string());
+                    }
+                    // Other service listings (ELB, EC2, EKS, etc.) -> empty XML/JSON
+                    if path.contains("/aws/ec2/") && body_str.contains("DescribeNatGateways") {
+                        return (
+                            StatusCode::OK,
+                            "<DescribeNatGatewaysResponse><natGatewaySet><item><natGatewayId>nat-1</natGatewayId><natGatewayAddressSet><item><publicIp>1.2.3.4</publicIp></item></natGatewayAddressSet></item></natGatewaySet></DescribeNatGatewaysResponse>".to_string(),
+                        );
+                    }
+                    (StatusCode::OK, "{}".to_string())
+                }
+            },
+        ));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+        let keys = AwsKeys {
+            access_key_id: "AKIA1".to_string(),
+            secret_access_key: "SECRET1".to_string(),
+            session_token: None,
+        };
+        let clouds = Clouds::local(&base, keys)?;
+
+        // 1. Single account read_inventory with home region + non-opted-in region + caller_identity fallback
+        let make_settings = |cfg: Value| ConnectionSettings {
+            project_id: uuid::Uuid::nil(),
+            connection_id: uuid::Uuid::new_v4(),
+            provider: "aws".to_string(),
+            config: cfg.as_object().cloned().unwrap_or_default(),
+            secrets: Map::new(),
+        };
+        let settings_single = make_settings(json!({
+            "regions": "us-east-1, eu-south-2",
+            "roleArn": "arn:aws:iam::123456789012:role/ou"
+        }));
+        let mut state_single = Map::new();
+        let budget = ReadBudget::new(2000, std::time::Duration::from_secs(60));
+        let res_single = read_inventory(
+            &clouds,
+            &settings_single,
+            &mut state_single,
+            Utc::now(),
+            &budget,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(res_single.accounts.len(), 1);
+        assert_eq!(res_single.accounts[0].name.as_deref(), Some("prod-alias"));
+        assert!(!res_single.warnings.is_empty());
+
+        // 2. Organization read_inventory with two accounts (one succeeds, one fails transient)
+        let settings_org = make_settings(json!({
+            "readScope": "organization",
+            "memberRoleName": "ou-member",
+            "regions": "us-east-1",
+            "roleArn": "arn:aws:iam::123456789012:role/ou"
+        }));
+        let mut state_org = Map::new();
+        state_org.insert(
+            "organizationAccounts".to_string(),
+            json!([
+                {"id": "123456789012", "name": "Prod"},
+                {"id": "999999999999", "name": "Broken"}
+            ]),
+        );
+        let budget_org = ReadBudget::new(2000, std::time::Duration::from_secs(60));
+        let res_org = read_inventory(
+            &clouds,
+            &settings_org,
+            &mut state_org,
+            Utc::now(),
+            &budget_org,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(res_org.accounts.len(), 2);
+        assert!(!res_org.warnings.is_empty());
+
+        // 3. Budget exhausted early stops organization loop cleanly
+        let zero_budget = ReadBudget::new(0, std::time::Duration::from_secs(60));
+        let res_spent = read_inventory(
+            &clouds,
+            &settings_org,
+            &mut state_org,
+            Utc::now(),
+            &zero_budget,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(!res_spent.complete);
+
+        server.abort();
+        Ok(())
+    }
+}

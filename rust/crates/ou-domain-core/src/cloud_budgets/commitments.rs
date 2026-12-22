@@ -1448,6 +1448,11 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_workers::catalog::find_job_spec;
+    use ou_workers::execution::JobDeadline;
+    use ou_workers::queues::QueueName;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1798,6 +1803,300 @@ mod tests {
             failed: vec![(Uuid::nil(), "db timeout".into())],
         });
         assert!(err_res.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn coverage_push_commitment_states_resolutions_and_summaries() -> TestResult {
+        for (raw, expected) in [
+            (Some("queued"), CommitmentState::Queued),
+            (Some("pending"), CommitmentState::Pending),
+            (Some("expired"), CommitmentState::Expired),
+            (Some("retired"), CommitmentState::Retired),
+            (Some("active"), CommitmentState::Active),
+            (None, CommitmentState::Active),
+        ] {
+            let st = CommitmentState::read(raw);
+            assert_eq!(st, expected);
+            assert!(!st.as_str().is_empty());
+        }
+        for res in [
+            Resolution::Superseded,
+            Resolution::Ended,
+            Resolution::Renewed,
+            Resolution::Gone,
+            Resolution::Recovered,
+            Resolution::TurnedOff,
+        ] {
+            assert!(!res.words().is_empty());
+        }
+
+        let now = at(2026, 11, 20)?;
+        let prev = CommitmentAlertState {
+            expiry_thresholds: vec![30.0],
+            expiry_alert_id: Some("e1".to_string()),
+            under_use_alert_id: Some("u1".to_string()),
+        };
+        // !is_listed -> Resolution::Gone
+        let mut gone = facts(now + Duration::days(20));
+        gone.is_listed = false;
+        let gone_dec = decide_commitment(&gone, &prev, &settings(), now);
+        assert_eq!(gone_dec.resolve.len(), 2);
+        assert_eq!(gone_dec.resolve[0].1, Resolution::Gone);
+
+        // state != Active (Queued) -> early return no changes
+        let mut queued = facts(now + Duration::days(20));
+        queued.state = CommitmentState::Queued;
+        let q_dec = decide_commitment(&queued, &prev, &settings(), now);
+        assert!(q_dec.resolve.is_empty());
+
+        // utilization_threshold None -> resolves under_use with TurnedOff
+        let mut no_util = settings();
+        no_util.utilization_threshold = None;
+        let no_util_dec =
+            decide_commitment(&facts(now + Duration::days(200)), &prev, &no_util, now);
+        assert_eq!(
+            no_util_dec.resolve,
+            vec![("u1".to_string(), Resolution::TurnedOff)]
+        );
+
+        // read_coverage_state ignores non-object entries and non-object root
+        assert!(read_coverage_state(None).is_empty());
+        let cov_state = read_coverage_state(Some(&json!({
+            "coverage": {
+                "bad": "not-obj",
+                "good": {"percent": null, "alertId": "a1"}
+            }
+        })));
+        assert_eq!(cov_state.len(), 1);
+
+        // Commitment describe_expiry today / 1 day / no figures; describe_under_use without figures; has_queued_renewal no ends_at
+        let c = Commitment {
+            provider: Some("gcp".to_string()),
+            kind: Some("committed-use-discounts".to_string()),
+            commitment_id: Some("cud-1".to_string()),
+            utilization_percent: Some(61.5),
+            ..Commitment::default()
+        };
+        assert!(c.describe_expiry("acc", 0).title.contains("today"));
+        assert!(c.describe_expiry("acc", 1).title.contains("in 1 day"));
+        assert!(c
+            .describe_under_use("acc", 50.0, 80.0)
+            .description
+            .contains("50%"));
+        assert!(!has_queued_renewal(&c, &[]));
+
+        // read_commitments_summary & coverage_percent
+        assert!(read_commitments_summary(None).is_none());
+        assert!(read_commitments_summary(Some(&json!({"state": "unknown"}))).is_none());
+        assert!(read_commitments_summary(Some(
+            &json!({"state": "reading", "commitments": {"state": "failed"}})
+        ))
+        .is_none());
+        let (curr, kinds) = read_commitments_summary(Some(&json!({
+            "state": "reading",
+            "commitments": {
+                "state": "reading",
+                "currency": "",
+                "kinds": [
+                    {"kind": "unknown-kind", "coveredSpend": 10, "onDemandSpend": 10},
+                    {"kind": "savings-plans", "coveredSpend": 60, "onDemandSpend": 40},
+                    {"kind": "reservations", "coveredSpend": "NaN", "onDemandSpend": 0}
+                ]
+            }
+        })))
+        .ok_or("summary")?;
+        assert_eq!(curr, "USD");
+        assert_eq!(kinds.len(), 2);
+        assert_eq!(coverage_percent(&kinds[0]), Some(60.0));
+        assert_eq!(coverage_percent(&kinds[1]), None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn coverage_push_commitment_evaluator_pg_paths() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        ou_jobs::PgJobQueue::new(pool.clone())
+            .ensure_schema()
+            .await?;
+        let mut cfg = PgServiceConfig::default();
+        let hook_deps = ou_model_hooks::ModelHookDeps::default().with_postgres(pool.clone());
+        ou_model_hooks::register_model_hooks(&mut cfg.hooks, &hook_deps)?;
+        ou_domain_incidents::hooks::register_model_hooks(
+            &mut cfg.hooks,
+            &ou_domain_incidents::hooks::IncidentsHookDeps::default().with_postgres(pool.clone()),
+        )?;
+        let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::new(service),
+            Arc::new(LocalCacheBackend::new(64)),
+        );
+
+        let project_id = Uuid::new_v4();
+        let project_no_sev = Uuid::new_v4();
+        let severity_id = Uuid::new_v4();
+        let created_state_id = Uuid::new_v4();
+        let resolved_state_id = Uuid::new_v4();
+        let account_id = Uuid::new_v4();
+        let commitment_id = Uuid::new_v4();
+        let stable_commitment_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version")
+               VALUES ($1, 'CommProj', $2, 1), ($3, 'NoSevProj', $4, 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("comm-proj-{project_id}"))
+        .bind(project_no_sev)
+        .bind(format!("no-sev-{project_no_sev}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
+               VALUES ($1, $2, 'High', $3, '#ff0000', 1, 1)"#,
+        )
+        .bind(severity_id)
+        .bind(project_id)
+        .bind(format!("high-{severity_id}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState", "version")
+               VALUES ($1, $2, 'Created', '#ff0000', 1, TRUE, FALSE, 1),
+                      ($3, $2, 'Resolved', '#00ff00', 2, FALSE, TRUE, 1)"#,
+        )
+        .bind(created_state_id)
+        .bind(project_id)
+        .bind(resolved_state_id)
+        .execute(&pool)
+        .await?;
+
+        // Create default configuration via configuration_of for project_no_sev
+        let cfg_auto = configuration_of(&deps, project_no_sev).await?;
+        assert!(cfg_auto.settings.is_enabled);
+
+        // Insert CloudCostSetting for project_id with coverage threshold and previous coverage above threshold
+        let cov_key = format!("{account_id}|savings-plans");
+        let prev_cov_state = json!({
+            "coverage": {
+                cov_key: {"percent": 80.0}
+            }
+        });
+        sqlx::query(
+            r#"INSERT INTO "CloudCostSetting" ("_id", "projectId", "isCommitmentAlertsEnabled", "commitmentExpiryAlertDays", "commitmentUtilizationThreshold", "commitmentCoverageThreshold", "commitmentAlertSeverityId", "commitmentAlertState", "version")
+               VALUES ($1, $2, TRUE, '90,30,7', 80, 60, $3, $4, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(severity_id)
+        .bind(&prev_cov_state)
+        .execute(&pool)
+        .await?;
+
+        let savings_summary = json!({
+            "state": "reading",
+            "commitments": {
+                "state": "reading",
+                "currency": "USD",
+                "kinds": [
+                    {"kind": "savings-plans", "coveredSpend": 30.0, "onDemandSpend": 70.0}
+                ]
+            }
+        });
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "savingsSummary", "version")
+               VALUES ($1, $2, 'MainAWS', 'aws', '111122223333', $3, 1)"#,
+        )
+        .bind(account_id)
+        .bind(project_id)
+        .bind(&savings_summary)
+        .execute(&pool)
+        .await?;
+
+        let now = Utc::now();
+        // Expiring + under-used commitment
+        sqlx::query(
+            r#"INSERT INTO "CloudCommitment" ("_id", "projectId", "cloudAccountId", "provider", "kind", "commitmentId", "name", "state", "startsAt", "endsAt", "currency", "weekUtilizationPercent", "version")
+               VALUES ($1, $2, $3, 'aws', 'savings-plans', 'sp-1', 'ComputeSP', 'active', $4, $5, 'USD', 40.0, 1),
+                      ($6, $2, $3, 'aws', 'reservations', 'ri-2', 'StableRI', 'active', $4, $7, 'USD', 95.0, 1)"#,
+        )
+        .bind(commitment_id)
+        .bind(project_id)
+        .bind(account_id)
+        .bind(now - Duration::days(20))
+        .bind(now + Duration::days(10))
+        .bind(stable_commitment_id)
+        .bind(now + Duration::days(200))
+        .execute(&pool)
+        .await?;
+
+        // Also add an expiring commitment in project_no_sev to hit "no alert severity" branch
+        let acc_no_sev = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "version")
+               VALUES ($1, $2, 'NoSevAWS', 'aws', '999988887777', 1)"#,
+        )
+        .bind(acc_no_sev)
+        .bind(project_no_sev)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCommitment" ("_id", "projectId", "cloudAccountId", "provider", "kind", "commitmentId", "name", "state", "startsAt", "endsAt", "currency", "weekUtilizationPercent", "version")
+               VALUES ($1, $2, $3, 'aws', 'savings-plans', 'sp-nosev', 'NoSevSP', 'active', $4, $5, 'USD', 30.0, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_no_sev)
+        .bind(acc_no_sev)
+        .bind(now - Duration::days(20))
+        .bind(now + Duration::days(5))
+        .execute(&pool)
+        .await?;
+
+        let evaluator = CommitmentEvaluator::new(&deps);
+        let written = evaluator.evaluate_project(project_id, now).await?;
+        assert_eq!(written, 1);
+        // Second evaluation is a no-op (state unchanged)
+        let written2 = evaluator.evaluate_project(project_id, now).await?;
+        assert_eq!(written2, 0);
+        // resolve_gone with an invalid + valid UUID
+        evaluator
+            .resolve_gone(
+                project_id,
+                &["not-uuid".to_string(), Uuid::new_v4().to_string()],
+            )
+            .await;
+
+        // evaluate_all_commitments (normal + expired deadline) + executor
+        let ctx_ok = WorkerJobContext::new(
+            EVALUATE_COMMITMENTS_JOB,
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::with_timeout(std::time::Duration::from_secs(60)),
+        );
+        let report = evaluate_all_commitments(&deps, &ctx_ok).await?;
+        assert!(report.projects >= 2);
+
+        let exp_deadline = JobDeadline::with_timeout(std::time::Duration::from_secs(1));
+        exp_deadline.end(ou_workers::execution::DeadlineReason::Timeout(
+            "expired".to_string(),
+        ));
+        let ctx_exp = WorkerJobContext::new(
+            EVALUATE_COMMITMENTS_JOB,
+            QueueName::Worker,
+            json!({}),
+            exp_deadline,
+        );
+        let exp_report = evaluate_all_commitments(&deps, &ctx_exp).await?;
+        assert!(exp_report.left_for_later >= 1);
+
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+        let exec = EvaluateCommitmentsExecutor { deps: deps.clone() };
+        let spec = find_job_spec(EVALUATE_COMMITMENTS_JOB, false).ok_or("spec")?;
+        assert!(exec.execute(spec, &ctx_ok).await.is_ok());
         Ok(())
     }
 }

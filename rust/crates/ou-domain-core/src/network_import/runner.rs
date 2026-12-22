@@ -900,3 +900,316 @@ pub async fn sweep(pool: &PgPool, now: DateTime<Utc>) -> Result<ImportSweep, sql
     }
     Ok(sweep)
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::network_import::store::{queue_import, NewImport};
+    use async_trait::async_trait;
+    use ou_db_pg::{DbError, PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct TestPerson {
+        props: Result<InteractionProps, AskRefusal>,
+    }
+
+    #[async_trait]
+    impl PersonProps for TestPerson {
+        async fn props(
+            &self,
+            _user_id: &str,
+            _project_id: Uuid,
+        ) -> Result<Result<InteractionProps, AskRefusal>, DbError> {
+            Ok(self.props.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn coverage_push_import_runner_and_sweep_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        ou_jobs::PgJobQueue::new(pool.clone())
+            .ensure_schema()
+            .await?;
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let scan_id = Uuid::new_v4();
+        let status_id = Uuid::new_v4();
+        let tpl_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'ImpCo', $2, 1)"#)
+            .bind(pid).bind(format!("imp-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, 'imp@acme.test', 'Imp', $2, 1)"#)
+            .bind(uid).bind(format!("imp-u-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version") VALUES ($1, $2, 'P1', $3, $3, '1.0', FALSE, 1)"#)
+            .bind(probe_id).bind(pid).bind(format!("pr-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "version") VALUES ($1, $2, 'Operational', $3, '#00ff00', 1, TRUE, 1)"#)
+            .bind(status_id).bind(pid).bind(format!("op-{sfx}")).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate"
+               ("_id", "projectId", "templateName", "slug", "monitorType", "monitorSteps", "version")
+               VALUES ($1, $2, 'NetDev Tpl', $3, 'Network Device', '{"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[]}}'::jsonb, 1)"#,
+        )
+        .bind(tpl_id).bind(pid).bind(format!("tpl-{sfx}")).execute(&pool).await?;
+
+        let host1 = json!({"ipAddress": "10.50.0.1", "hostname": "sw-1", "isReachable": true});
+        let host2 = json!({"ipAddress": "10.50.0.2", "hostname": "sw-2", "isReachable": true});
+        let host_ambig =
+            json!({"ipAddress": "10.50.0.3", "hostname": "sw-amb", "isReachable": true});
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceDiscoveryScan"
+               ("_id", "projectId", "probeId", "cidr", "status", "discoveredDevices", "version")
+               VALUES ($1, $2, $3, '10.50.0.0/24', 'Completed', $4, 1)"#,
+        )
+        .bind(scan_id)
+        .bind(pid)
+        .bind(probe_id)
+        .bind(json!([host1, host2, host_ambig]))
+        .execute(&pool)
+        .await?;
+
+        // Seed 2 devices at 10.50.0.3 to trigger Found::Ambiguous, plus 1 existing at 10.50.0.2
+        for (name, ip) in [
+            ("exist-sw2", "10.50.0.2"),
+            ("amb-a", "10.50.0.3"),
+            ("amb-b", "10.50.0.3"),
+        ] {
+            let did = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "NetworkDevice"
+                   ("_id", "projectId", "probeId", "name", "slug", "hostname", "version")
+                   VALUES ($1, $2, $3, $4, $5, $6, 1)"#,
+            )
+            .bind(did)
+            .bind(pid)
+            .bind(probe_id)
+            .bind(name)
+            .bind(format!("{name}-{}", did.simple()))
+            .bind(ip)
+            .execute(&pool)
+            .await?;
+        }
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let plans = MonitorPlanCheck::off();
+        let mut root_props = InteractionProps::root();
+        root_props.tenant_id = Some(pid.to_string());
+        root_props.user_id = Some(uid.to_string());
+        let person = TestPerson {
+            props: Ok(root_props.clone()),
+        };
+        let runner = ImportRunner {
+            service: &service,
+            pool: &pool,
+            plans: &plans,
+            person: &person,
+            timing: RunnerTiming {
+                flush_every: StdDuration::ZERO,
+                read_person_every: StdDuration::ZERO,
+                budget: StdDuration::from_secs(60),
+            },
+        };
+        assert!(format!("{runner:?}").contains("ImportRunner"));
+        let _ = ImportError::from(sqlx::Error::RowNotFound);
+
+        // read_scan: not found & unauthorized & found
+        assert!(read_scan(&service, pid, Uuid::new_v4(), &root_props, true)
+            .await
+            .is_err());
+        assert!(
+            read_scan(&service, pid, scan_id, &InteractionProps::default(), false)
+                .await
+                .is_err()
+        );
+        assert!(read_scan(&service, pid, scan_id, &root_props, true)
+            .await
+            .is_ok());
+
+        // 1. Handover when out of time
+        let settings = ImportSettings {
+            monitor_template_id: Some(tpl_id),
+            ..ImportSettings::default()
+        };
+        let hosts_vec: Vec<DiscoveredHost> = [host1.clone(), host2.clone(), host_ambig.clone()]
+            .into_iter()
+            .filter_map(|v| v.as_object().cloned())
+            .collect();
+        let imp_id = queue_import(
+            &pool,
+            &NewImport {
+                project_id: pid,
+                scan_id: Some(scan_id),
+                settings: settings.to_json(),
+                results: initial_results(&hosts_vec, Some(false), &settings),
+                hosts: json!(hosts_vec),
+                monitor_template_name: Some("NetDev Tpl".to_string()),
+                user_id: uid,
+                retry_of: None,
+            },
+        )
+        .await?;
+        assert_eq!(runner.run_import(imp_id, &|| true).await?, Finish::Handover);
+
+        // 2. Run to completion via run_project (creates sw-1, finds sw-2, skips ambiguous sw-3, provisions monitors)
+        let dl = JobDeadline::new(Some(Utc::now() + Duration::minutes(5)));
+        let ran = runner.run_project(pid, &dl).await?;
+        assert_eq!(ran, 1);
+
+        // 3. Running finished import returns Finish::Done
+        assert_eq!(runner.run_import(imp_id, &|| false).await?, Finish::Done);
+
+        // 4. Stop requested mid-import -> Finish::Stopped
+        let stop_id = queue_import(
+            &pool,
+            &NewImport {
+                project_id: pid,
+                scan_id: Some(scan_id),
+                settings: ImportSettings::default().to_json(),
+                results: initial_results(&hosts_vec[..1], Some(false), &ImportSettings::default()),
+                hosts: json!(&hosts_vec[..1]),
+                monitor_template_name: None,
+                user_id: uid,
+                retry_of: None,
+            },
+        )
+        .await?;
+        store::request_stop(&pool, stop_id).await?;
+        assert_eq!(
+            runner.run_import(stop_id, &|| false).await?,
+            Finish::Stopped
+        );
+
+        // 5. Missing template & left-member refusal -> failed import
+        let bad_settings = ImportSettings {
+            monitor_template_id: Some(Uuid::new_v4()),
+            ..ImportSettings::default()
+        };
+        let bad_tpl_id = queue_import(
+            &pool,
+            &NewImport {
+                project_id: pid,
+                scan_id: Some(scan_id),
+                settings: bad_settings.to_json(),
+                results: initial_results(&hosts_vec[..1], Some(false), &bad_settings),
+                hosts: json!(&hosts_vec[..1]),
+                monitor_template_name: None,
+                user_id: uid,
+                retry_of: None,
+            },
+        )
+        .await?;
+        assert_eq!(
+            runner.run_import(bad_tpl_id, &|| false).await?,
+            Finish::Done
+        );
+
+        let left_person = TestPerson {
+            props: Err(AskRefusal::NotAuthorized(
+                NOT_A_PROJECT_MEMBER_MESSAGE.to_string(),
+            )),
+        };
+        let left_runner = ImportRunner {
+            person: &left_person,
+            ..runner
+        };
+        let left_imp = queue_import(
+            &pool,
+            &NewImport {
+                project_id: pid,
+                scan_id: None,
+                settings: ImportSettings::default().to_json(),
+                results: initial_results(&hosts_vec[..1], None, &ImportSettings::default()),
+                hosts: json!(&hosts_vec[..1]),
+                monitor_template_name: None,
+                user_id: uid,
+                retry_of: None,
+            },
+        )
+        .await?;
+        assert_eq!(
+            left_runner.run_import(left_imp, &|| false).await?,
+            Finish::Done
+        );
+
+        // 6. Missing scan on non-endpoint host -> device Failed, monitor Skipped
+        let no_scan_imp = queue_import(
+            &pool,
+            &NewImport {
+                project_id: pid,
+                scan_id: None,
+                settings: settings.to_json(),
+                results: initial_results(&hosts_vec[..1], None, &settings),
+                hosts: json!(&hosts_vec[..1]),
+                monitor_template_name: Some("NetDev Tpl".to_string()),
+                user_id: uid,
+                retry_of: None,
+            },
+        )
+        .await?;
+        assert_eq!(
+            runner.run_import(no_scan_imp, &|| false).await?,
+            Finish::Done
+        );
+
+        // 7. record_monitor_failure reaching MAX_ALIKE_MONITOR_FAILURES sets halted
+        let row = store::read_import(&pool, imp_id, true)
+            .await?
+            .ok_or("missing row")?;
+        let mut fake_run = Run {
+            row,
+            user_id: uid,
+            settings: ImportSettings::default(),
+            source: ImportSource::Scan,
+            hosts: Vec::new(),
+            results: Vec::new(),
+            scan: None,
+            template: None,
+            actor: Actor::Person(root_props),
+            person_read_at: Instant::now(),
+            kept_at: Instant::now(),
+            devices: HashMap::new(),
+            alike_failures: 0,
+            last_failure: String::new(),
+            halted: None,
+            naming: None,
+        };
+        let mut hr = HostResult::default();
+        ImportRunner::record_monitor_failure(&mut fake_run, &mut hr, "err-a".to_string());
+        for _ in 0..MAX_ALIKE_MONITOR_FAILURES {
+            ImportRunner::record_monitor_failure(&mut fake_run, &mut hr, "err-b".to_string());
+        }
+        assert_eq!(fake_run.halted.as_deref(), Some("err-b"));
+
+        // 8. sweep: stale running (resumed + max resumes failed) + stale queued (requeued + too old failed)
+        let now = Utc::now();
+        for (st, resumes, created_ago_mins, updated_ago_mins) in [
+            ("Running", 0i32, 20i64, 10i64),
+            ("Running", MAX_RESUMES, 30, 10),
+            ("Queued", 0, 10, 10),
+            ("Queued", 0, 400, 400),
+        ] {
+            let iid = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "NetworkDeviceDiscoveryImport"
+                   ("_id", "projectId", "status", "resumeCount", "hosts", "results", "settings", "progress", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, '{}'::jsonb, $5, $6, 1)"#,
+            )
+            .bind(iid).bind(pid).bind(st).bind(resumes)
+            .bind(now - Duration::minutes(created_ago_mins))
+            .bind(now - Duration::minutes(updated_ago_mins))
+            .execute(&pool).await?;
+        }
+        let sw = sweep(&pool, now).await?;
+        assert!(sw.resumed >= 1 && sw.failed >= 2 && sw.projects.contains(&pid));
+
+        Ok(())
+    }
+}

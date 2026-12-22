@@ -1270,3 +1270,90 @@ pub async fn seed_project_defaults_with_reseller(
     r14?;
     Ok(())
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn coverage_push_seed_project_defaults_reseller_and_retention_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let pid = Uuid::new_v4();
+        let pid_reseller = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let reseller_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'DefCo', $2, 1)"#)
+            .bind(pid).bind(format!("def-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'ResCo', $2, 1)"#)
+            .bind(pid_reseller).bind(format!("res-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, 'def@acme.test', 'Def', $2, 1)"#)
+            .bind(uid).bind(format!("defu-{sfx}")).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "Reseller" ("_id", "resellerId", "name", "description", "username", "password", "enableTelemetryFeatures", "version")
+               VALUES ($1, 'r-1', 'R1', 'desc', 'u', 'p', FALSE, 1)"#,
+        )
+        .bind(reseller_id).execute(&pool).await?;
+
+        // Seed GlobalConfig retention defaults so apply_server_retention_defaults writes incident, alert, and telemetry retention
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "defaultIncidentRetentionInDays" = 90,
+                   "defaultAlertRetentionInDays" = 30,
+                   "defaultTelemetryRetentionInDays" = 30,
+                   "maxTelemetryRetentionInDays" = 20
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .execute(&pool)
+        .await?;
+
+        let relay = PermissionRefreshRelay::default();
+        // 1. Seed full project defaults (with creator user) & verify idempotency on second run
+        seed_project_defaults(&service, &pid.to_string(), Some(&uid.to_string()), &relay).await?;
+        seed_project_defaults(&service, &pid.to_string(), Some(&uid.to_string()), &relay).await?;
+
+        // 2. Reseller with enableTelemetryFeatures = FALSE skips security sources
+        seed_project_defaults_with_reseller(
+            &service,
+            &pid_reseller.to_string(),
+            None,
+            Some(&reseller_id.to_string()),
+            &relay,
+        )
+        .await?;
+
+        // 3. apply_server_retention_defaults applies capped retention onto project
+        let project_table = find_table("Project").ok_or("Project table")?;
+        let patch =
+            apply_server_retention_defaults(&service, project_table, &pid.to_string()).await;
+        assert_eq!(patch.get("incidentRetentionInDays"), Some(&json!(90)));
+        assert_eq!(patch.get("alertRetentionInDays"), Some(&json!(30)));
+        assert_eq!(
+            patch.get("defaultTelemetryRetentionInDays"),
+            Some(&json!(20))
+        );
+
+        // Delete GlobalConfig -> returns empty patch
+        sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+            .execute(&pool)
+            .await?;
+        assert!(
+            apply_server_retention_defaults(&service, project_table, &pid.to_string())
+                .await
+                .is_empty()
+        );
+
+        Ok(())
+    }
+}

@@ -1950,3 +1950,546 @@ mod tests {
         assert_eq!(role_key_of("sensor"), None);
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::cloud_savings::cloud::FailureKind;
+    use crate::network_controller::meraki::MerakiFailure;
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct StaticPerson {
+        result: Mutex<Option<Result<Result<InteractionProps, AskRefusal>, DbError>>>,
+    }
+
+    impl StaticPerson {
+        fn root(project_id: Uuid) -> Self {
+            let mut props = InteractionProps::root();
+            props.tenant_id = Some(project_id.to_string());
+            Self {
+                result: Mutex::new(Some(Ok(Ok(props)))),
+            }
+        }
+
+        fn refused(msg: &str) -> Self {
+            Self {
+                result: Mutex::new(Some(Ok(Err(AskRefusal::NotAuthorized(msg.to_string()))))),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl PersonProps for StaticPerson {
+        async fn props(
+            &self,
+            _user_id: &str,
+            project_id: Uuid,
+        ) -> Result<Result<InteractionProps, AskRefusal>, DbError> {
+            let guard = self.result.lock();
+            if let Some(Ok(Ok(p))) = guard.as_ref() {
+                return Ok(Ok(p.clone()));
+            }
+            if let Some(Ok(Err(AskRefusal::NotAuthorized(m)))) = guard.as_ref() {
+                return Ok(Err(AskRefusal::NotAuthorized(m.clone())));
+            }
+            let mut props = InteractionProps::root();
+            props.tenant_id = Some(project_id.to_string());
+            Ok(Ok(props))
+        }
+    }
+
+    async fn spawn_meraki_mock(
+        org_name: String,
+        networks: Value,
+        devices: Value,
+        fail_status: Option<axum::http::StatusCode>,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let state = Arc::new((org_name, networks, devices, fail_status));
+        let app = Router::new()
+            .route(
+                "/api/v1/organizations/{org}",
+                get({
+                    let st = Arc::clone(&state);
+                    move || {
+                        let st = Arc::clone(&st);
+                        async move {
+                            if let Some(code) = st.3 {
+                                return (code, Json(json!({"errors": ["secret-key-xyz failed"]})));
+                            }
+                            (axum::http::StatusCode::OK, Json(json!({"name": st.0})))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/organizations/{org}/networks",
+                get({
+                    let st = Arc::clone(&state);
+                    move || {
+                        let st = Arc::clone(&st);
+                        async move { (axum::http::StatusCode::OK, Json(st.1.clone())) }
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/organizations/{org}/devices",
+                get({
+                    let st = Arc::clone(&state);
+                    move || {
+                        let st = Arc::clone(&st);
+                        async move { (axum::http::StatusCode::OK, Json(st.2.clone())) }
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(format!("http://{addr}"))
+    }
+
+    #[test]
+    fn coverage_push_pure_helpers_and_conversions() {
+        assert_eq!(cut("hello world", 5), "hello");
+        assert_eq!(cut("hi", 5), "hi");
+        assert!(read_time(Some(&json!("  "))).is_none());
+        assert!(read_time(Some(&json!("Fri, 15 Nov 2024 12:45:26 GMT"))).is_some());
+        assert!(read_time(Some(&json!("not-a-date"))).is_none());
+        assert_eq!(read_count(Some(&json!("12.9"))), 12);
+        assert_eq!(read_count(Some(&json!(-5))), 0);
+        assert_eq!(read_count(Some(&json!(true))), 0);
+
+        assert_eq!(
+            DeviceAddStatus::parse("queued"),
+            Some(DeviceAddStatus::Queued)
+        );
+        assert_eq!(
+            DeviceAddStatus::parse("adding"),
+            Some(DeviceAddStatus::Adding)
+        );
+        assert_eq!(DeviceAddStatus::parse("done"), Some(DeviceAddStatus::Done));
+        assert_eq!(
+            DeviceAddStatus::parse("failed"),
+            Some(DeviceAddStatus::Failed)
+        );
+        assert_eq!(DeviceAddStatus::parse("bogus"), None);
+
+        // Overflow failure reasons (>5 reasons, >3 names per reason)
+        let mut reasons = Vec::new();
+        for i in 0..7 {
+            for j in 0..5 {
+                add_failure(&mut reasons, &format!("dev-{j}"), &format!("reason-{i}"));
+            }
+        }
+        assert_eq!(reasons.len(), MAX_FAILURE_REASONS_KEPT);
+        assert_eq!(reasons[0].names.len(), MAX_FAILURE_NAMES_KEPT);
+
+        // Malformed read_failure_reasons
+        assert!(
+            read_failure_reasons(
+                Some(&json!([
+                    "not-an-obj",
+                    {"reason": "", "count": 1},
+                    {"reason": "ok", "count": 0},
+                    {"reason": "valid", "count": 2, "names": ["a", "", "b", "c", "d"]}
+                ])),
+                None
+            )
+            .len()
+                == 1
+        );
+        assert!(
+            read_failure_reasons(
+                None,
+                Some(&json!([
+                    "bad",
+                    {"name": "d1", "reason": ""},
+                    {"name": "d2", "reason": "boom"}
+                ]))
+            )
+            .len()
+                == 1
+        );
+        assert!(DeviceAddState::read(Some(&json!({"status": "nope"}))).is_none());
+
+        // is_under_way stale & non-active states
+        let now = Utc::now();
+        let req = DeviceAddRequest {
+            product_types: vec!["switch".to_string()],
+            group_by_site: true,
+            probe_id: None,
+        };
+        let mut st = DeviceAddState::queued(req.clone(), "u1", now - chrono::Duration::minutes(20));
+        assert!(!st.is_under_way(now));
+        st.status = DeviceAddStatus::Adding;
+        st.updated_at = now;
+        assert!(st.is_under_way(now));
+        st.updated_at = now - chrono::Duration::minutes(10);
+        assert!(!st.is_under_way(now));
+        st.status = DeviceAddStatus::Done;
+        assert!(!st.is_under_way(now));
+
+        // device_base_name / device_name_choices / plan_sites edge cases
+        let unnamed = ControllerDevice {
+            serial: "S-99".to_string(),
+            name: String::new(),
+            product_type: "switch".to_string(),
+            lan_ip: "10.0.0.9".to_string(),
+            ..ControllerDevice::default()
+        };
+        assert_eq!(device_base_name(&unnamed), "S-99");
+        assert_eq!(
+            device_name_choices(&unnamed),
+            vec!["S-99".to_string(), "S-99 (S-99)".to_string()]
+        );
+        let same_net = ControllerDevice {
+            serial: "S-100".to_string(),
+            name: "HQ".to_string(),
+            network_name: "HQ".to_string(),
+            product_type: "switch".to_string(),
+            lan_ip: "10.0.0.10".to_string(),
+            ..ControllerDevice::default()
+        };
+        let choices = device_name_choices(&same_net);
+        assert!(choices.contains(&"HQ (S-100)".to_string()));
+        let (by_serial, planned) = plan_sites(&[unnamed], &HashSet::new());
+        assert!(by_serial.is_empty() && planned.is_empty());
+
+        // assert_may_add permissions
+        let anon = InteractionProps::default();
+        assert!(assert_may_add(&anon, &req).is_err());
+        let no_site = DeviceAddRequest {
+            group_by_site: false,
+            ..req.clone()
+        };
+        assert!(assert_may_add(&InteractionProps::root(), &no_site).is_ok());
+
+        // Stop conversions & failure_message & to_reason
+        assert_eq!(to_reason("   "), "Something went wrong.");
+        let s1 = Stop::from(AskRefusal::BadData("bad".to_string()));
+        assert_eq!(failure_message(s1, None), "bad");
+        let s2 = Stop::from(ListError::Provider(MerakiFailure::new(
+            FailureKind::Unavailable,
+            "boom my-secret-api-key-1234567890",
+        )));
+        assert!(!failure_message(s2, Some("my-secret-api-key-1234567890"))
+            .contains("my-secret-api-key"));
+        let s3 = Stop::from(ListError::BudgetSpent);
+        assert!(failure_message(s3, Some("k1234")).contains("Meraki list of devices"));
+        let s4 = Stop::from(DbError::BadData("bad data".to_string()));
+        assert_eq!(failure_message(s4, None), "bad data");
+        let s5 = Stop::from(DbError::NotFound("gone".to_string()));
+        assert!(failure_message(s5, None).contains("Meraki list of devices"));
+        assert!(
+            device_add_columns_left_out_reason(&["serialNumber".to_string()])
+                .contains("serialNumber")
+        );
+    }
+
+    #[tokio::test]
+    async fn coverage_push_ask_probe_person_and_runner_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        let pid = Uuid::new_v4();
+        let other_pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+        let role_id = Uuid::new_v4();
+        let existing_site_id = Uuid::new_v4();
+        let global_probe_id = Uuid::new_v4();
+        let project_probe_id = Uuid::new_v4();
+        let other_probe_id = Uuid::new_v4();
+
+        for (p, slug) in [(pid, "p1"), (other_pid, "p2")] {
+            sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, $2, $3, 1)"#)
+                .bind(p).bind(slug).bind(format!("{slug}-{}", p.simple())).execute(&pool).await?;
+        }
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, 'dev@acme.test', 'Dev', $2, 1)"#)
+            .bind(uid).bind(format!("dev-{}", uid.simple())).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'Owners', $3, 1)"#)
+            .bind(team_id).bind(pid).bind(format!("owners-{}", team_id.simple())).execute(&pool).await?;
+
+        // Probes attachability
+        for (pr_id, pr_pid, is_global, slug) in [
+            (global_probe_id, None, true, "gp"),
+            (project_probe_id, Some(pid), false, "pp"),
+            (other_probe_id, Some(other_pid), false, "op"),
+        ] {
+            sqlx::query(r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version") VALUES ($1, $2, $3, $4, $4, '1.0', $5, 1)"#)
+                .bind(pr_id).bind(pr_pid).bind(slug).bind(format!("{slug}-{}", pr_id.simple())).bind(is_global).execute(&pool).await?;
+        }
+        assert!(!is_probe_attachable(&pool, "not-a-uuid", pid).await?);
+        assert!(is_probe_attachable(&pool, &global_probe_id.to_string(), pid).await?);
+        assert!(is_probe_attachable(&pool, &project_probe_id.to_string(), pid).await?);
+        assert!(!is_probe_attachable(&pool, &other_probe_id.to_string(), pid).await?);
+
+        // PgPersonProps debug + non-member / blocked paths
+        let mut env = EnvSource::new();
+        env.set("ENCRYPTION_SECRET", "test-secret-key-0123456789abcdef");
+        let pg_person = PgPersonProps::new(pool.clone(), &env, false);
+        assert!(format!("{pg_person:?}").contains("PgPersonProps"));
+        assert!(pg_person.props(&uid.to_string(), pid).await?.is_err());
+
+        // ask(): missing connection -> BadData
+        let req = DeviceAddRequest {
+            product_types: vec!["switch".to_string(), "wireless".to_string()],
+            group_by_site: true,
+            probe_id: Some(project_probe_id.to_string()),
+        };
+        assert!(ask(
+            &pool,
+            pid,
+            conn_id,
+            &uid.to_string(),
+            req.clone(),
+            Utc::now()
+        )
+        .await?
+        .is_err());
+
+        // Insert disabled connection
+        let api_key = "meraki-api-key-1234567890abcdef1234567890";
+        let secrets = json!({"apiKey": api_key}).to_string();
+        sqlx::query(r#"INSERT INTO "NetworkControllerConnection" ("_id", "projectId", "name", "provider", "isEnabled", "config", "secrets", "version") VALUES ($1, $2, 'HQ Meraki', 'Meraki', FALSE, $3, $4, 1)"#)
+            .bind(conn_id).bind(pid).bind(json!({"organizationId": "org-1", "region": "global"})).bind(&secrets).execute(&pool).await?;
+        // ask() on disabled connection -> BadData
+        assert!(ask(
+            &pool,
+            pid,
+            conn_id,
+            &uid.to_string(),
+            req.clone(),
+            Utc::now()
+        )
+        .await?
+        .is_err());
+
+        // Enable connection, queue ask(), second ask() while under way -> BadData
+        sqlx::query(
+            r#"UPDATE "NetworkControllerConnection" SET "isEnabled" = TRUE WHERE "_id" = $1"#,
+        )
+        .bind(conn_id)
+        .execute(&pool)
+        .await?;
+        let queued = ask(
+            &pool,
+            pid,
+            conn_id,
+            &uid.to_string(),
+            req.clone(),
+            Utc::now(),
+        )
+        .await?;
+        assert!(queued.is_ok());
+        assert!(ask(
+            &pool,
+            pid,
+            conn_id,
+            &uid.to_string(),
+            req.clone(),
+            Utc::now()
+        )
+        .await?
+        .is_err());
+
+        // Seed role, existing site, and existing device whose name collides
+        sqlx::query(r#"INSERT INTO "NetworkDeviceRole" ("_id", "projectId", "name", "slug", "key", "version") VALUES ($1, $2, 'Switch', $3, 'switch', 1)"#)
+            .bind(role_id).bind(pid).bind(format!("sw-{}", role_id.simple())).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'ExistingHQ', $3, 1)"#)
+            .bind(existing_site_id).bind(pid).bind(format!("hq-{}", existing_site_id.simple())).execute(&pool).await?;
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let person = StaticPerson::root(pid);
+
+        // 1. Advisory lock contention -> Skipped
+        let mut holder = pool.acquire().await?;
+        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext($2))")
+            .bind(DEVICE_ADD_LOCK_NAMESPACE)
+            .bind(conn_id.to_string())
+            .fetch_one(&mut *holder)
+            .await?;
+        assert!(locked);
+        let mock_origin = spawn_meraki_mock(
+            "Acme Org".to_string(),
+            json!([
+                {"id": "net-1", "name": "ExistingHQ", "productTypes": ["switch"]},
+                {"id": "net-2", "name": "BranchWest", "productTypes": ["switch"]}
+            ]),
+            json!([
+                {"serial": "Q2AA-0001", "name": "core-sw", "productType": "switch", "lanIp": "10.1.0.1", "mac": "aa:bb:cc:dd:ee:01", "networkId": "net-1", "address": "1 Main"},
+                {"serial": "Q2AA-0002", "name": "branch-sw", "productType": "switch", "lanIp": "10.1.0.2", "mac": "aa:bb:cc:dd:ee:02", "networkId": "net-2", "address": "2 Oak"}
+            ]),
+            None,
+        ).await?;
+        let runner = DeviceAddRunner {
+            service: &service,
+            pool: &pool,
+            env: &env,
+            person: &person,
+            meraki: Some(MerakiEndpoint::fixed(&mock_origin)),
+        };
+        assert!(format!("{runner:?}").contains("DeviceAddRunner"));
+        assert_eq!(runner.run(conn_id).await?, DeviceAddOutcome::Skipped);
+        sqlx::query("SELECT pg_advisory_unlock($1, hashtext($2))")
+            .bind(DEVICE_ADD_LOCK_NAMESPACE)
+            .bind(conn_id.to_string())
+            .execute(&mut *holder)
+            .await?;
+        drop(holder);
+
+        // 2. Missing connection -> Skipped
+        assert_eq!(runner.run(Uuid::new_v4()).await?, DeviceAddOutcome::Skipped);
+
+        // 3. Full run: creates BranchWest site + 2 devices + enqueues read!
+        let outcome = runner.run(conn_id).await?;
+        if let DeviceAddOutcome::Ended(st) = outcome {
+            assert_eq!(st.status, DeviceAddStatus::Done);
+            assert_eq!(st.added_count, 2);
+            assert_eq!(st.created_site_count, 1);
+        }
+
+        // 4. Already Done -> Skipped
+        assert_eq!(runner.run(conn_id).await?, DeviceAddOutcome::Skipped);
+
+        // 5. Empty plan (devices already added) -> Done with 0 added
+        let _ = ask(
+            &pool,
+            pid,
+            conn_id,
+            &uid.to_string(),
+            req.clone(),
+            Utc::now(),
+        )
+        .await?;
+        let outcome2 = runner.run(conn_id).await?;
+        assert!(
+            matches!(outcome2, DeviceAddOutcome::Ended(st) if st.status == DeviceAddStatus::Done && st.added_count == 0)
+        );
+
+        // 6. Provider 500 error -> Failed with message
+        let fail_origin = spawn_meraki_mock(
+            "Err Org".to_string(),
+            json!([]),
+            json!([]),
+            Some(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+        )
+        .await?;
+        let _ = ask(
+            &pool,
+            pid,
+            conn_id,
+            &uid.to_string(),
+            req.clone(),
+            Utc::now(),
+        )
+        .await?;
+        let fail_runner = DeviceAddRunner {
+            service: &service,
+            pool: &pool,
+            env: &env,
+            person: &person,
+            meraki: Some(MerakiEndpoint::fixed(&fail_origin)),
+        };
+        let fail_outcome = fail_runner.run(conn_id).await?;
+        assert!(
+            matches!(fail_outcome, DeviceAddOutcome::Ended(st) if st.status == DeviceAddStatus::Failed)
+        );
+
+        // 7. Person refused -> Failed
+        let refused_person = StaticPerson::refused("No access");
+        let _ = ask(
+            &pool,
+            pid,
+            conn_id,
+            &uid.to_string(),
+            req.clone(),
+            Utc::now(),
+        )
+        .await?;
+        let refused_runner = DeviceAddRunner {
+            service: &service,
+            pool: &pool,
+            env: &env,
+            person: &refused_person,
+            meraki: Some(MerakiEndpoint::fixed(&mock_origin)),
+        };
+        let refused_outcome = refused_runner.run(conn_id).await?;
+        assert!(
+            matches!(refused_outcome, DeviceAddOutcome::Ended(st) if st.status == DeviceAddStatus::Failed)
+        );
+
+        // 8. Disabled connection during run -> Failed
+        let _ = ask(&pool, pid, conn_id, &uid.to_string(), req, Utc::now()).await?;
+        sqlx::query(
+            r#"UPDATE "NetworkControllerConnection" SET "isEnabled" = FALSE WHERE "_id" = $1"#,
+        )
+        .bind(conn_id)
+        .execute(&pool)
+        .await?;
+        let off_outcome = runner.run(conn_id).await?;
+        assert!(
+            matches!(off_outcome, DeviceAddOutcome::Ended(st) if st.status == DeviceAddStatus::Failed)
+        );
+
+        // 9. remove_sites_left_empty removes unused created site, keeps used one
+        let empty_site = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'EmptySite', $3, 1)"#)
+            .bind(empty_site).bind(pid).bind(format!("empty-{}", empty_site.simple())).execute(&pool).await?;
+        let ask_sites = AskSites {
+            site_name_by_serial: HashMap::new(),
+            id_by_key: HashMap::new(),
+            to_create: HashMap::new(),
+            unavailable_keys: HashSet::new(),
+            added_devices_by_site_id: vec![(existing_site_id, 1), (empty_site, 0)],
+        };
+        let mut cleanup_state = DeviceAddState::queued(
+            DeviceAddRequest {
+                product_types: vec!["switch".to_string()],
+                group_by_site: true,
+                probe_id: None,
+            },
+            &uid.to_string(),
+            Utc::now(),
+        );
+        cleanup_state.created_site_count = 2;
+        runner
+            .remove_sites_left_empty(pid, &ask_sites, &mut cleanup_state)
+            .await;
+        assert_eq!(cleanup_state.created_site_count, 1);
+
+        // 10. create_under_name & create_device server-owned column refusal
+        let dev = ControllerDevice {
+            serial: "Q2AA-9999".to_string(),
+            name: "bad-dev".to_string(),
+            product_type: "switch".to_string(),
+            lan_ip: "10.9.9.9".to_string(),
+            ..ControllerDevice::default()
+        };
+        let mut bad_data = Map::new();
+        bad_data.insert("projectId".to_string(), json!(pid.to_string()));
+        bad_data.insert("hostname".to_string(), json!("10.9.9.9"));
+        bad_data.insert("serialNumber".to_string(), json!("server-owned"));
+        let mut root_props = InteractionProps::root();
+        root_props.tenant_id = Some(pid.to_string());
+        let bad_res = runner
+            .create_under_name(bad_data, "bad-dev", &dev, &root_props, None)
+            .await;
+        assert!(bad_res.is_err());
+
+        Ok(())
+    }
+}

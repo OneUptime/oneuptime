@@ -883,3 +883,481 @@ pub(super) async fn handle_openstack_resource_action(
         ))),
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::pg_store::PgCoreStore;
+    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore};
+    use axum::http::HeaderValue;
+    use ou_base_api::{
+        AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
+    };
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn make_state(
+        project_id: &str,
+        user_id: &str,
+        store: Arc<dyn CoreStore>,
+    ) -> Result<(Arc<CoreDomainState>, HeaderMap), Box<dyn std::error::Error>> {
+        let resolver = Arc::new(InMemoryAuthResolver::new("os-proj-key"));
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_global_permissions(
+            user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            user_id,
+            project_id,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![Uuid::new_v4().to_string()],
+        );
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: Some("sess-osp".to_string()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}"))?,
+        );
+        headers.insert(HEADER_PROJECT_ID, HeaderValue::from_str(project_id)?);
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            resolver as Arc<dyn AuthResolver>,
+            store,
+        ));
+        Ok((state, headers))
+    }
+
+    #[tokio::test]
+    async fn coverage_push_openstack_projects_and_resource_actions_pg() -> TestResult {
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let cid = Uuid::new_v4();
+        let host_id = Uuid::new_v4();
+        let svc_id = Uuid::new_v4();
+        let k8s_id = Uuid::new_v4();
+        let ceph_id = Uuid::new_v4();
+
+        // In-memory handle_openstack_resource_action paths
+        let mem = Arc::new(InMemoryCoreStore::new());
+        let (mem_state, headers) = make_state(
+            &pid.to_string(),
+            &uid.to_string(),
+            mem as Arc<dyn CoreStore>,
+        )?;
+        for act in [
+            "placement-of-host",
+            "placement-of-kubernetes-cluster",
+            "placement-of-docker-host",
+            "placement-of-database-server",
+            "other",
+        ] {
+            let _ = handle_openstack_resource_action(
+                Arc::clone(&mem_state),
+                act,
+                host_id.to_string(),
+                headers.clone(),
+                HashMap::new(),
+                Bytes::new(),
+            )
+            .await?;
+        }
+
+        // Real PG
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let sfx = pid.simple().to_string();
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'OsProj', $2, 1)"#)
+            .bind(pid).bind(format!("osp-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "OpenStackCloud" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'MainCloud', $3, 1)"#)
+            .bind(cid).bind(pid).bind(format!("mc-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Host" ("_id", "projectId", "name", "slug", "hostIdentifier", "version") VALUES ($1, $2, 'web-01', $3, 'inst-1', 1)"#)
+            .bind(host_id).bind(pid).bind(format!("h-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Service" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'web', $3, 1)"#)
+            .bind(svc_id).bind(pid).bind(format!("s-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "KubernetesCluster" ("_id", "projectId", "name", "slug", "clusterIdentifier", "version") VALUES ($1, $2, 'mag-k8s', $3, 'mag-k8s', 1)"#)
+            .bind(k8s_id).bind(pid).bind(format!("k-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "CephCluster" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'Ceph1', $3, 1)"#)
+            .bind(ceph_id).bind(pid).bind(format!("cp-{sfx}")).execute(&pool).await?;
+
+        for (kind, ext, nm, hyp, osp, st, adm, facts) in [
+            (
+                "Region",
+                "RegionOne",
+                "RegionOne",
+                None,
+                None,
+                Some("up"),
+                None,
+                json!({}),
+            ),
+            (
+                "AvailabilityZone",
+                "az1",
+                "az1",
+                None,
+                None,
+                Some("up"),
+                None,
+                json!({}),
+            ),
+            (
+                "Project",
+                "os-p1",
+                "Payments",
+                None,
+                None,
+                Some("active"),
+                Some("enabled"),
+                json!({"domainId": "dom-a"}),
+            ),
+            (
+                "Hypervisor",
+                "hv-down",
+                "hv-down",
+                Some("hv-down"),
+                None,
+                Some("down"),
+                Some("enabled"),
+                json!({}),
+            ),
+            (
+                "Instance",
+                "inst-1",
+                "web-01",
+                Some("hv-down"),
+                Some("os-p1"),
+                Some("active"),
+                None,
+                json!({}),
+            ),
+            (
+                "Volume",
+                "vol-1",
+                "v1",
+                None,
+                Some("os-p1"),
+                Some("error"),
+                None,
+                json!({}),
+            ),
+            (
+                "Network",
+                "net-1",
+                "n1",
+                None,
+                Some("os-p1"),
+                Some("active"),
+                None,
+                json!({}),
+            ),
+            (
+                "Router",
+                "rtr-1",
+                "r1",
+                None,
+                Some("os-p1"),
+                Some("active"),
+                None,
+                json!({}),
+            ),
+            (
+                "FloatingIp",
+                "fip-1",
+                "1.2.3.4",
+                None,
+                Some("os-p1"),
+                Some("active"),
+                None,
+                json!({}),
+            ),
+            (
+                "ContainerCluster",
+                "mag-1",
+                "mag-k8s",
+                None,
+                Some("os-p1"),
+                Some("active"),
+                None,
+                json!({}),
+            ),
+            (
+                "StoragePool",
+                "pool-1",
+                "rbd-pool",
+                None,
+                None,
+                Some("up"),
+                None,
+                json!({"cephPoolName": "rbd"}),
+            ),
+            (
+                "Service",
+                "svc-nova",
+                "nova",
+                None,
+                None,
+                Some("up"),
+                None,
+                json!({}),
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "OpenStackResource"
+                   ("_id", "projectId", "openStackCloudId", "kind", "externalId", "name",
+                    "regionName", "hypervisorName", "openStackProjectId", "status", "adminState",
+                    "facts", "lastSeenAt", "version")
+                   VALUES ($1, $2, $3, $4, $5, $6, 'RegionOne', $7, $8, $9, $10, $11, NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(cid)
+            .bind(kind)
+            .bind(ext)
+            .bind(nm)
+            .bind(hyp)
+            .bind(osp)
+            .bind(st)
+            .bind(adm)
+            .bind(facts)
+            .execute(&pool)
+            .await?;
+        }
+
+        let pg_store = Arc::new(PgCoreStore::new(pool));
+        let (pg_state, _) = make_state(
+            &pid.to_string(),
+            &uid.to_string(),
+            pg_store as Arc<dyn CoreStore>,
+        )?;
+
+        // Cloud actions in openstack_projects.rs
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "project-summaries",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"projectIds": ["os-p1"]}).to_string()),
+        )
+        .await?;
+        let Json(po) = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "project-overview",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"projectId": "os-p1"}).to_string()),
+        )
+        .await?;
+        assert_eq!(po["hostsDown"].as_array().map(Vec::len), Some(1));
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "domain-summaries",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "domain-projects",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"domainId": "dom-a"}).to_string()),
+        )
+        .await?;
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "topology",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        let Json(reach) = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "reach-of-instance",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"instanceId": "inst-1"}).to_string()),
+        )
+        .await?;
+        assert_eq!(reach["hostCount"], 1);
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "host-of-machine",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"machineName": "web-01"}).to_string()),
+        )
+        .await?;
+        let Json(mag) = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "kubernetes-cluster-of-magnum-cluster",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"externalId": "mag-1"}).to_string()),
+        )
+        .await?;
+        assert!(mag["link"].is_object());
+
+        // storage-pool-ceph + confirm (invalid, missing ceph, link, isNotCeph, forget)
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "storage-pool-ceph",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"externalId": "pool-1"}).to_string()),
+        )
+        .await?;
+        assert!(handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "storage-pool-ceph-confirm",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"externalId": "pool-1"}).to_string())
+        )
+        .await
+        .is_err());
+        assert!(handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "storage-pool-ceph-confirm",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(
+                json!({"externalId": "pool-1", "cephClusterId": Uuid::new_v4().to_string()})
+                    .to_string()
+            )
+        )
+        .await
+        .is_err());
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "storage-pool-ceph-confirm",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(
+                json!({"externalId": "pool-1", "cephClusterId": ceph_id.to_string()}).to_string(),
+            ),
+        )
+        .await?;
+        let Json(linked) = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "storage-pool-ceph",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"externalId": "pool-1"}).to_string()),
+        )
+        .await?;
+        assert_eq!(linked["link"]["state"], "linked");
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "storage-pool-ceph-confirm",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"externalId": "pool-1", "isNotCeph": true}).to_string()),
+        )
+        .await?;
+        let Json(not_ceph) = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "storage-pool-ceph",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"externalId": "pool-1"}).to_string()),
+        )
+        .await?;
+        assert_eq!(not_ceph["link"]["state"], "not-ceph");
+        let _ = handle_openstack_cloud_action(
+            Arc::clone(&pg_state),
+            "storage-pool-ceph-confirm",
+            cid.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"externalId": "pool-1", "forget": true}).to_string()),
+        )
+        .await?;
+
+        // Resource-scoped actions
+        let _ = handle_openstack_resource_action(
+            Arc::clone(&pg_state),
+            "placement-of-host",
+            host_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        let _ = handle_openstack_resource_action(
+            Arc::clone(&pg_state),
+            "placement-of-service",
+            svc_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        let _ = handle_openstack_resource_action(
+            Arc::clone(&pg_state),
+            "placement-of-kubernetes-node",
+            k8s_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::from(json!({"nodeName": "web-01"}).to_string()),
+        )
+        .await?;
+        let _ = handle_openstack_resource_action(
+            Arc::clone(&pg_state),
+            "magnum-cluster-of-kubernetes-cluster",
+            k8s_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
+        assert!(handle_openstack_resource_action(
+            Arc::clone(&pg_state),
+            "bogus",
+            k8s_id.to_string(),
+            headers,
+            HashMap::new(),
+            Bytes::new()
+        )
+        .await
+        .is_err());
+
+        Ok(())
+    }
+}

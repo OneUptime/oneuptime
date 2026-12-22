@@ -926,3 +926,219 @@ mod tests {
         assert_eq!(result["monitorsSkippedUnsupportedHost"], json!(0));
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn coverage_push_auto_import_process_scan_and_run_rule_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let status_id = Uuid::new_v4();
+        let tpl_id = Uuid::new_v4();
+        let missing_tpl_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'AutoCo', $2, 1)"#)
+            .bind(pid).bind(format!("auto-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version") VALUES ($1, $2, 'P1', $3, $3, '1.0', FALSE, 1)"#)
+            .bind(probe_id).bind(pid).bind(format!("pr-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "version") VALUES ($1, $2, 'Up', $3, '#00ff00', 1, TRUE, 1)"#)
+            .bind(status_id).bind(pid).bind(format!("up-{sfx}")).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate"
+               ("_id", "projectId", "templateName", "slug", "monitorType", "monitorSteps", "version")
+               VALUES ($1, $2, 'AutoTpl', $3, 'Network Device', '{"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[{"_type":"MonitorStep","value":{"id":"step-1","networkDeviceMonitor":{"networkDeviceId":""}}}]}}'::jsonb, 1)"#,
+        )
+        .bind(tpl_id).bind(pid).bind(format!("atpl-{sfx}")).execute(&pool).await?;
+
+        let mut cfg = PgServiceConfig::default();
+        let mut hook_deps = ou_model_hooks::ModelHookDeps::default();
+        hook_deps.postgres = Some(pool.clone());
+        ou_model_hooks::register_model_hooks(&mut cfg.hooks, &hook_deps)?;
+        let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+        let plans = MonitorPlanCheck::off();
+        let importer = AutoImporter {
+            service: &service,
+            pool: &pool,
+            plans: &plans,
+        };
+        assert!(format!("{importer:?}").contains("AutoImporter"));
+        let _ = RunRefusal::from(sqlx::Error::RowNotFound);
+        let _ = RunRefusal::from(DbError::NotFound("x".to_string()));
+
+        // Seed scans: waiting scan, no-rules scan, old scan, and active scan
+        let waiting_scan = Uuid::new_v4();
+        let no_rules_scan = Uuid::new_v4();
+        let old_scan = Uuid::new_v4();
+        let active_scan = Uuid::new_v4();
+        let now = Utc::now();
+        let hosts = json!([
+            {"ipAddress": "10.60.0.1", "hostname": "core-1", "isReachable": true},
+            {"ipAddress": "10.60.0.2", "hostname": "excluded-host", "isReachable": true},
+            {"ipAddress": "10.60.0.3", "hostname": "already-reg", "isReachable": true}
+        ]);
+        // Pre-seed already-reg device at 10.60.0.3
+        let reg_dev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "probeId", "name", "slug", "hostname", "version")
+               VALUES ($1, $2, $3, 'already-reg', $4, '10.60.0.3', 1)"#,
+        )
+        .bind(reg_dev_id).bind(pid).bind(probe_id).bind(format!("reg-{}", reg_dev_id.simple()))
+        .execute(&pool).await?;
+
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceDiscoveryScan"
+               ("_id", "projectId", "probeId", "cidr", "status", "statusMessage", "discoveredDevices", "version")
+               VALUES ($1, $2, $3, '10.60.0.0/24', 'In Progress', $4, '[]'::jsonb, 1)"#,
+        )
+        .bind(waiting_scan).bind(pid).bind(probe_id).bind(DISCOVERY_SCAN_STARTED_MESSAGE)
+        .execute(&pool).await?;
+
+        for (sid, comp_at) in [
+            (no_rules_scan, now - Duration::minutes(5)),
+            (old_scan, now - Duration::hours(MAX_RESULT_AGE_IN_HOURS + 5)),
+            (active_scan, now - Duration::minutes(2)),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "NetworkDeviceDiscoveryScan"
+                   ("_id", "projectId", "probeId", "cidr", "status", "completedAt", "discoveredDevices", "version")
+                   VALUES ($1, $2, $3, '10.60.0.0/24', 'Completed', $4, $5, 1)"#,
+            )
+            .bind(sid).bind(pid).bind(probe_id).bind(comp_at).bind(&hosts)
+            .execute(&pool).await?;
+        }
+
+        let mut tried = HashMap::new();
+        // Waiting scan -> None (stamped)
+        assert!(importer
+            .process_scan(waiting_scan, &mut tried, now)
+            .await?
+            .is_none());
+        // No rules -> None (stamped)
+        assert!(importer
+            .process_scan(no_rules_scan, &mut tried, now)
+            .await?
+            .is_none());
+        // Unknown scan -> None
+        assert!(importer
+            .process_scan(Uuid::new_v4(), &mut tried, now)
+            .await?
+            .is_none());
+
+        // Seed import rule (with template) + exclusion rule (excludes 10.60.0.2) + disabled rule
+        let import_rule_id = Uuid::new_v4();
+        let excl_rule_id = Uuid::new_v4();
+        let disabled_rule_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceAutoImportRule"
+               ("_id", "projectId", "name", "isEnabled", "isExclusion", "monitorTemplateId", "ipMatchTarget", "version")
+               VALUES ($1, $2, 'Import All', TRUE, FALSE, $3, '10.60.0.0/24', 1)"#,
+        )
+        .bind(import_rule_id).bind(pid).bind(tpl_id).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceAutoImportRule"
+               ("_id", "projectId", "name", "isEnabled", "isExclusion", "ipMatchTarget", "version")
+               VALUES ($1, $2, 'Exclude .2', TRUE, TRUE, '10.60.0.2/32', 1)"#,
+        )
+        .bind(excl_rule_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceAutoImportRule"
+               ("_id", "projectId", "name", "isEnabled", "isExclusion", "ipMatchTarget", "version")
+               VALUES ($1, $2, 'Disabled Rule', FALSE, FALSE, '10.60.0.0/24', 1)"#,
+        )
+        .bind(disabled_rule_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        // Old scan -> None (too old, stamped)
+        assert!(importer
+            .process_scan(old_scan, &mut tried, now)
+            .await?
+            .is_none());
+
+        // run_rule refusals: missing, template mismatch, disabled (non-dry-run), exclusion
+        let mut root_props = InteractionProps::root();
+        root_props.tenant_id = Some(pid.to_string());
+        assert!(importer
+            .run_rule(pid, Uuid::new_v4(), None, false, &root_props)
+            .await
+            .is_err());
+        assert!(importer
+            .run_rule(
+                pid,
+                import_rule_id,
+                Some(missing_tpl_id),
+                false,
+                &root_props
+            )
+            .await
+            .is_err());
+        assert!(importer
+            .run_rule(pid, disabled_rule_id, None, false, &root_props)
+            .await
+            .is_err());
+        assert!(importer
+            .run_rule(pid, excl_rule_id, None, false, &root_props)
+            .await
+            .is_err());
+
+        // run_rule dry run succeeds (including on disabled rule!)
+        let dry = importer
+            .run_rule(pid, import_rule_id, Some(tpl_id), true, &root_props)
+            .await;
+        assert!(dry
+            .is_ok_and(|r| r.is_dry_run && r.hosts_excluded >= 1 && r.monitors_would_create >= 1));
+
+        // process_scan on active_scan imports core-1, excludes .2, skips already-reg .3, creates monitors!
+        let live = importer.process_scan(active_scan, &mut tried, now).await?;
+        assert!(live.is_some_and(|r| r.devices_created == 1
+            && r.hosts_excluded == 1
+            && r.monitors_created >= 1));
+
+        // run_rule live run again -> already registered & monitors already existing
+        let again = importer
+            .run_rule(pid, import_rule_id, Some(tpl_id), false, &root_props)
+            .await;
+        assert!(again
+            .is_ok_and(|r| r.hosts_skipped_already_registered >= 2
+                && r.monitors_skipped_already_existing >= 1));
+
+        // Non-device template triggers unreadable halt inside give_monitor
+        let bad_tpl_rule = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate"
+               ("_id", "projectId", "templateName", "slug", "monitorType", "version")
+               VALUES ($1, $2, 'ManualTpl', $3, 'Manual', 1)"#,
+        )
+        .bind(missing_tpl_id)
+        .bind(pid)
+        .bind(format!("mtpl-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceAutoImportRule"
+               ("_id", "projectId", "name", "isEnabled", "isExclusion", "monitorTemplateId", "ipMatchTarget", "version")
+               VALUES ($1, $2, 'Missing Tpl Rule', TRUE, FALSE, $3, '10.60.0.0/24', 1)"#,
+        )
+        .bind(bad_tpl_rule).bind(pid).bind(missing_tpl_id).execute(&pool).await?;
+        let halted = importer
+            .run_rule(pid, bad_tpl_rule, Some(missing_tpl_id), false, &root_props)
+            .await;
+        assert!(halted.is_ok_and(|r| r.monitor_provisioning_halted && r.monitors_failed >= 1));
+
+        Ok(())
+    }
+}
