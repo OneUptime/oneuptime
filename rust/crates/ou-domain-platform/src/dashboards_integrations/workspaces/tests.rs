@@ -15,6 +15,9 @@ use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSess
 use ou_crypto::encrypt as encrypt_secret;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_http_kit::ssrf::AllowlistEntry;
+use ou_notifications::workspace_bot_posts::{
+    sign_mattermost_action_context, MattermostAction, MattermostSignedActions,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -187,6 +190,10 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     let matrix_dms_hook = Arc::clone(&matrix_dms);
     let mattermost_posts: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let mattermost_posts_hook = Arc::clone(&mattermost_posts);
+    let mattermost_dialogs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let mattermost_dialogs_hook = Arc::clone(&mattermost_dialogs);
+    let single_mm_team: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
+    let single_mm_team_hook = Arc::clone(&single_mm_team);
 
     // Mock upstream HTTP server emulating Matrix, Mattermost, Microsoft Teams Graph/Bot, and Zoom APIs.
     let mock_app = Router::new()
@@ -208,6 +215,14 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
                         Json(json!({ "error": "bad token" })),
                     )
                 }
+            }),
+        )
+        .route(
+            "/_matrix/client/v3/joined_rooms",
+            get(|| async {
+                Json(json!({
+                    "joined_rooms": ["!ops:matrix.test", "!war:matrix.test"]
+                }))
             }),
         )
         .route(
@@ -238,7 +253,16 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
                 if auth.contains("good-mm") {
-                    (StatusCode::OK, Json(json!({ "id": "mm-bot-1" })))
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": "mm-bot-1",
+                            "username": "oneuptime-bot",
+                            "first_name": "OneUptime",
+                            "last_name": "Bot",
+                            "is_bot": true
+                        })),
+                    )
                 } else {
                     (
                         StatusCode::UNAUTHORIZED,
@@ -249,19 +273,46 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         )
         .route(
             "/api/v4/users/me/teams",
-            get(|| async {
-                Json(json!([
-                    { "id": "mm-team-1", "display_name": "Ops Team" },
-                    { "id": "mm-team-2", "name": "eng" }
-                ]))
+            get(move || {
+                let single = Arc::clone(&single_mm_team_hook);
+                async move {
+                    if *single.lock() {
+                        Json(json!([
+                            { "id": "mmteam00000000000000000001", "name": "ops", "display_name": "Ops Team" }
+                        ]))
+                    } else {
+                        Json(json!([
+                            { "id": "mmteam00000000000000000001", "name": "ops", "display_name": "Ops Team" },
+                            { "id": "mmteam00000000000000000002", "name": "eng", "display_name": "Engineering" }
+                        ]))
+                    }
+                }
             }),
         )
         .route(
             "/api/v4/teams/{team_id}/channels",
-            get(|| async {
-                Json(json!([
-                    { "id": "mm-ch-1", "display_name": "Alerts" }
-                ]))
+            get(|Path(tid): Path<String>| async move {
+                if tid == "mmteam00000000000000000002" {
+                    Json(json!([
+                        { "id": "mm-ch-eng", "name": "eng-alerts", "display_name": "Eng Alerts", "type": "O" }
+                    ]))
+                } else {
+                    Json(json!([
+                        { "id": "mm-ch-1", "name": "alerts", "display_name": "Alerts", "type": "O" }
+                    ]))
+                }
+            }),
+        )
+        .route(
+            "/api/v4/users/me/teams/{team_id}/channels",
+            get(|Path(tid): Path<String>| async move {
+                if tid == "mmteam00000000000000000001" {
+                    Json(json!([
+                        { "id": "mm-ch-priv", "name": "war-room", "display_name": "War Room", "type": "P" }
+                    ]))
+                } else {
+                    Json(json!([]))
+                }
             }),
         )
         .route(
@@ -275,6 +326,16 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
                 async move {
                     sink.lock().push(body);
                     Json(json!({ "id": "post-123" }))
+                }
+            }),
+        )
+        .route(
+            "/api/v4/actions/dialogs/open",
+            post(move |Json(body): Json<Value>| {
+                let sink = Arc::clone(&mattermost_dialogs_hook);
+                async move {
+                    sink.lock().push(body);
+                    Json(json!({ "status": "OK" }))
                 }
             }),
         )
@@ -314,9 +375,38 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
             post(|| async { Json(json!({ "access_token": "ms-token-1", "expires_in": 3600 })) }),
         )
         .route(
-            "/v1.0/teams/{team_id}/channels",
+            "/v1.0/groups",
             get(|| async {
-                Json(json!({ "value": [{ "id": "19:chan1", "displayName": "General" }] }))
+                Json(json!({ "value": [{ "id": "t1", "displayName": "Ops Team" }] }))
+            }),
+        )
+        .route(
+            "/v1.0/teams/{team_id}/channels",
+            get(|Path(tid): Path<String>| async move {
+                if tid == "t1" {
+                    Json(json!({ "value": [{ "id": "19:chan1", "displayName": "General" }] }))
+                } else {
+                    Json(json!({ "value": [] }))
+                }
+            }),
+        )
+        .route(
+            "/v1.0/chats/{chat_id}",
+            get(|Path(cid): Path<String>| async move {
+                match cid.as_str() {
+                    "chat-1" => (
+                        StatusCode::OK,
+                        Json(json!({ "id": "chat-1", "topic": "Refreshed War Room", "chatType": "group" })),
+                    ),
+                    "chat-denied" => (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": { "code": "Forbidden", "message": "Missing ChatSettings.Read.Chat" } })),
+                    ),
+                    _ => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": { "code": "InternalServerError", "message": "boom" } })),
+                    ),
+                }
             }),
         )
         .route(
@@ -324,14 +414,40 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
             post(|| async { Json(json!({ "id": "act-99" })) }),
         )
         .route(
-            "/v2/users/me",
-            get(|headers: HeaderMap| async move {
+            "/oauth/token",
+            post(|headers: HeaderMap| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth.starts_with("Basic ") {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "access_token": "zoom-ok-s2s", "expires_in": 3600 })),
+                    )
+                } else {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "error": "invalid_client" })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v2/users/{host}/meetings",
+            post(|headers: HeaderMap| async move {
                 let auth = headers
                     .get(header::AUTHORIZATION)
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
                 if auth.contains("zoom-ok") {
-                    (StatusCode::OK, Json(json!({ "id": "z1" })))
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({
+                            "id": 987654321,
+                            "join_url": "https://zoom.us/j/987654321"
+                        })),
+                    )
                 } else {
                     (
                         StatusCode::UNAUTHORIZED,
@@ -435,6 +551,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
             client_secret: "zoom-csec".into(),
             tenant_id: None,
         }),
+        zoom_token_url: format!("{mock_base}/oauth/token"),
         zoom_api_base_url: format!("{mock_base}/v2"),
         microsoft_graph_origin: mock_base.clone(),
         ssrf_policy: loopback_policy.clone(),
@@ -443,13 +560,14 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
 
     let base_pg = PlatformDomainState::in_memory();
     let pg_store = crate::pg_store::PgPlatformStore::new(pool.clone(), &base_pg.config);
+    let auth_resolver: Arc<dyn AuthResolver> = Arc::clone(&resolver) as Arc<dyn AuthResolver>;
     let pg_state = Arc::new(PlatformDomainState {
         store: Arc::new(pg_store),
         teams_connect: teams_app,
         oauth_provider: Arc::new(video_oauth),
+        auth_resolver: Some(Arc::clone(&auth_resolver)),
         ..base_pg
     });
-    let auth_resolver: Arc<dyn AuthResolver> = Arc::clone(&resolver) as Arc<dyn AuthResolver>;
     let app = build_router(
         Arc::clone(&pg_state),
         PlatformAuth::new(Arc::clone(&auth_resolver)),
@@ -582,14 +700,27 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // Seed Teams token -> list channels, list chats, send proactive test card succeed!
+    // Seed Teams token with object-keyed `availableChats` (matching Node `MicrosoftTeamsMiscData`)
+    // plus permission-denied and failed group chats -> verify array serialization, Graph refresh,
+    // and strict chat/channel ownership checks (#16568).
+    let teams_misc = json!({
+        "serviceUrl": mock_base,
+        "installedTeams": {
+            "t1": { "id": "t1", "graphTeamId": "t1", "name": "Ops Team" }
+        },
+        "availableChats": {
+            "chat-1": { "id": "chat-1", "name": "Old Name", "chatType": "groupChat", "addedAt": "2026-01-01T00:00:00Z" },
+            "chat-denied": { "id": "chat-denied", "name": "Beta Denied", "chatType": "groupChat", "addedAt": "2026-01-01T00:00:00Z" },
+            "chat-err": { "id": "chat-err", "name": "Gamma Err", "chatType": "groupChat", "addedAt": "2026-01-01T00:00:00Z" }
+        }
+    });
     let _tid = upsert_workspace_project_token(
         &pool,
         project_id,
         "MicrosoftTeams",
         "tenant-1",
         "tok",
-        &json!({ "serviceUrl": mock_base, "availableChats": [{ "id": "chat-1" }] }),
+        &teams_misc,
     )
     .await?;
     // Update same token (covers existing UPDATE branch of upsert_workspace_project_token!)
@@ -599,7 +730,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         "MicrosoftTeams",
         "tenant-1",
         "tok2",
-        &json!({ "serviceUrl": mock_base, "availableChats": [{ "id": "chat-1" }] }),
+        &teams_misc,
     )
     .await?;
     let (st, _, j) = call_route(
@@ -620,18 +751,78 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(j["chats"][0]["id"], json!("chat-1"));
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert!(
+        j["chats"].is_array(),
+        "GET /microsoft-teams/chats must return an array, got: {j}"
+    );
+    assert_eq!(j["chats"].as_array().map(Vec::len), Some(3));
+    // POST /microsoft-teams/chats/refresh refreshes Graph topics & reports denied/failed chats.
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/microsoft-teams/chats/refresh",
+        &owner_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["chatNamePermissionDeniedCount"], json!(1));
+    assert_eq!(j["chatNamePermissionDeniedChatIds"], json!(["chat-denied"]));
+    assert_eq!(j["chatNameFailedCount"], json!(1));
+    assert_eq!(j["chatNameFailedChatIds"], json!(["chat-err"]));
+    assert!(j["chats"].as_array().is_some_and(|arr| arr
+        .iter()
+        .any(|c| c["id"] == "chat-1" && c["name"] == "Refreshed War Room")));
+    // POST /microsoft-teams/chats/test accepts captured chat and rejects foreign chat.
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/microsoft-teams/chats/test",
+        &owner_hdrs,
+        Some(json!({"chatId": "chat-1"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["activityId"], json!("act-99"));
+    let (st, _, _) = call_route(
+        &app,
+        Method::POST,
+        "/api/microsoft-teams/chats/test",
+        &owner_hdrs,
+        Some(json!({"chatId": "19:foreign-tenant-chat@thread.v2"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // POST /microsoft-teams/channels/test accepts owned channel and rejects foreign team/channel.
     let (st, _, j) = call_route(
         &app,
         Method::POST,
         "/api/microsoft-teams/channels/test",
         &owner_hdrs,
-        Some(json!({"channelId": "19:chan1"})),
+        Some(json!({"teamId": "t1", "channelId": "19:chan1"})),
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{j}");
     assert_eq!(j["activityId"], json!("act-99"));
+    let (st, _, _) = call_route(
+        &app,
+        Method::POST,
+        "/api/microsoft-teams/channels/test",
+        &owner_hdrs,
+        Some(json!({"teamId": "t-foreign", "channelId": "19:chan1"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = call_route(
+        &app,
+        Method::POST,
+        "/api/microsoft-teams/channels/test",
+        &owner_hdrs,
+        Some(json!({"teamId": "t1", "channelId": "19:foreign-chan"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // 3. Matrix routes: test (missing fields, 401, 200), connect (missing fields, 401, 200), sign-in-link, auth/user, appservice
     for bad in [json!({}), json!({"homeserverUrl": mock_base})] {
@@ -672,6 +863,9 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["botUserId"], json!("@bot:matrix.test"));
+    assert_eq!(j["roomCount"], json!(2));
+    assert_eq!(j["botDisplayName"], json!("Alice Matrix"));
     assert_eq!(j["userId"], json!("@bot:matrix.test"));
     let (st, _, j) = call_route(
         &app,
@@ -826,7 +1020,128 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     assert_eq!(st, StatusCode::OK, "{j}");
     assert_eq!(j, json!({"processed": 0, "executed": 0, "duplicate": true}));
 
-    // 4. Mattermost routes: list_teams, connect, connected_teams, set_default_team, list_channels, test_channel, account_suggestion, sign_in_link, interactive, dialog
+    // Seed Incident states + Incident linked to Matrix room `!ops:matrix.test` for Appservice & Mattermost interactive tests (#16570).
+    let inc_state_created = Uuid::new_v4();
+    let inc_state_ack = Uuid::new_v4();
+    let inc_state_resolved = Uuid::new_v4();
+    let inc_severity = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission")
+           VALUES ($1, 1, $2, $3, 'ProjectOwner')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+    for (sid, name, order, created, ack, resolved) in [
+        (inc_state_created, "Investigating", 1, true, false, false),
+        (inc_state_ack, "Acknowledged", 2, false, true, false),
+        (inc_state_resolved, "Resolved", 3, false, false, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentState"
+                 ("_id", "version", "projectId", "name", "slug", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "color")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, '#ff0000')"#,
+        )
+        .bind(sid)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("{name}-{}", sid.simple()))
+        .bind(order)
+        .bind(created)
+        .bind(ack)
+        .bind(resolved)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "order", "color")
+           VALUES ($1, 1, $2, 'Critical', $3, 1, '#ff0000')"#,
+    )
+    .bind(inc_severity)
+    .bind(project_id)
+    .bind(format!("crit-{}", inc_severity.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident"
+             ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "postUpdatesToWorkspaceChannels")
+           VALUES ($1, 1, $2, 'API Latency Spike', $3, $4, $5, $6)"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(format!("inc-{}", incident_id.simple()))
+    .bind(inc_state_created)
+    .bind(inc_severity)
+    .bind(json!([{ "id": "!ops:matrix.test", "name": "ops", "workspaceType": "Matrix" }]))
+    .execute(&pool)
+    .await?;
+
+    // Matrix Appservice executes real `!ack`, `!note`, `✅` reaction, and `!help` commands (#16570).
+    let (st, _, j) = call_route(
+        &app,
+        Method::PUT,
+        &format!("/api/matrix/appservice/{project_id}/transactions/t-cmds"),
+        &[("authorization", "Bearer hs-secret-token-123")],
+        Some(json!({
+            "events": [
+                {
+                    "room_id": "!ops:matrix.test",
+                    "sender": "@alice:matrix.test",
+                    "type": "m.room.message",
+                    "content": { "msgtype": "m.text", "body": "!ack" }
+                },
+                {
+                    "room_id": "!ops:matrix.test",
+                    "sender": "@alice:matrix.test",
+                    "type": "m.room.message",
+                    "content": { "msgtype": "m.text", "body": "!note Investigating DB lock" }
+                },
+                {
+                    "room_id": "!ops:matrix.test",
+                    "sender": "@alice:matrix.test",
+                    "type": "m.reaction",
+                    "content": { "m.relates_to": { "key": "✅" } }
+                },
+                {
+                    "room_id": "!ops:matrix.test",
+                    "sender": "@alice:matrix.test",
+                    "type": "m.room.message",
+                    "content": { "msgtype": "m.text", "body": "!help" }
+                }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(
+        j,
+        json!({"processed": 4, "executed": 4, "duplicate": false})
+    );
+    let timeline_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentStateTimeline" WHERE "incidentId" = $1"#,
+    )
+    .bind(incident_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        timeline_count, 2,
+        "Matrix !ack and ✅ should create 2 IncidentStateTimeline rows"
+    );
+    let note_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentInternalNote" WHERE "incidentId" = $1 AND "note" = 'Investigating DB lock'"#,
+    )
+    .bind(incident_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        note_count, 1,
+        "Matrix !note should create an IncidentInternalNote row"
+    );
+
+    // 4. Mattermost routes: list_teams, connect (single-team omit teamId + multi-team), connected_teams, set_default_team, list_channels (?teamId=), test_channel, account_suggestion, sign_in_link, HMAC interactive & dialog (#16569, #16570)
     let (st, _, _) = call_route(
         &app,
         Method::POST,
@@ -854,7 +1169,10 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["bot"]["username"], json!("oneuptime-bot"));
+    assert_eq!(j["bot"]["isBot"], json!(true));
     assert_eq!(j["teams"].as_array().map(Vec::len), Some(2));
+    assert_eq!(j["teams"][0]["displayName"], json!("Ops Team"));
     // Before connect -> list_channels / test_channel / sign_in_link return 400
     let (st, _, _) = call_route(
         &app,
@@ -883,26 +1201,60 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    // Connect Mattermost -> all connected routes succeed!
+    // Multi-team server without teamId -> 400; single-team server without teamId -> auto-selects!
+    let (st, _, _) = call_route(
+        &app,
+        Method::POST,
+        "/api/mattermost/connect",
+        &owner_hdrs,
+        Some(json!({"serverUrl": mock_base, "accessToken": "good-mm"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    *single_mm_team.lock() = true;
     let (st, _, j) = call_route(
         &app,
         Method::POST,
         "/api/mattermost/connect",
         &owner_hdrs,
-        Some(json!({"serverUrl": mock_base, "accessToken": "good-mm", "teamId": "mm-team-1", "teamName": "Ops Team"})),
+        Some(json!({"serverUrl": mock_base, "accessToken": "good-mm"})),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "single-team connect omitting teamId must succeed: {j}"
+    );
+    assert_eq!(j["teamId"], json!("mmteam00000000000000000001"));
+    assert_eq!(j["teamDisplayName"], json!("Ops Team"));
+    assert_eq!(j["botUsername"], json!("oneuptime-bot"));
+    *single_mm_team.lock() = false;
+    // Reconnect on 2-team server with explicit teamId -> all connected routes succeed!
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/mattermost/connect",
+        &owner_hdrs,
+        Some(json!({"serverUrl": mock_base, "accessToken": "good-mm", "teamId": "mmteam00000000000000000001"})),
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{j}");
     let (st, _, j) = call_route(
         &app,
         Method::GET,
-        "/api/mattermost/connected-teams",
+        "/api/mattermost/connected-teams?refresh=true",
         &owner_hdrs,
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(j["teams"][0]["teamId"], json!("mm-team-1"));
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["defaultTeamId"], json!("mmteam00000000000000000001"));
+    assert_eq!(j["isBotInDefaultTeam"], json!(true));
+    assert_eq!(j["areTeamsListed"], json!(true));
+    assert_eq!(j["botUsername"], json!("oneuptime-bot"));
+    assert_eq!(j["teams"][0]["id"], json!("mmteam00000000000000000001"));
+    assert_eq!(j["teams"][0]["displayName"], json!("Ops Team"));
+    assert_eq!(j["teams"][0]["isDefault"], json!(true));
     let (st, _, _) = call_route(
         &app,
         Method::PUT,
@@ -917,11 +1269,23 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         Method::PUT,
         "/api/mattermost/default-team",
         &owner_hdrs,
-        Some(json!({"teamId": "mm-team-1"})),
+        Some(json!({"teamId": "mmteam00000000000000000002"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["defaultTeamId"], json!("mmteam00000000000000000002"));
+    assert_eq!(j["teams"][0]["id"], json!("mmteam00000000000000000002"));
+    assert_eq!(j["teams"][0]["isDefault"], json!(true));
+    // Restore default back to team 1 and verify ?teamId= on GET /mattermost/channels.
+    let (st, _, _) = call_route(
+        &app,
+        Method::PUT,
+        "/api/mattermost/default-team",
+        &owner_hdrs,
+        Some(json!({"teamId": "mmteam00000000000000000001"})),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(j["success"], json!(true));
     let (st, _, j) = call_route(
         &app,
         Method::GET,
@@ -932,6 +1296,19 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     .await?;
     assert_eq!(st, StatusCode::OK, "{j}");
     assert_eq!(j["channels"][0]["id"], json!("mm-ch-1"));
+    assert_eq!(j["channels"][0]["isPrivate"], json!(false));
+    assert_eq!(j["channels"][1]["id"], json!("mm-ch-priv"));
+    assert_eq!(j["channels"][1]["isPrivate"], json!(true));
+    let (st, _, j) = call_route(
+        &app,
+        Method::GET,
+        "/api/mattermost/channels?teamId=mmteam00000000000000000002",
+        &owner_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["channels"][0]["id"], json!("mm-ch-eng"));
     let (st, _, j) = call_route(
         &app,
         Method::POST,
@@ -951,7 +1328,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{j}");
-    assert_eq!(j["suggestion"]["username"], json!("alice"));
+    assert_eq!(j["username"], json!("alice"));
     let (st, _, _) = call_route(
         &app,
         Method::POST,
@@ -984,7 +1361,19 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     assert!(mm_dm["message"]
         .as_str()
         .is_some_and(|s| s.contains("/api/mattermost/auth/user?state=")));
-    let (st, _, _) = call_route(
+    // Link Mattermost user `abcdefghijklmnopqrstuvwxyz` to Alice in PostgreSQL for interactive/dialog tests.
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceUserAuthToken"
+             ("_id", "version", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken", "miscData")
+           VALUES ($1, 1, $2, $3, 'Mattermost', 'abcdefghijklmnopqrstuvwxyz', '', '{}'::jsonb)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    // Unsigned interactive press -> refused with unverified message.
+    let (st, _, j) = call_route(
         &app,
         Method::POST,
         "/api/mattermost/interactive",
@@ -993,6 +1382,71 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(j["ephemeral_text"], json!(MATTERMOST_UNVERIFIED_PRESS));
+    // Signed interactive press -> executes real Incident state transition!
+    let signed_ack_ctx = sign_mattermost_action_context(
+        &pg_state.config.token_signing_key,
+        &MattermostSignedActions {
+            team_id: "mmteam00000000000000000001".to_owned(),
+            channel_id: None,
+            actions: vec![MattermostAction {
+                action_id: "AcknowledgeIncident".to_owned(),
+                value: incident_id.to_string(),
+            }],
+        },
+    )?;
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/mattermost/interactive",
+        &[],
+        Some(json!({
+            "team_id": "mmteam00000000000000000001",
+            "user_id": "abcdefghijklmnopqrstuvwxyz",
+            "context": signed_ack_ctx
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(
+        j["ephemeral_text"],
+        json!("Incident marked as Acknowledged.")
+    );
+    // Signed AddIncidentNote press -> opens Mattermost dialog, then submitting dialog saves real note!
+    let signed_note_ctx = sign_mattermost_action_context(
+        &pg_state.config.token_signing_key,
+        &MattermostSignedActions {
+            team_id: "mmteam00000000000000000001".to_owned(),
+            channel_id: None,
+            actions: vec![MattermostAction {
+                action_id: "AddIncidentNote".to_owned(),
+                value: incident_id.to_string(),
+            }],
+        },
+    )?;
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/mattermost/interactive",
+        &[],
+        Some(json!({
+            "team_id": "mmteam00000000000000000001",
+            "user_id": "abcdefghijklmnopqrstuvwxyz",
+            "trigger_id": "trig-123",
+            "context": signed_note_ctx
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    let opened_dialog = mattermost_dialogs
+        .lock()
+        .last()
+        .cloned()
+        .ok_or("expected Mattermost dialog open request")?;
+    let dialog_state = opened_dialog["dialog"]["state"]
+        .as_str()
+        .ok_or("dialog state")?
+        .to_owned();
     let (st, _, j) = call_route(
         &app,
         Method::POST,
@@ -1003,7 +1457,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(j, json!({}));
-    let (st, _, _) = call_route(
+    let (st, _, j) = call_route(
         &app,
         Method::POST,
         "/api/mattermost/dialog",
@@ -1012,8 +1466,34 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(j["error"], json!(MATTERMOST_UNVERIFIED_PRESS));
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/mattermost/dialog",
+        &[],
+        Some(json!({
+            "team_id": "mmteam00000000000000000001",
+            "user_id": "abcdefghijklmnopqrstuvwxyz",
+            "state": dialog_state,
+            "submission": { "noteType": "private", "note": "Mitigated via failover" }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j, json!({}));
+    let mm_note_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentInternalNote" WHERE "incidentId" = $1 AND "note" = 'Mitigated via failover'"#,
+    )
+    .bind(incident_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        mm_note_count, 1,
+        "Mattermost dialog submit should persist IncidentInternalNote"
+    );
 
-    // 5. VideoCallConnectionAPI: /test (missing id, missing row, Zoom ok & 401) & /zoom-transcript-reconnect
+    // 5. VideoCallConnectionAPI: /test (unsaved CustomLink, unsaved Zoom S2S, saved Zoom OAuth + joinUrl, overlays) & /zoom-transcript-reconnect (#16567)
     let (st, _, _) = call_route(
         &app,
         Method::POST,
@@ -1028,12 +1508,52 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         Method::POST,
         "/api/video-call-connection/test",
         &owner_hdrs,
-        Some(json!({"videoCallConnectionId": Uuid::new_v4().to_string()})),
+        Some(json!({"connectionId": Uuid::new_v4().to_string()})),
     )
     .await?;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
+    // Unsaved CustomLink create-form test returns joinUrl without saving!
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/video-call-connection/test",
+        &owner_hdrs,
+        Some(json!({
+            "provider": "CustomLink",
+            "config": { "joinUrl": "https://meet.acme.test/bridge" },
+            "secrets": {}
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["provider"], json!("CustomLink"));
+    assert_eq!(j["joinUrl"], json!("https://meet.acme.test/bridge"));
+
+    // Unsaved Zoom Server-to-Server OAuth test creates a real test meeting and returns joinUrl!
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/video-call-connection/test",
+        &owner_hdrs,
+        Some(json!({
+            "provider": "Zoom",
+            "config": { "hostEmail": "host@acme.test" },
+            "secrets": {
+                "accountId": "acct-1",
+                "clientId": "cid-1",
+                "clientSecret": "csec-1"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["provider"], json!("Zoom"));
+    assert_eq!(j["joinUrl"], json!("https://zoom.us/j/987654321"));
+
     let future_exp = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    let older_sign_in = (chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339();
+    let newer_sign_in = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
     let ok_zoom_id = Uuid::new_v4();
     let bad_zoom_id = Uuid::new_v4();
     let ok_secrets = encrypt_secret(
@@ -1041,6 +1561,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
             "accessToken": "zoom-ok-tok",
             "refreshToken": "r1",
             "accessTokenExpiresAt": future_exp,
+            "signedInAt": older_sign_in,
             "scope": "meeting:write"
         })
         .to_string(),
@@ -1051,43 +1572,77 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
             "accessToken": "zoom-bad-tok",
             "refreshToken": "r2",
             "accessTokenExpiresAt": future_exp,
+            "signedInAt": newer_sign_in,
             "scope": "meeting:write cloud_recording:read:list_user_recordings"
         })
         .to_string(),
         &pg_state.config.encryption_secret,
     );
-    for (cid, name, sec) in [
-        (ok_zoom_id, "Zoom Missing Scope", ok_secrets),
-        (bad_zoom_id, "Zoom Has Scope", bad_secrets),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "VideoCallConnection"
-                 ("_id", "version", "projectId", "name", "provider", "authMethod", "connectedAccount", "secrets")
-               VALUES ($1, 1, $2, $3, 'Zoom', 'OAuth', 'ops@acme.test', $4)"#,
-        )
-        .bind(cid)
-        .bind(project_id)
-        .bind(name)
-        .bind(sec)
-        .execute(&pool)
-        .await?;
-    }
+    // Insert ok_zoom_id first (only Zoom connection on server -> server does NOT yet grant transcript scopes!)
+    sqlx::query(
+        r#"INSERT INTO "VideoCallConnection"
+             ("_id", "version", "projectId", "name", "provider", "authMethod", "connectedAccount", "secrets")
+           VALUES ($1, 1, $2, 'Zoom Missing Scope', 'Zoom', 'OAuth', 'ops@acme.test', $3)"#,
+    )
+    .bind(ok_zoom_id)
+    .bind(project_id)
+    .bind(&ok_secrets)
+    .execute(&pool)
+    .await?;
+    let (st, _, j) = call_route(
+        &app,
+        Method::GET,
+        "/api/video-call-connection/zoom-transcript-reconnect",
+        &owner_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(
+        j["connections"],
+        json!([]),
+        "must not ask to reconnect before any server Zoom sign-in has transcript scope"
+    );
+
+    // Insert a newer Zoom OAuth connection with transcript scope -> now server capability is proven!
+    sqlx::query(
+        r#"INSERT INTO "VideoCallConnection"
+             ("_id", "version", "projectId", "name", "provider", "authMethod", "connectedAccount", "secrets")
+           VALUES ($1, 1, $2, 'Zoom Has Scope', 'Zoom', 'OAuth', 'ops@acme.test', $3)"#,
+    )
+    .bind(bad_zoom_id)
+    .bind(project_id)
+    .bind(&bad_secrets)
+    .execute(&pool)
+    .await?;
+
     let (st, _, j) = call_route(
         &app,
         Method::POST,
         "/api/video-call-connection/test",
         &owner_hdrs,
-        Some(json!({"videoCallConnectionId": ok_zoom_id.to_string()})),
+        Some(json!({"connectionId": ok_zoom_id.to_string()})),
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{j}");
     assert_eq!(j["ok"], json!(true));
+    assert_eq!(j["joinUrl"], json!("https://zoom.us/j/987654321"));
+    // OAuth connection with secrets overlay is refused with 400.
     let (st, _, _) = call_route(
         &app,
         Method::POST,
         "/api/video-call-connection/test",
         &owner_hdrs,
-        Some(json!({"videoCallConnectionId": bad_zoom_id.to_string()})),
+        Some(json!({"connectionId": ok_zoom_id.to_string(), "secrets": {"clientSecret": "x"}})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = call_route(
+        &app,
+        Method::POST,
+        "/api/video-call-connection/test",
+        &owner_hdrs,
+        Some(json!({"connectionId": bad_zoom_id.to_string()})),
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -1103,6 +1658,10 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     assert_eq!(st, StatusCode::OK, "{j}");
     let conns = j["connections"].as_array().ok_or("connections")?;
     assert_eq!(conns.len(), 1);
-    assert_eq!(conns[0]["connectionId"], json!(ok_zoom_id.to_string()));
+    assert_eq!(conns[0]["_id"], json!(ok_zoom_id.to_string()));
+    assert!(
+        conns[0].get("connectionId").is_none(),
+        "zoom-transcript-reconnect must emit _id matching VideoCallApi.ts"
+    );
     Ok(())
 }
