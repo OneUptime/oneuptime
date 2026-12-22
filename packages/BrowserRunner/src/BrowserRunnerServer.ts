@@ -145,11 +145,27 @@ export interface BrowserRunnerServerOptions {
   key: string;
   run: (request: BrowserRunRequest) => Promise<BrowserRunResponse>;
   maxScriptTimeoutInMs: number;
+  /*
+   * Effective concurrent synthetic check limit exposed on GET/HEAD /healthz
+   * and via `x-browser-runner-concurrency` so `ou-probe` syncs its own cap.
+   */
+  concurrency?: number | undefined;
 }
 
 export function createBrowserRunnerServer(
   options: BrowserRunnerServerOptions,
 ): http.Server {
+  const concurrency: number | undefined =
+    typeof options.concurrency === "number" &&
+    Number.isSafeInteger(options.concurrency) &&
+    options.concurrency >= 1
+      ? options.concurrency
+      : undefined;
+  const concurrencyHeaders: http.OutgoingHttpHeaders =
+    concurrency !== undefined
+      ? { "x-browser-runner-concurrency": String(concurrency) }
+      : {};
+
   const server: http.Server = http.createServer(
     (req: http.IncomingMessage, res: http.ServerResponse) => {
       const url: string = (req.url || "").split("?")[0] || "";
@@ -158,7 +174,14 @@ export function createBrowserRunnerServer(
         url === "/healthz" &&
         (req.method === "GET" || req.method === "HEAD")
       ) {
-        send(res, 200, { status: "ok" });
+        send(
+          res,
+          200,
+          concurrency !== undefined
+            ? { status: "ok", concurrency }
+            : { status: "ok" },
+          concurrencyHeaders,
+        );
         return;
       }
 
@@ -211,7 +234,7 @@ export function createBrowserRunnerServer(
             return;
           }
 
-          send(res, 200, await options.run(request));
+          send(res, 200, await options.run(request), concurrencyHeaders);
         })
         .catch((error: unknown) => {
           logger.error(error);
@@ -279,6 +302,7 @@ export async function startBrowserRunner(
       return browserRun.run(request);
     },
     maxScriptTimeoutInMs: settings.maxScriptTimeoutInMs,
+    concurrency: settings.memoryBudget.concurrency,
   });
 
   await new Promise<void>(

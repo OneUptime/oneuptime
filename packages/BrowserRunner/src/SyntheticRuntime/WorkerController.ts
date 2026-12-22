@@ -191,6 +191,13 @@ export interface WorkerControllerOptions {
    */
   totpSecrets?: TotpSecrets | undefined;
   /*
+   * Optional callback invoked with the one-time codes issued during this run
+   * before they are masked out of the returned SandboxExecutionResult, so the
+   * enclosing browser runner can report them to the probe for retry-history
+   * redaction without placing raw codes on SandboxExecutionResult itself.
+   */
+  onTotpCodesIssued?: ((codes: Array<string>) => void) | undefined;
+  /*
    * The check's egress proxy (SyntheticBrowser starts it with the browser):
    * the script's axios goes through it, held to the probe's egress policy,
    * as the browser's requests are. Without one, the run starts one of its
@@ -430,6 +437,7 @@ export default class WorkerController {
               scriptError: `Synthetic monitor script timed out after ${options.timeoutInMs} ms.`,
             },
             totpCodes,
+            options.onTotpCodesIssued,
           );
         }
       }
@@ -460,6 +468,7 @@ export default class WorkerController {
               : undefined,
         },
         totpCodes,
+        options.onTotpCodesIssued,
       );
     } finally {
       if (timeout) {
@@ -501,6 +510,7 @@ export default class WorkerController {
   private static withoutTotpCodes(
     result: SandboxExecutionResult,
     totpCodes: TotpCodeIssuer,
+    onTotpCodesIssued?: ((codes: Array<string>) => void) | undefined,
   ): SandboxExecutionResult {
     const waitedInMs: number = totpCodes.getWaitedInMs();
     const reported: SandboxExecutionResult =
@@ -510,6 +520,8 @@ export default class WorkerController {
     if (codes.length === 0) {
       return reported;
     }
+
+    onTotpCodesIssued?.([...codes]);
 
     const screenshots: Record<string, Buffer> = {};
 

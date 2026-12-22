@@ -83,6 +83,7 @@ pub struct TotpParameters {
     pub secret: String,
     pub algorithm: String,
     pub digits: u32,
+    #[serde(rename = "periodInSeconds", alias = "period")]
     pub period: u32,
 }
 
@@ -96,9 +97,9 @@ impl std::fmt::Debug for TotpParameters {
     }
 }
 
-/// Parses a stored TOTP secret (either JSON `{secret, algorithm, digits, period}`,
-/// an `otpauth://totp/...` URI, or a bare RFC 4648 base32 setup key) into canonical
-/// [`TotpParameters`] (`TotpSecret.readTotpSecret`).
+/// Parses a stored TOTP secret (either JSON `{secret, algorithm, digits, periodInSeconds}`,
+/// legacy `{..., period}`, an `otpauth://totp/...` URI, or a bare RFC 4648 base32 setup key)
+/// into canonical [`TotpParameters`] (`TotpSecret.readTotpSecret`).
 pub fn read_totp_secret(raw: &str) -> Option<TotpParameters> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 8192 {
@@ -169,7 +170,7 @@ fn normalize_base32(input: &str) -> Option<String> {
         .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r' | '-' | '='))
         .map(|c| c.to_ascii_uppercase())
         .collect();
-    if cleaned.len() < 8 || cleaned.len() > 256 {
+    if cleaned.len() < 8 || cleaned.len() > 512 {
         return None;
     }
     BASE32_NOPAD.decode(cleaned.as_bytes()).ok()?;
@@ -190,7 +191,7 @@ fn normalize_totp_digits(digits: u32) -> Option<u32> {
 }
 
 fn normalize_totp_period(period: u32) -> Option<u32> {
-    (1..=300).contains(&period).then_some(period)
+    (1..=3600).contains(&period).then_some(period)
 }
 
 /// Short-TTL bounded in-process cache of resolved monitor secrets (`MonitorSecretService`).
@@ -1207,6 +1208,8 @@ mod tests {
         assert_eq!(parsed_body["otp"], "{{monitorSecrets.Mfa}}");
         assert_eq!(step["totpSecrets"]["Mfa"]["secret"], "JBSWY3DPEHPK3PXP");
         assert_eq!(step["totpSecrets"]["Mfa"]["digits"], 6);
+        assert_eq!(step["totpSecrets"]["Mfa"]["periodInSeconds"], 30);
+        assert!(step["totpSecrets"]["Mfa"].get("period").is_none());
         assert!(step["secretValuesToHide"]
             .as_array()
             .is_some_and(|arr| arr.contains(&json!("sk_live_12345"))));
@@ -1238,6 +1241,41 @@ mod tests {
         );
         // HOTP is rejected.
         assert!(read_totp_secret("otpauth://hotp/ACME?secret=JBSWY3DPEHPK3PXP").is_none());
+
+        // Stored JSON with canonical `periodInSeconds` up to 3600s and legacy `period` alias.
+        let json_canonical = read_totp_secret(
+            r#"{"secret":"JBSWY3DPEHPK3PXP","algorithm":"SHA512","digits":8,"periodInSeconds":3600}"#,
+        );
+        assert_eq!(
+            json_canonical,
+            Some(TotpParameters {
+                secret: "JBSWY3DPEHPK3PXP".to_string(),
+                algorithm: "SHA512".to_string(),
+                digits: 8,
+                period: 3600,
+            })
+        );
+        let json_legacy = read_totp_secret(
+            r#"{"secret":"JBSWY3DPEHPK3PXP","algorithm":"SHA1","digits":6,"period":600}"#,
+        );
+        assert_eq!(
+            json_legacy,
+            Some(TotpParameters {
+                secret: "JBSWY3DPEHPK3PXP".to_string(),
+                algorithm: "SHA1".to_string(),
+                digits: 6,
+                period: 600,
+            })
+        );
+        // Period above 3600s or 0 is rejected.
+        assert!(read_totp_secret(
+            r#"{"secret":"JBSWY3DPEHPK3PXP","algorithm":"SHA1","digits":6,"periodInSeconds":3601}"#
+        )
+        .is_none());
+        assert!(read_totp_secret(
+            r#"{"secret":"JBSWY3DPEHPK3PXP","algorithm":"SHA1","digits":6,"periodInSeconds":0}"#
+        )
+        .is_none());
     }
 
     /// A secret of letters of more than one byte is no setup key and no link: it is none.
