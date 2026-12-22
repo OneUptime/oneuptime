@@ -30,9 +30,9 @@ pub fn register_network_hooks_with_plans(
         "NetworkAlertPolicy",
         Arc::new(NetworkAlertPolicyHooks::new(plans)),
     )?;
-    registry.register(
+    registry.register_additional(
         "NetworkDeviceDiscoveryScan",
-        Arc::new(NetworkDiscoveryScanHooks),
+        Arc::new(NetworkDiscoveryScanHooks::default()),
     )?;
     Ok(())
 }
@@ -932,35 +932,5 @@ impl ModelHooks for NetworkAlertPolicyHooks {
             engine.delete_monitors_of_policy(pid).await;
         }
         Ok(())
-    }
-}
-
-/// `ModelHooks` for `"NetworkDeviceDiscoveryScan"` resetting scan status to `Pending`
-/// whenever its CIDR or probe changes so the probe re-runs it cleanly (`#14429`).
-#[derive(Debug, Default)]
-pub struct NetworkDiscoveryScanHooks;
-
-#[async_trait]
-impl ModelHooks for NetworkDiscoveryScanHooks {
-    async fn on_before_update(
-        &self,
-        _ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        if (update_by.data.contains_key("cidr") || update_by.data.contains_key("probeId"))
-            && !update_by.data.contains_key("status")
-        {
-            update_by
-                .data
-                .insert("status".to_string(), json!("Pending"));
-            update_by
-                .data
-                .insert("statusMessage".to_string(), Value::Null);
-            update_by.data.insert("startedAt".to_string(), Value::Null);
-            update_by
-                .data
-                .insert("completedAt".to_string(), Value::Null);
-        }
-        Ok(OnUpdate::new(update_by))
     }
 }

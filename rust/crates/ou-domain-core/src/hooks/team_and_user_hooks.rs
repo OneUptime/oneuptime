@@ -1,6 +1,7 @@
 //! TeamHooks, TeamPermissionHooks, and MonitorTemplateHooks.
 
 use super::*;
+use ou_wire::LIMIT_MAX;
 
 /// `Team` hooks (Node's `TeamService`):
 /// - Enforces SCIM Push Groups lock on create and delete for non-root callers.
@@ -825,4 +826,152 @@ impl ModelHooks for MonitorTemplateHooks {
         }
         Ok(OnUpdate::new(update_by))
     }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select: Map<String, Value> = [
+            ("_id".to_string(), Value::Bool(true)),
+            ("templateName".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+        ]
+        .into_iter()
+        .collect();
+        let templates = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+
+        for template in &templates {
+            assert_nothing_provisions_from_monitor_template(&ctx, template).await?;
+        }
+
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Refuses deleting a `MonitorTemplate` while any `NetworkAlertPolicy` or
+/// `NetworkDeviceAutoImportRule` references it (`MonitorTemplateService.assertNothingProvisionsFrom`).
+async fn assert_nothing_provisions_from_monitor_template(
+    ctx: &HookContext<'_>,
+    template: &PgRow,
+) -> Result<(), DbError> {
+    let Some(template_id) = template.get("_id").and_then(relation_id::read) else {
+        return Ok(());
+    };
+    let Some(project_id) = template.get("projectId").and_then(relation_id::read) else {
+        return Ok(());
+    };
+    let template_name = template
+        .get("templateName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("This monitor template");
+
+    let ref_select: Map<String, Value> = [
+        ("_id".to_string(), Value::Bool(true)),
+        ("name".to_string(), Value::Bool(true)),
+    ]
+    .into_iter()
+    .collect();
+    let root = InteractionProps::root_no_hooks();
+
+    if let Some(policy_table) = find_table("NetworkAlertPolicy") {
+        let mut query = Map::new();
+        query.insert("projectId".to_string(), Value::String(project_id.clone()));
+        query.insert(
+            "monitorTemplateId".to_string(),
+            Value::String(template_id.clone()),
+        );
+        let policies = ctx
+            .service
+            .find_by(
+                policy_table,
+                query,
+                Some(&ref_select),
+                None,
+                0,
+                LIMIT_MAX,
+                &root,
+                false,
+            )
+            .await?
+            .rows;
+        if !policies.is_empty() {
+            let count = policies.len();
+            let noun = if count == 1 { "policy" } else { "policies" };
+            let pronoun = if count == 1 { "it" } else { "them" };
+            let names = describe_provisioning_names(&policies);
+            return Err(DbError::BadData(format!(
+                "{template_name} is used by {count} network alert {noun} ({names}). Point {pronoun} at another template, or delete {pronoun}, before deleting this template."
+            )));
+        }
+    }
+
+    if let Some(rule_table) = find_table("NetworkDeviceAutoImportRule") {
+        let mut query = Map::new();
+        query.insert("projectId".to_string(), Value::String(project_id));
+        query.insert("monitorTemplateId".to_string(), Value::String(template_id));
+        let rules = ctx
+            .service
+            .find_by(
+                rule_table,
+                query,
+                Some(&ref_select),
+                None,
+                0,
+                LIMIT_MAX,
+                &root,
+                false,
+            )
+            .await?
+            .rows;
+        if !rules.is_empty() {
+            let count = rules.len();
+            let noun = if count == 1 { "rule" } else { "rules" };
+            let target = if count == 1 {
+                "that rule"
+            } else {
+                "those rules"
+            };
+            let names = describe_provisioning_names(&rules);
+            return Err(DbError::BadData(format!(
+                "{template_name} is used by {count} network device auto-import {noun} ({names}). Clear it from {target} before deleting this template, or devices they import will have no monitor."
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// Formats up to 3 referencing policy/rule names matching `MonitorTemplateService.describeNames`.
+fn describe_provisioning_names(rows: &[PgRow]) -> String {
+    const MAX_NAMED: usize = 3;
+    let names: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            row.get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| row.get("_id").and_then(relation_id::read))
+                .unwrap_or_else(|| "unnamed".to_string())
+        })
+        .collect();
+    if names.len() <= MAX_NAMED {
+        if let [only] = names.as_slice() {
+            return only.clone();
+        }
+        if let Some((last, head)) = names.split_last() {
+            return format!("{} and {last}", head.join(", "));
+        }
+        return String::new();
+    }
+    format!(
+        "{} and {} more",
+        names[..MAX_NAMED].join(", "),
+        names.len() - MAX_NAMED
+    )
 }

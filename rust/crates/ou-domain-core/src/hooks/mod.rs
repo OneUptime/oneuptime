@@ -9,6 +9,8 @@
 
 mod delete_guards;
 mod project_hooks;
+mod site_type_hierarchy;
+mod snmp_oid_validation;
 mod team_and_user_hooks;
 mod team_member_hooks;
 mod views_timelines;
@@ -274,6 +276,7 @@ pub fn register_model_hooks_with_billing_and_limits(
     let analytics_pool = billing.pool.clone();
     let saas_analytics = Arc::clone(&billing.saas_analytics);
     let operator_slack = billing.operator_slack.clone();
+    let cache = billing.cache.clone();
     registry.register("File", Arc::new(FileHooks::from_process_env()))?;
     registry.register(
         "Project",
@@ -320,7 +323,7 @@ pub fn register_model_hooks_with_billing_and_limits(
     // Wire connection & credential hooks (`cloud_parity.rs`), then compose
     // delete-guard, cascade, and icon-publishing hooks on top via `register_additional`.
     crate::cloud_parity::register_connection_and_credential_hooks(registry)?;
-    register_delete_and_media_hooks(registry)?;
+    register_delete_and_media_hooks_with_cache(registry, cache)?;
     register_product_analytics_hooks(registry, analytics_pool, saas_analytics)?;
     Ok(())
 }
@@ -331,9 +334,16 @@ pub fn register_model_hooks_with_billing_and_limits(
 pub fn register_delete_and_media_hooks(
     registry: &mut PgHookRegistry,
 ) -> Result<(), HookRegistryError> {
+    register_delete_and_media_hooks_with_cache(registry, None)
+}
+
+fn register_delete_and_media_hooks_with_cache(
+    registry: &mut PgHookRegistry,
+    cache: Option<Arc<dyn CacheBackend>>,
+) -> Result<(), HookRegistryError> {
     registry.register_additional(
         "NetworkSnmpCredentialProfile",
-        Arc::new(NetworkSnmpCredentialProfileDeleteHooks),
+        Arc::new(NetworkSnmpCredentialProfileDeleteHooks::new(cache.clone())),
     )?;
     registry.register_additional(
         "NetworkDeviceOidTemplate",
@@ -341,7 +351,11 @@ pub fn register_delete_and_media_hooks(
     )?;
     registry.register_additional(
         "IncomingRequestSecret",
-        Arc::new(IncomingRequestSecretGuardHooks),
+        Arc::new(IncomingRequestSecretGuardHooks::new(cache.clone())),
+    )?;
+    registry.register_additional(
+        "NetworkDeviceDiscoveryScan",
+        Arc::new(crate::network_parity::NetworkDiscoveryScanWakeProbeHooks::new(cache)),
     )?;
     registry.register_additional("NetworkSiteType", Arc::new(NetworkSiteTypeDeleteHooks))?;
     registry.register_additional("NetworkSite", Arc::new(NetworkSiteDeleteHooks))?;

@@ -30,10 +30,12 @@ pub(super) use std::net::IpAddr;
 pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
 
+mod discovery_scan_hooks;
 mod hooks;
 #[cfg(test)]
 mod tests;
 
+pub use discovery_scan_hooks::{NetworkDiscoveryScanHooks, NetworkDiscoveryScanWakeProbeHooks};
 pub use hooks::*;
 
 /// Maximum depth of a `NetworkSite` hierarchy (`1 + 13 * 37 = 482 <= 500` chars).
