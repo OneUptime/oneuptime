@@ -474,4 +474,43 @@ mod tests {
             assert!(refused.is_some_and(|said| said.contains(why)), "{given}");
         }
     }
+
+    #[test]
+    fn splunk_settings_and_remediations_cover_all_branches() {
+        for (url, tok, user, pass) in [
+            ("", "", "", ""),
+            ("https://splunk.example.com:8089", "", "", ""),
+            ("https://splunk.example.com:8089", "", "", "pw"),
+            ("https://splunk.example.com:8089", "", "alice", ""),
+        ] {
+            let mut config = serde_json::Map::new();
+            config.insert("url".into(), json!(url));
+            config.insert("username".into(), json!(user));
+            let mut secrets = serde_json::Map::new();
+            secrets.insert("apiToken".into(), json!(tok));
+            secrets.insert("password".into(), json!(pass));
+            let s = ConnectorSettings {
+                provider: Provider::SplunkEnterpriseSecurity,
+                config,
+                secrets,
+                alerting_only: false,
+                blocking: None,
+            };
+            assert!(Settings::read(&s).is_err());
+        }
+        for err in [
+            ConnectorError::new("a").with_status(401),
+            ConnectorError::new("a").with_status(403),
+            ConnectorError::new("a").with_status(404),
+            ConnectorError::new("a").with_status(429),
+            ConnectorError::new("a").with_status(400),
+            ConnectorError::new("rejected by Splunk"),
+            ConnectorError::new("did not complete"),
+            ConnectorError::new("non-JSON body"),
+            ConnectorError::new("other"),
+        ] {
+            assert!(!sign_in_remediation(&err).is_empty());
+            assert!(!search_remediation(&err).is_empty());
+        }
+    }
 }

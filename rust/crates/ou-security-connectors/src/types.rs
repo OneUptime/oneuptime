@@ -447,3 +447,85 @@ pub trait SecurityEventConnector: Send + Sync + fmt::Debug {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::Provider;
+    use serde_json::json;
+
+    #[derive(Debug)]
+    struct MinimalConnector;
+
+    #[async_trait]
+    impl SecurityEventConnector for MinimalConnector {
+        fn validate_settings(&self, _settings: &ConnectorSettings) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+
+        async fn test_connection(
+            &self,
+            _settings: &ConnectorSettings,
+            _options: &TestOptions,
+        ) -> TestResult {
+            TestResult::default()
+        }
+
+        async fn fetch_events(
+            &self,
+            _settings: &ConnectorSettings,
+            _window: FetchWindow,
+            _options: &FetchOptions,
+        ) -> Result<FetchResult, ConnectorError> {
+            Ok(FetchResult::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn types_helpers_debug_and_trait_defaults_behave_as_documented() {
+        let mut values = Map::new();
+        values.insert("nullKey".to_owned(), Value::Null);
+        values.insert("numKey".to_owned(), json!(42));
+        values.insert("trueStr".to_owned(), json!("true"));
+        values.insert("falseStr".to_owned(), json!("false"));
+        values.insert("otherStr".to_owned(), json!("maybe"));
+
+        assert_eq!(setting_text(&values, "nullKey"), "");
+        assert_eq!(setting_text(&values, "numKey"), "42");
+        assert!(setting_switch(&values, "trueStr", false));
+        assert!(!setting_switch(&values, "falseStr", true));
+        assert!(setting_switch(&values, "otherStr", true));
+
+        let settings = ConnectorSettings {
+            provider: Provider::OktaSystemLog,
+            config: values,
+            secrets: Map::new(),
+            alerting_only: true,
+            blocking: Some(BlockingSettings {
+                project_id: "p1".to_owned(),
+                zone_ids: vec!["z1".to_owned()],
+            }),
+        };
+        let debug = format!("{settings:?}");
+        assert!(debug.contains("ConnectorSettings"));
+        assert!(debug.contains("OktaSystemLog"));
+
+        let err = ConnectorError::new("boom").with_summary(FetchFailureSummary {
+            warnings: vec!["w".to_owned()],
+            request_count: 1,
+            fetched_count: 3,
+            details: Some(Map::new()),
+        });
+        assert_eq!(err.summary().map(|s| s.fetched_count), Some(3));
+
+        let minimal = MinimalConnector;
+        assert_eq!(minimal.fetch_budget(), FetchBudget::default());
+        assert_eq!(
+            minimal
+                .list_field_choices(&settings, Duration::from_secs(1))
+                .await
+                .ok(),
+            Some(None)
+        );
+    }
+}

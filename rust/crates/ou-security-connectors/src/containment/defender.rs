@@ -352,3 +352,97 @@ impl DefenderResponseClient {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, FakeApi};
+
+    #[tokio::test]
+    async fn defender_response_client_covers_errors_404_and_isolation_ordering() {
+        assert_eq!(
+            portal_host_for_cloud("public"),
+            "https://security.microsoft.com"
+        );
+        assert_eq!(
+            portal_host_for_cloud("usgov"),
+            "https://security.microsoft.us"
+        );
+
+        let api = FakeApi::new(|req, _| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                return Ok(answer(200, &json!({ "access_token": "def-tok" })));
+            }
+            if req.url.contains("/api/machines?") {
+                if req.url.contains("missing") {
+                    return Ok(answer(404, &json!({})));
+                }
+                if req.url.contains("forbidden") {
+                    return Ok(answer(403, &json!({ "error": { "message": "denied" } })));
+                }
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "value": [
+                            "not-an-object",
+                            { "id": "m1", "computerDnsName": "web-1.corp.local" },
+                            { "id": "m2", "computerDnsName": "web-10.corp.local" }
+                        ]
+                    }),
+                ));
+            }
+            if req.url.contains("/api/machineactions") {
+                if req.url.contains("bad-machine") {
+                    return Ok(answer(403, &json!({ "error": { "message": "no read" } })));
+                }
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "value": [
+                            "not-an-object",
+                            { "type": "RunAntiVirusScan", "status": "Succeeded" },
+                            { "type": "Isolate", "status": "Failed", "lastUpdateDateTimeUtc": "2026-04-02T00:00:00Z" },
+                            { "type": "Isolate", "status": "Succeeded", "creationDateTimeUtc": "2026-04-01T10:00:00Z" },
+                            { "type": "Unisolate", "status": "Succeeded", "lastUpdateDateTimeUtc": "2026-04-01T12:00:00Z" }
+                        ]
+                    }),
+                ));
+            }
+            Ok(answer(
+                403,
+                &json!({ "error": { "message": "no isolate" } }),
+            ))
+        });
+
+        assert!(DefenderResponseClient::new(
+            "t".into(),
+            "c".into(),
+            "s".into(),
+            "mars",
+            api.clone()
+        )
+        .is_err());
+
+        let client =
+            DefenderResponseClient::new("t".into(), "c".into(), "s".into(), "usgov", api).ok();
+        assert!(client.is_some());
+        if let Some(client) = client {
+            assert!(format!("{client:?}").contains("DefenderResponseClient"));
+            assert_eq!(client.find_machines("missing").await.ok(), Some(Vec::new()));
+            assert!(client.find_machines("forbidden").await.is_err());
+            let found = client.find_machines("web-1").await.ok().unwrap_or_default();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].id, "m1");
+
+            assert!(client.get_isolation("bad-machine").await.is_err());
+            let iso = client.get_isolation("m1").await.ok().flatten();
+            assert!(iso.is_some_and(|st| !st.is_isolated && st.since.is_some()));
+
+            assert!(client
+                .isolate_machine("m1", DefenderIsolationType::Selective, "test")
+                .await
+                .is_err());
+            assert!(client.release_machine("m1", "test").await.is_err());
+        }
+    }
+}

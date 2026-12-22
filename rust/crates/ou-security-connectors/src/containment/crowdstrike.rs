@@ -277,3 +277,92 @@ impl CrowdStrikeResponseClient {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, FakeApi};
+
+    #[tokio::test]
+    async fn crowdstrike_response_client_handles_errors_empty_ids_and_bad_cloud() {
+        assert_eq!(
+            falcon_console_url("us-1"),
+            Some("https://falcon.crowdstrike.com")
+        );
+        assert_eq!(
+            falcon_console_url("us-2"),
+            Some("https://falcon.us-2.crowdstrike.com")
+        );
+        assert_eq!(
+            falcon_console_url("eu-1"),
+            Some("https://falcon.eu-1.crowdstrike.com")
+        );
+        assert_eq!(
+            falcon_console_url("us-gov-1"),
+            Some("https://falcon.laggar.gcw.crowdstrike.com")
+        );
+        assert_eq!(falcon_console_url("unknown"), None);
+
+        let api = FakeApi::new(|req, _| {
+            if req.url.ends_with("/oauth2/token") {
+                return Ok(answer(200, &json!({ "access_token": "cs-tok" })));
+            }
+            if req.url.contains("/devices/queries/devices/v1") {
+                return Ok(answer(403, &json!({ "errors": [{ "message": "denied" }] })));
+            }
+            if req.url.contains("/devices/entities/devices/v2") {
+                if req.url.contains("ids=bad") {
+                    return Ok(answer(
+                        403,
+                        &json!({ "errors": [{ "message": "no read" }] }),
+                    ));
+                }
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "resources": [
+                            "not-an-object",
+                            { "device_id": "", "status": "normal" },
+                            { "device_id": "dev-1", "status": "CONTAINED" }
+                        ]
+                    }),
+                ));
+            }
+            Ok(answer(
+                403,
+                &json!({ "errors": [{ "message": "no write" }] }),
+            ))
+        });
+
+        assert!(
+            CrowdStrikeResponseClient::new("mars", "id".into(), "sec".into(), api.clone()).is_err()
+        );
+
+        let client = CrowdStrikeResponseClient::new("us-1", "id".into(), "sec".into(), api).ok();
+        assert!(client.is_some());
+        if let Some(client) = client {
+            assert!(format!("{client:?}").contains("CrowdStrikeResponseClient"));
+            assert!(client.find_device_ids("web-1").await.is_err());
+            assert_eq!(
+                client.get_containment_statuses(&[]).await.ok(),
+                Some(Vec::new())
+            );
+            assert!(client
+                .get_containment_statuses(&["bad".to_owned()])
+                .await
+                .is_err());
+            let statuses = client
+                .get_containment_statuses(&["dev-1".to_owned()])
+                .await
+                .ok()
+                .unwrap_or_default();
+            assert_eq!(statuses.len(), 1);
+            assert_eq!(statuses[0].status, "contained");
+            assert!(client.contain_devices(&["dev-1".to_owned()]).await.is_err());
+            assert!(client
+                .lift_containment(&["dev-1".to_owned()])
+                .await
+                .is_err());
+        }
+    }
+}

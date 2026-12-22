@@ -100,3 +100,76 @@ pub(crate) fn check_key(
         Err(_) => refuse(unreadable),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rcgen::generate_simple_self_signed;
+
+    #[test]
+    fn pem_validation_covers_oversized_encrypted_cert_in_key_and_mismatch_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            certificates("-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"),
+            Err(Problem::HoldsAKey)
+        );
+        let huge = "a".repeat(MAX_LENGTH + 1);
+        assert_eq!(certificates(&huge), Err(Problem::TooLong));
+        assert_eq!(certificates("not a cert"), Err(Problem::NotACertificate));
+
+        let first = generate_simple_self_signed(vec!["one.example".to_owned()])?;
+        let second = generate_simple_self_signed(vec!["two.example".to_owned()])?;
+        let first_certs = certificates(&first.cert.pem())
+            .map_err(|p| format!("unexpected cert problem: {p:?}"))?;
+
+        assert!(check_key(
+            &first.signing_key.serialize_pem(),
+            "Key",
+            first_certs.clone(),
+            "Certificate"
+        )
+        .is_ok());
+        assert!(check_key(&huge, "Key", first_certs.clone(), "Certificate").is_err());
+        assert!(check_key(
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\nabc\n-----END ENCRYPTED PRIVATE KEY-----",
+            "Key",
+            first_certs.clone(),
+            "Certificate"
+        )
+        .is_err());
+        assert!(check_key(
+            "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nabc\n-----END RSA PRIVATE KEY-----",
+            "Key",
+            first_certs.clone(),
+            "Certificate"
+        )
+        .is_err());
+        assert!(check_key(
+            &format!(
+                "{}\n{}",
+                first.cert.pem(),
+                first.signing_key.serialize_pem()
+            ),
+            "Key",
+            first_certs.clone(),
+            "Certificate"
+        )
+        .is_err());
+        assert!(check_key("no key here", "Key", first_certs.clone(), "Certificate").is_err());
+        assert!(check_key(
+            "-----BEGIN PRIVATE KEY-----\n!!!not-base64!!!\n-----END PRIVATE KEY-----",
+            "Key",
+            first_certs.clone(),
+            "Certificate"
+        )
+        .is_err());
+        let mismatch = check_key(
+            &second.signing_key.serialize_pem(),
+            "Key",
+            first_certs,
+            "Client certificate",
+        );
+        assert!(mismatch.is_err_and(|e| e.message().contains("Client certificate")));
+        Ok(())
+    }
+}

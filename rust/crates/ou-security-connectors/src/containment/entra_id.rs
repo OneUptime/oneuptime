@@ -614,3 +614,147 @@ impl EntraIdResponseClient {
         Ok(EntraIdContainmentOutcome::Done)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, FakeApi};
+
+    #[tokio::test]
+    async fn entra_id_response_client_covers_clouds_lookups_readback_and_errors(
+    ) -> Result<(), String> {
+        assert!(entra_id_user_url("public", "u-1").is_some());
+        assert!(entra_id_user_url("usgov", "u-1").is_none());
+        assert!(hosts_for("gcc").is_some());
+        assert!(hosts_for("usgov").is_some());
+        assert!(hosts_for("dod").is_some());
+        assert!(hosts_for("mars").is_none());
+        assert_eq!(read_directory_object(&json!("not-an-obj")).id, "");
+
+        let api = FakeApi::new(|req, _| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                return Ok(answer(200, &json!({ "access_token": "entra-tok" })));
+            }
+            if req.url.contains("/v1.0/users/missing") {
+                return Ok(answer(404, &json!({})));
+            }
+            if req.url.contains("/v1.0/users/dup%40acme.test") {
+                return Ok(answer(404, &json!({})));
+            }
+            if req.url.contains("/v1.0/users/none%40acme.test") {
+                return Ok(answer(404, &json!({})));
+            }
+            if req.url.contains("/v1.0/users/err%40acme.test") {
+                return Ok(answer(404, &json!({})));
+            }
+            if req.url.contains("/v1.0/users/no-id") {
+                return Ok(answer(200, &json!({ "userPrincipalName": "a@b.test" })));
+            }
+            if req.url.contains("/v1.0/users/denied") {
+                return Ok(answer(403, &json!({ "error": { "message": "denied" } })));
+            }
+            if req.url.contains("/v1.0/users?$filter=") {
+                if req.url.contains("dup%40acme.test") {
+                    return Ok(answer(
+                        200,
+                        &json!({ "value": [{ "id": "1" }, { "id": "2" }] }),
+                    ));
+                }
+                if req.url.contains("none%40acme.test") {
+                    return Ok(answer(200, &json!({ "value": [] })));
+                }
+                return Ok(answer(500, &json!({ "error": { "message": "boom" } })));
+            }
+            if req.url.contains("signInSessionsValidFromDateTime") {
+                return Ok(answer(403, &json!({ "error": { "message": "forbidden" } })));
+            }
+            if req.url.contains("/applications/missing") {
+                return Ok(answer(404, &json!({})));
+            }
+            if req.url.contains("/servicePrincipals/err") {
+                return Ok(answer(403, &json!({ "error": { "message": "forbidden" } })));
+            }
+            if req.url.contains("/applications/app-1") {
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "passwordCredentials": [{ "keyId": "KEY-A" }],
+                        "keyCredentials": [{ "keyId": "KEY-B" }]
+                    }),
+                ));
+            }
+            if req.url.contains("/revokeSignInSessions") {
+                return Ok(answer(403, &json!({ "error": { "message": "no revoke" } })));
+            }
+            if req.method == Method::PATCH {
+                return Ok(answer(403, &json!({ "error": { "message": "no toggle" } })));
+            }
+            Ok(answer(401, &json!({ "error": { "message": "unauth" } })))
+        });
+
+        assert!(EntraIdResponseClient::new(
+            "t".into(),
+            "c".into(),
+            "s".into(),
+            "mars",
+            api.clone()
+        )
+        .is_err());
+        let client = EntraIdResponseClient::new("t".into(), "c".into(), "s".into(), "dod", api)
+            .map_err(|e| e.message().to_owned())?;
+        assert!(format!("{client:?}").contains("EntraIdResponseClient"));
+        assert!(client.find_user("  ").await.ok().flatten().is_none());
+        assert!(client.find_user("missing").await.ok().flatten().is_none());
+        assert!(client.find_user("no-id").await.is_err());
+        assert!(client.find_user("denied").await.is_err());
+        assert!(client
+            .find_user("none@acme.test")
+            .await
+            .ok()
+            .flatten()
+            .is_none());
+        assert!(client.find_user("dup@acme.test").await.is_err());
+        assert!(client.find_user("err@acme.test").await.is_err());
+
+        let enabled_user = EntraIdUser {
+            id: "u1".into(),
+            user_principal_name: "a@acme.test".into(),
+            account_enabled: true,
+        };
+        let disabled_user = EntraIdUser {
+            id: "u2".into(),
+            user_principal_name: "b@acme.test".into(),
+            account_enabled: false,
+        };
+        assert!(client
+            .read_sessions_valid_from(&enabled_user)
+            .await
+            .is_err());
+        assert!(client.read_credential_state(&enabled_user).await.is_err());
+        assert!(client.list_directory_roles(&enabled_user).await.is_err());
+        assert_eq!(
+            client.read_app_key_ids("Application", "missing").await.ok(),
+            Some(None)
+        );
+        assert!(client
+            .read_app_key_ids("ServicePrincipal", "err")
+            .await
+            .is_err());
+        assert_eq!(
+            client.read_app_key_ids("Application", "app-1").await.ok(),
+            Some(Some(vec!["key-a".to_owned(), "key-b".to_owned()]))
+        );
+        assert_eq!(
+            client.disable_user(&disabled_user).await.ok(),
+            Some(EntraIdContainmentOutcome::AlreadyDone)
+        );
+        assert_eq!(
+            client.enable_user(&enabled_user).await.ok(),
+            Some(EntraIdContainmentOutcome::AlreadyDone)
+        );
+        assert!(client.disable_user(&enabled_user).await.is_err());
+        assert!(client.enable_user(&disabled_user).await.is_err());
+        assert!(client.sign_out(&enabled_user).await.is_err());
+        Ok(())
+    }
+}

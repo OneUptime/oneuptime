@@ -458,3 +458,96 @@ fn available(day: (u64, bool), week: (u64, bool), started: Instant) -> Connector
         "hasMoreLast7d": !week.1,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, FakeApi};
+    use ou_security::log_parsers::json::JsObject;
+    use serde_json::Map;
+
+    fn cfg(kibana_url: &str, space: &str, api_key: &str) -> ConnectorSettings {
+        let mut config = Map::new();
+        config.insert("kibanaUrl".into(), json!(kibana_url));
+        config.insert("space".into(), json!(space));
+        let mut secrets = Map::new();
+        secrets.insert("apiKey".into(), json!(api_key));
+        ConnectorSettings {
+            provider: Provider::ElasticSecurity,
+            config,
+            secrets,
+            alerting_only: false,
+            blocking: None,
+        }
+    }
+
+    #[test]
+    fn settings_validation_and_remediation_cover_all_error_branches() {
+        for bad in [
+            cfg("", "", "key"),
+            cfg("not a url", "", "key"),
+            cfg("ftp://kibana.example.com", "", "key"),
+            cfg("https://kibana.example.com?q=1", "", "key"),
+            cfg("https://kibana.example.com/s/sec", "", "key"),
+            cfg("https://kibana.example.com/api/status", "", "key"),
+            cfg("https://kibana.example.com", "Bad Space!", "key"),
+            cfg("https://kibana.example.com", "default", ""),
+            cfg("https://kibana.example.com", "default", "ApiKey abc"),
+            cfg("https://kibana.example.com", "default", "id:secret"),
+        ] {
+            assert!(Settings::read(&bad).is_err());
+        }
+        assert!(
+            Settings::read(&cfg("https://kibana.example.com:5601", "sec_ops", "b64key")).is_ok()
+        );
+
+        for status in [Some(401), Some(403), Some(404), Some(429), Some(500), None] {
+            let err = match status {
+                Some(s) => ConnectorError::new("failed").with_status(s),
+                None => ConnectorError::new("failed"),
+            };
+            assert!(!remediation(&err, AUTHENTICATION).is_empty());
+            assert!(!remediation(&err, READ).is_empty());
+            assert!(!remediation(&err, AVAILABLE).is_empty());
+        }
+
+        let bad_hit = Hit {
+            id: String::new(),
+            record: JsObject::new(),
+            timestamp: String::new(),
+        };
+        assert_eq!(rule_of(&bad_hit), "unrecognized document");
+
+        let zero = available((0, true), (0, true), Instant::now());
+        assert_eq!(zero.status, CheckStatus::Warn);
+        let one = available((1, false), (5, true), Instant::now());
+        assert_eq!(one.status, CheckStatus::Pass);
+        assert!(one.message.contains("1+ alerts"));
+    }
+
+    #[tokio::test]
+    async fn test_connection_handles_unauthenticated_status_and_read_or_count_failures() {
+        let api = FakeApi::new(|req, _| {
+            if req.url.ends_with("/api/status") {
+                return Ok(answer(
+                    200,
+                    &json!({ "status": { "overall": { "level": "available" } } }),
+                ));
+            }
+            Ok(answer(500, &json!({ "message": "boom" })))
+        });
+        let conn = ElasticSecurityConnector::new(api);
+        let res = conn
+            .test_connection(
+                &cfg("https://kibana.example.com", "", "validkey"),
+                &TestOptions {
+                    request_timeout: StdDuration::from_secs(5),
+                    skip_availability: false,
+                },
+            )
+            .await;
+        assert_eq!(res.checks.len(), 3);
+        assert_eq!(res.checks[0].status, CheckStatus::Fail);
+        assert_eq!(res.checks[1].status, CheckStatus::Skip);
+    }
+}

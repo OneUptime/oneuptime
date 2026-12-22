@@ -446,3 +446,197 @@ impl<'a> Read<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloudflare::Settings;
+    use crate::testing::{answer, FakeApi};
+    use crate::transport::HttpBody;
+    use crate::FetchPurpose;
+    use serde_json::json;
+    use std::time::Duration as StdDuration;
+
+    fn fetch_opts(
+        max_requests: u64,
+        max_events: usize,
+        max_duration: Option<StdDuration>,
+    ) -> FetchOptions {
+        FetchOptions {
+            max_requests,
+            max_events,
+            max_duration,
+            request_timeout: StdDuration::from_secs(5),
+            sample_limit: 5,
+            purpose: FetchPurpose::Poll,
+            poll_interval_in_minutes: 5,
+        }
+    }
+
+    #[tokio::test]
+    async fn cloudflare_read_covers_zone_limits_not_offered_missing_and_stop_reasons() {
+        let z1 = "11111111111111111111111111111111";
+        let z2 = "22222222222222222222222222222222";
+        let now = Utc::now();
+        let window = FetchWindow {
+            start: now - Duration::minutes(10),
+            end: now,
+        };
+
+        // Case 1: too many zones (> MAX_ZONES)
+        let many_zones: Vec<Value> = (0..=MAX_ZONES)
+            .map(|i| json!({ "id": format!("{i:032x}"), "name": format!("z{i}.example"), "status": "active", "plan": { "name": "Pro" } }))
+            .collect();
+        let api_many = FakeApi::new(move |_, _| {
+            Ok(answer(
+                200,
+                &json!({ "success": true, "result": many_zones, "result_info": { "page": 1, "total_pages": 1 } }),
+            ))
+        });
+        let settings = Settings {
+            account: "acct".to_owned(),
+            token: "tok".to_owned(),
+            zones: Vec::new(),
+        };
+        let client_many =
+            CloudflareClient::new("tok".to_owned(), api_many, StdDuration::from_secs(5));
+        let opts = fetch_opts(10, 100, None);
+        let err = Read::new(&client_many, &settings, window, &opts)
+            .run()
+            .await
+            .err();
+        assert!(err.is_some_and(|e| e.message().contains("at most")));
+
+        // Case 2: zero active zones
+        let api_empty = FakeApi::new(|_, _| {
+            Ok(answer(
+                200,
+                &json!({ "success": true, "result": [], "result_info": { "page": 1, "total_pages": 1 } }),
+            ))
+        });
+        let client_empty =
+            CloudflareClient::new("tok".to_owned(), api_empty, StdDuration::from_secs(5));
+        assert!(Read::new(&client_empty, &settings, window, &opts)
+            .run()
+            .await
+            .is_err());
+
+        // Case 3: chosen zones missing
+        let settings_missing = Settings {
+            account: "acct".to_owned(),
+            token: "tok".to_owned(),
+            zones: vec![z1.to_owned()],
+        };
+        assert!(Read::new(&client_empty, &settings_missing, window, &opts)
+            .run()
+            .await
+            .is_err());
+
+        // Case 4: one zone not_offered, one zone readable, one chosen zone missing + Stop::Events
+        let api_mix = FakeApi::new(move |req, _| {
+            if req.url.contains("/zones") {
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "success": true,
+                        "result": [
+                            { "id": z1, "name": "a.example", "status": "active", "plan": { "name": "Pro" } },
+                            { "id": z2, "name": "b.example", "status": "active", "plan": { "name": "Free" } }
+                        ],
+                        "result_info": { "page": 1, "total_pages": 1 }
+                    }),
+                ));
+            }
+            let text = match &req.body {
+                Some(HttpBody::Text(t)) => t.as_str(),
+                _ => "",
+            };
+            if text.contains("OneUptimeFirewallEventSettings") {
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "data": {
+                            "viewer": {
+                                "zones": [
+                                    { "zoneTag": z1, "settings": { "firewallEventsAdaptive": { "enabled": true, "maxDuration": 3600, "maxNumberOfFields": 20, "maxPageSize": 100 } } },
+                                    { "zoneTag": z2, "settings": { "firewallEventsAdaptive": { "enabled": false } } }
+                                ]
+                            }
+                        }
+                    }),
+                ));
+            }
+            Ok(answer(
+                200,
+                &json!({
+                    "data": {
+                        "viewer": {
+                            "zones": [{
+                                "zoneTag": z1,
+                                "firewallEventsAdaptive": [
+                                    { "datetime": iso(now - Duration::minutes(2)), "rayName": "ray1", "matchIndex": 0, "action": "block", "source": "waf", "clientIP": "1.2.3.4" },
+                                    { "datetime": iso(now - Duration::minutes(1)), "rayName": "ray2", "matchIndex": 0, "action": "block", "source": "waf", "clientIP": "1.2.3.5" }
+                                ]
+                            }]
+                        }
+                    }
+                }),
+            ))
+        });
+        let settings_mix = Settings {
+            account: "acct".to_owned(),
+            token: "tok".to_owned(),
+            zones: vec![
+                z1.to_owned(),
+                z2.to_owned(),
+                "33333333333333333333333333333333".to_owned(),
+            ],
+        };
+        let client_mix =
+            CloudflareClient::new("tok".to_owned(), api_mix.clone(), StdDuration::from_secs(5));
+        let tiny_events = fetch_opts(10, 1, None);
+        let res = Read::new(&client_mix, &settings_mix, window, &tiny_events)
+            .run()
+            .await;
+        assert!(res.is_ok_and(|r| !r.complete
+            && r.warnings
+                .iter()
+                .any(|w| w.contains("Stopped after reading 1"))));
+
+        // Direct checks of Stop::Requests, Stop::Time, Stop::RateLimit without and with resume
+        let parsed_zones = client_mix.zones("acct", 1).await.unwrap_or_default();
+        if let Some(zone) = parsed_zones.into_iter().next() {
+            let mut runner = Read::new(&client_empty, &settings, window, &opts);
+            runner.refused.push(zone.clone());
+            runner.say_refused();
+            assert!(!runner.result.warnings.is_empty());
+
+            let make_zr = |read_to: Option<DateTime<Utc>>| ZoneRead {
+                context: normalizer::CloudflareZone {
+                    tag: z1.to_owned(),
+                    name: "z1.example".to_owned(),
+                },
+                zone: zone.clone(),
+                fields: "rayName".to_owned(),
+                page_size: 10,
+                windows: VecDeque::from([window]),
+                after: None,
+                read_to,
+            };
+            assert!(runner.say_stopped(Stop::Requests, &[make_zr(None)]).is_ok());
+            assert!(runner.say_stopped(Stop::Time, &[make_zr(None)]).is_ok());
+            assert!(runner
+                .say_stopped(
+                    Stop::RateLimit(Some(StdDuration::from_secs(10))),
+                    &[make_zr(None)]
+                )
+                .is_err());
+            assert!(runner
+                .say_stopped(
+                    Stop::RateLimit(Some(StdDuration::from_secs(10))),
+                    &[make_zr(Some(now))]
+                )
+                .is_ok());
+        }
+    }
+}

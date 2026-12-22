@@ -743,4 +743,14 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn provider_display_and_catalog_definitions_cover_every_provider() {
+        for provider in Provider::ALL {
+            assert_eq!(provider.to_string(), provider.as_str());
+            let def = provider.definition();
+            assert_eq!(def.provider, provider);
+            assert!(!def.title.is_empty());
+        }
+    }
 }

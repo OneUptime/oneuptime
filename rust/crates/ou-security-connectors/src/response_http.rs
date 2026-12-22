@@ -147,6 +147,9 @@ pub fn falcon_retry_after_wait(response: &HttpResponse, now: DateTime<Utc>) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{answer, timed_out, with_header, FakeApi};
+    use serde_json::json;
+    use std::collections::BTreeMap;
 
     #[test]
     fn counts_and_waits_are_written_for_people() {
@@ -162,5 +165,98 @@ mod tests {
         assert_eq!(describe_wait(29.2), "30 seconds");
         assert_eq!(describe_wait(119.0), "119 seconds");
         assert_eq!(describe_wait(121.0), "3 minutes");
+    }
+
+    #[tokio::test]
+    async fn send_failure_and_oauth_helpers_scrub_secrets_and_parse_retry_after() {
+        let api = FakeApi::new(|req, _| {
+            if req.url.contains("/err") {
+                return Err(crate::transport::TransportError::new(
+                    "connect failed with super-secret-value",
+                ));
+            }
+            if req.url.contains("/token-401") {
+                return Ok(answer(401, &json!({ "error": "bad super-secret-value" })));
+            }
+            if req.url.contains("/token-empty") {
+                return Ok(answer(200, &json!({ "access_token": "" })));
+            }
+            if req.url.contains("/token-ok") {
+                return Ok(answer(200, &json!({ "access_token": "tok-123" })));
+            }
+            Err(timed_out())
+        });
+
+        let err = send(
+            api.as_ref(),
+            HttpRequest::new(Method::GET, "https://example.test/err", REQUEST_TIMEOUT),
+            "Test step",
+            &["super-secret-value"],
+        )
+        .await
+        .err();
+        let msg = err.map(|e| e.message().to_owned()).unwrap_or_default();
+        assert!(msg.contains("Test step could not be completed"));
+        assert!(!msg.contains("super-secret-value"));
+
+        let empty_resp = HttpResponse::new(500, String::new(), BTreeMap::new());
+        assert!(failure("Step", &empty_resp, &[], None)
+            .message()
+            .contains("(empty body)"));
+
+        let huge_resp = HttpResponse::new(502, "x".repeat(4000), BTreeMap::new());
+        assert!(failure("Step", &huge_resp, &[], Some("Check config."))
+            .message()
+            .contains("Check config."));
+
+        assert!(request_oauth_token(
+            api.as_ref(),
+            "https://example.test/token-401".to_owned(),
+            &[("client_id", "cid")],
+            "OAuth",
+            &["super-secret-value"],
+        )
+        .await
+        .is_err());
+
+        let no_tok = request_oauth_token(
+            api.as_ref(),
+            "https://example.test/token-empty".to_owned(),
+            &[("client_id", "cid")],
+            "OAuth",
+            &[],
+        )
+        .await
+        .err();
+        assert!(no_tok
+            .map(|e| e.message().to_owned())
+            .unwrap_or_default()
+            .contains("no access_token"));
+
+        let tok = request_oauth_token(
+            api.as_ref(),
+            "https://example.test/token-ok".to_owned(),
+            &[("client_id", "cid")],
+            "OAuth",
+            &[],
+        )
+        .await;
+        assert_eq!(tok.ok().as_deref(), Some("tok-123"));
+
+        let now = Utc::now();
+        let future_epoch = (now.timestamp() + 45).to_string();
+        let rate_resp = with_header(
+            HttpResponse::new(429, String::new(), BTreeMap::new()),
+            "X-RateLimit-RetryAfter",
+            &future_epoch,
+        );
+        assert!(falcon_retry_after_wait(&rate_resp, now).is_some());
+
+        let bad_rate_resp = with_header(
+            HttpResponse::new(429, String::new(), BTreeMap::new()),
+            "X-RateLimit-RetryAfter",
+            "-5",
+        );
+        assert!(falcon_retry_after_wait(&bad_rate_resp, now).is_none());
     }
 }

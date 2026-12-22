@@ -260,3 +260,72 @@ impl ControllerClient {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, FakeApi};
+    use crate::transport::TransportError;
+
+    #[tokio::test]
+    async fn neuvector_client_covers_tls_error_codes_auth_and_close() {
+        for code in [
+            "DEPTH_ZERO_SELF_SIGNED_CERT",
+            "CERT_HAS_EXPIRED",
+            "ERR_TLS_CERT_ALTNAME_INVALID",
+            "ECONNREFUSED",
+        ] {
+            let api = FakeApi::new(move |_, _| {
+                Err(TransportError {
+                    message: "tls error".to_owned(),
+                    code: Some(code),
+                })
+            });
+            let client = ControllerClient::new(
+                Controller {
+                    url: "https://nv.local:10443".to_owned(),
+                    sign_in: SignIn::ApiKey("k:secret".to_owned()),
+                    ca: None,
+                },
+                api,
+            );
+            assert!(format!("{client:?}").contains("ControllerClient"));
+            assert!(client.summary().await.is_err());
+        }
+
+        let api = FakeApi::new(|req, _| {
+            if req.url.ends_with("/v1/auth") && req.method == Method::POST {
+                return Ok(answer(200, &json!({ "token": { "token": "" } })));
+            }
+            if req.url.contains("/v1/system/summary") {
+                return Ok(answer(403, &json!({ "message": "forbidden" })));
+            }
+            Ok(answer(401, &json!({ "message": "unauth" })))
+        });
+
+        let empty_tok = ControllerClient::new(
+            Controller {
+                url: "https://nv.local:10443".to_owned(),
+                sign_in: SignIn::User {
+                    name: "admin".to_owned(),
+                    password: "pw".to_owned(),
+                },
+                ca: None,
+            },
+            api.clone(),
+        );
+        assert!(empty_tok.summary().await.is_err());
+        empty_tok.close().await;
+
+        let forbidden = ControllerClient::new(
+            Controller {
+                url: "https://nv.local:10443".to_owned(),
+                sign_in: SignIn::ApiKey("k:s".to_owned()),
+                ca: None,
+            },
+            api,
+        );
+        assert!(forbidden.summary().await.is_err());
+        assert!(forbidden.lists_a_pod().await.is_err());
+    }
+}

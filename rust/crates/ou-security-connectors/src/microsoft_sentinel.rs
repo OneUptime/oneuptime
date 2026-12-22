@@ -473,3 +473,90 @@ fn available(day: &Page, week: &Page, started: Instant) -> ConnectorCheck {
         "hasMoreLast7d": week.next.is_some(),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Map;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn sentinel_validation_hints_and_remediations_cover_all_branches() {
+        let g = "11111111-1111-1111-1111-111111111111";
+        for (tenant, client, sub, rg, ws, secret) in [
+            ("bad", g, g, "rg", "ws-1", "s"),
+            (g, "bad", g, "rg", "ws-1", "s"),
+            (g, g, "bad", "rg", "ws-1", "s"),
+            (g, g, g, "bad.", "ws-1", "s"),
+            (g, g, g, "rg", "-bad", "s"),
+            (g, g, g, "rg", "ws-1", ""),
+        ] {
+            let mut config = Map::new();
+            config.insert("tenantId".into(), json!(tenant));
+            config.insert("clientId".into(), json!(client));
+            config.insert("subscriptionId".into(), json!(sub));
+            config.insert("resourceGroup".into(), json!(rg));
+            config.insert("workspaceName".into(), json!(ws));
+            let mut secrets = Map::new();
+            secrets.insert("clientSecret".into(), json!(secret));
+            let s = ConnectorSettings {
+                provider: Provider::MicrosoftSentinel,
+                config,
+                secrets,
+                alerting_only: false,
+                blocking: None,
+            };
+            assert!(Settings::read(&s).is_err());
+        }
+
+        for (status, err_code) in [
+            (401, "invalid_client"),
+            (401, "unauthorized_client"),
+            (404, "other"),
+            (400, "other"),
+            (429, "other"),
+            (500, "other"),
+            (418, "other"),
+        ] {
+            let _ = sign_in_hint(&RefusedSignIn {
+                status,
+                error: err_code.to_owned(),
+                codes: Vec::new(),
+            });
+        }
+
+        for status in [400, 401, 403, 404, 429, 500, 418] {
+            let resp = HttpResponse::new(status, String::new(), BTreeMap::new());
+            let _ = read_hint(&resp);
+        }
+
+        for err in [
+            ConnectorError::new("did not complete"),
+            ConnectorError::new("a").with_status(429),
+            ConnectorError::new("a").with_status(503),
+            ConnectorError::new("a").with_status(401),
+            ConnectorError::new("a").with_status(403),
+            ConnectorError::new("a").with_status(404),
+        ] {
+            assert!(!sign_in_remediation(&err).is_empty());
+            assert!(!read_remediation(&err).is_empty());
+        }
+
+        let empty = Page {
+            incidents: Vec::new(),
+            next: None,
+        };
+        assert_eq!(
+            available(&empty, &empty, Instant::now()).status,
+            CheckStatus::Warn
+        );
+        let one = Page {
+            incidents: vec![JsObject::new()],
+            next: Some("https://management.azure.com/next".to_owned()),
+        };
+        assert_eq!(
+            available(&one, &one, Instant::now()).status,
+            CheckStatus::Pass
+        );
+    }
+}

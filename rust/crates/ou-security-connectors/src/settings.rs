@@ -300,3 +300,45 @@ pub fn validate_poll_interval(value: Option<&Value>) -> Result<(), String> {
         Err("Poll interval must be a whole number of minutes between 1 and 1440.".to_owned())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn blocking_of_and_validate_poll_interval_cover_edge_cases() {
+        assert!(blocking_of(None, "proj-1").is_none());
+        assert!(blocking_of(Some(&json!("not-an-object")), "proj-1").is_none());
+        assert!(blocking_of(Some(&json!({ "isEnabled": false })), "proj-1").is_none());
+
+        let enabled = blocking_of(
+            Some(&json!({ "isEnabled": true, "zoneIds": ["Z1", "z2", 42] })),
+            "proj-1",
+        );
+        assert_eq!(
+            enabled,
+            Some(BlockingSettings {
+                project_id: "proj-1".to_owned(),
+                zone_ids: vec!["z1".to_owned(), "z2".to_owned()],
+            })
+        );
+
+        let no_zones = blocking_of(Some(&json!({ "isEnabled": true })), "proj-2");
+        assert_eq!(
+            no_zones,
+            Some(BlockingSettings {
+                project_id: "proj-2".to_owned(),
+                zone_ids: Vec::new(),
+            })
+        );
+
+        assert!(validate_poll_interval(None).is_ok());
+        assert!(validate_poll_interval(Some(&json!(1))).is_ok());
+        assert!(validate_poll_interval(Some(&json!(1440))).is_ok());
+        assert!(validate_poll_interval(Some(&json!(0))).is_err());
+        assert!(validate_poll_interval(Some(&json!(1441))).is_err());
+        assert!(validate_poll_interval(Some(&json!(1.5))).is_err());
+        assert!(validate_poll_interval(Some(&json!("5"))).is_err());
+    }
+}

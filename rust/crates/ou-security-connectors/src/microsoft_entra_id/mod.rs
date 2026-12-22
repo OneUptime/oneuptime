@@ -453,3 +453,114 @@ fn sample_of(log: GraphLog, record: &JsObject) -> Option<ConnectorSample> {
         ..ConnectorSample::default()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{answer, FakeApi};
+    use serde_json::{json, Map};
+
+    fn settings(config: serde_json::Value, secrets: serde_json::Value) -> ConnectorSettings {
+        ConnectorSettings {
+            provider: Provider::MicrosoftEntraId,
+            config: config.as_object().cloned().unwrap_or_else(Map::new),
+            secrets: secrets.as_object().cloned().unwrap_or_else(Map::new),
+            alerting_only: false,
+            blocking: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn entra_validate_budget_and_test_connection_cover_edge_branches() {
+        let api = FakeApi::new(|req, _| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                return Ok(answer(
+                    200,
+                    &json!({ "access_token": "tok", "expires_in": 3600 }),
+                ));
+            }
+            if req.url.contains("/riskDetections") {
+                return Ok(answer(200, &json!({ "value": [] })));
+            }
+            if req.url.contains("/beta/auditLogs/signIns") {
+                return Ok(answer(
+                    400,
+                    &json!({ "error": { "message": "beta refused" } }),
+                ));
+            }
+            if req.url.contains("/subscriptions/list") {
+                return Ok(answer(
+                    403,
+                    &json!({ "error": { "code": "AF10001", "message": "denied" } }),
+                ));
+            }
+            Ok(answer(200, &json!({ "value": [] })))
+        });
+        let connector = MicrosoftEntraIdConnector::new(api);
+        let budget = connector.fetch_budget();
+        assert!(budget.max_requests.is_some() && budget.max_events.is_some());
+
+        let guid = "11111111-2222-3333-4444-555555555555";
+        assert!(connector
+            .validate_settings(&settings(
+                json!({ "tenantId": "bad tenant!", "clientId": guid }),
+                json!({ "clientSecret": "s" })
+            ))
+            .is_err());
+        assert!(connector
+            .validate_settings(&settings(
+                json!({ "tenantId": "contoso.onmicrosoft.com", "clientId": guid, "includeMicrosoft365Audit": true }),
+                json!({ "clientSecret": "s" })
+            ))
+            .is_err());
+        assert!(connector
+            .validate_settings(&settings(
+                json!({ "tenantId": guid, "clientId": "not-guid" }),
+                json!({ "clientSecret": "s" })
+            ))
+            .is_err());
+        assert!(connector
+            .validate_settings(&settings(
+                json!({ "tenantId": guid, "clientId": guid, "cloud": "mars" }),
+                json!({ "clientSecret": "s" })
+            ))
+            .is_err());
+        assert!(connector
+            .validate_settings(&settings(
+                json!({ "tenantId": guid, "clientId": guid }),
+                json!({})
+            ))
+            .is_err());
+
+        let valid = settings(
+            json!({
+                "tenantId": guid,
+                "clientId": guid,
+                "includeBackgroundSignIns": true,
+                "includeMicrosoft365Audit": true
+            }),
+            json!({ "clientSecret": "secret" }),
+        );
+        let res = connector
+            .test_connection(
+                &valid,
+                &TestOptions {
+                    request_timeout: std::time::Duration::from_secs(5),
+                    skip_availability: false,
+                },
+            )
+            .await;
+        assert!(res
+            .checks
+            .iter()
+            .any(|c| c.key == BACKGROUND.0 && c.status == CheckStatus::Warn));
+        assert!(res
+            .checks
+            .iter()
+            .any(|c| c.key == AUDIT_CHECK.0 && c.status == CheckStatus::Fail));
+        assert!(res
+            .checks
+            .iter()
+            .any(|c| c.key == AVAILABLE.0 && c.status == CheckStatus::Warn));
+    }
+}
