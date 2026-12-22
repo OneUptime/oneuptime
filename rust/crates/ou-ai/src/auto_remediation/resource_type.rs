@@ -220,3 +220,7 @@ impl AiResourceType {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "resource_type_tests.rs"]
+mod coverage_tests;

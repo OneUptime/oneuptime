@@ -246,3 +246,7 @@ impl FixPullRequestNotes {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "pull_request_notes_tests.rs"]
+mod coverage_tests;

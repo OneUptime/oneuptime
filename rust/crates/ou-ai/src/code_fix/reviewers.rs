@@ -189,3 +189,7 @@ mod tests {
         assert!(read_changed_files(None).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "reviewers_tests.rs"]
+mod coverage_tests;

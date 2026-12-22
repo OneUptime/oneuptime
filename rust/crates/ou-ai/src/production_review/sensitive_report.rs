@@ -631,3 +631,7 @@ mod tests {
         assert_eq!(kept[0]["key"], json!("k10"));
     }
 }
+
+#[cfg(test)]
+#[path = "sensitive_report_tests.rs"]
+mod coverage_tests;

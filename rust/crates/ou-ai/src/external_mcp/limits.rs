@@ -132,3 +132,7 @@ impl McpTimeouts {
         Duration::from_millis(self.list_ms)
     }
 }
+
+#[cfg(test)]
+#[path = "limits_tests.rs"]
+mod coverage_tests;

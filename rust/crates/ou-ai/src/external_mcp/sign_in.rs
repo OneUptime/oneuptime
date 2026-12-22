@@ -415,3 +415,7 @@ pub(crate) fn token_cache_key(server_id: &str, oauth: Option<&OAuthClient>) -> S
     let digest = sha256_hex(&js_json::json_stringify(&settings));
     format!("{server_id}:{digest}")
 }
+
+#[cfg(test)]
+#[path = "sign_in_tests.rs"]
+mod coverage_tests;

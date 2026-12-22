@@ -280,3 +280,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "telemetry_read_scope_tests.rs"]
+mod coverage_tests;

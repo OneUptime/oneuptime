@@ -332,3 +332,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "http_tests.rs"]
+mod coverage_tests;

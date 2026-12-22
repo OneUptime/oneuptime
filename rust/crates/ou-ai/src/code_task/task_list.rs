@@ -161,3 +161,7 @@ mod tests {
         assert_eq!(ALL_TASKS, TASK_LIST_FILTERS[0]);
     }
 }
+
+#[cfg(test)]
+#[path = "task_list_tests.rs"]
+mod coverage_tests;

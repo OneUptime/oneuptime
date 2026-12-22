@@ -244,3 +244,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "agent_command_tests.rs"]
+mod coverage_tests;

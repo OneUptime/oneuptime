@@ -254,3 +254,7 @@ pub fn serialize_text(text: &str, row_count: usize) -> Serialized {
         is_truncated,
     }
 }
+
+#[cfg(test)]
+#[path = "tool_serialize_tests.rs"]
+mod coverage_tests;

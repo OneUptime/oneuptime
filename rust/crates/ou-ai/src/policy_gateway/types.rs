@@ -823,3 +823,7 @@ pub const DEFAULT_PROTECTED_NAMESPACE_PATTERNS: &[&str] = &[
 
 /// `DEFAULT_PROTECTED_ENVIRONMENT_PATTERNS`.
 pub const DEFAULT_PROTECTED_ENVIRONMENT_PATTERNS: &[&str] = &["production", "prod", "prod-*"];
+
+#[cfg(test)]
+#[path = "types_tests.rs"]
+mod coverage_tests;

@@ -689,3 +689,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "explanation_tests.rs"]
+mod coverage_tests;

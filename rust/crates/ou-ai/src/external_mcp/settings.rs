@@ -319,3 +319,7 @@ pub fn read_tool_call_timeout_ms(value: Option<&Value>) -> Option<u64> {
         MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS as f64,
     ) as u64)
 }
+
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod coverage_tests;
