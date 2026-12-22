@@ -248,6 +248,37 @@ async fn mcp_egress_addresses_redirects_headers_size_limit_and_error_classificat
     let ftp_url = reqwest::Url::parse("ftp://example.com/file")?;
     assert!(resolve_reqwest_proxy(&bad_proxies, &ftp_url)?.is_none());
 
+    // send() with unsupported scheme and invalid proxy fails closed
+    let allow_lo =
+        ou_http_kit::AllowlistEntry::parse("127.0.0.1").ok_or("expected valid allowlist entry")?;
+    let bad_proxy_egress = McpEgress {
+        proxies: bad_proxies,
+        allowlist: vec![allow_lo],
+        ..McpEgress::default()
+    };
+    assert_eq!(
+        bad_proxy_egress
+            .send(reqwest::Method::GET, "ftp://example.com/x", &[], None, 512)
+            .await
+            .err()
+            .map(|e| e.kind),
+        Some(FailureKind::NotAnMcpServer)
+    );
+    assert_eq!(
+        bad_proxy_egress
+            .send(
+                reqwest::Method::GET,
+                "https://127.0.0.1:1/x",
+                &[],
+                None,
+                512,
+            )
+            .await
+            .err()
+            .map(|e| e.kind),
+        Some(FailureKind::Unreachable)
+    );
+
     server.abort();
     Ok(())
 }

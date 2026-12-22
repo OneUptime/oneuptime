@@ -11,8 +11,11 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::*;
+use crate::external_mcp::check::ExternalMcpSettings;
+use crate::external_mcp::store::PgExternalMcpServerStore;
 use crate::external_mcp::toolkit::{
-    McpChangeDecision, McpChangeHandler, McpChangeOutcome, McpChangeRequest, McpServerAllowance,
+    ExternalMcpAccess, McpChangeDecision, McpChangeHandler, McpChangeOutcome, McpChangeRequest,
+    McpServerAllowance,
 };
 use crate::run_limits::PgAiRunLimitsReader;
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
@@ -307,6 +310,44 @@ async fn mcp_fix_runner_covers_dispatch_gates_change_handler_settling_and_server
         .bind(project_id)
         .execute(&pool)
         .await?;
+
+    // 8b. execute_mcp_fix: services.external_mcp configured, but no enabled MCP servers -> NoneApplicable
+    let no_srv_sug = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" ("_id", "version", "projectId", "incidentId", "status", "executionMode", "suggestionType")
+           VALUES ($1, 1, $2, $3, 'Planning', 'Suggest', 'McpToolCalls')"#,
+    )
+    .bind(no_srv_sug)
+    .bind(project_id)
+    .bind(incident_id)
+    .execute(&pool)
+    .await?;
+    let run_no_srv = insert_ai_run(&pool, project_id, Some(no_srv_sug)).await?;
+    let mut services_with_mcp = services.clone();
+    services_with_mcp.external_mcp = Some(ExternalMcpAccess {
+        store: Arc::new(PgExternalMcpServerStore::new(
+            pool.clone(),
+            Arc::clone(&remediation.db),
+            "test-secret",
+            None,
+        )),
+        settings: ExternalMcpSettings::default(),
+    });
+    assert!(execute_remediation(
+        &services_with_mcp,
+        &remediation,
+        run_no_srv,
+        project_id,
+        None
+    )
+    .await
+    .is_ok());
+    let no_srv_st: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#)
+            .bind(no_srv_sug)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(no_srv_st, "NoneApplicable");
 
     // 9. fix_target across rule states (missing, disabled, fixes=false, FullAuto + named server)
     let rule_id = Uuid::new_v4();

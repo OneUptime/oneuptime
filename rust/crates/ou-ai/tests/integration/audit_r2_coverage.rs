@@ -12,16 +12,26 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::ai_memory::{read_code_fix_outcomes, MemoryReader, MemorySubjectKind};
 use ou_ai::ai_rules::RuleEntity;
-use ou_ai::ask_ai::actions::ToolActions;
+use ou_ai::ask_ai::actions::{PermissionMode, ToolActions};
+use ou_ai::ask_ai::page_context::RequestedPageContext;
+use ou_ai::ask_ai::store::AskAiStore;
+use ou_ai::ask_ai::turn::{run_turn, ActionDeps, TurnDeps, TurnRequest};
+use ou_ai::auto_remediation::command_plan::{CommandStepType, PlanCommand, PolicyVerdict};
+use ou_ai::auto_remediation::command_rollback::undo_commands;
+use ou_ai::auto_remediation::git_ops::{RevertWatch, WatchedField};
+use ou_ai::auto_remediation::git_ops_inspector::put_back_now;
 use ou_ai::auto_remediation::lasting_fix::{
     after_verification as lasting_after_verification, LastingFixOutcome, LastingFixSkip,
 };
+use ou_ai::auto_remediation::runbook_rollback::roll_back_runbook;
 use ou_ai::auto_remediation::suggestion::{Suggestion, SuggestionType};
 use ou_ai::auto_remediation::RemediationServices;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::change_impact::{ChangeWindowStats, NewExceptionType};
 use ou_ai::closed_loop::ClosedLoopState;
+use ou_ai::cloud_live_read::{CloudLiveReadOutcome, CloudLiveReadRequest, CloudLiveReader};
 use ou_ai::code_fix::code_host_run_reply::CodeHostSweepReport;
+use ou_ai::code_fix::exception_insight_fix::suggestion as suggest_exception_insight_fix;
 use ou_ai::code_fix::fix_production::store_configuration_verdict::is_a_day_after_merge;
 use ou_ai::code_fix::lessons::capture::{CaptureOutcome, LessonCapture};
 use ou_ai::code_fix::lessons::store::LessonStore;
@@ -30,10 +40,11 @@ use ou_ai::code_fix::profile_evidence::{read_function, ProfileFunctionAsk, Profi
 use ou_ai::code_fix::profile_fix::{suggestion as suggest_profile_fix, ProfileFixRequest};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::suggested_fixes::SuggestedFixes;
-use ou_ai::code_fix::telemetry_scope::{RepositoryServices, RepositoryServicesGap};
-use ou_ai::code_task::readiness::{CodeFixReadiness, ResolvableRepository};
+use ou_ai::code_fix::telemetry_scope::{RepositoryServices, RepositoryServicesGap, ScopedService};
+use ou_ai::code_host_commits::{CodeHostCommitReader, GitHubCommitReader};
+use ou_ai::code_task::readiness::{CodeFixReadiness, ExceptionTrace, ResolvableRepository};
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
-use ou_ai::code_task::{build_code_task_router, CodeTaskApiState};
+use ou_ai::code_task::{build_code_task_router, CodeTaskApiState, RepositoryReaders};
 use ou_ai::code_webhooks::code_host::{CodeHostDelivery, CodeHostProvider};
 use ou_ai::code_webhooks::github::DEFAULT_GITHUB_TRIGGER_LABEL;
 use ou_ai::code_webhooks::CodeWebhooks;
@@ -42,6 +53,8 @@ use ou_ai::external_mcp::error::{FailureKind as McpFailureKind, McpError};
 use ou_ai::fix_rules::{
     apply_rules_to_new_record, evaluate_rules_for_alert, evaluate_rules_for_incident,
 };
+use ou_ai::governance::{AIAgentRunLimits, AIRunLane, AIRunStopReason, AIRunTimeLimitSource};
+use ou_ai::incidents_tool_reads::{IncidentsToolRead, IncidentsToolReader};
 use ou_ai::insight_scan::scanner::{InsightScanner, ScannedProject};
 use ou_ai::insight_scan::store::{
     upsert_candidates_with_options, UpsertOptions, MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN,
@@ -50,7 +63,7 @@ use ou_ai::insight_scan::store::{
 use ou_ai::insight_scan::trace_insight::TraceTracingGap;
 use ou_ai::insight_scan::InsightCandidate;
 use ou_ai::investigation_start::{InvestigationStarter, InvestigationTriggerOutcome};
-use ou_ai::llm::{LLMProviderConfig, LlmType};
+use ou_ai::llm::{LLMProviderConfig, LLMToolCall, LlmType, StopReason};
 use ou_ai::llm_connections::azure::MonitorClient;
 use ou_ai::llm_connections::bedrock::CloudWatchClient;
 use ou_ai::llm_connections::chats::{ChatFetchOptions, PullState};
@@ -58,8 +71,10 @@ use ou_ai::llm_connections::copilot::GraphCopilotClient;
 use ou_ai::llm_connections::entra::{EntraTokenClient, MicrosoftCloud};
 use ou_ai::llm_connections::error::{FailureKind as LlmFailureKind, LlmProviderError};
 use ou_ai::llm_connections::{test_connection, Settings, TestedProvider};
+use ou_ai::notifications::should_send_ai_credit_recharge_failed_notice;
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
-use ou_ai::production_review::findings::FindingsReads;
+use ou_ai::production_review::diff::{ChangedCode, ChangedCodeFile};
+use ou_ai::production_review::findings::{FindingsInput, FindingsReads};
 use ou_ai::production_review::host::{
     GitHubReviewedRepository, LineSuggestion, ProductionReviewHost, ProductionReviewHosts,
 };
@@ -68,20 +83,29 @@ use ou_ai::production_review::queue::{
 };
 use ou_ai::production_review::report::ProductionReviewTrigger;
 use ou_ai::production_review::repository_profile::{
-    CodeLocation, ProfiledFunction, RepositoryProfile, RepositoryReads, ServiceOperation,
-    ServiceTraffic,
+    CodeLocation, ProfiledFunction, RepositoryProductionProfile, RepositoryProfile,
+    RepositoryReads, ServiceOperation, ServiceTraffic,
 };
 use ou_ai::production_review::runner::ProductionReviewRunner;
 use ou_ai::production_review::scope::{ProductionReviewScope, RumApplicationFacts, ScopeReads};
 use ou_ai::production_review::task_context::ProductionReviewTaskContext;
 use ou_ai::recent_changes::{ChangeTelemetry, RecordedChange};
+use ou_ai::run_limits::AiRunLimitsSource;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm, ProjectLlmRelay};
-use ou_ai::store::memory::InMemoryAiStore;
+use ou_ai::setup_actions::plan_limits::PlanLimits;
+use ou_ai::setup_actions::runner::RunRefusal;
+use ou_ai::store::memory::{InMemoryAiStore, InMemoryProject};
 use ou_ai::store::pg::PgAiStore;
-use ou_ai::store::PgAiPipelinesStore;
+use ou_ai::store::{
+    AiLogStore, LlmLogRecord, LlmLogStatus, LlmProviderRecord, LlmProviderStore,
+    PgAiPipelinesStore, ProjectAiStore,
+};
+use ou_ai::suspect_commits::CommitReader;
 use ou_ai::telemetry_ai::duplicate_check::{DuplicateVerdict, DuplicateVerdictKind};
-use ou_ai::toolbox::ProjectScopedToolExecutor;
-use ou_ai::unified_approval::UnifiedApprovalState;
+use ou_ai::toolbox::{PgClickHouseToolExecutor, ProjectScopedToolExecutor, ToolCallerContext};
+use ou_ai::unified_approval::{
+    ApprovalContext, ApprovalSource, AskAiApprovals, UnifiedApprovalState,
+};
 use ou_ai::usage::AiUsage;
 use ou_ai::{
     AIBillingService, AlwaysSucceedCharger, ClickHouseQueryClient, GitHubApp,
@@ -89,13 +113,16 @@ use ou_ai::{
 };
 use ou_base_api::auth::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::redis_semaphore::Semaphore;
-use ou_cache::LocalCacheBackend;
+use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend};
+use ou_code_host::github::app::check_runs::{CheckRunConclusion, CheckRunContent};
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
 };
 use ou_code_host::hosts::types::{CodeHostLineComment, CodeHostPullRequestDetails};
 use ou_code_host::pull_request_state::PullRequestState;
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
@@ -2246,6 +2273,24 @@ async fn int_batch_11d_covers_lessons_merge_profile_fix_code_task_sort_readiness
     .execute(&pool)
     .await?;
 
+    let lesson_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "codeRepositoryId", "runType",
+               "codeFixTaskType", "status", "codeChanges"
+           ) VALUES ($1, 1, $2, $3, 'CodeFix', 'FixException', 'Completed', $4)"#,
+    )
+    .bind(lesson_run)
+    .bind(project_id)
+    .bind(gl_repo)
+    .bind(json!({
+        "files": [
+            { "path": "src/pay.ts", "status": "modified", "additions": 2, "deletions": 1, "patch": "@@ -1,1 +1,2 @@\n+guard()\n" }
+        ]
+    }))
+    .execute(&pool)
+    .await?;
+
     let gl_pr = Uuid::new_v4();
     let fg_pr = Uuid::new_v4();
     for (pr_id, rid, num, url) in [
@@ -2264,13 +2309,14 @@ async fn int_batch_11d_covers_lessons_merge_profile_fix_code_task_sort_readiness
     ] {
         sqlx::query(
             r#"INSERT INTO "AIAgentTaskPullRequest" (
-                   "_id", "version", "projectId", "codeRepositoryId", "title", "pullRequestNumber",
-                   "pullRequestUrl", "pullRequestState", "mergedAt"
-               ) VALUES ($1, 1, $2, $3, 'Fix pay', $4, $5, 'merged', $6)"#,
+                   "_id", "version", "projectId", "codeRepositoryId", "aiRunId",
+                   "title", "pullRequestNumber", "pullRequestUrl", "pullRequestState", "mergedAt"
+               ) VALUES ($1, 1, $2, $3, $4, 'Fix pay', $5, $6, 'merged', $7)"#,
         )
         .bind(pr_id)
         .bind(project_id)
         .bind(rid)
+        .bind(lesson_run)
         .bind(num)
         .bind(url)
         .bind(now)
@@ -2288,15 +2334,9 @@ async fn int_batch_11d_covers_lessons_merge_profile_fix_code_task_sort_readiness
         Arc::new(MockLessonMergeTransport),
     )));
     let gl_cap = capture.capture(gl_pr, PullRequestState::Merged, now).await;
-    assert!(!matches!(
-        gl_cap,
-        CaptureOutcome::Skipped("code-host-reader-unavailable")
-    ));
+    assert!(matches!(gl_cap, CaptureOutcome::Recorded(_)));
     let fg_cap = capture.capture(fg_pr, PullRequestState::Merged, now).await;
-    assert!(!matches!(
-        fg_cap,
-        CaptureOutcome::Skipped("code-host-reader-unavailable")
-    ));
+    assert!(matches!(fg_cap, CaptureOutcome::Recorded(_)));
 
     // 2. code_task/routes.rs POST /code-task/repositories?sortBy=activity + CodeFixReadiness runner checks!
     let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&db)));
@@ -2381,17 +2421,21 @@ async fn int_batch_11d_covers_lessons_merge_profile_fix_code_task_sort_readiness
     .execute(&pool)
     .await?;
 
-    let sort_req = Request::builder()
-        .method(Method::POST)
-        .uri("/code-task/repositories")
-        .header("content-type", "application/json")
-        .header("tenantid", project_id.to_string())
-        .header("authorization", format!("Bearer {token}"))
-        .body(Body::from(
-            json!({ "sortBy": "activity", "skip": 0, "limit": 10 }).to_string(),
-        ))?;
-    let sort_resp = code_router.clone().oneshot(sort_req).await?;
-    assert_eq!(sort_resp.status(), StatusCode::OK);
+    for payload in [
+        json!({ "order": "activity", "skip": 0, "limit": 10 }),
+        json!({ "order": "activity", "group": "connected", "skip": 0, "limit": 10 }),
+        json!({ "order": "activity", "group": "notConnected", "skip": 0, "limit": 10 }),
+    ] {
+        let sort_req = Request::builder()
+            .method(Method::POST)
+            .uri("/code-task/repositories")
+            .header("content-type", "application/json")
+            .header("tenantid", project_id.to_string())
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(payload.to_string()))?;
+        let sort_resp = code_router.clone().oneshot(sort_req).await?;
+        assert_eq!(sort_resp.status(), StatusCode::OK);
+    }
 
     // CodeFixReadiness: project runner with takesCodeFixes = FALSE -> blocker with RUNNER_TAKES_CODE_FIXES_CHECK_TITLE,
     // then takesCodeFixes = TRUE -> "Runner online: ..."!
@@ -2814,6 +2858,1274 @@ async fn int_batch_11e_covers_public_debug_parse_builders_and_helpers() -> TestR
     )
     .with_server_products(ServerProducts::new(Arc::clone(&db), "", false));
     assert!(format!("{cl:?}").contains("ClosedLoopState"));
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FailingCache;
+
+#[async_trait]
+impl CacheBackend for FailingCache {
+    async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Backend("cache down".to_string()))
+    }
+    async fn set(
+        &self,
+        _key: &str,
+        _value: String,
+        _ttl: std::time::Duration,
+    ) -> Result<(), CacheError> {
+        Err(CacheError::Backend("cache down".to_string()))
+    }
+    async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::Backend("cache down".to_string()))
+    }
+}
+
+#[async_trait]
+impl AtomicCacheBackend for FailingCache {
+    async fn set_if_absent(
+        &self,
+        _key: &str,
+        _value: String,
+        _ttl: std::time::Duration,
+    ) -> Result<bool, CacheError> {
+        Err(CacheError::Backend("atomic down".to_string()))
+    }
+    async fn take(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Backend("atomic down".to_string()))
+    }
+    async fn delete_if_value(&self, _key: &str, _expected: &str) -> Result<bool, CacheError> {
+        Err(CacheError::Backend("atomic down".to_string()))
+    }
+}
+
+#[derive(Debug)]
+struct StubCloudLiveReader;
+
+#[async_trait]
+impl CloudLiveReader for StubCloudLiveReader {
+    async fn read(&self, _request: CloudLiveReadRequest) -> CloudLiveReadOutcome {
+        CloudLiveReadOutcome {
+            ok: false,
+            error_message: Some("stub".to_string()),
+            ..CloudLiveReadOutcome::default()
+        }
+    }
+}
+
+#[derive(Debug)]
+struct StubIncidentsReader;
+
+#[async_trait]
+impl IncidentsToolReader for StubIncidentsReader {
+    async fn setup_health(
+        &self,
+        _project_id: Uuid,
+        _props: &InteractionProps,
+        _include_dismissed: bool,
+    ) -> Result<IncidentsToolRead, String> {
+        Err("stub".to_string())
+    }
+    async fn who_is_told(
+        &self,
+        _project_id: Uuid,
+        _props: &InteractionProps,
+        _query: &str,
+    ) -> Result<IncidentsToolRead, String> {
+        Err("stub".to_string())
+    }
+}
+
+#[derive(Debug)]
+struct TinyRunLimits;
+
+#[async_trait]
+impl AiRunLimitsSource for TinyRunLimits {
+    async fn read(&self, _project_id: &str, _lane: Option<AIRunLane>) -> AIAgentRunLimits {
+        AIAgentRunLimits {
+            max_llm_calls: Some(2),
+            max_tool_calls: Some(1),
+            max_tokens: None,
+            max_wall_clock_ms: 60_000,
+            time_limit_source: AIRunTimeLimitSource::Default,
+        }
+    }
+    fn settings_url(
+        &self,
+        _project_id: &str,
+        _reason: AIRunStopReason,
+        _limits: &AIAgentRunLimits,
+    ) -> Option<String> {
+        Some("https://dash.example.com/settings/ai".to_string())
+    }
+}
+
+#[derive(Debug)]
+struct AlwaysToolLlm;
+
+#[async_trait]
+impl ProjectLlm for AlwaysToolLlm {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        let mut args = Map::new();
+        args.insert("nodes".to_string(), json!([]));
+        args.insert("edges".to_string(), json!([]));
+        Ok(AiLogResponse {
+            content: "Working on it".to_string(),
+            tool_calls: Some(vec![LLMToolCall {
+                id: Uuid::new_v4().to_string(),
+                name: "check_workflow_draft".to_string(),
+                arguments: args,
+                arguments_parse_error: None,
+            }]),
+            stop_reason: Some(StopReason::ToolUse),
+            reasoning: None,
+            llm_log_id: Uuid::new_v4(),
+            llm_log: LlmLogRecord::new(request.project_id, LlmLogStatus::Success),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct StubTurnLlm {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl ProjectLlm for StubTurnLlm {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        let idx = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut args = Map::new();
+        args.insert("nodes".to_string(), json!([]));
+        args.insert("edges".to_string(), json!([]));
+        let (content, tool_calls, stop_reason) = if idx == 0 {
+            (
+                String::new(),
+                vec![LLMToolCall {
+                    id: "tc-wf-1".to_string(),
+                    name: "check_workflow_draft".to_string(),
+                    arguments: args,
+                    arguments_parse_error: None,
+                }],
+                Some(StopReason::ToolUse),
+            )
+        } else {
+            (
+                "Partial answer".to_string(),
+                Vec::new(),
+                Some(StopReason::Length),
+            )
+        };
+        Ok(AiLogResponse {
+            content,
+            tool_calls: if tool_calls.is_empty() {
+                None
+            } else {
+                Some(tool_calls)
+            },
+            stop_reason,
+            reasoning: None,
+            llm_log_id: Uuid::new_v4(),
+            llm_log: LlmLogRecord::new(request.project_id, LlmLogStatus::Success),
+        })
+    }
+}
+
+#[tokio::test]
+async fn int_batch_12a_covers_commit_reader_host_memory_lessons_gh_and_closed_pool() -> TestResult {
+    let (_db_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_closed_guard, closed_pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    closed_pool.close().await;
+
+    let db = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let closed_db = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(closed_pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let now = Utc::now();
+
+    // 1. InMemoryAiStore remaining trait methods (100% coverage of store/memory.rs!)
+    let mem = InMemoryAiStore::new();
+    let pid_m = Uuid::new_v4();
+    let run_m = Uuid::new_v4();
+    mem.put_project(pid_m, InMemoryProject::default());
+    mem.put_project_run_limits(pid_m, Default::default());
+    assert!(mem.project_run_limit_settings(pid_m).await?.is_some());
+    assert!(!mem.claim_not_enabled_ai_notice(Uuid::new_v4()).await?);
+    assert!(mem.claim_not_enabled_ai_notice(pid_m).await?);
+    assert!(!mem.claim_not_enabled_ai_notice(pid_m).await?);
+    mem.put_provider(LlmProviderRecord {
+        id: Uuid::new_v4(),
+        project_id: None,
+        name: Some("Zeta".to_string()),
+        description: None,
+        llm_type: Some("OpenAI".to_string()),
+        api_key: Some("k".to_string()),
+        base_url: None,
+        model_name: Some("gpt-4o".to_string()),
+        fast_model_name: None,
+        is_global_llm: true,
+        is_default: true,
+        cost_per_million_tokens_in_usd_cents: None,
+        fast_model_cost_per_million_tokens_in_usd_cents: None,
+        request_timeout_in_seconds: None,
+        additional_params: None,
+    });
+    mem.put_provider(LlmProviderRecord {
+        id: Uuid::new_v4(),
+        project_id: None,
+        name: None,
+        description: None,
+        llm_type: Some("OpenAI".to_string()),
+        api_key: Some("k2".to_string()),
+        base_url: None,
+        model_name: Some("gpt-4o-mini".to_string()),
+        fast_model_name: None,
+        is_global_llm: true,
+        is_default: false,
+        cost_per_million_tokens_in_usd_cents: None,
+        fast_model_cost_per_million_tokens_in_usd_cents: None,
+        request_timeout_in_seconds: None,
+        additional_params: None,
+    });
+    let globals = mem.unowned_global_providers().await?;
+    assert_eq!(globals.len(), 2);
+    assert!(mem.resolve_pipeline_provider(pid_m).await?.is_some());
+    let mut rec = LlmLogRecord::new(pid_m, LlmLogStatus::Success);
+    rec.ai_run_id = Some(run_m);
+    rec.model_name = Some("gpt-4o".to_string());
+    rec.completion_tokens = 42;
+    rec.total_tokens = 100;
+    let log_id = mem.record_pipeline_llm_log(rec).await?;
+    assert!(log_id.is_some());
+    let usage_m = mem.run_completion_usage(run_m).await?;
+    assert_eq!(usage_m.completion_calls, 1);
+    assert_eq!(usage_m.output_tokens, 42);
+
+    // 2. Local fake GitHub server for GitHubCommitReader, GitHubReviewHost::write_check_run (403 + caches),
+    //    AND GitHub LessonCapture with intermediate branch merge + eligibility skips!
+    let gh_router = Router::new()
+        .route(
+            "/app/installations/{id}/access_tokens",
+            post(|axum::Json(body): axum::Json<Value>| async move {
+                if body.pointer("/permissions/checks").is_some() {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        axum::Json(json!({
+                            "message": "The permissions requested are not granted to this installation."
+                        })),
+                    );
+                }
+                (
+                    StatusCode::CREATED,
+                    axum::Json(json!({
+                        "token": "ghs_12a_tok",
+                        "expires_at": "2099-01-01T00:00:00Z"
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/compare/{spec}",
+            get(|| async {
+                axum::Json(json!({
+                    "commits": [{
+                        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "commit": {
+                            "message": "fix: compare",
+                            "author": { "name": "Alice", "email": "alice@acme.test", "date": "2026-01-01T00:00:00Z" }
+                        },
+                        "author": { "login": "alice" }
+                    }],
+                    "files": [{
+                        "filename": "src/pay.ts",
+                        "status": "modified",
+                        "additions": 3,
+                        "deletions": 1,
+                        "patch": "@@ -1,1 +1,2 @@\n+guard()\n"
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/commits",
+            get(|| async {
+                axum::Json(json!([{
+                    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "commit": {
+                        "message": "fix: file commit",
+                        "author": { "name": "Alice", "email": "alice@acme.test", "date": "2026-01-01T00:00:00Z" }
+                    },
+                    "author": { "login": "alice" }
+                }]))
+            }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/commits/{sha}",
+            get(|| async {
+                axum::Json(json!({
+                    "sha": "3333333333333333333333333333333333333333",
+                    "commit": {
+                        "message": "refactor: human edit",
+                        "author": { "name": "Alice", "email": "alice@acme.test", "date": "2026-01-01T00:00:00Z" }
+                    },
+                    "author": { "login": "alice" },
+                    "files": [{
+                        "filename": "src/pay.ts",
+                        "status": "modified",
+                        "additions": 2,
+                        "deletions": 0,
+                        "patch": "@@ -1,1 +1,3 @@\n+check()\n"
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/commits/{sha}/pulls",
+            get(|| async {
+                axum::Json(json!([{
+                    "number": 77,
+                    "title": "Fix pay",
+                    "html_url": "https://github.com/acme/api/pull/77"
+                }]))
+            }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/pulls/{num}/commits",
+            get(|| async {
+                axum::Json(json!([
+                    {
+                        "sha": "1111111111111111111111111111111111111111",
+                        "commit": {
+                            "message": "fix: initial AI fix",
+                            "author": { "name": "OneUptime AI", "email": "ai@oneuptime.com" }
+                        },
+                        "author": { "login": "oneuptime[bot]", "type": "Bot" }
+                    },
+                    {
+                        "sha": "2222222222222222222222222222222222222222",
+                        "commit": {
+                            "message": "Merge branch 'main' into fix-branch",
+                            "author": { "name": "Alice", "email": "alice@acme.test" }
+                        },
+                        "author": { "login": "alice", "type": "User" }
+                    },
+                    {
+                        "sha": "3333333333333333333333333333333333333333",
+                        "commit": {
+                            "message": "refactor: tighten guard",
+                            "author": { "name": "Alice", "email": "alice@acme.test" }
+                        },
+                        "author": { "login": "alice", "type": "User" }
+                    }
+                ]))
+            }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/pulls/{num}/comments",
+            get(|| async { axum::Json(json!([])) }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/issues/{num}/comments",
+            get(|| async { axum::Json(json!([])) }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/check-runs",
+            post(|| async {
+                (
+                    StatusCode::FORBIDDEN,
+                    axum::Json(json!({ "message": "Resource not accessible by integration" })),
+                )
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, gh_router).await;
+    });
+    let app = Arc::new(ephemeral_github_app(&format!("http://{addr}"))?);
+
+    // 2a. GitHubCommitReader (both CommitReader AND CodeHostCommitReader methods!)
+    let gh_reader = GitHubCommitReader::new(Arc::clone(&app), "inst-12a", "acme", "api");
+    assert!(gh_reader.lists_commits_of_file());
+    assert!(gh_reader.reads_patches());
+    let cmp = CommitReader::compare(&gh_reader, "base1", "head1")
+        .await
+        .map_err(|e| format!("compare: {e:?}"))?;
+    assert_eq!(cmp.commits.len(), 1);
+    let (_, cfiles) = CommitReader::commit(&gh_reader, "3333333333333333333333333333333333333333")
+        .await
+        .map_err(|e| format!("commit: {e:?}"))?;
+    assert_eq!(cfiles.len(), 1);
+    let prs = CommitReader::pull_requests_of_commit(
+        &gh_reader,
+        "3333333333333333333333333333333333333333",
+    )
+    .await
+    .map_err(|e| format!("prs: {e:?}"))?;
+    assert_eq!(prs.len(), 1);
+    let fcommits = CommitReader::commits_of_file(&gh_reader, "src/pay.ts", Some("main"), 5)
+        .await
+        .map_err(|e| format!("commits_of_file: {e:?}"))?;
+    assert_eq!(fcommits.len(), 1);
+    let (_, pfiles) =
+        CommitReader::commit_with_patches(&gh_reader, "3333333333333333333333333333333333333333")
+            .await
+            .map_err(|e| format!("commit_with_patches: {e:?}"))?;
+    assert_eq!(pfiles.len(), 1);
+    let crange = CodeHostCommitReader::compare_range(&gh_reader, "base1", "head1")
+        .await
+        .map_err(|e| format!("compare_range: {e:?}"))?;
+    assert_eq!(crange.files.len(), 1);
+    let (_, cfiles2) = CodeHostCommitReader::commit_and_files(
+        &gh_reader,
+        "3333333333333333333333333333333333333333",
+    )
+    .await
+    .map_err(|e| format!("commit_and_files: {e:?}"))?;
+    assert_eq!(cfiles2.len(), 1);
+
+    // 2b. GitHubReviewHost::write_check_run 403 PermissionMissing -> note_checks_permission_missing + cache hit + failing cache!
+    let check_content = CheckRunContent {
+        name: "OneUptime Review".to_string(),
+        head_sha: "3333333333333333333333333333333333333333".to_string(),
+        conclusion: CheckRunConclusion::Success,
+        title: "Clean".to_string(),
+        summary: "No issues".to_string(),
+        details_url: "https://dash.example.com".to_string(),
+        external_id: Uuid::new_v4().to_string(),
+    };
+    let ok_cache = Arc::new(LocalCacheBackend::new(16));
+    let gh_host_cached = ProductionReviewHosts::new(Arc::clone(&db))
+        .with_github_app(Arc::clone(&app), Some("oneuptime".to_string()))
+        .with_cache(ok_cache)
+        .github(GitHubReviewedRepository {
+            installation_id: "inst-12a".to_string(),
+            organization_name: "acme".to_string(),
+            repository_name: "api".to_string(),
+        })
+        .ok_or("expected cached github host")?;
+    assert!(gh_host_cached
+        .write_check_run(None, None, &check_content)
+        .await
+        .map_err(|e| format!("write_check_run 1: {e:?}"))?
+        .is_none());
+    // Second call hits is_checks_permission_known_missing() == true!
+    assert!(gh_host_cached
+        .write_check_run(None, None, &check_content)
+        .await
+        .map_err(|e| format!("write_check_run 2: {e:?}"))?
+        .is_none());
+
+    let gh_host_bad_cache = ProductionReviewHosts::new(Arc::clone(&db))
+        .with_github_app(Arc::clone(&app), Some("oneuptime".to_string()))
+        .with_cache(Arc::new(FailingCache))
+        .github(GitHubReviewedRepository {
+            installation_id: "inst-12a-fail".to_string(),
+            organization_name: "acme".to_string(),
+            repository_name: "api".to_string(),
+        })
+        .ok_or("expected failing-cache github host")?;
+    assert!(gh_host_bad_cache
+        .write_check_run(None, None, &check_content)
+        .await
+        .map_err(|e| format!("write_check_run 3: {e:?}"))?
+        .is_none());
+
+    // 2c. GitHub LessonCapture with intermediate branch merge + eligibility skip branches!
+    let project_id = Uuid::new_v4();
+    let gh_repo = Uuid::new_v4();
+    let git_repo = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "gitHubAppInstallationId")
+           VALUES ($1, 1, 'Int12A', $2, TRUE, 'inst-12a')"#,
+    )
+    .bind(project_id)
+    .bind(format!("int12a-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+               "organizationName", "repositoryName", "mainBranchName", "gitHubAppInstallationId"
+           ) VALUES
+           ($1, 1, $3, 'gh-api', 'gh-api', 'GitHub', 'acme', 'api', 'main', 'inst-12a'),
+           ($2, 1, $3, 'raw-git', 'raw-git', 'Git', 'acme', 'raw', 'main', NULL)"#,
+    )
+    .bind(gh_repo)
+    .bind(git_repo)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let gh_run = Uuid::new_v4();
+    let non_codefix_run = Uuid::new_v4();
+    let restricted_run = Uuid::new_v4();
+    let orphan_reply_run = Uuid::new_v4();
+    let restricted_reply_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "codeRepositoryId", "runType",
+               "codeFixTaskType", "status", "codeChanges", "codeTaskId"
+           ) VALUES
+           ($1, 1, $6, $7, 'CodeFix', 'FixException', 'Completed', $8, NULL),
+           ($2, 1, $6, $7, 'Investigation', NULL, 'Completed', NULL, NULL),
+           ($3, 1, $6, $7, 'CodeFix', 'FixSensitiveDataInTelemetry', 'Completed', NULL, NULL),
+           ($4, 1, $6, $7, 'CodeFix', 'FixException', 'Completed', NULL, $9),
+           ($5, 1, $6, $7, 'CodeFix', 'FixException', 'Completed', NULL, $3)"#,
+    )
+    .bind(gh_run)
+    .bind(non_codefix_run)
+    .bind(restricted_run)
+    .bind(orphan_reply_run)
+    .bind(restricted_reply_run)
+    .bind(project_id)
+    .bind(gh_repo)
+    .bind(json!({"files": [{"path": "src/pay.ts", "status": "modified", "additions": 2, "deletions": 1, "patch": "@@ -1,1 +1,2 @@\n+guard()\n"}]}))
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+
+    let gh_pr = Uuid::new_v4();
+    let git_pr = Uuid::new_v4();
+    let no_run_pr = Uuid::new_v4();
+    let non_cf_pr = Uuid::new_v4();
+    let restricted_pr = Uuid::new_v4();
+    let orphan_pr = Uuid::new_v4();
+    let restricted_reply_pr = Uuid::new_v4();
+    for (pr_id, rid, run_opt, num) in [
+        (gh_pr, gh_repo, Some(gh_run), 77i32),
+        (git_pr, git_repo, Some(gh_run), 78i32),
+        (no_run_pr, gh_repo, None, 79i32),
+        (non_cf_pr, gh_repo, Some(non_codefix_run), 80i32),
+        (restricted_pr, gh_repo, Some(restricted_run), 81i32),
+        (orphan_pr, gh_repo, Some(orphan_reply_run), 82i32),
+        (
+            restricted_reply_pr,
+            gh_repo,
+            Some(restricted_reply_run),
+            83i32,
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AIAgentTaskPullRequest" (
+                   "_id", "version", "projectId", "codeRepositoryId", "aiRunId",
+                   "title", "pullRequestNumber", "pullRequestUrl", "pullRequestState", "mergedAt"
+               ) VALUES ($1, 1, $2, $3, $4, 'PR', $5, 'https://github.com/acme/api/pull/77', 'merged', $6)"#,
+        )
+        .bind(pr_id)
+        .bind(project_id)
+        .bind(rid)
+        .bind(run_opt)
+        .bind(num)
+        .bind(now)
+        .execute(&pool)
+        .await?;
+    }
+    let gh_capture = LessonCapture::new(
+        LessonStore::new(Arc::new(LocalCacheBackend::new(64))),
+        pool.clone(),
+        Arc::clone(&db),
+    )
+    .with_github_app(Some(Arc::clone(&app)));
+    assert!(matches!(
+        gh_capture
+            .capture(gh_pr, PullRequestState::Merged, now)
+            .await,
+        CaptureOutcome::Recorded(_)
+    ));
+    assert_eq!(
+        gh_capture
+            .capture(git_pr, PullRequestState::Merged, now)
+            .await,
+        CaptureOutcome::Skipped("code-host-reader-unavailable")
+    );
+    assert_eq!(
+        gh_capture
+            .capture(no_run_pr, PullRequestState::Merged, now)
+            .await,
+        CaptureOutcome::Skipped("no-codefix-run")
+    );
+    assert_eq!(
+        gh_capture
+            .capture(non_cf_pr, PullRequestState::Merged, now)
+            .await,
+        CaptureOutcome::Skipped("non-codefix-run")
+    );
+    assert_eq!(
+        gh_capture
+            .capture(restricted_pr, PullRequestState::Merged, now)
+            .await,
+        CaptureOutcome::Skipped("restricted-security-run")
+    );
+    assert_eq!(
+        gh_capture
+            .capture(orphan_pr, PullRequestState::Merged, now)
+            .await,
+        CaptureOutcome::Skipped("first-turn-not-found")
+    );
+    assert_eq!(
+        gh_capture
+            .capture(restricted_reply_pr, PullRequestState::Merged, now)
+            .await,
+        CaptureOutcome::Skipped("restricted-first-turn")
+    );
+    assert_eq!(
+        gh_capture
+            .capture(Uuid::new_v4(), PullRequestState::Merged, now)
+            .await,
+        CaptureOutcome::Skipped("pull-request-not-found")
+    );
+
+    // 3. Closed-pool graceful degradation across command_rollback, runbook_rollback,
+    //    git_ops_inspector, insight_scan::store, FindingsReads, notifications, CodeFixReadiness!
+    let closed_rem = RemediationServices::new(
+        closed_pool.clone(),
+        Arc::clone(&closed_db),
+        Arc::new(RecordedChannels::default()),
+    );
+    let stub_fix = Suggestion {
+        id: Uuid::new_v4(),
+        project_id,
+        incident_id: Some(Uuid::new_v4()),
+        alert_id: None,
+        ai_run_id: None,
+        auto_remediation_rule_id: None,
+        rule_name_snapshot: Some("Rule".to_string()),
+        suggestion_type: SuggestionType::CommandPlan,
+        command_plan: None,
+        mcp_tool_call_plan: None,
+        verification_window_minutes: Some(15),
+        resource_type: None,
+        resource_id: None,
+        kubernetes_cluster_id: Some(Uuid::new_v4()),
+        created_at: Some(now),
+        updated_at: Some(now),
+        approved_at: Some(now),
+        runbook_id: Some(Uuid::new_v4()),
+        runbook_name_snapshot: Some("RB".to_string()),
+        runbook_execution_id: None,
+        runbook_track_record: Some(json!({
+            "rollbackRunbookId": Uuid::new_v4().to_string(),
+            "rollbackStatus": "NotAttempted"
+        })),
+        verification_deadline_at: None,
+        verification_note: None,
+        auto_resolve_on_recovery: false,
+    };
+    let undone = undo_commands(&closed_rem, &stub_fix).await;
+    assert!(undone.is_some());
+    let rb_res = roll_back_runbook(&closed_rem, &stub_fix, None, now).await;
+    assert!(rb_res.as_deref().is_some_and(|s| s.contains("failed")));
+    let plan_cmd = PlanCommand {
+        sequence: 1,
+        step_type: CommandStepType::Kubectl,
+        runner_id: Uuid::new_v4().to_string(),
+        runner_name_snapshot: "agent".to_string(),
+        kubernetes_cluster_id: stub_fix.kubernetes_cluster_id.map(|u| u.to_string()),
+        kubernetes_cluster_name_snapshot: Some("prod".to_string()),
+        kubectl_tier: None,
+        resource_type: None,
+        resource_id: None,
+        resource_name_snapshot: None,
+        resource_command_tier: None,
+        managed_as_code: None,
+        command: "kubectl rollout restart deployment/web -n prod".to_string(),
+        timeout_in_ms: 5000,
+        rationale: "restart".to_string(),
+        expected_effect: "healthy".to_string(),
+        rollback_command: None,
+        policy_verdict: PolicyVerdict::AutoApproved,
+        rolled_back_change_id: None,
+        was_auto_executed: false,
+        git_ops: None,
+        revert_watch: None,
+        git_ops_lasting_fix: None,
+        dry_run: None,
+        reach: None,
+        track_record: None,
+        execution: None,
+        rollback_execution: None,
+    };
+    let watch = RevertWatch {
+        kind: "Deployment".to_string(),
+        name: "web".to_string(),
+        namespace: "prod".to_string(),
+        deleted: false,
+        fields: vec![WatchedField {
+            path: "spec.replicas".to_string(),
+            before: Some("2".to_string()),
+            after: Some("4".to_string()),
+        }],
+        more_fields: false,
+        captured_at: now.to_rfc3339(),
+        last_checked_at: None,
+        put_back_at: None,
+        put_back_fields: Vec::new(),
+    };
+    assert!(put_back_now(&closed_pool, &stub_fix, &plan_cmd, &watch)
+        .await
+        .is_none());
+
+    // insight_scan::store FK error on unopened primary (lines 584-594)
+    let bad_proj = Uuid::new_v4();
+    let fk_res = upsert_candidates_with_options(
+        &pool,
+        bad_proj,
+        &[InsightCandidate {
+            insight_type: "DeployRegression",
+            severity: "High",
+            fingerprint: "fk-fail-primary".to_string(),
+            title: "FK fail".to_string(),
+            detail_markdown: "D".to_string(),
+            telemetry_service_id: None,
+            telemetry_exception_id: None,
+            service_name: Some("api".to_string()),
+            metric_name: None,
+            trace_id: None,
+            evidence: json!({}),
+        }],
+        now,
+        UpsertOptions::default(),
+    )
+    .await;
+    assert_eq!(fk_res.failed, 1);
+
+    // production_review::FindingsReads on closed pool -> unread_sections includes Exceptions & Incidents
+    let findings_reads = FindingsReads::new(closed_pool.clone(), None);
+    let scoped = vec![ScopedService {
+        id: Uuid::new_v4(),
+        name: "api".to_string(),
+        method: "stack-trace",
+        evidence: "src/pay.ts".to_string(),
+        path_in_repository: Some("src".to_string()),
+    }];
+    let changed = ChangedCode {
+        files: vec![ChangedCodeFile {
+            path: "src/pay.ts".to_string(),
+            previous_path: None,
+            status: "modified".to_string(),
+            base_lines: Vec::new(),
+            function_names: Vec::new(),
+            routes: Vec::new(),
+            has_patch: true,
+        }],
+        file_count: 1,
+        code_file_count: 1,
+        is_truncated: false,
+    };
+    let empty_profile = RepositoryProductionProfile {
+        read_at: now.to_rfc3339(),
+        traffic: Vec::new(),
+        operations: Vec::new(),
+        code_locations: Vec::new(),
+        functions: Vec::new(),
+        suspect_deploys: Vec::new(),
+        unread: Vec::new(),
+    };
+    let fin = FindingsInput {
+        project_id,
+        changed: &changed,
+        services: &scoped,
+        touched: &scoped,
+        profile: &empty_profile,
+        now,
+        commit_reader: None,
+        base_commit_sha: None,
+        base_ref_name: None,
+        pull_request: None,
+        slo_freeze_check_enforcement: None,
+    };
+    assert!(format!("{fin:?}").contains("FindingsInput"));
+    let findings = findings_reads.find(fin).await;
+    assert!(findings.unread_sections.len() >= 2);
+
+    // notifications::should_send_ai_credit_recharge_failed_notice fails open on FailingAtomicCache
+    let failing_atomic: Arc<dyn AtomicCacheBackend> = Arc::new(FailingCache);
+    assert!(
+        should_send_ai_credit_recharge_failed_notice(project_id, Some(&failing_atomic), None).await
+    );
+
+    // CodeFixReadiness::exception_readiness_and_repository on closed pool with InMemoryAiStore -> Err(DbError::Database) caught!
+    let mem_arc = Arc::new(mem);
+    let closed_billing = AiBilling::new(
+        mem_arc.clone(),
+        RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let closed_readiness = CodeFixReadiness::new(
+        Arc::clone(&closed_db),
+        closed_pool.clone(),
+        mem_arc.clone(),
+        mem_arc,
+        closed_billing,
+        false,
+    );
+    let closed_readiness_res = closed_readiness
+        .exception_readiness_and_repository(
+            pid_m,
+            ExceptionTrace {
+                stack_trace: Some("at pay (src/pay.ts:10:1)"),
+                service_id: None,
+                last_seen_in_release: None,
+                first_seen_in_release: None,
+            },
+        )
+        .await;
+    assert!(closed_readiness_res.is_err());
+
+    // 4. RunRefusal::status & message + PgClickHouseToolExecutor builders!
+    for (r, expected_code, expected_msg) in [
+        (RunRefusal::BadData("b".to_string()), 400u16, "b"),
+        (RunRefusal::Forbidden("f".to_string()), 403u16, "f"),
+        (RunRefusal::PaymentRequired("p".to_string()), 402u16, "p"),
+        (RunRefusal::Conflict("c".to_string()), 409u16, "c"),
+    ] {
+        assert_eq!(r.status(), expected_code);
+        assert_eq!(r.message(), expected_msg);
+    }
+    let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&db)));
+    let usage = AiUsage::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(
+        ai_store.clone(),
+        RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let auth = Arc::new(InMemoryAuthResolver::new("12a-jwt"));
+    let code_state = Arc::new(CodeTaskApiState::new(
+        Arc::clone(&auth) as Arc<dyn AuthResolver>,
+        Arc::clone(&db),
+        pool.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        usage,
+        billing,
+    ));
+    let _pg_exec = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    )
+    .with_cloud_live_reader(Arc::new(StubCloudLiveReader))
+    .with_incidents_tool_reader(Arc::new(StubIncidentsReader))
+    .with_code_readers(Arc::new(RepositoryReaders::new(Arc::clone(&db))))
+    .with_code_tasks(Arc::clone(&code_state));
+
+    srv.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn int_batch_12b_covers_ask_ai_turn_approvals_and_exception_insight_fix() -> TestResult {
+    let (_db_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let db = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let now = Utc::now();
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let svc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId",
+               "enableAi", "gitHubAppInstallationId")
+           VALUES ($1, 1, 'Int12B', $2, 'enterprise', TRUE, 'inst-12b')"#,
+    )
+    .bind(project_id)
+    .bind(format!("int12b-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+           VALUES ($1, 1, 'User12B', $2, $3)"#,
+    )
+    .bind(user_id)
+    .bind(format!("u12b-{}@example.com", user_id.simple()))
+    .bind(format!("u12b-{}", user_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'orders', 'orders')"#,
+    )
+    .bind(svc_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug",
+               "llmType", "modelName", "isDefault")
+           VALUES ($1, 1, $2, 'OpenAI', 'openai-12b', 'OpenAI', 'gpt-4o', TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // 1. AskAiApprovals multi-action normalization (unified_approval/ask_ai.rs lines 205-213)
+    let conv_id = Uuid::new_v4();
+    let run_id = Uuid::new_v4();
+    let msg_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIConversation" ("_id", "version", "projectId", "createdByUserId", "title")
+           VALUES ($1, 1, $2, $3, 'Multi action chat')"#,
+    )
+    .bind(conv_id)
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status")
+           VALUES ($1, 1, $2, 'ObservabilityChat', 'WaitingForApproval')"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIConversationMessage" (
+               "_id", "version", "projectId", "conversationId", "userId", "aiRunId",
+               "role", "contentInMarkdown", "status", "toolActions"
+           ) VALUES ($1, 1, $2, $3, $4, $5, 'Assistant', 'Waiting', 'WaitingForApproval', $6)"#,
+    )
+    .bind(msg_id)
+    .bind(project_id)
+    .bind(conv_id)
+    .bind(user_id)
+    .bind(run_id)
+    .bind(json!([
+        {
+            "toolCallId": "a1",
+            "toolName": "set_up_monitor",
+            "title": "Create monitor",
+            "description": "Watch orders",
+            "status": "Pending",
+            "requiresApproval": true
+        },
+        {
+            "toolCallId": "a2",
+            "toolName": "delete_old_rule",
+            "status": "Pending",
+            "requiresApproval": true
+        }
+    ]))
+    .execute(&pool)
+    .await?;
+    let approvals = AskAiApprovals::new(Arc::clone(&db));
+    let root_props_a = InteractionProps::root();
+    let ctx = ApprovalContext::new(
+        &project_id.to_string(),
+        &user_id.to_string(),
+        &root_props_a,
+        now,
+    );
+    let pending = approvals.list_pending(&ctx, 10).await?;
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].title.contains("2 Ask AI actions"));
+    assert!(pending[0].summary.contains("Create monitor"));
+
+    // 2. Ask AI run_turn: ActionDeps::fmt + Workflows product OFF (run_workflow_read) + StopReason::Length!
+    let turn_conv = Uuid::new_v4();
+    let turn_run = Uuid::new_v4();
+    let user_msg = Uuid::new_v4();
+    let asst_msg = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIConversation" ("_id", "version", "projectId", "createdByUserId", "title")
+           VALUES ($1, 1, $2, $3, 'Turn 12B')"#,
+    )
+    .bind(turn_conv)
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status")
+           VALUES ($1, 1, $2, 'ObservabilityChat', 'Running')"#,
+    )
+    .bind(turn_run)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIConversationMessage" (
+               "_id", "version", "projectId", "conversationId", "userId", "role", "contentInMarkdown", "status"
+           ) VALUES
+           ($1, 1, $3, $4, $5, 'User', 'Check workflow draft', 'Completed'),
+           ($2, 1, $3, $4, $5, 'Assistant', '', 'InProgress')"#,
+    )
+    .bind(user_msg)
+    .bind(asst_msg)
+    .bind(project_id)
+    .bind(turn_conv)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    let action_deps = ActionDeps {
+        service: Arc::clone(&db),
+        pool: pool.clone(),
+        billing_enabled: false,
+        // Allowlist only "incidents" -> Workflows is OFF!
+        products: Some(ServerProducts::new(Arc::clone(&db), "incidents", false)),
+        public_origin: Some("https://app.example.com".to_string()),
+        plan_limits: PlanLimits::default(),
+        run_feed: OnCallRunFeedRelay::default(),
+    };
+    assert!(format!("{action_deps:?}").contains("ActionDeps"));
+    let turn_deps = TurnDeps {
+        store: AskAiStore::new(pool.clone()),
+        llm: Arc::new(StubTurnLlm {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }),
+        tools: Arc::new(ProjectScopedToolExecutor::new(pool.clone(), None)),
+        run_limits: None,
+        external_mcp: None,
+        actions: Some(action_deps),
+    };
+    run_turn(
+        turn_deps,
+        TurnRequest {
+            project_id,
+            user_id,
+            conversation_id: turn_conv,
+            assistant_message_id: asst_msg,
+            ai_run_id: turn_run,
+            llm_provider_id: None,
+            page_context: RequestedPageContext::of_body(None),
+            language: None,
+            timezone: None,
+            offered_tools: vec!["check_workflow_draft".to_string()],
+            shared_thread: None,
+            may_use_mcp_servers: false,
+            permission_mode: PermissionMode::AskForApproval,
+            props: InteractionProps::root(),
+        },
+    )
+    .await;
+    let final_content: String = sqlx::query_scalar(
+        r#"SELECT "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(asst_msg)
+    .fetch_one(&pool)
+    .await?;
+    assert!(final_content.contains("Partial answer"));
+
+    // 2b. Second turn stopped by TinyRunLimits (max_llm_calls = 1) -> hits turn.rs:1201-1215!
+    let stop_conv = Uuid::new_v4();
+    let stop_run = Uuid::new_v4();
+    let stop_user_msg = Uuid::new_v4();
+    let stop_asst_msg = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIConversation" ("_id", "version", "projectId", "createdByUserId", "title")
+           VALUES ($1, 1, $2, $3, 'Stop Turn 12B')"#,
+    )
+    .bind(stop_conv)
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status")
+           VALUES ($1, 1, $2, 'ObservabilityChat', 'Running')"#,
+    )
+    .bind(stop_run)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIConversationMessage" (
+               "_id", "version", "projectId", "conversationId", "userId", "role", "contentInMarkdown", "status"
+           ) VALUES
+           ($1, 1, $3, $4, $5, 'User', 'Hit limit', 'Completed'),
+           ($2, 1, $3, $4, $5, 'Assistant', '', 'InProgress')"#,
+    )
+    .bind(stop_user_msg)
+    .bind(stop_asst_msg)
+    .bind(project_id)
+    .bind(stop_conv)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    let stop_deps = TurnDeps {
+        store: AskAiStore::new(pool.clone()),
+        llm: Arc::new(AlwaysToolLlm),
+        tools: Arc::new(ProjectScopedToolExecutor::new(pool.clone(), None)),
+        run_limits: Some(Arc::new(TinyRunLimits)),
+        external_mcp: None,
+        actions: None,
+    };
+    run_turn(
+        stop_deps,
+        TurnRequest {
+            project_id,
+            user_id,
+            conversation_id: stop_conv,
+            assistant_message_id: stop_asst_msg,
+            ai_run_id: stop_run,
+            llm_provider_id: None,
+            page_context: RequestedPageContext::of_body(None),
+            language: None,
+            timezone: None,
+            offered_tools: vec!["check_workflow_draft".to_string()],
+            shared_thread: None,
+            may_use_mcp_servers: false,
+            permission_mode: PermissionMode::AskForApproval,
+            props: InteractionProps::root(),
+        },
+    )
+    .await;
+    let stopped_content: String = sqlx::query_scalar(
+        r#"SELECT "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(stop_asst_msg)
+    .fetch_one(&pool)
+    .await?;
+    assert!(!stopped_content.is_empty());
+
+    // 3. code_fix::exception_insight_fix::suggestion when 2 connected repos do NOT resolve trace -> askable picker!
+    let repo_id = Uuid::new_v4();
+    let repo_id_2 = Uuid::new_v4();
+    let runner_id = Uuid::new_v4();
+    let exc_id = Uuid::new_v4();
+    let insight_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+               "organizationName", "repositoryName", "mainBranchName", "gitHubAppInstallationId"
+           ) VALUES
+           ($1, 1, $3, 'unmatched-a', 'unmatched-a', 'GitHub', 'acme', 'unmatched-a', 'main', 'inst-12b'),
+           ($2, 1, $3, 'unmatched-b', 'unmatched-b', 'GitHub', 'acme', 'unmatched-b', 'main', 'inst-12b')"#,
+    )
+    .bind(repo_id)
+    .bind(repo_id_2)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Runner" (
+               "_id", "version", "projectId", "name", "slug", "key",
+               "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes", "lastAlive"
+           ) VALUES ($1, 1, $2, 'Runner12B', 'r-12b', 'enc-k', FALSE, TRUE, TRUE, TRUE, NOW())"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" (
+               "_id", "version", "projectId", "primaryEntityId", "exceptionType", "message",
+               "stackTrace", "fingerprint", "occuranceCount", "firstSeenAt", "lastSeenAt",
+               "unhandled", "isResolved", "isArchived"
+           ) VALUES ($1, 1, $2, $3, 'TypeError', 'boom', 'at unknown (other/file.ts:10:1)',
+                     'fp-12b', 5, $4, $4, TRUE, FALSE, FALSE)"#,
+    )
+    .bind(exc_id)
+    .bind(project_id)
+    .bind(svc_id)
+    .bind(now)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIInsight" (
+               "_id", "version", "projectId", "insightType", "status", "severity",
+               "fingerprint", "title", "detailMarkdown", "telemetryServiceId", "telemetryExceptionId",
+               "occurrenceCount", "firstSeenAt", "lastSeenAt"
+           ) VALUES ($1, 1, $2, 'ExceptionSpike', 'ActionRequired', 'High', 'ins-fp-12b',
+                     'Spike', 'D', $3, $4, 5, $5, $5)"#,
+    )
+    .bind(insight_id)
+    .bind(project_id)
+    .bind(svc_id)
+    .bind(exc_id)
+    .bind(now)
+    .execute(&pool)
+    .await?;
+
+    let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&db)));
+    let usage = AiUsage::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(
+        ai_store.clone(),
+        RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let auth = Arc::new(InMemoryAuthResolver::new("12b-jwt"));
+    let code_state = Arc::new(CodeTaskApiState::new(
+        Arc::clone(&auth) as Arc<dyn AuthResolver>,
+        Arc::clone(&db),
+        pool.clone(),
+        ai_store.clone(),
+        ai_store,
+        usage,
+        billing,
+    ));
+    let root_props = InteractionProps::root();
+    let sug =
+        suggest_exception_insight_fix(&code_state, &root_props, project_id, insight_id).await?;
+    assert_eq!(sug.repositories.len(), 2);
+
+    // Also hit askable.is_empty() branch: label-scoped ProjectMember sees insight & exception
+    // but zero CodeRepository rows!
+    let other_lbl = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $2, 'Lbl12B', 'lbl-12b', '#224466')"#,
+    )
+    .bind(other_lbl)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let mut no_repo_props = InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        ..InteractionProps::default()
+    };
+    no_repo_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission {
+                permission: "ProjectMember".to_string(),
+                label_ids: vec![other_lbl.to_string()],
+                is_block_permission: false,
+                scope: None,
+                team_id: None,
+                team_name: None,
+            }],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let sug_empty =
+        suggest_exception_insight_fix(&code_state, &no_repo_props, project_id, insight_id).await?;
+    assert!(sug_empty.repositories.is_empty());
 
     Ok(())
 }
