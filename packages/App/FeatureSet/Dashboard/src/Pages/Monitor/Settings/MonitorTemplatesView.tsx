@@ -39,6 +39,7 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorCustomField from "Common/Models/DatabaseModels/MonitorCustomField";
 import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
 import MonitorTemplateCustomFieldUtil from "Common/Utils/Monitor/MonitorTemplateCustomFieldUtil";
+import NetworkDeviceMonitorTemplateUtil from "Common/Utils/Monitor/NetworkDeviceMonitorTemplateUtil";
 import {
   getLinkableMonitorsQuery,
   LinkableMonitorsQuery,
@@ -990,6 +991,21 @@ const MonitorTemplatesView: FunctionComponent<
           createEditModalWidth={ModalWidth.Large}
           isEditable={true}
           editButtonText="Edit Criteria"
+          onBeforeUpdate={async (
+            item: MonitorTemplate,
+          ): Promise<MonitorTemplate> => {
+            if (
+              monitorType === MonitorType.NetworkDevice &&
+              item.monitorSteps
+            ) {
+              item.monitorSteps =
+                NetworkDeviceMonitorTemplateUtil.ensureTemplateMonitorSteps(
+                  item.monitorSteps,
+                );
+            }
+
+            return item;
+          }}
           onSaveSuccess={(item: MonitorTemplate) => {
             setTemplateMonitorSteps(item.monitorSteps);
           }}
@@ -1006,6 +1022,7 @@ const MonitorTemplatesView: FunctionComponent<
                 return MonitorStepsType.getValidationError(
                   values.monitorSteps as MonitorStepsType | null | undefined,
                   monitorType,
+                  { isMonitorTemplate: true },
                 );
               },
               getCustomElement: (

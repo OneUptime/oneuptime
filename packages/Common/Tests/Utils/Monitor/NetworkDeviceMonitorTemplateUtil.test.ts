@@ -792,3 +792,61 @@ describe("NetworkDeviceMonitorTemplateUtil.buildSyncedMonitorSteps", () => {
     }, "Monitor template monitor steps are required");
   });
 });
+
+describe("NetworkDeviceMonitorTemplateUtil.ensureTemplateMonitorSteps", () => {
+  it("populates a default networkDeviceMonitor block on steps that have none without mutating the input", () => {
+    const unboundStep: MonitorStep = new MonitorStep();
+    unboundStep.data!.id = "step-unbound";
+    unboundStep.data!.networkDeviceMonitor = undefined;
+
+    const boundStep: MonitorStep = buildStep(TEMPLATE_DEVICE_ID_ONE, "bound");
+
+    const input: MonitorSteps = new MonitorSteps();
+    input.data = {
+      monitorStepsInstanceArray: [unboundStep, boundStep],
+      defaultMonitorStatusId: DEFAULT_MONITOR_STATUS_ID,
+    };
+
+    const ensured: MonitorSteps =
+      NetworkDeviceMonitorTemplateUtil.ensureTemplateMonitorSteps(input);
+
+    // Input stays untouched.
+    expect(
+      input.data.monitorStepsInstanceArray[0]?.data?.networkDeviceMonitor,
+    ).toBeUndefined();
+
+    // Missing block gets the default unbound placeholder; existing block is preserved.
+    expect(
+      ensured.data?.monitorStepsInstanceArray[0]?.data?.networkDeviceMonitor,
+    ).toEqual({
+      networkDeviceId: undefined,
+      monitorInterfaces: true,
+      collectEndpoints: false,
+      oids: [],
+    });
+    expect(
+      ensured.data?.monitorStepsInstanceArray[1]?.data?.networkDeviceMonitor
+        ?.networkDeviceId,
+    ).toBe(TEMPLATE_DEVICE_ID_ONE);
+
+    // Ensured steps satisfy template validation and can be rebound per device.
+    expect(() => {
+      NetworkDeviceMonitorTemplateUtil.validateMonitorSteps(
+        ensured,
+        "Monitor template",
+      );
+    }).not.toThrow();
+
+    const rebound: MonitorSteps =
+      NetworkDeviceMonitorTemplateUtil.rebindMonitorSteps({
+        monitorSteps: ensured,
+        networkDeviceId: DEVICE_ID,
+      });
+
+    expect(
+      rebound.data?.monitorStepsInstanceArray.map((step: MonitorStep) => {
+        return step.data?.networkDeviceMonitor?.networkDeviceId;
+      }),
+    ).toEqual([DEVICE_ID.toString(), DEVICE_ID.toString()]);
+  });
+});
