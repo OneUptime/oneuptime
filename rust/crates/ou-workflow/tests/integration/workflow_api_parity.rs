@@ -18,7 +18,7 @@ use ou_workflow::{
     InMemoryWorkflowQueue, InMemoryWorkflowStore, WorkflowDefinition, WorkflowGraph, WorkflowNode,
     WorkflowRunAs, WorkflowState,
 };
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -2031,24 +2031,193 @@ async fn model_schema_answers_as_node_does() -> TestResult {
         ("?access=WRITE", "read"),
         ("?access[]=write", "read"),
     ] {
-        let answer = send(&f.app, get(&format!("/workflow/model-schema/User{query}"))?).await?;
+        let answer = send(
+            &f.app,
+            get(&format!("/workflow/model-schema/Monitor{query}"))?,
+        )
+        .await?;
         assert_eq!(answer.status, StatusCode::OK, "{query}");
         let body = answer.json()?;
         assert_eq!(body["access"], Value::from(access), "{query}");
-        assert_eq!(body["tableName"], Value::from("User"));
+        assert_eq!(body["tableName"], Value::from("Monitor"));
         assert!(body.get("singularName").is_none());
-        let columns: Vec<&str> = body["columns"]
+        let columns = body["columns"].as_array().ok_or("no columns")?;
+        assert!(!columns.is_empty(), "{query}");
+        let ids: Vec<&str> = columns.iter().filter_map(|c| c["id"].as_str()).collect();
+        if access == "read" {
+            assert!(ids.contains(&"_id"), "{query}");
+            assert!(ids.contains(&"createdAt"), "{query}");
+            assert!(ids.contains(&"name"), "{query}");
+        } else {
+            assert!(ids.contains(&"name"), "{query}");
+        }
+
+        // User's titled columns are CurrentUser-only on read (excluded from
+        // workflow read pickers) and include writable fields such as email on write.
+        let user_answer =
+            send(&f.app, get(&format!("/workflow/model-schema/User{query}"))?).await?;
+        assert_eq!(user_answer.status, StatusCode::OK, "User {query}");
+        let user_body = user_answer.json()?;
+        assert_eq!(user_body["access"], Value::from(access), "User {query}");
+        let user_ids: Vec<&str> = user_body["columns"]
             .as_array()
-            .ok_or("no columns")?
+            .ok_or("no user columns")?
             .iter()
             .filter_map(|column| column["id"].as_str())
             .collect();
-        assert!(!columns.is_empty(), "{query}");
         if access == "read" {
             // Read by the user alone: no workflow reads it for anyone else.
-            assert!(!columns.contains(&"companyName"), "{query}");
+            assert!(!user_ids.contains(&"companyName"), "{query}");
+            assert!(!user_ids.contains(&"email"), "{query}");
+        } else {
+            assert!(user_ids.contains(&"email"), "{query}");
         }
     }
+    Ok(())
+}
+
+// Contract test matching packages/Common/UI/Components/Workflow/ModelSchema.ts
+// and packages/App/Tests/FeatureSet/Workflow/ModelSchema{,LinkedRecords}.test.ts.
+#[tokio::test]
+async fn model_schema_matches_node_contract_for_incident_monitor_and_secrets() -> TestResult {
+    let f = fixture();
+    let get = |uri: &str| Request::builder().uri(uri).body(Body::empty());
+    let find = |columns: &[Value], id: &str| -> Option<Value> {
+        columns.iter().find(|c| c["id"] == id).cloned()
+    };
+
+    // 1. Incident (read)
+    let resp = send(&f.app, get("/workflow/model-schema/Incident")?).await?;
+    assert_eq!(resp.status, StatusCode::OK);
+    let body = resp.json()?;
+    assert_eq!(body["tableName"], json!("Incident"));
+    assert_eq!(body["access"], json!("read"));
+    let columns = body["columns"].as_array().ok_or("Incident columns")?;
+    assert!(!columns.is_empty());
+
+    // Every descriptor emits `type` (never `columnType`) and a non-empty `title`.
+    for col in columns {
+        assert!(
+            col.get("type").and_then(Value::as_str).is_some(),
+            "missing type: {col}"
+        );
+        assert!(
+            col.get("columnType").is_none(),
+            "unexpected columnType: {col}"
+        );
+        assert!(
+            col.get("title")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.is_empty()),
+            "missing title: {col}"
+        );
+    }
+
+    // Sorted by title (case-insensitive).
+    let titles: Vec<String> = columns
+        .iter()
+        .filter_map(|c| c["title"].as_str().map(str::to_ascii_lowercase))
+        .collect();
+    let mut sorted_titles = titles.clone();
+    sorted_titles.sort();
+    assert_eq!(titles, sorted_titles);
+
+    let id_col = find(columns, "_id").ok_or("Incident._id missing")?;
+    assert_eq!(id_col["title"], json!("ID"));
+    assert_eq!(id_col["type"], json!("Object ID"));
+    assert_eq!(id_col["isRelation"], json!(false));
+    assert_eq!(id_col["isSystemColumn"], json!(true));
+    assert_eq!(id_col["linkedTableName"], json!("Incident"));
+    assert!(id_col.get("linkedTitle").is_none());
+
+    let title_col = find(columns, "title").ok_or("Incident.title missing")?;
+    assert_eq!(title_col["type"], json!("Long Text"));
+    assert_eq!(title_col["required"], json!(true));
+    assert_eq!(title_col["isRelation"], json!(false));
+    assert_eq!(title_col["canCreate"], json!(true));
+    assert_eq!(title_col["canUpdate"], json!(true));
+    assert!(title_col.get("linkedTableName").is_none());
+    assert!(title_col
+        .get("hasDefault")
+        .and_then(Value::as_bool)
+        .is_some());
+
+    let project_id = find(columns, "projectId").ok_or("Incident.projectId missing")?;
+    assert_eq!(project_id["isTenantColumn"], json!(true));
+    assert!(project_id.get("linkedTableName").is_none());
+
+    let severity_id =
+        find(columns, "incidentSeverityId").ok_or("Incident.incidentSeverityId missing")?;
+    assert_eq!(severity_id["type"], json!("Object ID"));
+    assert_eq!(severity_id["linkedTableName"], json!("IncidentSeverity"));
+    assert_eq!(severity_id["linkedTitle"], json!("Incident Severity"));
+
+    let created_by_id =
+        find(columns, "createdByUserId").ok_or("Incident.createdByUserId missing")?;
+    assert_eq!(created_by_id["linkedTableName"], json!("User"));
+
+    // Many-to-one relation carries relatedTableName, relationIdColumn, and readable relatedColumns.
+    let severity_rel =
+        find(columns, "incidentSeverity").ok_or("Incident.incidentSeverity missing")?;
+    assert_eq!(severity_rel["type"], json!("Entity"));
+    assert_eq!(severity_rel["isRelation"], json!(true));
+    assert_eq!(severity_rel["relatedTableName"], json!("IncidentSeverity"));
+    assert_eq!(
+        severity_rel["relationIdColumn"],
+        json!("incidentSeverityId")
+    );
+    let severity_nested = severity_rel["relatedColumns"]
+        .as_array()
+        .ok_or("incidentSeverity.relatedColumns missing")?;
+    assert!(find(severity_nested, "_id").is_some());
+    for nested in severity_nested {
+        assert!(nested.get("linkedTableName").is_none());
+        assert_eq!(nested["isRelation"], json!(false));
+    }
+
+    let state_rel =
+        find(columns, "currentIncidentState").ok_or("Incident.currentIncidentState missing")?;
+    assert_eq!(state_rel["type"], json!("Entity"));
+    assert_eq!(state_rel["isRelation"], json!(true));
+    assert_eq!(state_rel["relatedTableName"], json!("IncidentState"));
+    assert_eq!(
+        state_rel["relationIdColumn"],
+        json!("currentIncidentStateId")
+    );
+
+    // Many-to-many relation emits Entity Array + linkedTableName + no relationIdColumn.
+    let labels_rel = find(columns, "labels").ok_or("Incident.labels missing")?;
+    assert_eq!(labels_rel["type"], json!("Entity Array"));
+    assert_eq!(labels_rel["isRelation"], json!(true));
+    assert_eq!(labels_rel["relatedTableName"], json!("Label"));
+    assert_eq!(labels_rel["linkedTableName"], json!("Label"));
+    assert_eq!(labels_rel["linkedTitle"], json!("Labels"));
+    assert!(labels_rel.get("relationIdColumn").is_none());
+
+    // 2. MonitorSecret read vs write: write-only secretValue appears ONLY under ?access=write.
+    let secret_read = send(&f.app, get("/workflow/model-schema/MonitorSecret")?).await?;
+    assert_eq!(secret_read.status, StatusCode::OK);
+    let secret_read_cols = secret_read.json()?["columns"]
+        .as_array()
+        .cloned()
+        .ok_or("MonitorSecret read columns")?;
+    assert!(find(&secret_read_cols, "secretValue").is_none());
+
+    let secret_write = send(
+        &f.app,
+        get("/workflow/model-schema/MonitorSecret?access=write")?,
+    )
+    .await?;
+    assert_eq!(secret_write.status, StatusCode::OK);
+    let secret_write_cols = secret_write.json()?["columns"]
+        .as_array()
+        .cloned()
+        .ok_or("MonitorSecret write columns")?;
+    let secret_value =
+        find(&secret_write_cols, "secretValue").ok_or("MonitorSecret.secretValue missing")?;
+    assert_eq!(secret_value["canCreate"], json!(true));
+    assert_eq!(secret_value["canUpdate"], json!(true));
+
     Ok(())
 }
 
