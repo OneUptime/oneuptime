@@ -133,6 +133,23 @@ enum Records {
         field: &'static str,
         table: &'static str,
     },
+    /// The list under `key` (each item about `table` via `field`), plus nested arrays inside each
+    /// kept item (each `(nested_key, count_key, nested_field, nested_table)`).
+    AboutWithNested {
+        key: &'static str,
+        field: &'static str,
+        table: &'static str,
+        nested: &'static [(&'static str, &'static str, &'static str, &'static str)],
+    },
+    /// A list inside a nested JSON object (`answer[object][key]`), each item named by `field`
+    /// in `table`, optionally updating `answer[object][count_key]`.
+    InObject {
+        object: &'static str,
+        key: &'static str,
+        count_key: Option<&'static str>,
+        field: &'static str,
+        table: &'static str,
+    },
     /// The probes under `probes`: the project's, each a record of `Probe`, and the global ones,
     /// which every project reads (Node reads those as OneUptime).
     Probes,
@@ -390,16 +407,49 @@ static HOLDINGS: &[Holding] = &[
         &[Reads::Table("DataSecurityAiProposal")],
         &[Records::List("rows", "DataSecurityAiProposal")],
     ),
-    // A draft written from its arguments alone.
+    // Preview reads DataStore/Label/Team/TeamMember under viewer_resource_access, and nested
+    // preview store arrays are also post-filtered here for defense in depth.
     rows_of(
         &["draft_data_security_rule"],
         &[Reads::AnyOf(DATA_SECURITY_READERS)],
-        &[],
+        &[
+            Records::InObject {
+                object: "preview",
+                key: "matched",
+                count_key: Some("matchedCount"),
+                field: "id",
+                table: "DataStore",
+            },
+            Records::InObject {
+                object: "preview",
+                key: "breaking",
+                count_key: Some("breakingCount"),
+                field: "id",
+                table: "DataStore",
+            },
+        ],
     ),
     rows_of(
-        &["get_data_table_freshness", "get_data_table_lineage"],
+        &["get_data_table_freshness"],
         &[Reads::Table("DataAsset")],
-        &[Records::List("assets", "DataAsset")],
+        &[Records::About {
+            key: "tables",
+            field: "dataAssetId",
+            table: "DataAsset",
+        }],
+    ),
+    rows_of(
+        &["get_data_table_lineage"],
+        &[Reads::Table("DataAsset")],
+        &[Records::AboutWithNested {
+            key: "lineages",
+            field: "dataAssetId",
+            table: "DataAsset",
+            nested: &[
+                ("upstream", "upstreamCount", "dataAssetId", "DataAsset"),
+                ("downstream", "downstreamCount", "dataAssetId", "DataAsset"),
+            ],
+        }],
     ),
     rows_of(
         &["top_exceptions"],
@@ -1013,6 +1063,66 @@ async fn hold_records(
                 })
                 .await?;
             }
+            Records::AboutWithNested {
+                key,
+                field,
+                table,
+                nested,
+            } => {
+                left_out += keep_readable(service, viewer, &mut answer, key, field, |_| {
+                    Hold::Record(table)
+                })
+                .await?;
+                if let Some(Value::Array(items)) = answer.get_mut(key) {
+                    for item in items.iter_mut() {
+                        if let Some(obj) = item.as_object_mut() {
+                            for &(nested_key, nested_count_key, nested_field, nested_table) in
+                                nested
+                            {
+                                let nested_removed = keep_readable(
+                                    service,
+                                    viewer,
+                                    obj,
+                                    nested_key,
+                                    nested_field,
+                                    |_| Hold::Record(nested_table),
+                                )
+                                .await?;
+                                if let Some(count) =
+                                    obj.get(nested_count_key).and_then(Value::as_u64)
+                                {
+                                    let removed = u64::try_from(nested_removed).unwrap_or(u64::MAX);
+                                    obj.insert(
+                                        nested_count_key.to_string(),
+                                        json!(count.saturating_sub(removed)),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Records::InObject {
+                object,
+                key,
+                count_key,
+                field,
+                table,
+            } => {
+                if let Some(Value::Object(sub)) = answer.get_mut(object) {
+                    let removed =
+                        keep_readable(service, viewer, sub, key, field, |_| Hold::Record(table))
+                            .await?;
+                    if removed > 0 {
+                        if let Some(ck) = count_key {
+                            if let Some(count) = sub.get(ck).and_then(Value::as_u64) {
+                                let removed = u64::try_from(removed).unwrap_or(u64::MAX);
+                                sub.insert(ck.to_string(), json!(count.saturating_sub(removed)));
+                            }
+                        }
+                    }
+                }
+            }
             Records::Probes => {
                 left_out += keep_readable(service, viewer, &mut answer, "probes", "id", |probe| {
                     // A global probe is every project's (Node reads those as OneUptime).
@@ -1058,7 +1168,7 @@ mod tests {
     use super::*;
     use crate::investigation_report::is_rerunnable_evidence_tool;
     use crate::toolbox::build_all_tool_metadata;
-    use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission};
 
     const PROJECT: &str = "a1111111-1111-4111-8111-111111111111";
 
@@ -1114,7 +1224,11 @@ mod tests {
                 let tables: Vec<&str> = match *records {
                     Records::List(_, table)
                     | Records::About { table, .. }
+                    | Records::InObject { table, .. }
                     | Records::Asked { table, .. } => vec![table],
+                    Records::AboutWithNested { table, nested, .. } => std::iter::once(table)
+                        .chain(nested.iter().map(|(_, _, _, t)| *t))
+                        .collect(),
                     Records::Kinds { tables, .. } => tables.iter().map(|(_, t)| *t).collect(),
                     Records::Probes => vec!["Probe"],
                 };
@@ -1162,5 +1276,270 @@ mod tests {
         assert!(!Reads::Signal.admits(&log_reader, &none));
         assert!(Reads::AnyOf(SETUP_HEALTH_READERS)
             .admits(&held(vec![UserPermission::allow("Viewer")]), &none));
+    }
+
+    #[test]
+    fn records_post_filters_match_emitted_json_keys_for_data_obs_and_rules() {
+        // Ensure no holding references the obsolete dead `"assets"` key.
+        for h in HOLDINGS {
+            for r in h.records {
+                if let Records::List(key, _) | Records::About { key, .. } = *r {
+                    assert_ne!(
+                        key, "assets",
+                        "dead key 'assets' must not appear on {:?}",
+                        h.tools
+                    );
+                }
+            }
+        }
+
+        let freshness = holding("get_data_table_freshness");
+        assert!(freshness.is_some());
+        if let Some(h) = freshness {
+            assert!(h.records.iter().any(|r| matches!(
+                r,
+                Records::About {
+                    key: "tables",
+                    field: "dataAssetId",
+                    table: "DataAsset"
+                }
+            )));
+        }
+
+        let lineage = holding("get_data_table_lineage");
+        assert!(lineage.is_some());
+        if let Some(h) = lineage {
+            assert!(h.records.iter().any(|r| matches!(
+                r,
+                Records::AboutWithNested {
+                    key: "lineages",
+                    field: "dataAssetId",
+                    table: "DataAsset",
+                    nested: [
+                        ("upstream", "upstreamCount", "dataAssetId", "DataAsset"),
+                        ("downstream", "downstreamCount", "dataAssetId", "DataAsset"),
+                    ]
+                }
+            )));
+        }
+
+        let draft = holding("draft_data_security_rule");
+        assert!(draft.is_some());
+        if let Some(h) = draft {
+            assert!(h.records.iter().any(|r| matches!(
+                r,
+                Records::InObject {
+                    object: "preview",
+                    key: "matched",
+                    count_key: Some("matchedCount"),
+                    field: "id",
+                    table: "DataStore",
+                }
+            )));
+            assert!(h.records.iter().any(|r| matches!(
+                r,
+                Records::InObject {
+                    object: "preview",
+                    key: "breaking",
+                    count_key: Some("breakingCount"),
+                    field: "id",
+                    table: "DataStore",
+                }
+            )));
+        }
+    }
+
+    #[tokio::test]
+    async fn hold_records_filters_tables_lineages_nested_neighbors_and_rule_previews(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let label_ok = Uuid::new_v4();
+        let label_no = Uuid::new_v4();
+        let store_ok = Uuid::new_v4();
+        let store_no = Uuid::new_v4();
+        let asset_ok = Uuid::new_v4();
+        let asset_no = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ($1, 1, 'HoldRec', $2)"#,
+        )
+        .bind(project)
+        .bind(format!("hold-rec-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+        for (lid, name) in [(label_ok, "Ok"), (label_no, "No")] {
+            sqlx::query(
+                r#"INSERT INTO "Label" ("_id", version, "projectId", name, slug, color)
+                   VALUES ($1, 1, $2, $3, $4, '#00ff00')"#,
+            )
+            .bind(lid)
+            .bind(project)
+            .bind(name)
+            .bind(format!("lbl-{}", lid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "DataStore" ("_id", version, "projectId", name, "storeKey", kind)
+               VALUES ($1, 1, $3, 'store-ok', 's-ok', 'Postgres'),
+                      ($2, 1, $3, 'store-no', 's-no', 'Postgres')"#,
+        )
+        .bind(store_ok)
+        .bind(store_no)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId") VALUES ($1, $2), ($3, $4)"#,
+        )
+        .bind(store_ok)
+        .bind(label_ok)
+        .bind(store_no)
+        .bind(label_no)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "DataAsset" ("_id", version, "projectId", "dataStoreId", "assetKey", "assetKind", name)
+               VALUES ($1, 1, $3, $4, 'public.ok', 'Table', 'ok'),
+                      ($2, 1, $3, $5, 'public.no', 'Table', 'no')"#,
+        )
+        .bind(asset_ok)
+        .bind(asset_no)
+        .bind(project)
+        .bind(store_ok)
+        .bind(store_no)
+        .execute(&pool)
+        .await?;
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool, None)),
+            PgServiceConfig::default(),
+        );
+        let mut viewer =
+            InteractionProps::for_user(Uuid::new_v4().to_string(), Some(project.to_string()));
+        viewer.user_tenant_access_permission.insert(
+            project.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![
+                    UserPermission::allow("ReadDataAsset").with_labels(vec![label_ok.to_string()]),
+                    UserPermission::allow("ReadDataStore").with_labels(vec![label_ok.to_string()]),
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let empty_args = Map::new();
+
+        // 1. Freshness post-filter strips forbidden DataAsset from `"tables"`.
+        let freshness_holding = holding("get_data_table_freshness").ok_or("freshness holding")?;
+        let freshness_out = hold_records(
+            &service,
+            &viewer,
+            freshness_holding.records,
+            &empty_args,
+            ToolExecutionOutcome {
+                success: true,
+                text: json!({
+                    "tables": [
+                        { "dataAssetId": asset_ok.to_string(), "table": "public.ok" },
+                        { "dataAssetId": asset_no.to_string(), "table": "public.no" },
+                    ],
+                    "count": 2,
+                })
+                .to_string(),
+                row_count: Some(2),
+                error_message: None,
+            },
+        )
+        .await?;
+        let freshness_val: Value = serde_json::from_str(&freshness_out.text)?;
+        assert_eq!(freshness_val["count"], json!(1));
+        assert_eq!(freshness_val["tables"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            freshness_val["tables"][0]["dataAssetId"],
+            json!(asset_ok.to_string())
+        );
+
+        // 2. Lineage post-filter strips forbidden root AND nested upstream/downstream DataAssets.
+        let lineage_holding = holding("get_data_table_lineage").ok_or("lineage holding")?;
+        let lineage_out = hold_records(
+            &service,
+            &viewer,
+            lineage_holding.records,
+            &empty_args,
+            ToolExecutionOutcome {
+                success: true,
+                text: json!({
+                    "lineages": [
+                        {
+                            "dataAssetId": asset_ok.to_string(),
+                            "upstream": [
+                                { "dataAssetId": asset_ok.to_string() },
+                                { "dataAssetId": asset_no.to_string() },
+                            ],
+                            "downstream": [
+                                { "dataAssetId": asset_no.to_string() },
+                            ],
+                            "upstreamCount": 2,
+                            "downstreamCount": 1,
+                        },
+                        {
+                            "dataAssetId": asset_no.to_string(),
+                            "upstream": [],
+                            "downstream": [],
+                            "upstreamCount": 0,
+                            "downstreamCount": 0,
+                        },
+                    ],
+                    "count": 2,
+                })
+                .to_string(),
+                row_count: Some(2),
+                error_message: None,
+            },
+        )
+        .await?;
+        let lineage_val: Value = serde_json::from_str(&lineage_out.text)?;
+        assert_eq!(lineage_val["count"], json!(1));
+        assert_eq!(lineage_val["lineages"][0]["upstreamCount"], json!(1));
+        assert_eq!(lineage_val["lineages"][0]["downstreamCount"], json!(0));
+        assert!(!lineage_out.text.contains(&asset_no.to_string()));
+
+        // 3. Rule draft post-filter strips forbidden DataStores from preview.matched & preview.breaking.
+        let draft_holding = holding("draft_data_security_rule").ok_or("draft holding")?;
+        let draft_out = hold_records(
+            &service,
+            &viewer,
+            draft_holding.records,
+            &empty_args,
+            ToolExecutionOutcome {
+                success: true,
+                text: json!({
+                    "draft": { "kind": "residency" },
+                    "preview": {
+                        "matchedCount": 2,
+                        "matched": [
+                            { "id": store_ok.to_string(), "name": "store-ok" },
+                            { "id": store_no.to_string(), "name": "store-no" },
+                        ],
+                        "breakingCount": 1,
+                        "breaking": [
+                            { "id": store_no.to_string(), "name": "store-no" },
+                        ],
+                    },
+                })
+                .to_string(),
+                row_count: Some(2),
+                error_message: None,
+            },
+        )
+        .await?;
+        let draft_val: Value = serde_json::from_str(&draft_out.text)?;
+        assert_eq!(draft_val["preview"]["matchedCount"], json!(1));
+        assert_eq!(draft_val["preview"]["breakingCount"], json!(0));
+        assert!(!draft_out.text.contains(&store_no.to_string()));
+        Ok(())
     }
 }
