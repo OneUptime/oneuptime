@@ -2299,3 +2299,190 @@ const DISABLED: &str = ou_telemetry::auth::DISABLED_INGESTION_KEY_MESSAGE;
 
 /// How a route's client sends a key: the header it names and its value.
 type Credential = Box<dyn Fn(&str) -> (String, String)>;
+
+#[tokio::test]
+async fn sentry_live_pg_without_otlp_covers_traces_logs_pinned_service_and_splunk_edges(
+) -> TestResult {
+    let (_logged, _guard) = crate::logged::Logged::start();
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", version, name, slug)
+           VALUES ($1, NOW(), NOW(), 1, 'SentryEdge', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("sentry-edge-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let (mut state, store, buffer, _, _) = TelemetryState::in_memory();
+    state.pg_pool = Some(pool.clone());
+    let mut pinned = TelemetryKeyPolicy::server("k-sp", project_id.to_string(), "sp-key");
+    pinned.pinned_service_name = Some("checkout-api".to_string());
+    store.upsert_key(pinned);
+    let app = compatible::router(state.clone());
+
+    // Sentry envelope with a transaction (spans -> traces branch), an exception event,
+    // AND a plain message event (-> logs branch in write_sentry_decoded).
+    let envelope = concat!(
+        "{\"event_id\":\"aa11bb22cc33dd44ee55ff6677889900\",\"sent_at\":\"2026-03-01T12:00:00Z\"}\n",
+        "{\"type\":\"transaction\"}\n",
+        "{\"event_id\":\"aa11bb22cc33dd44ee55ff6677889900\",\"type\":\"transaction\",\"transaction\":\"POST /pay\",\"start_timestamp\":1772366400.0,\"timestamp\":1772366400.2,\"contexts\":{\"trace\":{\"trace_id\":\"0af7651916cd43dd8448eb211c80319c\",\"span_id\":\"b7ad6b7169203331\",\"op\":\"http.server\"}},\"spans\":[{\"trace_id\":\"0af7651916cd43dd8448eb211c80319c\",\"span_id\":\"00f067aa0ba902b7\",\"parent_span_id\":\"b7ad6b7169203331\",\"op\":\"db.sql\",\"description\":\"SELECT 1\",\"start_timestamp\":1772366400.05,\"timestamp\":1772366400.1}]}\n",
+        "{\"type\":\"event\"}\n",
+        "{\"event_id\":\"bb11bb22cc33dd44ee55ff6677889900\",\"level\":\"error\",\"message\":\"card declined\",\"exception\":{\"values\":[{\"type\":\"PaymentError\",\"value\":\"Card declined\",\"stacktrace\":{\"frames\":[{\"function\":\"charge\",\"filename\":\"/app/pay.rs\",\"lineno\":10}]}}]}}\n",
+        "{\"type\":\"event\"}\n",
+        "{\"event_id\":\"cc11bb22cc33dd44ee55ff6677889900\",\"level\":\"warning\",\"message\":\"plain sentry log message\"}\n"
+    );
+    let (status, _, body) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/sentry/api/1/envelope")
+            .header(
+                "x-sentry-auth",
+                "Sentry sentry_version=7, sentry_key=sp-key",
+            )
+            .body(Body::from(envelope))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert!(!buffer.rows_for_table("SpanItemV3").is_empty());
+    assert!(!buffer.rows_for_table("LogItemV3").is_empty());
+    assert!(!buffer.rows_for_table("ExceptionItemV3").is_empty());
+
+    // Also exercise Sentry when BOTH `pg_pool` AND an in-memory `otlp_service` (pg_pool=None)
+    // are wired, AND when `TelemetryException` PG upsert fails (via BEFORE INSERT trigger -> logs warning, returns 200).
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION fail_te_write() RETURNS trigger AS $$
+           BEGIN RAISE EXCEPTION 'forced telemetry exception write error'; END;
+           $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER trig_fail_te_write
+           BEFORE INSERT OR UPDATE ON "TelemetryException"
+           FOR EACH ROW EXECUTE FUNCTION fail_te_write()"#,
+    )
+    .execute(&pool)
+    .await?;
+    struct StubSentrySvcStore;
+    #[async_trait::async_trait]
+    impl ou_telemetry::service_resolution::TelemetryServiceStore for StubSentrySvcStore {
+        async fn find_service(
+            &self,
+            _project_id: &str,
+            _service_name: &str,
+        ) -> Result<
+            Option<ou_telemetry::service_resolution::ServiceResolution>,
+            ou_telemetry::service_resolution::ServiceResolutionError,
+        > {
+            Ok(Some(ou_telemetry::service_resolution::ServiceResolution {
+                service_id: "00000000-0000-0000-0000-0000000000bb".to_string(),
+                retain_telemetry_data_for_days: Some(15),
+                telemetry_retention_config: None,
+            }))
+        }
+        async fn create_service(
+            &self,
+            project_id: &str,
+            service_name: &str,
+        ) -> Result<
+            ou_telemetry::service_resolution::ServiceResolution,
+            ou_telemetry::service_resolution::ServiceResolutionError,
+        > {
+            Ok(self
+                .find_service(project_id, service_name)
+                .await?
+                .unwrap_or(ou_telemetry::service_resolution::ServiceResolution {
+                    service_id: "00000000-0000-0000-0000-0000000000bb".to_string(),
+                    retain_telemetry_data_for_days: Some(15),
+                    telemetry_retention_config: None,
+                }))
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let wal = std::sync::Arc::new(ou_telemetry::wal_writer::WalBatchWriter::open(
+        ou_telemetry::wal_writer::WalBatcherConfig::new(ou_db_ch::WalConfig::new(
+            dir.path().to_path_buf(),
+        )),
+    )?);
+    let otlp = std::sync::Arc::new(ou_telemetry::otlp_http::OtlpIngestService {
+        switch: std::sync::Arc::new(ou_telemetry::auth::TelemetryIngestionSwitch::new(false)),
+        key_lookup: std::sync::Arc::new(ou_telemetry::auth::InMemoryKeyStore::default()),
+        rpm_limiter: std::sync::Arc::new(ou_telemetry::auth::InMemoryRpmLimiter::new()),
+        shedder: std::sync::Arc::new(ou_telemetry::auth::InMemoryQueueShedder::new()),
+        budget_gate: std::sync::Arc::new(ou_telemetry::auth::InMemoryBudgetGate::new()),
+        scrub_store: std::sync::Arc::new(ou_telemetry::pipelines::InMemoryScrubRuleStore::new()),
+        pipeline_config: std::sync::Arc::new(
+            ou_telemetry::otlp_http::InMemoryPipelineConfigProvider::new(),
+        ),
+        wal_writer: wal,
+        encryption_secret: "sentry-sec".to_string(),
+        max_wire_bytes: 16 * 1024 * 1024,
+        max_decompressed_bytes: 64 * 1024 * 1024,
+        service_resolver: std::sync::Arc::new(
+            ou_telemetry::service_resolution::TelemetryServiceResolver::new(
+                std::sync::Arc::new(StubSentrySvcStore),
+                std::sync::Arc::new(ou_cache::LocalCacheBackend::new(64)),
+            ),
+        ),
+    });
+    let state_with_otlp = state.clone().with_otlp_service(otlp);
+    let app_with_otlp = compatible::router(state_with_otlp);
+    let (st_otlp, _, _) = send(
+        &app_with_otlp,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/sentry/api/1/envelope")
+            .header(
+                "x-sentry-auth",
+                "Sentry sentry_version=7, sentry_key=sp-key",
+            )
+            .header("x-oneuptime-service-name", "override-svc")
+            .body(Body::from(envelope))?,
+    )
+    .await?;
+    assert_eq!(st_otlp, StatusCode::OK);
+    sqlx::query(r#"DROP TRIGGER trig_fail_te_write ON "TelemetryException""#)
+        .execute(&pool)
+        .await?;
+
+    // Splunk: malformed JSON -> 400; empty body -> 400; ingestion disabled -> 200!
+    let (st_spl_bad, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/services/collector/event")
+            .header("authorization", "Splunk sp-key")
+            .body(Body::from("{not-json"))?,
+    )
+    .await?;
+    assert_eq!(st_spl_bad, StatusCode::BAD_REQUEST);
+
+    state.shedding.set_ingestion_disabled(true);
+    let (st_spl_off, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/services/collector/event")
+            .header("authorization", "Splunk sp-key")
+            .body(Body::from(r#"{"event":"hi"}"#))?,
+    )
+    .await?;
+    assert_eq!(st_spl_off, StatusCode::OK);
+    let (st_sen_off, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/sentry/api/1/envelope")
+            .header(
+                "x-sentry-auth",
+                "Sentry sentry_version=7, sentry_key=sp-key",
+            )
+            .body(Body::from(envelope))?,
+    )
+    .await?;
+    assert_eq!(st_sen_off, StatusCode::OK);
+    Ok(())
+}

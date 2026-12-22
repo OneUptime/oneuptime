@@ -8,6 +8,7 @@ use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_ingest::auth::{InMemoryTelemetryKeyStore, MemoryIngestBuffer, TelemetryKeyPolicy};
 use ou_ingest::replay_policy::{new_application_view, policy_of, RumApplicationRow};
+use ou_ingest::replay_valkey::{ChargeError, ReplayCounter, ReplayValkey, ValkeyError};
 use ou_ingest::session_replay::{
     self, derive_identified_user_key, scrub_replay_url, session_replay_blob_key,
     trusted_country_code, SessionReplayChunkStorage, SessionReplayEnvelopeError,
@@ -17,7 +18,8 @@ use ou_ingest::session_replay::{
 use ou_ingest::source_maps::{
     self, clean_source_path, decode_vlq_segment, match_score, normalize_path, parse_stack_trace,
     resolve_frames, symbolicate_stack_trace, validate_source_map_content, MinifiedStackFrame,
-    SourceMapBundle, SourceMapIndex, SourceMapState, StoredSourceMapMeta,
+    SourceMapBundle, SourceMapIndex, SourceMapState, SourceMapStoreError, SourceMapsStore,
+    StoredSourceMapMeta, StoredSourceMapRecord,
 };
 use ou_telemetry::pipelines::{
     InMemoryScrubRuleStore, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
@@ -2167,5 +2169,446 @@ async fn a_recording_is_kept_only_as_the_projects_scrub_rules_leave_it() -> Test
         Some("30")
     );
     assert_eq!(buffer.rows_for_table("RumSessionChunkV1").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_replay_chunk_route_returns_413_when_multi_frame_decompressed_exceeds_32_mib(
+) -> TestResult {
+    let buffer = Arc::new(MemoryIngestBuffer::new());
+    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let storage = SessionReplayChunkStorage::new(blob, buffer.clone(), false);
+    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
+    key_store.upsert_key(TelemetryKeyPolicy::server("k-cap", "proj-cap", "cap-key"));
+    let (state, policies, _) = SessionReplayState::in_memory(key_store, storage);
+    policies.put_project("proj-cap", true);
+    let mut app_view = new_application_view();
+    app_view.insert("isSessionReplayEnabled".to_string(), json!(true));
+    policies.put_application(
+        "proj-cap",
+        "cap-app",
+        RumApplicationRow {
+            id: "app-cap".to_string(),
+            updated_at_ms: Some(1),
+            view: app_view,
+        },
+    );
+    let state = SessionReplayState {
+        settings: Arc::new(SessionReplaySettings {
+            enabled_by_default: true,
+            ..SessionReplaySettings::default()
+        }),
+        ..state
+    };
+    let app = session_replay::router(state);
+
+    // 5 gzipped frames each inflating to 7 MiB -> 35 MiB aggregate (> 32 MiB cap),
+    // while each individual frame stays below the 8 MiB per-frame cap.
+    let seven_mib = vec![b'z'; 7 * 1024 * 1024];
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut enc, &seven_mib)?;
+    let gz_7mib = enc.finish()?;
+
+    let mut body = Vec::new();
+    for idx in 0..5u32 {
+        let frame = make_replay_frame(
+            json!({
+                "v": 1,
+                "appIdentifier": "cap-app",
+                "sessionId": "sess-35mib",
+                "tabId": "tab-1",
+                "chunkIndex": idx,
+                "payloadEncoding": "gzip",
+                "payloadBytes": gz_7mib.len(),
+                "consentState": "NotRequired"
+            }),
+            &gz_7mib,
+        );
+        body.extend_from_slice(&frame);
+    }
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/session-replay/v1/chunk")
+        .header("x-oneuptime-token", "cap-key")
+        .header("x-oneuptime-app-identifier", "cap-app")
+        .header("content-type", "application/octet-stream")
+        .body(Body::from(body))?;
+    let (status, _, resp_body) = send(&app, req).await?;
+    assert_eq!(
+        status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "expected 413 Payload Too Large, got {status}: {}",
+        String::from_utf8_lossy(&resp_body)
+    );
+    let resp_json: Value = serde_json::from_slice(&resp_body)?;
+    assert_eq!(resp_json["error"], "payload-too-large");
+    assert!(buffer.rows_for_table("RumSessionChunkV1").is_empty());
+    Ok(())
+}
+
+#[derive(Debug)]
+struct ScriptedReplayValkey {
+    charge_idx: Option<usize>,
+    charge_err: bool,
+    fail_set_if_absent: bool,
+    erased_result: Result<bool, &'static str>,
+    fail_add_members: bool,
+}
+
+#[async_trait::async_trait]
+impl ReplayValkey for ScriptedReplayValkey {
+    async fn get(&self, _key: &str) -> Result<Option<String>, ValkeyError> {
+        Ok(None)
+    }
+
+    async fn set_if_absent(
+        &self,
+        _key: &str,
+        _value: &str,
+        _seconds: u64,
+    ) -> Result<bool, ValkeyError> {
+        if self.fail_set_if_absent {
+            Err(ValkeyError("set_if_absent failed".to_string()))
+        } else {
+            Ok(true)
+        }
+    }
+
+    async fn delete(&self, _key: &str) -> Result<u64, ValkeyError> {
+        Ok(0)
+    }
+
+    async fn is_member(&self, _key: &str, _member: &str) -> Result<bool, ValkeyError> {
+        self.erased_result.map_err(|m| ValkeyError(m.to_string()))
+    }
+
+    async fn charge(&self, _counters: &[ReplayCounter]) -> Result<Option<usize>, ChargeError> {
+        if self.charge_err {
+            Err(ChargeError {
+                place: 0,
+                error: "charge unavailable".to_string(),
+            })
+        } else {
+            Ok(self.charge_idx)
+        }
+    }
+
+    async fn increment(&self, _key: &str, _by: i64, _seconds: u64) -> Result<i64, ValkeyError> {
+        Ok(1)
+    }
+
+    async fn add_members(
+        &self,
+        _key: &str,
+        members: &[String],
+        _seconds: u64,
+    ) -> Result<Vec<bool>, ValkeyError> {
+        if self.fail_add_members {
+            Err(ValkeyError("add_members failed".to_string()))
+        } else {
+            Ok(vec![true; members.len()])
+        }
+    }
+}
+
+#[tokio::test]
+async fn session_replay_routes_cover_budget_seal_hints_erasure_valkey_errors_and_binary_storage(
+) -> TestResult {
+    let (_logged, _guard) = crate::logged::Logged::start();
+
+    let build_app = |valkey: Arc<dyn ReplayValkey>| -> Result<
+        (axum::Router, Arc<MemoryIngestBuffer>),
+        Box<dyn std::error::Error>,
+    > {
+        let buffer = Arc::new(MemoryIngestBuffer::new());
+        let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+        let storage = SessionReplayChunkStorage::new(blob, buffer.clone(), false);
+        let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+        keys.upsert_key(TelemetryKeyPolicy::server("k-r", "proj-r", "r-key"));
+        let (state, policies, _) = SessionReplayState::in_memory(keys, storage);
+        policies.put_project("proj-r", true);
+        let mut view = new_application_view();
+        view.insert("isSessionReplayEnabled".to_string(), json!(true));
+        policies.put_application(
+            "proj-r",
+            "app-r",
+            RumApplicationRow {
+                id: "app-r-id".to_string(),
+                updated_at_ms: Some(1),
+                view,
+            },
+        );
+        let state = SessionReplayState {
+            valkey: Some(valkey),
+            settings: Arc::new(SessionReplaySettings {
+                enabled_by_default: true,
+                max_bytes_per_project_per_day: 1024,
+                ..SessionReplaySettings::default()
+            }),
+            ..state
+        };
+        Ok((session_replay::router(state), buffer))
+    };
+
+    let make_req = |session_id: &str, payload: &[u8]| -> Result<Request<Body>, axum::http::Error> {
+        let frame = make_replay_frame(
+            json!({
+                "v": 1, "appIdentifier": "app-r", "sessionId": session_id, "tabId": "tab-1",
+                "chunkIndex": 0, "payloadEncoding": "identity", "payloadBytes": payload.len(),
+                "consentState": "NotRequired", "hasFullSnapshot": true,
+                "signals": { "customSignals": [{ "name": "Checkout", "count": 1 }, { "name": "checkout", "count": 1 }] }
+            }),
+            payload,
+        );
+        Request::builder()
+            .method(Method::POST)
+            .uri("/session-replay/v1/chunk")
+            .header("x-oneuptime-token", "r-key")
+            .header("x-oneuptime-app-identifier", "app-r")
+            .body(Body::from(frame))
+    };
+
+    // 1. Project daily byte budget exhausted (counter index 2) with failing set_if_absent -> 204 + warning logged!
+    let (app_budget, _) = build_app(Arc::new(ScriptedReplayValkey {
+        charge_idx: Some(2),
+        charge_err: false,
+        fail_set_if_absent: true,
+        erased_result: Ok(false),
+        fail_add_members: false,
+    }))?;
+    let (st_budget, _, _) = send(&app_budget, make_req("sess-budget", b"[]")?).await?;
+    assert_eq!(st_budget, StatusCode::NO_CONTENT);
+
+    // 2. Rate limited (counter index 0) -> 429; Valkey charge unavailable -> 503.
+    let (app_rl, _) = build_app(Arc::new(ScriptedReplayValkey {
+        charge_idx: Some(0),
+        charge_err: false,
+        fail_set_if_absent: false,
+        erased_result: Ok(false),
+        fail_add_members: false,
+    }))?;
+    assert_eq!(
+        send(&app_rl, make_req("sess-rl", b"[]")?).await?.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let (app_unavail, _) = build_app(Arc::new(ScriptedReplayValkey {
+        charge_idx: None,
+        charge_err: true,
+        fail_set_if_absent: false,
+        erased_result: Ok(false),
+        fail_add_members: false,
+    }))?;
+    assert_eq!(
+        send(&app_unavail, make_req("sess-unavail", b"[]")?)
+            .await?
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    // 3. `is_session_erased` returns Err -> fail closed 503; returns Ok(true) -> dropped cleanly (202, 0 rows).
+    let (app_er_err, _) = build_app(Arc::new(ScriptedReplayValkey {
+        charge_idx: None,
+        charge_err: false,
+        fail_set_if_absent: false,
+        erased_result: Err("valkey down"),
+        fail_add_members: false,
+    }))?;
+    assert_eq!(
+        send(&app_er_err, make_req("sess-err", b"[]")?).await?.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let (app_erased, buf_erased) = build_app(Arc::new(ScriptedReplayValkey {
+        charge_idx: None,
+        charge_err: false,
+        fail_set_if_absent: false,
+        erased_result: Ok(true),
+        fail_add_members: false,
+    }))?;
+    assert_eq!(
+        send(&app_erased, make_req("sess-erased", b"[]")?).await?.0,
+        StatusCode::ACCEPTED
+    );
+    assert!(buf_erased.rows_for_table("RumSessionChunkV1").is_empty());
+
+    // 4. `count_signals` Valkey add_members error logs warning without failing chunk storage;
+    //    non-array JSON object and invalid UTF-8 binary payloads hit storage fallbacks cleanly.
+    let (app_sig_err, buf_sig) = build_app(Arc::new(ScriptedReplayValkey {
+        charge_idx: None,
+        charge_err: false,
+        fail_set_if_absent: false,
+        erased_result: Ok(false),
+        fail_add_members: true,
+    }))?;
+    assert_eq!(
+        send(&app_sig_err, make_req("sess-obj", br#"{"not":"array"}"#)?)
+            .await?
+            .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        send(
+            &app_sig_err,
+            make_req("sess-bin", &[0xff, 0xfe, 0x00, 0x80])?
+        )
+        .await?
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(buf_sig.rows_for_table("RumSessionChunkV1").len(), 2);
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct ScriptedSourceMapsStore {
+    fail_service: bool,
+    fail_list: bool,
+    existing_paths: Vec<String>,
+    fail_replace: bool,
+}
+
+#[async_trait::async_trait]
+impl SourceMapsStore for ScriptedSourceMapsStore {
+    async fn resolve_or_create_service(
+        &self,
+        _project_id: &str,
+        _service_name: &str,
+    ) -> Result<String, SourceMapStoreError> {
+        if self.fail_service {
+            Err(SourceMapStoreError::Database("svc down".to_string()))
+        } else {
+            Ok("svc-1".to_string())
+        }
+    }
+
+    async fn list_release_bundle_paths(
+        &self,
+        _project_id: &str,
+        _service_id: &str,
+        _service_version: &str,
+    ) -> Result<Vec<String>, SourceMapStoreError> {
+        if self.fail_list {
+            Err(SourceMapStoreError::Database("list down".to_string()))
+        } else {
+            Ok(self.existing_paths.clone())
+        }
+    }
+
+    async fn replace_source_map(
+        &self,
+        _project_id: &str,
+        _service_id: &str,
+        _service_name: &str,
+        _service_version: &str,
+        _bundle_path: &str,
+        _content: &str,
+        _blob_key: &str,
+    ) -> Result<StoredSourceMapRecord, SourceMapStoreError> {
+        if self.fail_replace {
+            Err(SourceMapStoreError::Compression("write failed".to_string()))
+        } else {
+            Err(SourceMapStoreError::Database("unused".to_string()))
+        }
+    }
+
+    async fn load_release_bundles(
+        &self,
+        _project_id: &str,
+        _service_id: &str,
+        _service_version: &str,
+    ) -> Result<Vec<SourceMapBundle>, SourceMapStoreError> {
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn source_map_upload_handles_store_errors_and_release_limit() -> TestResult {
+    let (_logged, _guard) = crate::logged::Logged::start();
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::server("k-sm", "proj-sm", "sm-key"));
+    let valid_payload = format!(
+        "--b1\r\nContent-Disposition: form-data; name=\"serviceName\"\r\n\r\nweb\r\n\
+         --b1\r\nContent-Disposition: form-data; name=\"serviceVersion\"\r\n\r\n1.0.0\r\n\
+         --b1\r\nContent-Disposition: form-data; name=\"files\"; filename=\"main.js.map\"\r\n\r\n{}\r\n--b1--\r\n",
+        golden_fixture_map()
+    );
+
+    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let post_map = |store: Arc<dyn SourceMapsStore>, max_maps: usize| {
+        let mut state = SourceMapState::with_store(keys.clone(), blob.clone(), store);
+        state.max_maps_per_release = max_maps;
+        let app = source_maps::router(state);
+        let body = valid_payload.clone();
+        async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/source-maps/v1/upload")
+                .header("x-oneuptime-token", "sm-key")
+                .header("content-type", "multipart/form-data; boundary=b1")
+                .body(Body::from(body))?;
+            send(&app, req).await
+        }
+    };
+
+    // 1. resolve_or_create_service error -> 503
+    assert_eq!(
+        post_map(
+            Arc::new(ScriptedSourceMapsStore {
+                fail_service: true,
+                fail_list: false,
+                existing_paths: vec![],
+                fail_replace: false,
+            }),
+            50,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // 2. list_release_bundle_paths error -> 503
+    assert_eq!(
+        post_map(
+            Arc::new(ScriptedSourceMapsStore {
+                fail_service: false,
+                fail_list: true,
+                existing_paths: vec![],
+                fail_replace: false,
+            }),
+            50,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // 3. Per-release map limit exceeded -> 400
+    assert_eq!(
+        post_map(
+            Arc::new(ScriptedSourceMapsStore {
+                fail_service: false,
+                fail_list: false,
+                existing_paths: vec!["a.js".to_string(), "b.js".to_string()],
+                fail_replace: false,
+            }),
+            2,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // 4. replace_source_map error -> 503
+    assert_eq!(
+        post_map(
+            Arc::new(ScriptedSourceMapsStore {
+                fail_service: false,
+                fail_list: false,
+                existing_paths: vec![],
+                fail_replace: true,
+            }),
+            50,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     Ok(())
 }

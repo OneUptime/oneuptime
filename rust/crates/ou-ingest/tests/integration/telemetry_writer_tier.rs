@@ -178,3 +178,158 @@ async fn a_writer_inserts_a_few_posts_at_once_and_counts_those_it_refuses() -> T
     assert_eq!(sheds["shedCount"], 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn writer_and_handoff_cover_ndjson_unknown_table_and_oversized_refusals() -> TestResult {
+    let (app, _state, clickhouse) = writer();
+
+    // 1. Unknown analytics table -> 503 Service Unavailable (rolling upgrade safe)
+    let req_unknown = Request::post("/telemetry-writer/insert")
+        .header("clusterkey", CLUSTER_KEY)
+        .body(Body::from(
+            r#"{"tableName":"FutureTableV99","rows":[{"a":1}]}"#,
+        ))?;
+    assert_eq!(
+        app.clone().oneshot(req_unknown).await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    // 2. NDJSON insert with metadata header line -> 200 OK; bad rowCount & non-object row -> 400
+    let req_ndjson = Request::post("/telemetry-writer/insert")
+        .header("clusterkey", CLUSTER_KEY)
+        .header("content-type", "application/x-ndjson")
+        .body(Body::from(
+            "{\"tableName\":\"LogItemV3\",\"rowCount\":2}\n{\"k\":1}\n{\"k\":2}\n",
+        ))?;
+    let resp_ndjson = app.clone().oneshot(req_ndjson).await?;
+    assert_eq!(resp_ndjson.status(), StatusCode::OK);
+    let body_ndjson: serde_json::Value =
+        serde_json::from_slice(&to_bytes(resp_ndjson.into_body(), 1024).await?)?;
+    assert_eq!(body_ndjson["insertedRows"], 2);
+    assert_eq!(clickhouse.inserted.lock().len(), 1);
+
+    let req_ndjson_bad_cnt = Request::post("/telemetry-writer/insert")
+        .header("clusterkey", CLUSTER_KEY)
+        .header("content-type", "application/x-ndjson")
+        .body(Body::from(
+            "{\"tableName\":\"LogItemV3\",\"rowCount\":5}\n{\"k\":1}\n",
+        ))?;
+    assert_eq!(
+        app.clone().oneshot(req_ndjson_bad_cnt).await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let req_ndjson_bad_row = Request::post("/telemetry-writer/insert")
+        .header("clusterkey", CLUSTER_KEY)
+        .header("content-type", "application/x-ndjson")
+        .body(Body::from("{\"tableName\":\"LogItemV3\"}\n[1,2,3]\n"))?;
+    assert_eq!(
+        app.clone().oneshot(req_ndjson_bad_row).await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // 3. Oversized body (> 64 MiB) on /telemetry-writer/insert -> 413 Payload Too Large
+    let big = vec![b'x'; 65 * 1024 * 1024];
+    let req_big = Request::post("/telemetry-writer/insert")
+        .header("clusterkey", CLUSTER_KEY)
+        .body(Body::from(big))?;
+    assert_eq!(
+        app.clone().oneshot(req_big).await?.status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    // 4. Handoff without otlp_service wired -> 503 Service Unavailable
+    let req_handoff = Request::post("/telemetry-writer/handoff")
+        .header("clusterkey", CLUSTER_KEY)
+        .body(Body::from(r#"{"tableName":"LogItemV3","rows":[{"a":1}]}"#))?;
+    assert_eq!(
+        app.clone().oneshot(req_handoff).await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    // 5. Handoff with otlp_service wired: self-handoff -> 503, NDJSON -> 200, unknown table -> 503, oversized -> 413
+    struct NoopSvcStore;
+    #[async_trait::async_trait]
+    impl ou_telemetry::service_resolution::TelemetryServiceStore for NoopSvcStore {
+        async fn find_service(
+            &self,
+            _project_id: &str,
+            _service_name: &str,
+        ) -> Result<
+            Option<ou_telemetry::service_resolution::ServiceResolution>,
+            ou_telemetry::service_resolution::ServiceResolutionError,
+        > {
+            Ok(None)
+        }
+        async fn create_service(
+            &self,
+            _project_id: &str,
+            _service_name: &str,
+        ) -> Result<
+            ou_telemetry::service_resolution::ServiceResolution,
+            ou_telemetry::service_resolution::ServiceResolutionError,
+        > {
+            Ok(ou_telemetry::service_resolution::ServiceResolution {
+                service_id: "00000000-0000-0000-0000-0000000000bb".to_string(),
+                retain_telemetry_data_for_days: Some(15),
+                telemetry_retention_config: None,
+            })
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let wal = Arc::new(ou_telemetry::wal_writer::WalBatchWriter::open(
+        ou_telemetry::wal_writer::WalBatcherConfig::new(WalConfig::new(dir.path().to_path_buf())),
+    )?);
+    let handoff_id = wal.handoff_id().to_string();
+    let otlp = Arc::new(ou_telemetry::otlp_http::OtlpIngestService {
+        switch: Arc::new(ou_telemetry::auth::TelemetryIngestionSwitch::new(false)),
+        key_lookup: Arc::new(ou_telemetry::auth::InMemoryKeyStore::default()),
+        rpm_limiter: Arc::new(ou_telemetry::auth::InMemoryRpmLimiter::new()),
+        shedder: Arc::new(ou_telemetry::auth::InMemoryQueueShedder::new()),
+        budget_gate: Arc::new(ou_telemetry::auth::InMemoryBudgetGate::new()),
+        scrub_store: Arc::new(ou_telemetry::pipelines::InMemoryScrubRuleStore::new()),
+        pipeline_config: Arc::new(ou_telemetry::otlp_http::InMemoryPipelineConfigProvider::new()),
+        wal_writer: wal,
+        encryption_secret: "sec".to_string(),
+        max_wire_bytes: 16 * 1024 * 1024,
+        max_decompressed_bytes: 64 * 1024 * 1024,
+        service_resolver: Arc::new(
+            ou_telemetry::service_resolution::TelemetryServiceResolver::new(
+                Arc::new(NoopSvcStore),
+                Arc::new(ou_cache::LocalCacheBackend::new(64)),
+            ),
+        ),
+    });
+    let (mut h_state, h_keys, _, _, _) = TelemetryState::in_memory();
+    h_keys.set_cluster_key(CLUSTER_KEY);
+    h_state = h_state.with_otlp_service(otlp);
+    let h_app = secondary::router(h_state);
+
+    // Self-handoff refused (503)
+    let req_self = Request::post("/telemetry-writer/handoff")
+        .header("clusterkey", CLUSTER_KEY)
+        .header(ou_db_ch::TELEMETRY_WAL_HANDOFF_FROM_HEADER, handoff_id)
+        .body(Body::from(r#"{"tableName":"LogItemV3","rows":[{"a":1}]}"#))?;
+    assert_eq!(
+        h_app.clone().oneshot(req_self).await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    // NDJSON handoff accepted (200)
+    let req_h_ndjson = Request::post("/telemetry-writer/handoff")
+        .header("clusterkey", CLUSTER_KEY)
+        .header("content-type", "application/x-ndjson")
+        .body(Body::from("{\"tableName\":\"LogItemV3\"}\n{\"h\":1}\n"))?;
+    let resp_h = h_app.clone().oneshot(req_h_ndjson).await?;
+    assert_eq!(resp_h.status(), StatusCode::OK);
+
+    // Oversized handoff refused (413)
+    let req_h_big = Request::post("/telemetry-writer/handoff")
+        .header("clusterkey", CLUSTER_KEY)
+        .body(Body::from(vec![b'z'; 65 * 1024 * 1024]))?;
+    assert_eq!(
+        h_app.clone().oneshot(req_h_big).await?.status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    Ok(())
+}
