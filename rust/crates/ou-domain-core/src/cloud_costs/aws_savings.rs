@@ -753,6 +753,13 @@ mod tests {
                                     sjson!({"__type": "AccessDeniedException", "message": "denied"}).to_string(),
                                 );
                             }
+                            if cur >= 3 {
+                                let n = mode_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                return (
+                                    StatusCode::OK,
+                                    sjson!({"items": [], "nextToken": format!("more-{n}")}).to_string(),
+                                );
+                            }
                             return (
                                 StatusCode::OK,
                                 sjson!({
@@ -832,6 +839,15 @@ mod tests {
             .map_err(|e| format!("{e:?}"))?;
         assert!(!res_denied.complete);
         assert_eq!(res_denied.accounts[0].state, CostState::NotAllowed);
+
+        // Mode 3: endless nextToken hits MAX_RECOMMENDATION_PAGES -> Ok((_, false)) -> TOO_MANY_RECOMMENDATIONS (lines 341-349)
+        mode.store(3, std::sync::atomic::Ordering::SeqCst);
+        let big_budget = ReadBudget::new(200, std::time::Duration::from_secs(10));
+        let res_many = read_savings(&clouds2, &single_settings, &Map::new(), now, &big_budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!res_many.complete);
+        assert_eq!(res_many.accounts[0].state, CostState::Failed);
 
         // Cover every describe_resource_type branch
         for raw in [

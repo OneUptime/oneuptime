@@ -905,6 +905,46 @@ mod tests {
         let out = reader_with_ch.run(cid, now()).await?;
         assert!(matches!(out, ReadOutcome::Ran(_)));
 
+        // Closed pool record_devices exercises record_inventory error warning path (lines 446-453)
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let reader_closed = ControllerReader {
+            pool: &closed,
+            clickhouse: None,
+            env: &env_ok,
+            meraki: None,
+        };
+        let dummy_conn = Connection {
+            id: cid,
+            project_id: pid,
+            name: "Branch".into(),
+            config: None,
+            secrets: None,
+            state: PullState::default(),
+            previous: ReadSummary::previous(None),
+        };
+        let dummy_settings = MerakiSettings {
+            region: "global".into(),
+            organization_id: "202".into(),
+            organization_name: "Acme".into(),
+            api_key: "0123456789abcdef0123456789abcdef01234567".into(),
+        };
+        let inv_err_summary = reader_closed
+            .record_devices(
+                &dummy_conn,
+                &dummy_settings,
+                &ControllerRead::default(),
+                &DeviceMatches::default(),
+                now(),
+            )
+            .await;
+        assert!(inv_err_summary
+            .warnings
+            .iter()
+            .any(|w| w == INVENTORY_NOT_RECORDED_WARNING));
+
         ch_srv.abort();
         srv.abort();
         Ok(())

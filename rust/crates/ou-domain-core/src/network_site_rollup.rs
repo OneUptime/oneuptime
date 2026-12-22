@@ -1772,6 +1772,33 @@ mod coverage_push_tests {
         );
         resolve_site_alert(&writer, pid, Uuid::new_v4(), "gone").await?;
 
+        // device_health_share with monitor-backed operational & non-operational states (lines 421-427)
+        let mb_states = vec![
+            DeviceHealthState {
+                monitoring_method: Some("monitor".into()),
+                monitor_status_id: Some(op_status),
+                monitor_status_priority: Some(1),
+                monitor_status_is_operational: Some(true),
+                is_reachable: None,
+                last_polled_at: None,
+                last_seen_at: None,
+                device_count: 2,
+            },
+            DeviceHealthState {
+                monitoring_method: Some("monitor".into()),
+                monitor_status_id: Some(off_status),
+                monitor_status_priority: Some(2),
+                monitor_status_is_operational: Some(false),
+                is_reachable: None,
+                last_polled_at: None,
+                last_seen_at: None,
+                device_count: 1,
+            },
+        ];
+        let share = device_health_share(&mb_states, 0, now);
+        assert_eq!(share.reporting_device_count, 3);
+        assert_eq!(share.non_operational_device_count, 1);
+
         Ok(())
     }
 }

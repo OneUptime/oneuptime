@@ -1699,6 +1699,32 @@ mod tests {
         .map_err(|e| format!("{e:?}"))?;
         assert!(!spent.complete);
         assert!(spent.warnings.iter().any(|w| w == GCP_BUDGET_SPENT_WARNING));
+
+        // Dead server with fresh connection_id exercises sign_in ReadError::Cloud return (line 1131)
+        let dead_clouds = Clouds::local(
+            "http://127.0.0.1:1",
+            AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let fresh_settings = ConnectionSettings {
+            connection_id: Uuid::new_v4(),
+            ..settings.clone()
+        };
+        assert!(read_projects(GcpReadAsk {
+            clouds: &dead_clouds,
+            settings: &fresh_settings,
+            state: &initial_state,
+            service_name: "gcp-dead",
+            connection_id: "conn-dead",
+            now,
+            budget: &budget,
+            added_metrics: &added,
+        })
+        .await
+        .is_err());
         Ok(())
     }
 

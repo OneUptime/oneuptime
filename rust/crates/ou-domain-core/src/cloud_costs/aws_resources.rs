@@ -756,6 +756,17 @@ mod tests {
                 of("eu-west-1", "", false, 4.0, 4.0, 4.0),
             ]
         );
+
+        // Two records for the same (account, day, service, region) merge amounts cleanly (lines 410-414)
+        let dup = vec![
+            record("2026-12-15", "us-east-1", 4.0, 5.0, 4.5),
+            record("2026-12-15", "us-east-1", 6.0, 7.0, 6.5),
+        ];
+        let merged = super::split(dup, &[], &covered, &places);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].amount, 10.0);
+        assert_eq!(merged[0].amortized_amount, Some(12.0));
+        assert_eq!(merged[0].net_amount, Some(11.0));
     }
 
     #[test]
