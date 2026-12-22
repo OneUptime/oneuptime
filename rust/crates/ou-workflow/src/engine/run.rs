@@ -104,13 +104,15 @@ impl WorkflowEngine {
 
         let mut state = WorkflowRunState::initialize(
             self,
-            req,
-            workflow,
-            existing_log,
-            log_id,
-            is_resume,
-            now,
-            started_instant,
+            RunInitParams {
+                req,
+                workflow,
+                existing_log,
+                log_id,
+                is_resume,
+                now,
+                started_instant,
+            },
         )
         .await?;
 
@@ -238,18 +240,41 @@ impl WorkflowEngine {
     }
 }
 
+struct RunInitParams {
+    req: ExecuteWorkflowRequest,
+    workflow: WorkflowDefinition,
+    existing_log: Option<WorkflowLogRecord>,
+    log_id: String,
+    is_resume: bool,
+    now: DateTime<Utc>,
+    started_instant: Instant,
+}
+
+struct SuspendRunParams<'a> {
+    node: &'a WorkflowNode,
+    execute_port: &'a str,
+    redacted_args: Value,
+    redacted_rv: Value,
+    step_warnings: &'a [WorkflowStepTraceWarning],
+    recorded_empty_paths: &'a [String],
+    all_redaction_texts: &'a [String],
+    suspend_ms: u64,
+}
+
 impl<'a> WorkflowRunState<'a> {
-    #[allow(clippy::too_many_arguments)]
     async fn initialize(
         engine: &'a WorkflowEngine,
-        req: ExecuteWorkflowRequest,
-        workflow: WorkflowDefinition,
-        existing_log: Option<WorkflowLogRecord>,
-        log_id: String,
-        is_resume: bool,
-        now: DateTime<Utc>,
-        started_instant: Instant,
+        params: RunInitParams,
     ) -> Result<Self, WorkflowError> {
+        let RunInitParams {
+            req,
+            workflow,
+            existing_log,
+            log_id,
+            is_resume,
+            now,
+            started_instant,
+        } = params;
         let timeout_ms = req
             .timeout_ms
             .unwrap_or(engine.config.workflow_timeout_ms)
@@ -859,16 +884,16 @@ impl<'a> WorkflowRunState<'a> {
             .suspend_for_ms
             .filter(|_| !self.pending_stack.is_empty())
         {
-            self.suspend_run(
+            self.suspend_run(SuspendRunParams {
                 node,
-                &outcome.execute_port,
+                execute_port: &outcome.execute_port,
                 redacted_args,
                 redacted_rv,
-                &resolved.step_warnings,
-                &resolved.empty_opts.recorded_empty_paths,
-                &all_redaction_texts,
+                step_warnings: &resolved.step_warnings,
+                recorded_empty_paths: &resolved.empty_opts.recorded_empty_paths,
+                all_redaction_texts: &all_redaction_texts,
                 suspend_ms,
-            )
+            })
             .await?;
             return Ok(true);
         }
@@ -928,18 +953,17 @@ impl<'a> WorkflowRunState<'a> {
         execute_port.to_string()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn suspend_run(
-        &mut self,
-        node: &WorkflowNode,
-        execute_port: &str,
-        redacted_args: Value,
-        redacted_rv: Value,
-        step_warnings: &[WorkflowStepTraceWarning],
-        recorded_empty_paths: &[String],
-        all_redaction_texts: &[String],
-        suspend_ms: u64,
-    ) -> Result<(), WorkflowError> {
+    async fn suspend_run(&mut self, params: SuspendRunParams<'_>) -> Result<(), WorkflowError> {
+        let SuspendRunParams {
+            node,
+            execute_port,
+            redacted_args,
+            redacted_rv,
+            step_warnings,
+            recorded_empty_paths,
+            all_redaction_texts,
+            suspend_ms,
+        } = params;
         self.raw_logs.push(format!(
             "Workflow suspended for {suspend_ms}ms. It will resume automatically."
         ));

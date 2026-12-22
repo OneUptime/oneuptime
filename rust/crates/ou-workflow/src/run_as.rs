@@ -588,7 +588,6 @@ fn props_for_holder(
 /// (`WorkflowRunAsAuthority.resolveForRun`), checking that the person or project API key who
 /// granted a raised `runAs` (`ProjectOwner` or `CustomRole`) still exists, is active/unexpired,
 /// and still holds every permission required to grant it.
-#[allow(clippy::too_many_arguments)]
 pub async fn resolve_for_run(
     pool: &PgPool,
     service: &PgService,
@@ -631,30 +630,20 @@ pub async fn resolve_for_run(
     let runs_as_desc = describe(run_as, role_name);
     let holders_desc = describe_holders(run_as, role_name);
 
+    let giver_ctx = GiverResolveContext {
+        pool,
+        service,
+        project_id,
+        run_as,
+        role: role.as_ref(),
+        runs_as_desc: &runs_as_desc,
+        holders_desc: &holders_desc,
+    };
+
     let mut grant = if let Some(api_key_id) = given_by_api_key_id.filter(|s| !s.is_empty()) {
-        resolve_api_key_giver(
-            pool,
-            service,
-            project_id,
-            api_key_id,
-            run_as,
-            role.as_ref(),
-            &runs_as_desc,
-            &holders_desc,
-        )
-        .await?
+        resolve_api_key_giver(&giver_ctx, api_key_id).await?
     } else {
-        resolve_person_giver(
-            pool,
-            service,
-            project_id,
-            given_by_user_id.filter(|s| !s.is_empty()),
-            run_as,
-            role.as_ref(),
-            &runs_as_desc,
-            &holders_desc,
-        )
-        .await?
+        resolve_person_giver(&giver_ctx, given_by_user_id.filter(|s| !s.is_empty())).await?
     };
 
     if let Some(role) = role {
@@ -665,17 +654,29 @@ pub async fn resolve_for_run(
     Ok(grant)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn resolve_person_giver(
-    pool: &PgPool,
-    service: &PgService,
-    project_id: &str,
-    user_id: Option<&str>,
+struct GiverResolveContext<'a> {
+    pool: &'a PgPool,
+    service: &'a PgService,
+    project_id: &'a str,
     run_as: RunAsKind,
-    role: Option<&RunAsRole>,
-    runs_as_desc: &str,
-    holders_desc: &str,
+    role: Option<&'a RunAsRole>,
+    runs_as_desc: &'a str,
+    holders_desc: &'a str,
+}
+
+async fn resolve_person_giver(
+    ctx: &GiverResolveContext<'_>,
+    user_id: Option<&str>,
 ) -> Result<RunAsGrant, WorkflowError> {
+    let GiverResolveContext {
+        pool,
+        service,
+        project_id,
+        run_as,
+        role,
+        runs_as_desc,
+        holders_desc,
+    } = *ctx;
     let Some(uid) = user_id.filter(|id| Uuid::parse_str(id).is_ok()) else {
         return Err(WorkflowError::NotAuthorized(format!(
             "This workflow runs as {runs_as_desc}, but who gave it those permissions is no longer recorded. Have one of {holders_desc} save the workflow's Settings again."
@@ -815,17 +816,19 @@ async fn resolve_person_giver(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn resolve_api_key_giver(
-    pool: &PgPool,
-    service: &PgService,
-    project_id: &str,
+    ctx: &GiverResolveContext<'_>,
     api_key_id: &str,
-    run_as: RunAsKind,
-    role: Option<&RunAsRole>,
-    runs_as_desc: &str,
-    holders_desc: &str,
 ) -> Result<RunAsGrant, WorkflowError> {
+    let GiverResolveContext {
+        pool,
+        service,
+        project_id,
+        run_as,
+        role,
+        runs_as_desc,
+        holders_desc,
+    } = *ctx;
     let Ok(key_uuid) = Uuid::parse_str(api_key_id) else {
         return Err(WorkflowError::NotAuthorized(format!(
             "This workflow runs as {runs_as_desc}, but the API key that gave it those permissions is invalid."

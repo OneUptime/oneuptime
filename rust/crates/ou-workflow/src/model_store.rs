@@ -22,7 +22,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::components::{BaseModelStore, StoredWorkflowFile};
+use crate::components::{BaseModelStore, CustomFieldMergeUpdate, StoredWorkflowFile};
 use crate::principal::{RunAsGrant, RunPrincipal, StepWrite};
 use crate::private_records::{is_about_private_record, private_record_columns};
 use crate::types::{IncidentSeveritySummary, WorkflowError};
@@ -314,14 +314,17 @@ impl BaseModelStore for PgBaseModelStore {
 
     async fn update_many_merging_custom_fields(
         &self,
-        table_name: &str,
-        principal: &RunPrincipal,
-        query: &Map<String, Value>,
-        data: &Map<String, Value>,
-        written_custom_fields: &Map<String, Value>,
-        skip: usize,
-        limit: usize,
+        req: CustomFieldMergeUpdate<'_>,
     ) -> Result<Vec<Value>, WorkflowError> {
+        let CustomFieldMergeUpdate {
+            table_name,
+            principal,
+            query,
+            data,
+            written_custom_fields,
+            skip,
+            limit,
+        } = req;
         let table = table_of(table_name)?;
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Update, &grant)?;
