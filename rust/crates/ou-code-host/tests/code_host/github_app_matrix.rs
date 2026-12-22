@@ -23,7 +23,9 @@ use ou_code_host::github::app::replies::{
 };
 use ou_code_host::github::app::{GitHubApp, GitHubAppError, PullRequestReview, ReviewComment};
 use ou_code_host::github::oauth::{GitHubOAuthClient, GitHubOAuthConfig, GitHubOAuthError};
-use ou_code_host::hosts::writes::{CodeHostFileBlob, CodeHostFileExpected, CodeHostFileWrite};
+use ou_code_host::hosts::writes::{
+    CodeHostFileBlob, CodeHostFileExpected, CodeHostFileWrite, FILES_MOVED_MESSAGE,
+};
 use ou_code_host::pull_request_state::PullRequestState;
 use serde_json::{json, Value};
 
@@ -355,18 +357,32 @@ async fn code_writer_covers_branches_files_blobs_commits_conflicts_and_errors() 
         .await
         .is_err());
 
-    // commit_files: truncated tree skips missing expected entries
+    // commit_files: truncated tree resolves missing paths via Contents API instead of skipping checks
     *state
         .tree_truncated
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = true;
-    let truncated_expected = vec![CodeHostFileExpected {
+    let truncated_moved = vec![CodeHostFileExpected {
         file_path: "src/new.ts".to_string(),
         blob_sha: Some("deep-sha".to_string()),
         last_commit_id: None,
     }];
+    let err = writer
+        .commit_files("fix", "msg", &files, &truncated_moved)
+        .await
+        .err()
+        .ok_or("expected moved-file error on truncated tree")?;
+    assert!(
+        err.to_string().contains(FILES_MOVED_MESSAGE),
+        "expected FILES_MOVED_MESSAGE, got: {err}"
+    );
+    let truncated_absent = vec![CodeHostFileExpected {
+        file_path: "src/new.ts".to_string(),
+        blob_sha: None,
+        last_commit_id: None,
+    }];
     assert!(writer
-        .commit_files("fix", "msg", &files, &truncated_expected)
+        .commit_files("fix", "msg", &files, &truncated_absent)
         .await
         .is_ok());
     *state
@@ -443,6 +459,160 @@ async fn code_writer_covers_branches_files_blobs_commits_conflicts_and_errors() 
             "expected error for stage {stage}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn code_writer_truncated_tree_enforces_expected_symlink_and_executable_mode() -> TestResult {
+    let created_trees: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let base = serve_handler(created_trees.clone(), |trees, method, path, query, body| {
+        match (method.as_str(), path.as_str()) {
+            ("POST", "/app/installations/4242/access_tokens") => {
+                json_resp(201, json!({ "token": "ghs_trunc_token" }))
+            }
+            ("GET", "/repos/acme/web/git/ref/heads/fix") => {
+                json_resp(200, json!({ "object": { "sha": "base-commit-sha" } }))
+            }
+            ("GET", "/repos/acme/web/git/commits/base-commit-sha") => {
+                json_resp(200, json!({ "tree": { "sha": "root-tree-sha" } }))
+            }
+            // Recursive tree returns truncated=true and empty entries.
+            ("GET", "/repos/acme/web/git/trees/root-tree-sha") if query == "recursive=1" => {
+                json_resp(200, json!({ "truncated": true, "tree": [] }))
+            }
+            // Non-recursive directory trees expose exact file modes.
+            ("GET", "/repos/acme/web/git/trees/root-tree-sha") if query.is_empty() => json_resp(
+                200,
+                json!({
+                    "truncated": false,
+                    "tree": [
+                        { "path": "scripts", "mode": "040000", "type": "tree", "sha": "scripts-tree-sha" }
+                    ]
+                }),
+            ),
+            ("GET", "/repos/acme/web/git/trees/scripts-tree-sha") if query.is_empty() => json_resp(
+                200,
+                json!({
+                    "truncated": false,
+                    "tree": [
+                        { "path": "deploy.sh", "mode": "100755", "type": "blob", "sha": "exec-sha-1" }
+                    ]
+                }),
+            ),
+            ("GET", "/repos/acme/web/contents/scripts/deploy.sh")
+                if query == "ref=base-commit-sha" =>
+            {
+                json_resp(
+                    200,
+                    json!({ "type": "file", "sha": "exec-sha-1", "encoding": "base64", "content": "" }),
+                )
+            }
+            ("GET", "/repos/acme/web/contents/deep/link.txt") if query == "ref=base-commit-sha" => {
+                json_resp(200, json!({ "type": "symlink", "sha": "sym-sha-1" }))
+            }
+            ("GET", "/repos/acme/web/contents/deep/submod") if query == "ref=base-commit-sha" => {
+                json_resp(200, json!({ "type": "submodule", "sha": "sub-sha-1" }))
+            }
+            ("GET", "/repos/acme/web/contents/deep/dir") if query == "ref=base-commit-sha" => {
+                json_resp(200, json!([{ "name": "a.txt", "type": "file" }]))
+            }
+            ("GET", "/repos/acme/web/contents/deep/error.ts") if query == "ref=base-commit-sha" => {
+                json_resp(502, json!({ "message": "upstream unavailable" }))
+            }
+            ("POST", "/repos/acme/web/git/blobs") => {
+                json_resp(201, json!({ "sha": "new-blob-sha" }))
+            }
+            ("POST", "/repos/acme/web/git/trees") => {
+                trees
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(body);
+                json_resp(201, json!({ "sha": "new-tree-sha" }))
+            }
+            ("POST", "/repos/acme/web/git/commits") => {
+                json_resp(201, json!({ "sha": "new-commit-sha" }))
+            }
+            ("PATCH", "/repos/acme/web/git/refs/heads/fix") => {
+                json_resp(200, json!({ "ref": "refs/heads/fix" }))
+            }
+            _ => json_resp(404, json!({ "message": "Not Found" })),
+        }
+    })
+    .await?;
+
+    let app = make_app(&base)?;
+    let writer = app.code_writer(repo()).await?;
+
+    // 1. Moved SHA must still be rejected with FILES_MOVED_MESSAGE when tree is truncated.
+    let err = writer
+        .commit_files(
+            "fix",
+            "update deploy",
+            &[CodeHostFileWrite {
+                file_path: "scripts/deploy.sh".to_string(),
+                content: "#!/bin/sh\necho ok\n".to_string(),
+            }],
+            &[CodeHostFileExpected {
+                file_path: "scripts/deploy.sh".to_string(),
+                blob_sha: Some("stale-sha".to_string()),
+                last_commit_id: None,
+            }],
+        )
+        .await
+        .err()
+        .ok_or("expected moved error on truncated tree")?;
+    assert!(
+        err.to_string().contains(FILES_MOVED_MESSAGE),
+        "expected FILES_MOVED_MESSAGE, got: {err}"
+    );
+
+    // 2. Symlink, submodule, folder, and 502 error must all fail closed on truncated tree.
+    for (path, needle) in [
+        ("deep/link.txt", "symlink"),
+        ("deep/submod", "submodule"),
+        ("deep/dir", "folder"),
+        ("deep/error.ts", "upstream unavailable"),
+    ] {
+        let err = writer
+            .commit_files(
+                "fix",
+                "bad rewrite",
+                &[CodeHostFileWrite {
+                    file_path: path.to_string(),
+                    content: "x".to_string(),
+                }],
+                &[],
+            )
+            .await
+            .err()
+            .ok_or("expected refusal on truncated tree")?;
+        assert!(
+            err.to_string().contains(needle),
+            "expected '{needle}' in error for {path}, got: {err}"
+        );
+    }
+
+    // 3. Matching SHA succeeds AND preserves executable mode 100755 via directory tree lookup.
+    let made = writer
+        .commit_files(
+            "fix",
+            "update deploy",
+            &[CodeHostFileWrite {
+                file_path: "scripts/deploy.sh".to_string(),
+                content: "#!/bin/sh\necho updated\n".to_string(),
+            }],
+            &[CodeHostFileExpected {
+                file_path: "scripts/deploy.sh".to_string(),
+                blob_sha: Some("exec-sha-1".to_string()),
+                last_commit_id: None,
+            }],
+        )
+        .await?;
+    assert_eq!(made.commit_sha, "new-commit-sha");
+    let recorded = created_trees.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["tree"][0]["path"], "scripts/deploy.sh");
+    assert_eq!(recorded[0]["tree"][0]["mode"], "100755");
     Ok(())
 }
 

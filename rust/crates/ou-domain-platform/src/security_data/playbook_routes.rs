@@ -17,11 +17,17 @@ use crate::{
 };
 use axum::extract::{Path, State};
 use axum::Json;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::DatabaseRequestType;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_notifications::playbook_approval::{
+    acts_on_entities, read_run_approval, undo_action_of, word_action_text, word_evidence_text,
+    word_target_text, word_undo_text, ApprovalEvidence, ApprovalTargetView, Progress, Standing,
+    StoredRun,
+};
+use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -283,6 +289,9 @@ pub(super) async fn playbook_run_approval_readout(
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     assert_table_permission(
         &principal,
         "SecurityPlaybookRun",
@@ -299,6 +308,8 @@ pub(super) async fn playbook_run_approval_readout(
             .clone()
             .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
         assert_playbook_run_readable(&service, project_uuid, run_uuid, headers.props()?).await?;
+        let payload = build_pg_approval_readout(pool, project_uuid, run_uuid).await?;
+        return Ok(Json(payload));
     }
     let run = state
         .store
@@ -320,6 +331,475 @@ pub(super) async fn playbook_run_approval_readout(
         "standing": standing,
         "targets": step.map(|s| &s.targets),
     })))
+}
+
+fn format_approval_utc(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+fn parse_json_array(value: Option<&Value>) -> Vec<Value> {
+    match value {
+        Some(Value::Array(items)) => items.clone(),
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(text.trim()) {
+            Ok(Value::Array(items)) => items,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+fn pick_asked_step_index(
+    status: &str,
+    current_step_index: usize,
+    steps: &[Value],
+    results: &[Value],
+) -> usize {
+    if status == "Waiting for Approval" || steps.is_empty() {
+        return current_step_index;
+    }
+    let start = current_step_index.min(steps.len().saturating_sub(1));
+    for idx in (0..=start).rev() {
+        let step_id = steps[idx].get("id").and_then(Value::as_str);
+        let result = step_id.and_then(|sid| {
+            results
+                .iter()
+                .find(|r| r.get("stepId").and_then(Value::as_str) == Some(sid))
+        });
+        let has_approval = result
+            .and_then(|r| r.get("approval"))
+            .is_some_and(|v| !v.is_null());
+        let is_waiting = result.and_then(|r| r.get("status")).and_then(Value::as_str)
+            == Some("Waiting for Approval");
+        let requires_approval = steps[idx]
+            .get("requiresApproval")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if has_approval || is_waiting || (idx == current_step_index && requires_approval) {
+            return idx;
+        }
+    }
+    current_step_index
+}
+
+async fn lookup_person_name(pool: &PgPool, user_id: Option<Uuid>) -> Option<String> {
+    let uid = user_id?;
+    let row = sqlx::query(r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1"#)
+        .bind(uid)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()?;
+    let name: Option<String> = row.try_get("name").ok().flatten();
+    let email: Option<String> = row.try_get("email").ok().flatten();
+    name.map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .or_else(|| {
+            email
+                .and_then(|e| e.split('@').next().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+        })
+}
+
+async fn build_pg_approval_readout(
+    pool: &PgPool,
+    project_id: Uuid,
+    run_id: Uuid,
+) -> Result<Value, PlatformError> {
+    let Some(row) = sqlx::query(
+        r#"SELECT "securityCaseId", "securityPlaybookId", "securityAutomaticResponsePolicyId",
+                  "playbookName", "status", "trigger", "steps", "stepResults",
+                  "currentStepIndex", "triggeredByUserId"
+           FROM "SecurityPlaybookRun"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PlatformError::Internal(e.to_string()))?
+    else {
+        return Err(PlatformError::NotFound(
+            "Security playbook run not found.".to_string(),
+        ));
+    };
+
+    let status: String = row
+        .try_get::<Option<String>, _>("status")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let trigger: String = row
+        .try_get::<Option<String>, _>("trigger")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let playbook_name: String = row
+        .try_get::<Option<String>, _>("playbookName")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let steps_val: Value = row
+        .try_get::<Option<Value>, _>("steps")
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+    let results_val: Value = row
+        .try_get::<Option<Value>, _>("stepResults")
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+    let current_step_index: usize = row
+        .try_get::<Option<i32>, _>("currentStepIndex")
+        .ok()
+        .flatten()
+        .and_then(|i| usize::try_from(i).ok())
+        .unwrap_or(0);
+    let security_case_id: Option<Uuid> = row.try_get("securityCaseId").ok().flatten();
+    let security_playbook_id: Option<Uuid> = row.try_get("securityPlaybookId").ok().flatten();
+    let automatic_response_policy_id: Option<Uuid> = row
+        .try_get("securityAutomaticResponsePolicyId")
+        .ok()
+        .flatten();
+    let started_by: Option<Uuid> = row.try_get("triggeredByUserId").ok().flatten();
+
+    let steps_vec = parse_json_array(Some(&steps_val));
+    let results_vec = parse_json_array(Some(&results_val));
+    let step_index = pick_asked_step_index(&status, current_step_index, &steps_vec, &results_vec);
+    let step_index_u32 = u32::try_from(step_index).unwrap_or(0);
+
+    let Some(approval) = read_run_approval(
+        &StoredRun {
+            project_id,
+            run_id,
+            security_case_id,
+            security_playbook_id,
+            automatic_response_policy_id,
+            trigger: &trigger,
+            status: &status,
+            steps: &steps_val,
+            step_results: &results_val,
+            started_by,
+            playbook_name: &playbook_name,
+        },
+        step_index_u32,
+    ) else {
+        return Err(PlatformError::NotFound(
+            "Security playbook run not found.".to_string(),
+        ));
+    };
+
+    let Some(case_row) = sqlx::query(
+        r#"SELECT "title", "caseNumber", "caseNumberWithPrefix"
+           FROM "SecurityCase"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(approval.round.security_case_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PlatformError::Internal(e.to_string()))?
+    else {
+        return Err(PlatformError::NotFound(
+            "Security playbook run not found.".to_string(),
+        ));
+    };
+    let case_title: String = case_row
+        .try_get::<Option<String>, _>("title")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let case_number: String = case_row
+        .try_get::<Option<String>, _>("caseNumberWithPrefix")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            case_row
+                .try_get::<Option<i32>, _>("caseNumber")
+                .ok()
+                .flatten()
+                .map(|n| format!("#{n}"))
+        })
+        .unwrap_or_else(|| "Case".to_string());
+
+    let connection_name = match approval.connection_id {
+        Some(cid) => sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "name" FROM "SecurityEventConnection"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(cid)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .filter(|n| !n.trim().is_empty()),
+        None => None,
+    };
+
+    let (standing_label, headline, progress) =
+        render_approval_standing(pool, &approval.standing, &case_number, &case_title).await;
+    let source = render_approval_source(pool, project_id, &approval).await;
+    let (targets, left_alone, evidence) =
+        collect_approval_targets_and_evidence(pool, project_id, &approval).await;
+    let acts_on = acts_on_entities(&approval.action);
+    let undo_action = acts_on.then(|| undo_action_of(&approval.action)).flatten();
+
+    let mut response = json!({
+        "runId": approval.round.run_id.to_string(),
+        "playbookName": approval.playbook_name,
+        "stepIndex": approval.round.step_index,
+        "stepId": approval.round.step_id,
+        "standing": standing_label,
+        "headline": headline,
+        "action": word_action_text(&approval.action, connection_name.as_deref()),
+        "targets": targets,
+        "leftAlone": left_alone,
+        "source": source,
+        "evidence": evidence,
+        "undo": word_undo_text(undo_action),
+    });
+    if let Some(progress_line) = progress {
+        response["progress"] = Value::String(progress_line);
+    }
+    Ok(response)
+}
+
+async fn render_approval_standing(
+    pool: &PgPool,
+    standing: &Standing,
+    case_number: &str,
+    case_title: &str,
+) -> (&'static str, String, Option<String>) {
+    match standing {
+        Standing::Waiting => (
+            "Waiting",
+            format!("Approval needed on {case_number}: {case_title}"),
+            None,
+        ),
+        Standing::Approved {
+            decided_by,
+            decided_at,
+            progress,
+        } => {
+            let person = lookup_person_name(pool, *decided_by)
+                .await
+                .unwrap_or_else(|| "Someone".to_string());
+            let when = format_approval_utc(decided_at.unwrap_or_else(Utc::now));
+            let progress_line = match progress {
+                Progress::Done { completed_at } => format!(
+                    "Done at {}.",
+                    format_approval_utc(completed_at.unwrap_or_else(Utc::now))
+                ),
+                Progress::Failed {
+                    completed_at,
+                    error,
+                } => format!(
+                    "Failed at {}: {error}",
+                    format_approval_utc(completed_at.unwrap_or_else(Utc::now))
+                ),
+                Progress::CancelledBeforeRun => {
+                    "The run was cancelled before this step ran.".to_string()
+                }
+                Progress::StoppedBeforeRun => "The run stopped before this step ran.".to_string(),
+                Progress::Running => "Running now.".to_string(),
+            };
+            (
+                "Approved",
+                format!("Approved by {person} at {when}"),
+                Some(progress_line),
+            )
+        }
+        Standing::Rejected {
+            decided_by,
+            decided_at,
+        } => {
+            let person = lookup_person_name(pool, *decided_by)
+                .await
+                .unwrap_or_else(|| "Someone".to_string());
+            let when = format_approval_utc(decided_at.unwrap_or_else(Utc::now));
+            (
+                "Rejected",
+                format!("Rejected by {person} at {when}. Nothing was done."),
+                None,
+            )
+        }
+        Standing::NoLongerWaiting { is_run_cancelled } => (
+            "No Longer Waiting",
+            if *is_run_cancelled {
+                "No longer waiting for approval: the run was cancelled.".to_string()
+            } else {
+                "No longer waiting for approval.".to_string()
+            },
+            None,
+        ),
+    }
+}
+
+async fn render_approval_source(
+    pool: &PgPool,
+    project_id: Uuid,
+    approval: &ou_notifications::playbook_approval::RunApproval,
+) -> String {
+    if approval.trigger == "OneUptime AI" || approval.trigger == "Ai" {
+        return "Asked by OneUptime AI, which is working the case.".to_string();
+    }
+    if let Some(policy_id) = approval.automatic_response_policy_id {
+        let policy_name = sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "name" FROM "SecurityAutomaticResponsePolicy"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(policy_id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Automatic Response Policy".to_string());
+        return format!("Asked by the automatic response policy {policy_name}.");
+    }
+    if let Some(person) = lookup_person_name(pool, approval.started_by).await {
+        if approval.is_one_step_run || approval.playbook_name.trim().is_empty() {
+            return format!("Asked by {person}, on the case.");
+        }
+        return format!(
+            "Asked by {person}, who started playbook {} by hand.",
+            approval.playbook_name
+        );
+    }
+    match approval.trigger.as_str() {
+        "Case Opened" => format!(
+            "Asked by playbook {}, which started when the case opened.",
+            approval.playbook_name
+        ),
+        "Detection Added" => format!(
+            "Asked by playbook {}, which started for a new detection.",
+            approval.playbook_name
+        ),
+        "Triaged as Likely Malicious" => format!(
+            "Asked by playbook {}, which started when OneUptime AI triaged the case as likely malicious.",
+            approval.playbook_name
+        ),
+        _ => format!(
+            "Asked by playbook {}, which was started by hand.",
+            approval.playbook_name
+        ),
+    }
+}
+
+async fn collect_approval_targets_and_evidence(
+    pool: &PgPool,
+    project_id: Uuid,
+    approval: &ou_notifications::playbook_approval::RunApproval,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut targets = Vec::new();
+    let mut left_alone = Vec::new();
+    for raw_target in &approval.targets {
+        let value = raw_target
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if value.is_empty() {
+            continue;
+        }
+        let state_str = raw_target
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let is_protected = state_str == "Protected";
+        let undone_by_uid = raw_target
+            .get("undoneByUserId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::try_parse(s).ok());
+        let undone_by_name = lookup_person_name(pool, undone_by_uid).await;
+        let undone_at = raw_target
+            .get("undoneAt")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&Utc));
+        let view = ApprovalTargetView {
+            value,
+            reason: raw_target
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            state: state_str,
+            detail: raw_target
+                .get("detail")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            protected_by: raw_target
+                .get("protectedBy")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            undone_by_name,
+            undone_at,
+        };
+        let plain = word_target_text(&view, &format_approval_utc);
+        if is_protected {
+            left_alone.push(plain);
+        } else {
+            targets.push(plain);
+        }
+    }
+
+    let mut evidence_items = Vec::new();
+    if let Ok(det_rows) = sqlx::query_scalar::<_, Option<Value>>(
+        r#"SELECT "matchedEvents" FROM "SecurityDetection"
+           WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
+           LIMIT 100"#,
+    )
+    .bind(project_id)
+    .bind(approval.round.security_case_id)
+    .fetch_all(pool)
+    .await
+    {
+        let (mut rejected, mut reached_app, mut errored, mut reached_database) =
+            (0_u64, 0_u64, 0_u64, 0_u64);
+        for matched in det_rows.into_iter().flatten() {
+            if let Some(outcomes) = matched.get("outcomes").and_then(Value::as_object) {
+                let count_of = |key: &str| {
+                    outcomes
+                        .get(key)
+                        .and_then(|v| {
+                            v.as_u64().or_else(|| {
+                                v.as_i64().map(|n| u64::try_from(n.max(0)).unwrap_or(0))
+                            })
+                        })
+                        .unwrap_or(0)
+                };
+                rejected += count_of(SecurityEventRequestOutcome::Rejected.as_str());
+                reached_app += count_of(SecurityEventRequestOutcome::ReachedApp.as_str());
+                errored += count_of(SecurityEventRequestOutcome::Errored.as_str());
+                reached_database += count_of(SecurityEventRequestOutcome::ReachedDatabase.as_str());
+            }
+        }
+        if rejected + reached_app + errored + reached_database > 0 {
+            evidence_items.push(ApprovalEvidence::Requests {
+                rejected,
+                reached_app,
+                errored,
+                reached_database,
+            });
+        }
+    }
+    let acts_on = acts_on_entities(&approval.action);
+    let acts_on_some = approval
+        .targets
+        .iter()
+        .any(|t| t.get("state").and_then(Value::as_str) != Some("Protected"));
+    if acts_on && acts_on_some {
+        evidence_items.push(ApprovalEvidence::NotProtected);
+    }
+    (targets, left_alone, word_evidence_text(&evidence_items))
 }
 
 /// How many times an undo is written before it gives up on a run that keeps

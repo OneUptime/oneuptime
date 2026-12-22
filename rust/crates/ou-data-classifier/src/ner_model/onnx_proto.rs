@@ -73,12 +73,18 @@ impl OnnxTensor {
         }
         let expected = self.num_elements()?;
         let values = if !self.raw_data.is_empty() {
-            if self.raw_data.len() != expected.saturating_mul(4) {
+            let expected_bytes = expected.checked_mul(4).ok_or_else(|| {
+                format!(
+                    "ONNX tensor '{}' FLOAT byte length overflows usize",
+                    self.name
+                )
+            })?;
+            if self.raw_data.len() != expected_bytes {
                 return Err(format!(
                     "ONNX tensor '{}' raw FLOAT length {} != {}",
                     self.name,
                     self.raw_data.len(),
-                    expected * 4
+                    expected_bytes
                 ));
             }
             self.raw_data
@@ -633,5 +639,349 @@ mod tests {
         assert!(parse_onnx_model(&[]).is_err());
         assert!(parse_onnx_model(&[0xff, 0xff]).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn to_f32_vec_rejects_byte_length_overflow_without_panicking() {
+        let tensor = OnnxTensor {
+            name: "huge_float".to_string(),
+            data_type: OnnxDataType::Float,
+            dims: vec![usize::MAX / 2, 1],
+            raw_data: vec![0u8; 4],
+            float_data: Vec::new(),
+            int32_data: Vec::new(),
+            int64_data: Vec::new(),
+        };
+        let err = tensor
+            .to_f32_vec()
+            .err()
+            .unwrap_or_else(|| "expected error".to_string());
+        assert!(
+            err.contains("overflows usize"),
+            "expected overflow error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn decodes_all_data_types_and_packed_or_unpacked_tensor_fields() -> Result<(), String> {
+        let mut t_float_packed = Vec::new();
+        // packed dims: [2, 1]
+        let mut packed_dims = Vec::new();
+        writer::push_varint(&mut packed_dims, 2);
+        writer::push_varint(&mut packed_dims, 1);
+        writer::push_bytes_field(&mut t_float_packed, 1, &packed_dims);
+        writer::push_tag(&mut t_float_packed, 2, 0);
+        writer::push_varint(&mut t_float_packed, 1); // Float
+                                                     // packed float_data: [1.5, -2.0]
+        let mut packed_floats = Vec::new();
+        packed_floats.extend_from_slice(&1.5f32.to_le_bytes());
+        packed_floats.extend_from_slice(&(-2.0f32).to_le_bytes());
+        writer::push_bytes_field(&mut t_float_packed, 4, &packed_floats);
+        writer::push_str_field(&mut t_float_packed, 8, "packed_f");
+
+        let mut t_float_unpacked = Vec::new();
+        writer::push_tag(&mut t_float_unpacked, 1, 0);
+        writer::push_varint(&mut t_float_unpacked, 1);
+        writer::push_tag(&mut t_float_unpacked, 2, 0);
+        writer::push_varint(&mut t_float_unpacked, 1); // Float
+        writer::push_tag(&mut t_float_unpacked, 4, 5); // unpacked fixed32 float_data
+        t_float_unpacked.extend_from_slice(&3.25f32.to_le_bytes());
+        writer::push_str_field(&mut t_float_unpacked, 8, "unpacked_f");
+
+        let mut t_u8_int32 = Vec::new();
+        writer::push_tag(&mut t_u8_int32, 1, 0);
+        writer::push_varint(&mut t_u8_int32, 2);
+        writer::push_tag(&mut t_u8_int32, 2, 0);
+        writer::push_varint(&mut t_u8_int32, 2); // Uint8
+        writer::push_tag(&mut t_u8_int32, 5, 0); // unpacked int32_data
+        writer::push_varint(&mut t_u8_int32, 7);
+        let mut packed_i32 = Vec::new();
+        writer::push_varint(&mut packed_i32, 250);
+        writer::push_bytes_field(&mut t_u8_int32, 5, &packed_i32);
+        writer::push_str_field(&mut t_u8_int32, 8, "u8_via_i32");
+
+        let mut t_i8_int32 = Vec::new();
+        writer::push_tag(&mut t_i8_int32, 1, 0);
+        writer::push_varint(&mut t_i8_int32, 2);
+        writer::push_tag(&mut t_i8_int32, 2, 0);
+        writer::push_varint(&mut t_i8_int32, 3); // Int8
+        writer::push_tag(&mut t_i8_int32, 5, 0);
+        writer::push_varint(&mut t_i8_int32, (-5i32) as u64);
+        writer::push_tag(&mut t_i8_int32, 5, 0);
+        writer::push_varint(&mut t_i8_int32, 12);
+        writer::push_str_field(&mut t_i8_int32, 8, "i8_via_i32");
+
+        let mut t_i32_and_i64 = Vec::new();
+        writer::push_tag(&mut t_i32_and_i64, 2, 0);
+        writer::push_varint(&mut t_i32_and_i64, 6); // Int32
+        writer::push_tag(&mut t_i32_and_i64, 7, 0); // unpacked int64_data
+        writer::push_varint(&mut t_i32_and_i64, 99);
+        let mut packed_i64 = Vec::new();
+        writer::push_varint(&mut packed_i64, 100);
+        writer::push_bytes_field(&mut t_i32_and_i64, 7, &packed_i64);
+        // unknown field inside tensor (wire 0, 1, 2, 5)
+        writer::push_tag(&mut t_i32_and_i64, 99, 0);
+        writer::push_varint(&mut t_i32_and_i64, 1);
+        writer::push_tag(&mut t_i32_and_i64, 98, 1);
+        t_i32_and_i64.extend_from_slice(&[0u8; 8]);
+        writer::push_bytes_field(&mut t_i32_and_i64, 97, b"ignored");
+        writer::push_tag(&mut t_i32_and_i64, 96, 5);
+        t_i32_and_i64.extend_from_slice(&[0u8; 4]);
+        writer::push_str_field(&mut t_i32_and_i64, 8, "i32_meta");
+
+        let mut t_i64 = Vec::new();
+        writer::push_tag(&mut t_i64, 2, 0);
+        writer::push_varint(&mut t_i64, 7); // Int64
+        writer::push_str_field(&mut t_i64, 8, "i64_meta");
+
+        let mut t_other = Vec::new();
+        writer::push_tag(&mut t_other, 2, 0);
+        writer::push_varint(&mut t_other, 11); // Other(11)
+        writer::push_str_field(&mut t_other, 8, "other_meta");
+
+        let t_u8_scalar = writer::encode_u8_tensor("u8_s", &[], &[42]);
+        let t_i8_scalar = writer::encode_i8_tensor("i8_s", &[], &[-7]);
+
+        let mut node = writer::encode_node("Add", "add_0", &["x"], &["y"]);
+        // unknown field inside node
+        writer::push_tag(&mut node, 50, 0);
+        writer::push_varint(&mut node, 7);
+
+        let mut graph_bytes = Vec::new();
+        writer::push_bytes_field(&mut graph_bytes, 1, &node);
+        for t in [
+            t_float_packed,
+            t_float_unpacked,
+            t_u8_int32,
+            t_i8_int32,
+            t_i32_and_i64,
+            t_i64,
+            t_other,
+            t_u8_scalar,
+            t_i8_scalar,
+        ] {
+            writer::push_bytes_field(&mut graph_bytes, 5, &t);
+        }
+        // unknown field inside graph
+        writer::push_str_field(&mut graph_bytes, 2, "graph_name_ignored");
+
+        let mut model = Vec::new();
+        writer::push_tag(&mut model, 1, 0);
+        writer::push_varint(&mut model, 9);
+        writer::push_bytes_field(&mut model, 7, &graph_bytes);
+
+        let graph = parse_onnx_model(&model)?;
+        assert_eq!(graph.nodes.len(), 1);
+        assert_eq!(
+            graph
+                .initializers
+                .get("packed_f")
+                .ok_or("missing packed_f")?
+                .to_f32_vec()?,
+            vec![1.5, -2.0]
+        );
+        assert_eq!(
+            graph
+                .initializers
+                .get("unpacked_f")
+                .ok_or("missing unpacked_f")?
+                .to_f32_scalar()?,
+            3.25
+        );
+        assert_eq!(
+            graph
+                .initializers
+                .get("u8_via_i32")
+                .ok_or("missing u8_via_i32")?
+                .to_u8_vec()?,
+            vec![7, 250]
+        );
+        assert_eq!(
+            graph
+                .initializers
+                .get("i8_via_i32")
+                .ok_or("missing i8_via_i32")?
+                .to_i8_vec()?,
+            vec![-5, 12]
+        );
+        assert_eq!(
+            graph
+                .initializers
+                .get("u8_s")
+                .ok_or("missing u8_s")?
+                .to_u8_scalar()?,
+            42
+        );
+        assert_eq!(
+            graph
+                .initializers
+                .get("i8_s")
+                .ok_or("missing i8_s")?
+                .to_i8_scalar()?,
+            -7
+        );
+        let i32_t = graph
+            .initializers
+            .get("i32_meta")
+            .ok_or("missing i32_meta")?;
+        assert_eq!(i32_t.data_type, OnnxDataType::Int32);
+        assert_eq!(i32_t.int64_data, vec![99, 100]);
+        assert_eq!(
+            graph
+                .initializers
+                .get("i64_meta")
+                .ok_or("missing i64_meta")?
+                .data_type,
+            OnnxDataType::Int64
+        );
+        assert_eq!(
+            graph
+                .initializers
+                .get("other_meta")
+                .ok_or("missing other_meta")?
+                .data_type,
+            OnnxDataType::Other(11)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tensor_conversion_error_paths_are_rejected_cleanly() {
+        let base = OnnxTensor {
+            name: "t".to_string(),
+            data_type: OnnxDataType::Float,
+            dims: vec![2],
+            raw_data: Vec::new(),
+            float_data: Vec::new(),
+            int32_data: Vec::new(),
+            int64_data: Vec::new(),
+        };
+
+        // num_elements overflow
+        let overflow_dims = OnnxTensor {
+            dims: vec![usize::MAX, 2],
+            ..base.clone()
+        };
+        assert!(overflow_dims.num_elements().is_err());
+
+        // f32 errors: wrong dtype, wrong raw length, wrong float_data count, non-scalar
+        let wrong_dtype = OnnxTensor {
+            data_type: OnnxDataType::Uint8,
+            ..base.clone()
+        };
+        assert!(wrong_dtype.to_f32_vec().is_err());
+        let bad_raw_f32 = OnnxTensor {
+            raw_data: vec![0u8; 4],
+            ..base.clone()
+        };
+        assert!(bad_raw_f32.to_f32_vec().is_err());
+        assert!(base.to_f32_vec().is_err());
+        let non_scalar_f32 = OnnxTensor {
+            float_data: vec![1.0, 2.0],
+            ..base.clone()
+        };
+        assert!(non_scalar_f32.to_f32_scalar().is_err());
+
+        // u8 errors: wrong dtype, wrong raw length, out-of-range int32, wrong count, non-scalar
+        assert!(base.to_u8_vec().is_err());
+        let u8_bad_raw = OnnxTensor {
+            data_type: OnnxDataType::Uint8,
+            raw_data: vec![1],
+            ..base.clone()
+        };
+        assert!(u8_bad_raw.to_u8_vec().is_err());
+        let u8_oor = OnnxTensor {
+            data_type: OnnxDataType::Uint8,
+            int32_data: vec![0, 300],
+            ..base.clone()
+        };
+        assert!(u8_oor.to_u8_vec().is_err());
+        let u8_bad_count = OnnxTensor {
+            data_type: OnnxDataType::Uint8,
+            int32_data: vec![1],
+            ..base.clone()
+        };
+        assert!(u8_bad_count.to_u8_vec().is_err());
+        let u8_non_scalar = OnnxTensor {
+            data_type: OnnxDataType::Uint8,
+            raw_data: vec![1, 2],
+            ..base.clone()
+        };
+        assert!(u8_non_scalar.to_u8_scalar().is_err());
+
+        // i8 errors: wrong dtype, wrong raw length, out-of-range int32, wrong count, non-scalar
+        assert!(base.to_i8_vec().is_err());
+        let i8_bad_raw = OnnxTensor {
+            data_type: OnnxDataType::Int8,
+            raw_data: vec![1],
+            ..base.clone()
+        };
+        assert!(i8_bad_raw.to_i8_vec().is_err());
+        let i8_oor = OnnxTensor {
+            data_type: OnnxDataType::Int8,
+            int32_data: vec![0, -200],
+            ..base.clone()
+        };
+        assert!(i8_oor.to_i8_vec().is_err());
+        let i8_bad_count = OnnxTensor {
+            data_type: OnnxDataType::Int8,
+            int32_data: vec![1],
+            ..base.clone()
+        };
+        assert!(i8_bad_count.to_i8_vec().is_err());
+        let i8_non_scalar = OnnxTensor {
+            data_type: OnnxDataType::Int8,
+            raw_data: vec![1, 2],
+            ..base.clone()
+        };
+        assert!(i8_non_scalar.to_i8_scalar().is_err());
+    }
+
+    #[test]
+    fn protobuf_wire_reader_rejects_malformed_and_truncated_inputs() {
+        // packed float_data not multiple of 4
+        let mut bad_packed_float = Vec::new();
+        writer::push_bytes_field(&mut bad_packed_float, 4, &[1, 2, 3]);
+        assert!(parse_tensor(&bad_packed_float).is_err());
+
+        // varint > 10 bytes
+        let long_varint = [0x80u8; 11];
+        let mut pos = 0;
+        assert!(read_varint(&long_varint, &mut pos).is_err());
+
+        // field number > u32::MAX in read_tag
+        let mut huge_tag = Vec::new();
+        writer::push_varint(&mut huge_tag, 1u64 << 36);
+        let mut pos = 0;
+        assert!(read_tag(&huge_tag, &mut pos).is_err());
+
+        // read_bytes length addition overflow & EOF
+        let mut overflow_len = Vec::new();
+        writer::push_varint(&mut overflow_len, u64::MAX);
+        let mut pos = 0;
+        assert!(read_bytes(&overflow_len, &mut pos).is_err());
+        let mut eof_len = Vec::new();
+        writer::push_varint(&mut eof_len, 100);
+        let mut pos = 0;
+        assert!(read_bytes(&eof_len, &mut pos).is_err());
+
+        // invalid UTF-8 string
+        let mut bad_utf8 = Vec::new();
+        writer::push_varint(&mut bad_utf8, 2);
+        bad_utf8.extend_from_slice(&[0xff, 0xfe]);
+        let mut pos = 0;
+        assert!(read_string(&bad_utf8, &mut pos).is_err());
+
+        // read_f32 EOF
+        let mut pos = 0;
+        assert!(read_f32(&[0, 1, 2], &mut pos).is_err());
+
+        // skip_field EOF on fixed64 (wire 1), fixed32 (wire 5), and unsupported wire type 3
+        let mut pos = 0;
+        assert!(skip_field(&[0; 4], &mut pos, 1).is_err());
+        let mut pos = 0;
+        assert!(skip_field(&[0; 2], &mut pos, 5).is_err());
+        let mut pos = 0;
+        assert!(skip_field(&[], &mut pos, 3).is_err());
     }
 }

@@ -15,7 +15,7 @@ use ou_security_connectors::response_http::{describe_wait, failure, send, REQUES
 use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, HttpResponse};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -31,6 +31,9 @@ pub const CROWDSTRIKE_IOC_BATCH_SIZE: usize = 200;
 
 /// Page size for Falcon IOC listing (`CROWDSTRIKE_IOC_PAGE_SIZE`).
 pub const CROWDSTRIKE_IOC_PAGE_SIZE: usize = 500;
+
+/// Upper bound on pages read while listing OneUptime's Falcon IOCs.
+const MAX_IOC_PAGES: usize = 200;
 
 /// Batch size for Falcon IOC delete query string (`CROWDSTRIKE_IOC_DELETE_BATCH_SIZE`).
 pub const CROWDSTRIKE_IOC_DELETE_BATCH_SIZE: usize = 100;
@@ -227,7 +230,10 @@ impl CrowdStrikeIocClient {
         let step = "CrowdStrike Falcon IOC list";
         let mut iocs = Vec::new();
         let mut after = String::new();
+        let mut pages = 0usize;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
         loop {
+            pages += 1;
             let url = {
                 let mut params = url::form_urlencoded::Serializer::new(String::new());
                 params
@@ -298,7 +304,11 @@ impl CrowdStrikeIocClient {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            if page_len < CROWDSTRIKE_IOC_PAGE_SIZE || next.is_empty() || next == after {
+            if page_len < CROWDSTRIKE_IOC_PAGE_SIZE
+                || next.is_empty()
+                || pages >= MAX_IOC_PAGES
+                || !seen_cursors.insert(next.clone())
+            {
                 return Ok(iocs);
             }
             after = next;
