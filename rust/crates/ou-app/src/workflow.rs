@@ -27,7 +27,7 @@ use ou_config::{AppConfig, EnvSource};
 use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
-use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_domain_incidents::escalation::{
     DirectPageAbout, DirectPageRequest, DirectPageTargets, DirectPageWorkflow, EscalationEngine,
@@ -36,7 +36,10 @@ use ou_domain_incidents::policy_runs::jobs::paging_engine;
 use ou_domain_incidents::state::DomainError;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy, TrustRoots};
 use ou_jobs::PgJobQueue;
-use ou_runbook::{PgRunbookQueueDispatcher, QueuedRunbookJob, RunbookQueueDispatcher};
+use ou_runbook::{
+    move_approvals_before_their_steps, PgRunbookQueueDispatcher, QueuedRunbookJob,
+    RunbookQueueDispatcher, RunbookStep,
+};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
@@ -203,10 +206,15 @@ fn build_parts(
         database.service(),
         Arc::new(paging_engine(&paging_deps)),
     ));
-    let runbook_backend = Arc::new(PgWorkflowRunbookBackend::new(
-        pool.clone(),
-        database.service(),
-    ));
+    let mut product_warnings = Vec::new();
+    let server_products = ServerProducts::from_env(database.service(), env, &mut product_warnings);
+    for warning in &product_warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let runbook_backend = Arc::new(
+        PgWorkflowRunbookBackend::new(pool.clone(), database.service())
+            .with_server_products(server_products),
+    );
     let health_reader = Arc::new(PgClickHouseHealthReader::new(
         pool.clone(),
         datastores.clickhouse.clone(),
@@ -236,6 +244,8 @@ fn build_parts(
         .with_ai_backend(ai_backend)
         .with_openstack_fix_proposer(openstack_fix_proposer)
         .with_production_health_reader(health_reader)
+        .with_mail_service(Arc::clone(&mail))
+        .with_dashboard_url(config.base_url())
         // A workflow's texts and calls are held to its project, and paid for, as every message
         // the server sends for one (#15518).
         .with_project_send_checks(Arc::new(crate::features::project_send_checks(
@@ -1059,6 +1069,7 @@ struct PgWorkflowRunbookBackend {
     pool: PgPool,
     service: Arc<PgService>,
     queue: PgRunbookQueueDispatcher,
+    server_products: Option<ServerProducts>,
 }
 
 impl fmt::Debug for PgWorkflowRunbookBackend {
@@ -1075,8 +1086,54 @@ impl PgWorkflowRunbookBackend {
             pool,
             service,
             queue,
+            server_products: None,
         }
     }
+
+    fn with_server_products(mut self, server_products: ServerProducts) -> Self {
+        self.server_products = Some(server_products);
+        self
+    }
+}
+
+const WORKFLOW_RUNBOOK_LOST_QUEUE_MINUTES: i64 = 5;
+const WORKFLOW_RUNBOOK_NOT_QUEUED_REASON: &str =
+    "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
+
+fn build_workflow_runbook_step_executions(steps: Option<&Value>) -> Option<Value> {
+    let steps_val = steps?;
+    let parsed: Vec<RunbookStep> = serde_json::from_value(steps_val.clone()).ok()?;
+    if parsed.is_empty() {
+        return None;
+    }
+    let mut normalized = move_approvals_before_their_steps(&parsed);
+    if normalized.iter().any(|s| s.order.is_some()) {
+        let mut indexed: Vec<(usize, RunbookStep)> = normalized.into_iter().enumerate().collect();
+        indexed.sort_by(|(ia, a), (ib, b)| {
+            a.order
+                .unwrap_or(0)
+                .cmp(&b.order.unwrap_or(0))
+                .then_with(|| ia.cmp(ib))
+        });
+        normalized = indexed.into_iter().map(|(_, s)| s).collect();
+    }
+    let step_execs: Vec<Value> = normalized
+        .into_iter()
+        .map(|step| {
+            json!({
+                "step": step,
+                "status": "Pending",
+                "runnerJobId": Value::Null,
+                "output": Value::Null,
+                "errorMessage": Value::Null,
+                "exitCode": Value::Null,
+                "note": Value::Null,
+                "startedAt": Value::Null,
+                "completedAt": Value::Null,
+            })
+        })
+        .collect();
+    Some(Value::Array(step_execs))
 }
 
 #[async_trait]
@@ -1092,8 +1149,43 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
             WorkflowError::BadData(format!("Invalid runbookId: {}", request.runbook_id))
         })?;
 
-        let row: Option<(bool, String)> = sqlx::query_as(
-            "SELECT COALESCE(\"isEnabled\", true), COALESCE(\"name\", '') FROM \"Runbook\" \
+        if let Some(products) = &self.server_products {
+            if products
+                .off_reason_of_server_work(ProductKey::Runbooks)
+                .await
+                .is_some()
+            {
+                return Ok(RunbookStartResult {
+                    started: false,
+                    execution_id: String::new(),
+                    status: String::new(),
+                    error: Some("Runbooks is switched off on this server.".to_string()),
+                });
+            }
+        }
+
+        let project_blocked: Option<bool> = sqlx::query_scalar(
+            r#"SELECT COALESCE("isBlocked", FALSE)
+               FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| WorkflowError::Internal(format!("Project lookup failed: {e}")))?;
+        if project_blocked != Some(false) {
+            return Ok(RunbookStartResult {
+                started: false,
+                execution_id: String::new(),
+                status: String::new(),
+                error: Some(
+                    "This project has been blocked. Please contact your administrator.".to_string(),
+                ),
+            });
+        }
+
+        let row: Option<(bool, String, Option<Value>)> = sqlx::query_as(
+            "SELECT COALESCE(\"isEnabled\", true), COALESCE(\"name\", ''), \"steps\" FROM \"Runbook\" \
              WHERE \"_id\" = $1 AND \"projectId\" = $2 AND \"deletedAt\" IS NULL LIMIT 1",
         )
         .bind(runbook_uuid)
@@ -1102,7 +1194,7 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
         .await
         .map_err(|e| WorkflowError::Internal(format!("Runbook lookup failed: {e}")))?;
 
-        let Some((is_enabled, runbook_name)) = row else {
+        let Some((is_enabled, runbook_name, steps_json)) = row else {
             return Ok(RunbookStartResult {
                 started: false,
                 execution_id: String::new(),
@@ -1118,6 +1210,18 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
                 error: Some(format!("Runbook {} is disabled.", request.runbook_id)),
             });
         }
+        let Some(step_executions) = build_workflow_runbook_step_executions(steps_json.as_ref())
+        else {
+            return Ok(RunbookStartResult {
+                started: false,
+                execution_id: String::new(),
+                status: String::new(),
+                error: Some(format!(
+                    "Runbook {} has no steps to run.",
+                    request.runbook_id
+                )),
+            });
+        };
 
         let exec_table = find_table("RunbookExecution").ok_or_else(|| {
             WorkflowError::Internal("RunbookExecution table missing from schema".to_string())
@@ -1127,6 +1231,8 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
         } else {
             runbook_name.chars().take(100).collect()
         };
+        let now = Utc::now();
+        let stuck_after = now + ChronoDuration::minutes(WORKFLOW_RUNBOOK_LOST_QUEUE_MINUTES);
         let mut data = Map::new();
         data.insert(
             "projectId".to_string(),
@@ -1141,6 +1247,12 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
             Value::String(name_snapshot),
         );
         data.insert("status".to_string(), Value::String("Scheduled".to_string()));
+        data.insert("stepExecutions".to_string(), step_executions);
+        data.insert(
+            "stuckAfter".to_string(),
+            Value::String(stuck_after.to_rfc3339()),
+        );
+        data.insert("requeueCount".to_string(), json!(0));
         data.insert(
             "triggerType".to_string(),
             Value::String("Workflow".to_string()),
@@ -1151,6 +1263,8 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
         );
         if let Some(inputs) = request.inputs {
             data.insert("inputs".to_string(), Value::Object(inputs));
+        } else {
+            data.insert("inputs".to_string(), json!({}));
         }
         if let Some(iid) = request.incident_id {
             data.insert("incidentId".to_string(), Value::String(iid));
@@ -1177,17 +1291,34 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
             WorkflowError::Internal("Created RunbookExecution had invalid _id".to_string())
         })?;
 
-        self.queue
+        if let Err(err) = self
+            .queue
             .enqueue(QueuedRunbookJob {
                 runbook_execution_id: exec_uuid,
                 delay: Duration::ZERO,
                 idempotency_key: Some(format!("workflow-runbook:{exec_uuid}")),
-                enqueued_at: Utc::now(),
+                enqueued_at: now,
             })
             .await
-            .map_err(|e| {
-                WorkflowError::ServiceUnavailable(format!("Could not queue runbook: {e}"))
-            })?;
+        {
+            let _ = sqlx::query(
+                r#"UPDATE "RunbookExecution"
+                   SET "status" = 'Failed',
+                       "completedAt" = $2,
+                       "failureReason" = $3,
+                       "updatedAt" = $2,
+                       "version" = "version" + 1
+                   WHERE "_id" = $1 AND "status" = 'Scheduled'"#,
+            )
+            .bind(exec_uuid)
+            .bind(now)
+            .bind(WORKFLOW_RUNBOOK_NOT_QUEUED_REASON)
+            .execute(&self.pool)
+            .await;
+            return Err(WorkflowError::ServiceUnavailable(format!(
+                "Could not queue runbook: {err}"
+            )));
+        }
 
         Ok(RunbookStartResult {
             started: true,
@@ -1567,7 +1698,7 @@ mod tests {
         OnCallPageRequest, PageTargetKind, ProductionHealthQuery, ProductionHealthReader,
         RunbookStartBackend, RunbookStartRequest, WorkflowError,
     };
-    use serde_json::{json, Map};
+    use serde_json::{json, Map, Value};
     use sqlx::PgPool;
     use std::sync::Arc;
     use std::time::Duration;
@@ -2095,16 +2226,29 @@ mod tests {
         assert!(!missing_rb.started);
 
         let rb_disabled = Uuid::new_v4();
+        let rb_empty = Uuid::new_v4();
         let rb_enabled = Uuid::new_v4();
+        let rb_steps = json!([
+            {
+                "id": "step-1",
+                "type": "HttpRequest",
+                "title": "Restart Service",
+                "order": 1,
+                "requireApproval": true
+            }
+        ]);
         sqlx::query(
-            r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled")
+            r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled", "steps")
                VALUES
-                 ($1, 1, $2::uuid, 'Disabled RB', 'dis-rb', false),
-                 ($3, 1, $2::uuid, 'Enabled RB', 'en-rb', true)"#,
+                 ($1, 1, $2::uuid, 'Disabled RB', 'dis-rb', false, $5),
+                 ($3, 1, $2::uuid, 'Empty RB', 'empty-rb', true, '[]'::jsonb),
+                 ($4, 1, $2::uuid, 'Enabled RB', 'en-rb', true, $5)"#,
         )
         .bind(rb_disabled)
         .bind(PROJECT)
+        .bind(rb_empty)
         .bind(rb_enabled)
+        .bind(&rb_steps)
         .execute(&pool)
         .await?;
 
@@ -2124,6 +2268,48 @@ mod tests {
             .as_deref()
             .is_some_and(|e| e.contains("disabled")));
 
+        // #16599: empty-steps runbook must be refused rather than creating NULL stepExecutions.
+        let empty_res = rb_backend
+            .start_runbook(RunbookStartRequest {
+                project_id: PROJECT.into(),
+                runbook_id: rb_empty.to_string(),
+                workflow_id: WORKFLOW.into(),
+                inputs: None,
+                incident_id: None,
+                alert_id: None,
+            })
+            .await?;
+        assert!(!empty_res.started);
+        assert!(empty_res
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("no steps")));
+
+        // #16599: blocked project must be refused.
+        sqlx::query(r#"UPDATE "Project" SET "isBlocked" = TRUE WHERE "_id" = $1::uuid"#)
+            .bind(PROJECT)
+            .execute(&pool)
+            .await?;
+        let blocked_res = rb_backend
+            .start_runbook(RunbookStartRequest {
+                project_id: PROJECT.into(),
+                runbook_id: rb_enabled.to_string(),
+                workflow_id: WORKFLOW.into(),
+                inputs: None,
+                incident_id: None,
+                alert_id: None,
+            })
+            .await?;
+        assert!(!blocked_res.started);
+        assert!(blocked_res
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("blocked")));
+        sqlx::query(r#"UPDATE "Project" SET "isBlocked" = FALSE WHERE "_id" = $1::uuid"#)
+            .bind(PROJECT)
+            .execute(&pool)
+            .await?;
+
         let mut inputs = Map::new();
         inputs.insert("env".into(), json!("prod"));
         let ok_rb = rb_backend
@@ -2138,6 +2324,33 @@ mod tests {
             .await?;
         assert!(ok_rb.started, "{ok_rb:?}");
         assert_eq!(ok_rb.status, "Scheduled");
+        // #16599: RunbookExecution must carry snapshotted stepExecutions, stuckAfter, requeueCount=0.
+        let exec_row: (
+            Option<Value>,
+            Option<chrono::DateTime<chrono::Utc>>,
+            Option<i32>,
+        ) = sqlx::query_as(
+            r#"SELECT "stepExecutions", "stuckAfter", "requeueCount"
+                   FROM "RunbookExecution"
+                   WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&ok_rb.execution_id)
+        .fetch_one(&pool)
+        .await?;
+        let step_execs = exec_row
+            .0
+            .as_ref()
+            .and_then(Value::as_array)
+            .ok_or("stepExecutions must be populated array")?;
+        // Legacy `requireApproval: true` on the sole step appends the "Approve the result" Manual step.
+        assert_eq!(step_execs.len(), 2, "{step_execs:?}");
+        assert_eq!(step_execs[0]["step"]["id"], json!("step-1"));
+        assert_eq!(step_execs[0]["status"], json!("Pending"));
+        assert_eq!(step_execs[1]["step"]["type"], json!("Manual"));
+        assert_eq!(step_execs[1]["step"]["title"], json!("Approve the result"));
+        assert_eq!(step_execs[1]["status"], json!("Pending"));
+        assert!(exec_row.1.is_some(), "stuckAfter must be populated");
+        assert_eq!(exec_row.2, Some(0), "requeueCount must default to 0");
         let queued_jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ou_jobs")
             .fetch_one(&pool)
             .await?;

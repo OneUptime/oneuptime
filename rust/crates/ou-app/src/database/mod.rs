@@ -52,7 +52,7 @@ use ou_db_pg::milestones::{MilestoneAnalyticsSink, ProjectMilestones};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
-    AccessChangeRelay, HookRegistryError, MarkingRealtimeEmitter, ModelEventEmitters,
+    AccessChangeRelay, DbError, HookRegistryError, MarkingRealtimeEmitter, ModelEventEmitters,
     PermissionRefreshRelay, PgExecutor, PgHookRegistry, PgService, PgServiceConfig, RbacEngine,
     ReadReplicaRouter, RealtimeEventEmitter, RehashOnUse, SqlxPgExecutor, WorkflowTriggerEmitter,
     WorkspaceMessagingRelay,
@@ -81,7 +81,10 @@ use ou_model_hooks::{
 use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
-use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
+use ou_realtime::{
+    create_ydoc_from_state, ydoc_to_markdown, PgPostmortemDocumentStore, RealtimeBus,
+    RealtimeModelEventEmitter,
+};
 use ou_security::{CacheRateLimitStore, ClientIpResolver};
 use ou_telemetry::{CacheClock, PgBillingProjectAdmission, SystemClock};
 use ou_workers::user_notifications::ChannelDispatcher;
@@ -90,6 +93,7 @@ use ou_workflow::hooks::{ClusterKeySource, WorkflowHookDeps, WorkflowServiceNoti
 use ou_workflow::{PgRunQueue, PgWorkflowTriggerEmitter};
 use parking_lot::RwLock;
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::datastores::Datastores;
 use crate::enterprise::{self, EnterpriseModule};
@@ -464,6 +468,38 @@ pub(super) struct HookRelays {
     pub(super) message_limits: Option<Arc<MessageLimits>>,
 }
 
+/// Reads the live collaborative postmortem Yjs state (base state + un-settled
+/// `IncidentPostmortemDocumentEdit` rows) as Markdown so `IncidentPostmortemVersion`
+/// snapshots (`Saved` and `BeforeReplace`) never lose live collaborative edits (#16631).
+fn live_postmortem_markdown_reader(
+    pool: PgPool,
+) -> ou_domain_incidents::hooks::PostmortemMarkdownReader {
+    Arc::new(move |incident_id: String| {
+        let pool = pool.clone();
+        Box::pin(async move {
+            let Ok(incident_uuid) = Uuid::parse_str(incident_id.trim()) else {
+                return Ok(None);
+            };
+            let store = PgPostmortemDocumentStore::new(pool);
+            let Some(state) = store
+                .read_document_state(incident_uuid)
+                .await
+                .map_err(|err| {
+                    DbError::Database(format!(
+                        "Could not read live postmortem document state: {err}"
+                    ))
+                })?
+            else {
+                return Ok(None);
+            };
+            let doc = create_ydoc_from_state(&state).map_err(|err| {
+                DbError::Database(format!("Could not decode live postmortem Yjs state: {err}"))
+            })?;
+            Ok(Some(ydoc_to_markdown(&doc)))
+        })
+    })
+}
+
 pub(super) fn register_model_hooks_inner(
     registry: &mut PgHookRegistry,
     deps: &ModelHookDeps,
@@ -484,7 +520,9 @@ pub(super) fn register_model_hooks_inner(
         .with_undelivered_levels(relays.undelivered_levels.clone())
         .with_call_transcripts(relays.call_transcripts.clone());
     if let Some(pool) = &deps.postgres {
-        incidents = incidents.with_postgres(pool.clone());
+        incidents = incidents
+            .with_postgres(pool.clone())
+            .with_postmortem_markdown_reader(live_postmortem_markdown_reader(pool.clone()));
     }
     if let Some(cache) = &deps.cache {
         incidents = incidents.with_cache(Arc::clone(cache) as Arc<dyn CacheBackend>);
@@ -1291,5 +1329,165 @@ impl AppDatabase {
     /// confirmation or welcome, for the status page domain to fill.
     pub fn status_page_subscriber_messages(&self) -> StatusPageSubscriberMessagesRelay {
         self.status_page_subscriber_messages.clone()
+    }
+}
+
+#[cfg(test)]
+mod postmortem_reader_tests {
+    use super::*;
+    use ou_db_pg::testing::fresh_pool;
+    use ou_db_pg::{find_table, InteractionProps};
+    use ou_realtime::{apply_markdown_to_ydoc, encode_ydoc_state, PostmortemDocumentStore};
+    use serde_json::{json, Map, Value};
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    #[tokio::test]
+    async fn postmortem_version_create_reads_live_yjs_edits_instead_of_stale_written_markdown(
+    ) -> TestResult {
+        let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let state_id = Uuid::new_v4();
+        let severity_id = Uuid::new_v4();
+        let incident_id = Uuid::new_v4();
+        let no_doc_incident_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'PM Yjs Test', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("pm-yjs-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Investigating', $3, '#ef4444', 1, TRUE, 1, NOW(), NOW())"#,
+        )
+        .bind(state_id)
+        .bind(project_id)
+        .bind(format!("is-{}", state_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'SEV1', $3, '#dc2626', 1, 1, NOW(), NOW())"#,
+        )
+        .bind(severity_id)
+        .bind(project_id)
+        .bind(format!("sev-{}", severity_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "postmortemNote", "currentIncidentStateId", "incidentSeverityId", "version", "createdAt", "updatedAt")
+               VALUES
+               ($1, $3, 'Live Yjs Incident', $4, 'Stale postmortem note', $6, $7, 1, NOW(), NOW()),
+               ($2, $3, 'Fallback Note Incident', $5, 'Fallback note text', $6, $7, 1, NOW(), NOW())"#,
+        )
+        .bind(incident_id)
+        .bind(no_doc_incident_id)
+        .bind(project_id)
+        .bind(format!("inc-{}", incident_id.simple()))
+        .bind(format!("inc-{}", no_doc_incident_id.simple()))
+        .bind(state_id)
+        .bind(severity_id)
+        .execute(&pool)
+        .await?;
+
+        // Open the collaborative document (base state = "Stale postmortem note"), then apply an
+        // un-settled edit to IncidentPostmortemDocumentEdit WITHOUT running write_back so
+        // writtenMarkdown and Incident.postmortemNote stay stale!
+        let pm_store = PgPostmortemDocumentStore::new(pool.clone());
+        let project_str = project_id.to_string();
+        let incident_str = incident_id.to_string();
+        let _opening = pm_store
+            .open_document(&project_str, &incident_str, &[])
+            .await
+            .map_err(|e| format!("open_document failed: {e}"))?;
+
+        let base_state = pm_store
+            .read_document_state(incident_id)
+            .await
+            .map_err(|e| format!("read_document_state failed: {e}"))?
+            .ok_or("expected open_document to persist IncidentPostmortemDocument state")?;
+        let updated_doc = create_ydoc_from_state(&base_state)
+            .map_err(|e| format!("create_ydoc_from_state failed: {e}"))?;
+        apply_markdown_to_ydoc(
+            &updated_doc,
+            "# Live Yjs Root Cause\n\nUnsettled collaborative edit.",
+        );
+        let update_bytes = encode_ydoc_state(&updated_doc);
+        let accepted = pm_store
+            .apply_update(&project_str, &incident_str, &update_bytes, None)
+            .await
+            .map_err(|e| format!("apply_update failed: {e}"))?;
+        assert!(accepted);
+
+        // Register full app hooks via register_model_hooks (wires live_postmortem_markdown_reader).
+        let mut registry = PgHookRegistry::new();
+        let hook_deps = ModelHookDeps::default().with_postgres(pool.clone());
+        let wf_deps = workflow_hook_deps(&EnvSource::default(), &pool);
+        register_model_hooks(&mut registry, &hook_deps, &wf_deps)?;
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks: registry,
+                ..PgServiceConfig::default()
+            },
+        );
+        let version_table =
+            find_table("IncidentPostmortemVersion").ok_or("IncidentPostmortemVersion table")?;
+
+        // Both Saved and BeforeReplace snapshots must read live Yjs state + pending edits!
+        for kind in ["Saved", "BeforeReplace"] {
+            let mut data = Map::new();
+            data.insert("projectId".to_string(), json!(project_str));
+            data.insert("incidentId".to_string(), json!(incident_str));
+            data.insert("kind".to_string(), json!(kind));
+            data.insert("label".to_string(), json!(format!("{kind} snapshot")));
+            let created = service
+                .create(version_table, data, &InteractionProps::root(), Vec::new())
+                .await?;
+            let saved_md = created
+                .record
+                .get("markdown")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            assert!(
+                saved_md.contains("Live Yjs Root Cause")
+                    && saved_md.contains("Unsettled collaborative edit."),
+                "expected {kind} snapshot to contain live Yjs edit, got: {saved_md:?}"
+            );
+            assert!(
+                !saved_md.contains("Stale postmortem note"),
+                "{kind} snapshot must not fall back to stale writtenMarkdown: {saved_md:?}"
+            );
+        }
+
+        // Incident with no IncidentPostmortemDocument falls back cleanly to Incident.postmortemNote.
+        let mut fallback_data = Map::new();
+        fallback_data.insert("projectId".to_string(), json!(project_str));
+        fallback_data.insert(
+            "incidentId".to_string(),
+            json!(no_doc_incident_id.to_string()),
+        );
+        fallback_data.insert("kind".to_string(), json!("Saved"));
+        let fallback_created = service
+            .create(
+                version_table,
+                fallback_data,
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        assert_eq!(
+            fallback_created
+                .record
+                .get("markdown")
+                .and_then(Value::as_str),
+            Some("Fallback note text")
+        );
+
+        Ok(())
     }
 }
