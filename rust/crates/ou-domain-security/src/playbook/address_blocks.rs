@@ -32,7 +32,8 @@ use ou_domain_platform::security_data_hooks::security_block_rules::{
     STATE_ACTIVE, STATE_LIFTED,
 };
 use ou_domain_platform::security_detection::default_ssrf_policy;
-use ou_domain_platform::security_playbook_blocklist::reconcile_project_blocklist;
+use ou_domain_platform::security_playbook_blocklist::reconcile_project_blocklist_with_transport;
+use ou_domain_platform::security_playbook_containment::ConnectorTransport;
 use ou_domain_platform::security_protected_addresses::describe_protection;
 use ou_domain_platform::security_signals::entities::ENTITY_IP_ADDRESS;
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -41,6 +42,7 @@ use ou_model_hooks::js;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// What a step whose block nothing enforces fails with (`NOT_ENFORCED_ANYWHERE_ERROR`).
@@ -208,6 +210,8 @@ pub struct BlockStepRequest<'a> {
     pub source: Option<Source>,
     /// Optional outbound SSRF policy override for blocklist reconciliation (tests).
     pub ssrf_policy: Option<&'a SsrfPolicy>,
+    /// Optional HTTP transport override for blocklist reconciliation (tests).
+    pub transport: Option<Arc<dyn ConnectorTransport>>,
 }
 
 struct CreatedBlock {
@@ -354,6 +358,7 @@ async fn read_where_enforced(
     blocks: &[&CreatedBlock],
     has_edge_destinations: bool,
     ssrf_policy: Option<&SsrfPolicy>,
+    transport: Option<Arc<dyn ConnectorTransport>>,
 ) -> HashMap<Uuid, AddressBlockMade> {
     let mut read = HashMap::new();
     if blocks.is_empty() || !has_edge_destinations {
@@ -368,7 +373,9 @@ async fn read_where_enforced(
             &default_policy
         }
     };
-    if let Err(error) = reconcile_project_blocklist(deps, project_id, policy).await {
+    if let Err(error) =
+        reconcile_project_blocklist_with_transport(deps, project_id, policy, transport).await
+    {
         tracing::error!(
             %project_id,
             %error,
@@ -575,6 +582,7 @@ pub async fn block(deps: &ExecutorDeps, req: BlockStepRequest<'_>) -> Outcome {
         &made_refs,
         edge_destinations_count > 0,
         req.ssrf_policy,
+        req.transport.clone(),
     )
     .await;
 

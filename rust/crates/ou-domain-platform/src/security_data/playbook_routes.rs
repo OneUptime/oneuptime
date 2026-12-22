@@ -6,7 +6,10 @@ use crate::security_data_hooks::network_address_block::parse as parse_address_bl
 use crate::security_data_hooks::security_blocklist_jobs::SECURITY_BLOCKLIST_RECONCILE_JOB;
 use crate::security_data_hooks::security_case_step_checks::request_check as request_case_step_check;
 use crate::security_playbook_containment::{undo_containment_target, ContainmentAction};
-use crate::security_playbook_decision::{decide_step, nudge_ai_look_now, StepDecision};
+use crate::security_playbook_decision::{
+    assert_playbook_run_readable, assert_playbook_run_updatable, decide_step, nudge_ai_look_now,
+    StepDecision,
+};
 use crate::state::{PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
@@ -80,13 +83,21 @@ async fn decide_playbook_run(
         "Approving or rejecting a playbook step takes a role that can run playbooks.",
     )?;
 
-    // On PostgreSQL, the run's own decision, which a press in Slack or Microsoft Teams makes too.
-    if let (Some(pool), Ok(project_uuid), Ok(run_uuid), Ok(user_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(project_id.trim()),
-        Uuid::parse_str(run_id.trim()),
-        Uuid::parse_str(user_id.trim()),
-    ) {
+    // On PostgreSQL, verify per-run and per-case label/team-scoped RBAC before deciding.
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let run_uuid = Uuid::parse_str(run_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid run ID is required.".to_string()))?;
+        let user_uuid = Uuid::parse_str(user_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid user ID is required.".to_string()))?;
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
+        let props = headers.props()?;
+        assert_playbook_run_updatable(&service, project_uuid, run_uuid, props).await?;
+
         let comment: String = body
             .get("comment")
             .and_then(Value::as_str)
@@ -117,8 +128,7 @@ async fn decide_playbook_run(
                 ));
             }
         };
-        let audit_props = headers.props().ok();
-        let audit = state.hooked_service.as_deref().zip(audit_props);
+        let audit = state.hooked_service.as_deref().map(|svc| (svc, props));
         let decided = decide_step(
             pool,
             state.workspace_messaging(),
@@ -279,6 +289,17 @@ pub(super) async fn playbook_run_approval_readout(
         DatabaseRequestType::Read,
         "Reading a playbook step's approval takes a role that can read security cases.",
     )?;
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let run_uuid = Uuid::parse_str(run_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid run ID is required.".to_string()))?;
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        assert_playbook_run_readable(&service, project_uuid, run_uuid, headers.props()?).await?;
+    }
     let run = state
         .store
         .get_playbook_run(&project_id, &run_id)
@@ -696,6 +717,23 @@ pub(super) async fn playbook_run_undo(
         "Undoing a containment step takes a role that can run playbooks.",
     )?;
 
+    // On PostgreSQL, enforce per-run and per-case label/team-scoped RBAC before inspecting
+    // the run's steps or targets.
+    let pg_ids = if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let run_uuid = Uuid::parse_str(run_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid run ID is required.".to_string()))?;
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        assert_playbook_run_updatable(&service, project_uuid, run_uuid, headers.props()?).await?;
+        Some((pool, project_uuid, run_uuid))
+    } else {
+        None
+    };
+
     // As SecurityPlaybookRunAPI reads them: a field that is not a string is "".
     let step_id = body.get("stepId").and_then(Value::as_str).unwrap_or("");
     let wanted = body
@@ -746,11 +784,7 @@ pub(super) async fn playbook_run_undo(
     let released = target.value.clone();
     let target_kind = target.kind.clone();
 
-    if let (Some(pool), Ok(project_uuid), Ok(run_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(project_id.trim()),
-        Uuid::parse_str(run_id.trim()),
-    ) {
+    if let Some((pool, project_uuid, run_uuid)) = pg_ids {
         let req = PgUndoRequest {
             state: &state,
             pool,

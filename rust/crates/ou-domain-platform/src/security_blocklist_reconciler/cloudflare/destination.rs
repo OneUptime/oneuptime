@@ -80,9 +80,10 @@ impl CloudflareDestination {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         };
-        let api_token = read_str(secrets, "apiToken").or_else(|| read_str(config, "apiToken"));
+        // API tokens MUST come strictly from decrypted `secrets`, never plaintext `config`,
+        // and the endpoint is ALWAYS the official Cloudflare API base (`DEFAULT_API_BASE`).
+        let api_token = read_str(secrets, "apiToken");
         let account_id = read_str(config, "accountId");
-        let base_url = read_str(config, "apiBaseUrl");
         let mut read_zone_ids = Vec::new();
         if let Some(arr) = config.get("zoneIds").and_then(Value::as_array) {
             for z in arr {
@@ -105,7 +106,7 @@ impl CloudflareDestination {
         let (blocking, broken, lock_key) = match (api_token, account_id) {
             (Some(tok), Some(acc)) => {
                 let lock = cloudflare_lock_key(&acc);
-                let client = CloudflareBlockingClient::new(base_url.as_deref(), tok, transport);
+                let client = CloudflareBlockingClient::new(tok, transport);
                 let blk = CloudflareBlocking {
                     client,
                     project_id,

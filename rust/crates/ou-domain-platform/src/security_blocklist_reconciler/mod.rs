@@ -249,3 +249,61 @@ impl ReconcileDeps {
         self
     }
 }
+
+/// Test-only [`ConnectorTransport`] wrapper that rewrites official provider URL prefixes
+/// (e.g. `https://api.cloudflare.com/client/v4`, `https://login.microsoftonline.com`) to local
+/// mock HTTP servers without ever accepting host overrides from database configuration.
+#[cfg(any(test, feature = "testkit"))]
+#[derive(Clone)]
+pub struct RewriteHostTransport {
+    inner: Arc<dyn ConnectorTransport>,
+    rewrites: Vec<(String, String)>,
+}
+
+#[cfg(any(test, feature = "testkit"))]
+impl std::fmt::Debug for RewriteHostTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RewriteHostTransport")
+            .field("rewrites", &self.rewrites)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+impl RewriteHostTransport {
+    /// Creates a transport that replaces the first matching `(from_prefix, to_prefix)` pair on
+    /// outgoing request URLs before delegating to `inner`.
+    pub fn new(
+        inner: Arc<dyn ConnectorTransport>,
+        rewrites: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> Self {
+        Self {
+            inner,
+            rewrites: rewrites
+                .into_iter()
+                .map(|(from, to)| {
+                    (
+                        from.into().trim_end_matches('/').to_string(),
+                        to.into().trim_end_matches('/').to_string(),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+#[async_trait]
+impl ConnectorTransport for RewriteHostTransport {
+    async fn send(&self, mut request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        for (from, to) in &self.rewrites {
+            if let Some(rest) = request.url.strip_prefix(from.as_str()) {
+                if rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') {
+                    request.url = format!("{to}{rest}");
+                    break;
+                }
+            }
+        }
+        self.inner.send(request).await
+    }
+}

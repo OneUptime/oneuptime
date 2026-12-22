@@ -1,26 +1,42 @@
 //! SecurityCaseAPI overview, incident declaration, AI triage/response, and evidence handlers.
 
 use super::*;
-use crate::dashboards_integrations::dashboard_pg_service;
+use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
+use crate::file_response::attachment_response;
+use crate::security_case_incident_links::{
+    declare_incident_for_case, DeclareIncidentError, DeclareIncidentForCase,
+};
 use crate::security_case_ingest::SOURCE_DETECTION_RULE;
 use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
-use crate::state::PlatformDomainState;
+use crate::state::{PlatformDomainState, StoredFile};
 use crate::{
     assert_authenticated_project_principal, assert_can_write, assert_table_permission,
     caller_reads_in_project, PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
+use ou_config::EnvSource;
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{find_table, DatabaseRequestType};
+use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
+use ou_db_pg::{
+    find_table, DatabaseRequestType, DbError, PgHookRegistry, PgService, PgServiceConfig,
+    RbacEngine, SqlxPgExecutor,
+};
+use ou_domain_incidents::hooks::{
+    register_model_hooks as register_incident_hooks, IncidentsHookDeps,
+};
+use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Exact 404 message returned by `GET /security-case-evidence/file/{projectId}/{evidenceId}`
+/// (`SecurityCaseEvidenceAPI.EVIDENCE_FILE_NOT_FOUND_MESSAGE`).
+const EVIDENCE_FILE_NOT_FOUND_MESSAGE: &str = "Evidence not found";
 
 struct OverviewTaxonomy {
     open_status_ids: HashSet<String>,
@@ -609,9 +625,64 @@ pub(super) async fn security_case_overview(
     })))
 }
 
-/// Declares a real `Incident` from a `SecurityCase` (`SecurityCaseAPI.ts:704`, `#14475` Finding 2).
-/// Never invents a nonexistent incident ID, refuses duplicate declarations, and updates
-/// ONLY `SecurityCase.incidentId` so existing evidence and AI action logs are never touched.
+fn incident_hooked_pg_service(
+    pool: &PgPool,
+    state: &PlatformDomainState,
+) -> Result<PgService, PlatformError> {
+    let mut hooks = PgHookRegistry::new();
+    let deps = IncidentsHookDeps::new(state.config.is_billing_enabled).with_postgres(pool.clone());
+    register_incident_hooks(&mut hooks, &deps)
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+    let config = PgServiceConfig {
+        encryption_secret: state.config.encryption_secret.clone(),
+        previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+        rbac: RbacEngine::new().with_billing_enabled(state.config.is_billing_enabled),
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        config,
+    ))
+}
+
+fn parse_optional_policy_ids(body: &Value) -> Result<Vec<Uuid>, PlatformError> {
+    let Some(raw) = body.get("onCallDutyPolicies").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = raw.as_array() else {
+        return Err(PlatformError::BadData(
+            "onCallDutyPolicies must be an array of policy IDs.".to_string(),
+        ));
+    };
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(id) = item
+            .as_str()
+            .map(str::trim)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            return Err(PlatformError::BadData(
+                "Each on-call duty policy ID must be a valid UUID.".to_string(),
+            ));
+        };
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+fn map_declare_incident_error(err: DeclareIncidentError) -> PlatformError {
+    match err {
+        DeclareIncidentError::BadData(msg) => PlatformError::BadData(msg),
+        DeclareIncidentError::NotAuthorized(msg) => PlatformError::NotAuthorized(msg),
+        DeclareIncidentError::Internal(msg) => PlatformError::Internal(msg),
+    }
+}
+
+/// Declares a real `Incident` from a `SecurityCase` (`SecurityCaseAPI.ts:704`, `#14475` Finding 2,
+/// `#16354`). Enforces per-case label/team-scoped RBAC via `assert_case_updatable_by_caller`,
+/// validates `onCallDutyPolicies` belong to the case's project, and creates the `Incident`
+/// through `PgService::create` so all `Incident` model hooks fire.
 pub(super) async fn security_case_declare_incident(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -645,11 +716,20 @@ pub(super) async fn security_case_declare_incident(
             .ok_or_else(|| PlatformError::BadData("Choose the incident's severity.".to_string()))
     };
 
-    if let (Some(pool), Ok(project_uuid), Ok(case_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(project_id.trim()),
-        Uuid::parse_str(case_id.trim()),
-    ) {
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+        let severity_uuid = parse_severity_uuid()?;
+        let policy_ids = parse_optional_policy_ids(&body)?;
+
+        let service = match state.hooked_service.clone() {
+            Some(svc) => svc,
+            None => Arc::new(incident_hooked_pg_service(pool, &state)?),
+        };
+        assert_case_updatable_by_caller(&service, &headers, project_uuid, case_uuid).await?;
+
         let case_row = sqlx::query(
             r#"SELECT "_id", "title", "description", "incidentId", "caseNumberWithPrefix"
                FROM "SecurityCase"
@@ -660,7 +740,7 @@ pub(super) async fn security_case_declare_incident(
         .fetch_optional(pool)
         .await
         .map_err(|e| PlatformError::Internal(e.to_string()))?
-        .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
+        .ok_or_else(|| PlatformError::NotFound("This case could not be found.".to_string()))?;
 
         if case_row
             .try_get::<Option<Uuid>, _>("incidentId")
@@ -672,8 +752,6 @@ pub(super) async fn security_case_declare_incident(
                 "An incident is already declared for this case.".to_string(),
             ));
         }
-
-        let severity_uuid = parse_severity_uuid()?;
 
         let sev_row = sqlx::query(
             r#"SELECT "_id", "name", COALESCE("isArchived", FALSE) AS "isArchived"
@@ -695,172 +773,50 @@ pub(super) async fn security_case_declare_incident(
             ));
         }
 
-        let created_state_id: Uuid = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "IncidentState"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "isCreatedState" DESC, "order" ASC, "_id" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_uuid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| PlatformError::Internal(e.to_string()))?
-        .ok_or_else(|| {
-            PlatformError::BadData(
-                "This project has no incident state configured, so an incident cannot be declared."
-                    .to_string(),
-            )
-        })?;
-
-        let mut tx = pool
-            .begin()
-            .await
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-        let (inc_counter, inc_prefix): (i32, Option<String>) = sqlx::query_as(
-            r#"UPDATE "Project"
-               SET "incidentCounter" = COALESCE("incidentCounter", 0) + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL
-               RETURNING "incidentCounter", "incidentNumberPrefix""#,
-        )
-        .bind(project_uuid)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| PlatformError::Internal(e.to_string()))?
-        .unwrap_or((1, None));
-
-        let incident_number_with_prefix = match inc_prefix
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(p) => format!("{p}{inc_counter}"),
-            None => format!("#{inc_counter}"),
-        };
-
-        let case_title: String = case_row
-            .try_get("title")
-            .unwrap_or_else(|_| "Security Incident".to_string());
-        let case_desc: Option<String> = case_row.try_get("description").ok().flatten();
-        let case_num: Option<String> = case_row.try_get("caseNumberWithPrefix").ok().flatten();
-        let slug = format!("security-case-incident-{}", Uuid::new_v4().simple());
-        let incident_id = Uuid::new_v4();
+        let case_title: String = case_row.try_get("title").unwrap_or_default();
+        let case_desc: String = case_row
+            .try_get::<Option<String>, _>("description")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let case_num: String = case_row
+            .try_get::<Option<String>, _>("caseNumberWithPrefix")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let actor_user_id = principal
             .user_id
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok());
-        let desc = case_desc.unwrap_or_else(|| match case_num {
-            Some(ref num) => format!("Declared from Security Case {num}: {case_title}"),
-            None => format!("Declared from Security Case: {case_title}"),
-        });
-
-        sqlx::query(
-            r#"INSERT INTO "Incident" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId",
-                   "title", "description", "slug",
-                   "currentIncidentStateId", "incidentSeverityId",
-                   "incidentNumber", "incidentNumberWithPrefix",
-                   "declaredAt", "createdByUserId", "createdByActorType"
-               )
-               VALUES (
-                   $1, NOW(), NOW(), 1, $2,
-                   $3, $4, $5,
-                   $6, $7,
-                   $8, $9,
-                   NOW(), $10, 'User'
-               )"#,
-        )
-        .bind(incident_id)
-        .bind(project_uuid)
-        .bind(&case_title)
-        .bind(&desc)
-        .bind(&slug)
-        .bind(created_state_id)
-        .bind(severity_uuid)
-        .bind(inc_counter)
-        .bind(&incident_number_with_prefix)
-        .bind(actor_user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-        // Initial IncidentStateTimeline entry.
-        let _ = sqlx::query(
-            r#"INSERT INTO "IncidentStateTimeline" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId",
-                   "incidentId", "incidentStateId", "startsAt",
-                   "isOwnerNotified", "shouldStatusPageSubscribersBeNotified",
-                   "subscriberNotificationStatus", "createdByUserId", "createdByActorType"
-               )
-               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, NOW(), FALSE, TRUE, 'Pending', $5, 'User')"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_uuid)
-        .bind(incident_id)
-        .bind(created_state_id)
-        .bind(actor_user_id)
-        .execute(&mut *tx)
-        .await;
-
-        // Attach any on-call duty policies passed in the body.
-        if let Some(policies) = body.get("onCallDutyPolicies").and_then(Value::as_array) {
-            for policy in policies {
-                if let Some(pol_uuid) = policy.as_str().and_then(|s| Uuid::parse_str(s.trim()).ok())
-                {
-                    let _ = sqlx::query(
-                        r#"INSERT INTO "IncidentOnCallDutyPolicy" ("incidentId", "onCallDutyPolicyId")
-                           VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-                    )
-                    .bind(incident_id)
-                    .bind(pol_uuid)
-                    .execute(&mut *tx)
-                    .await;
-                }
-            }
-        }
-
-        // Targeted single-column UPDATE on SecurityCase (never overwrites evidence or AI actions!).
-        let linked = sqlx::query(
-            r#"UPDATE "SecurityCase"
-               SET "incidentId" = $1,
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $2
-                 AND "projectId" = $3
-                 AND "incidentId" IS NULL
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(incident_id)
-        .bind(case_uuid)
-        .bind(project_uuid)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-        if linked.rows_affected() == 0 {
-            return Err(PlatformError::BadData(
-                "An incident is already declared for this case.".to_string(),
-            ));
-        }
-
-        tx.commit()
-            .await
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-        write_case_feed_pg(
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let messaging: Arc<dyn WorkspaceMessaging> = state
+            .workspace_messaging
+            .clone()
+            .unwrap_or_else(|| Arc::new(NotPortedWorkspaceMessaging));
+        let declared = declare_incident_for_case(&DeclareIncidentForCase {
             pool,
-            project_uuid,
-            case_uuid,
-            "IncidentDeclared",
-            &format!("Incident **{incident_number_with_prefix}** declared from this case."),
+            service: service.as_ref(),
+            clickhouse: state.store.clickhouse_client(),
+            workspace_messaging: messaging,
+            dashboard_url: DashboardUrl::from_env(&env),
+            project_id: project_uuid,
+            case_id: case_uuid,
+            case_number: &case_num,
+            case_title: &case_title,
+            case_description: &case_desc,
+            incident_severity_id: severity_uuid,
+            on_call_duty_policy_ids: &policy_ids,
+            declared_by: Some(headers.props()?),
             actor_user_id,
-        )
-        .await;
+            timeline_by: None,
+        })
+        .await
+        .map_err(map_declare_incident_error)?;
 
         return Ok(Json(json!({
             "caseId": case_id,
-            "incidentId": incident_id.to_string(),
-            "incidentNumber": incident_number_with_prefix,
+            "incidentId": declared.incident_id.to_string(),
+            "incidentNumber": declared.incident_number,
         })));
     }
 
@@ -876,6 +832,7 @@ pub(super) async fn security_case_declare_incident(
         ));
     }
     let _severity_uuid = parse_severity_uuid()?;
+    let _policy_ids = parse_optional_policy_ids(&body)?;
     let incident_id = Uuid::new_v4().to_string();
     case.declared_incident_id = Some(incident_id.clone());
     state.store.upsert_security_case(case).await?;
@@ -1177,11 +1134,17 @@ pub(super) async fn security_case_ai_response_take_over(
         WORKING_CASE_WITH_AI_REFUSED,
     )?;
 
-    if let (Some(pool), Ok(project_uuid), Ok(case_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(project_id.trim()),
-        Uuid::parse_str(case_id.trim()),
-    ) {
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        assert_case_updatable_by_caller(&service, &headers, project_uuid, case_uuid).await?;
+
         let actor_user_id = principal
             .user_id
             .as_deref()
@@ -1206,7 +1169,7 @@ pub(super) async fn security_case_ai_response_take_over(
 
         if res.rows_affected() == 0 {
             return Err(PlatformError::NotFound(
-                "Security case not found.".to_string(),
+                "This case could not be found.".to_string(),
             ));
         }
 
@@ -1258,11 +1221,17 @@ pub(super) async fn security_case_ai_response_page_now(
         "Alerting people about a case OneUptime AI is on takes a role that can work security cases.",
     )?;
 
-    if let (Some(pool), Ok(project_uuid), Ok(case_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(project_id.trim()),
-        Uuid::parse_str(case_id.trim()),
-    ) {
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        assert_case_updatable_by_caller(&service, &headers, project_uuid, case_uuid).await?;
+
         let actor_user_id = principal
             .user_id
             .as_deref()
@@ -1287,7 +1256,7 @@ pub(super) async fn security_case_ai_response_page_now(
 
         if updated.rows_affected() == 0 {
             return Err(PlatformError::NotFound(
-                "Security case not found.".to_string(),
+                "This case could not be found.".to_string(),
             ));
         }
 
@@ -1501,32 +1470,205 @@ pub(super) async fn security_case_evidence_file(
 ) -> Result<Response, PlatformError> {
     // Read as the person asking: evidence they cannot read is not there.
     if !caller_reads_in_project(&headers, &project_id, "SecurityCaseEvidence")? {
-        return Err(PlatformError::NotFound("Evidence not found".to_string()));
+        return Err(PlatformError::NotFound(
+            EVIDENCE_FILE_NOT_FOUND_MESSAGE.to_string(),
+        ));
     }
+
+    if let Some(pool) = state.store.pg_pool() {
+        let (Ok(project_uuid), Ok(evidence_uuid)) = (
+            Uuid::parse_str(project_id.trim()),
+            Uuid::parse_str(evidence_id.trim()),
+        ) else {
+            return Err(PlatformError::NotFound(
+                EVIDENCE_FILE_NOT_FOUND_MESSAGE.to_string(),
+            ));
+        };
+        let evidence_table = find_table("SecurityCaseEvidence").ok_or_else(|| {
+            PlatformError::Internal("Unknown table: SecurityCaseEvidence".to_string())
+        })?;
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        let props = headers.props()?;
+        let select = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+            ("securityCaseId".to_string(), Value::Bool(true)),
+            ("kind".to_string(), Value::Bool(true)),
+            ("fileId".to_string(), Value::Bool(true)),
+            ("fileName".to_string(), Value::Bool(true)),
+            ("fileType".to_string(), Value::Bool(true)),
+            ("name".to_string(), Value::Bool(true)),
+        ]);
+        let evidence = match service
+            .find_one_by_id(evidence_table, evidence_uuid, Some(&select), props)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None)
+            | Err(
+                DbError::NotAuthorized(_)
+                | DbError::Forbidden(_)
+                | DbError::NotFound(_)
+                | DbError::TenantNotFound(_),
+            ) => {
+                return Err(PlatformError::NotFound(
+                    EVIDENCE_FILE_NOT_FOUND_MESSAGE.to_string(),
+                ));
+            }
+            Err(err) => return Err(map_db_error(err)),
+        };
+
+        let row_project = evidence
+            .get("projectId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        if row_project != Some(project_uuid) {
+            return Err(PlatformError::NotFound(
+                EVIDENCE_FILE_NOT_FOUND_MESSAGE.to_string(),
+            ));
+        }
+
+        // Defense-in-depth: verify the parent SecurityCase is readable under caller props.
+        if let Some(case_uuid) = evidence
+            .get("securityCaseId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        {
+            let case_table = find_table("SecurityCase").ok_or_else(|| {
+                PlatformError::Internal("Unknown table: SecurityCase".to_string())
+            })?;
+            let case_sel = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("projectId".to_string(), Value::Bool(true)),
+            ]);
+            let case_visible = match service
+                .find_one_by_id(case_table, case_uuid, Some(&case_sel), props)
+                .await
+            {
+                Ok(Some(row)) => {
+                    row.get("projectId")
+                        .and_then(Value::as_str)
+                        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+                        == Some(project_uuid)
+                }
+                Ok(None)
+                | Err(
+                    DbError::NotAuthorized(_)
+                    | DbError::Forbidden(_)
+                    | DbError::NotFound(_)
+                    | DbError::TenantNotFound(_),
+                ) => false,
+                Err(err) => return Err(map_db_error(err)),
+            };
+            if !case_visible {
+                return Err(PlatformError::NotFound(
+                    EVIDENCE_FILE_NOT_FOUND_MESSAGE.to_string(),
+                ));
+            }
+        }
+
+        let kind = evidence
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let file_uuid = evidence
+            .get("fileId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        let (Some(file_uuid), true) = (file_uuid, kind == "File") else {
+            return Err(PlatformError::NotFound(
+                EVIDENCE_FILE_NOT_FOUND_MESSAGE.to_string(),
+            ));
+        };
+
+        // FileOwnership.findProjectAttachment: File MUST belong to the evidence's project!
+        let file_row = sqlx::query(
+            r#"SELECT "name", "fileType", "file"
+               FROM "File"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(file_uuid)
+        .bind(project_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        let Some(file_row) = file_row else {
+            return Err(PlatformError::NotFound(
+                EVIDENCE_FILE_NOT_FOUND_MESSAGE.to_string(),
+            ));
+        };
+        let Some(bytes) = file_row
+            .try_get::<Option<Vec<u8>>, _>("file")
+            .map_err(|e| PlatformError::Internal(e.to_string()))?
+        else {
+            return Err(PlatformError::NotFound(
+                EVIDENCE_FILE_NOT_FOUND_MESSAGE.to_string(),
+            ));
+        };
+        let stored_name = file_row
+            .try_get::<Option<String>, _>("name")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                evidence
+                    .get("fileName")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                evidence
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| "download".to_string());
+        let stored_type = file_row
+            .try_get::<Option<String>, _>("fileType")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                evidence
+                    .get("fileType")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+
+        let stored = StoredFile {
+            id: file_uuid.to_string(),
+            project_id: Some(project_uuid.to_string()),
+            name: stored_name,
+            file_type: stored_type,
+            bytes,
+        };
+        return Ok(attachment_response(&stored, &headers));
+    }
+
+    // In-memory store fallback (unit tests):
     for case in state.store.list_security_cases(&project_id).await? {
-        if let Some((_file_name, bytes)) = case.evidence_files.get(&evidence_id) {
-            return Ok((
-                StatusCode::OK,
-                [
-                    (
-                        header::CONTENT_TYPE,
-                        HeaderValue::from_static("application/octet-stream"),
-                    ),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        HeaderValue::from_static("attachment"),
-                    ),
-                    (
-                        header::CACHE_CONTROL,
-                        HeaderValue::from_static("private, no-store"),
-                    ),
-                ],
-                bytes.clone(),
-            )
-                .into_response());
+        if let Some((file_name, bytes)) = case.evidence_files.get(&evidence_id) {
+            let stored = StoredFile {
+                id: evidence_id,
+                project_id: Some(project_id),
+                name: file_name.clone(),
+                file_type: "application/octet-stream".to_string(),
+                bytes: bytes.clone(),
+            };
+            return Ok(attachment_response(&stored, &headers));
         }
     }
-    Err(PlatformError::NotFound("Evidence not found".to_string()))
+    Err(PlatformError::NotFound(
+        EVIDENCE_FILE_NOT_FOUND_MESSAGE.to_string(),
+    ))
 }
 
 /// Attaches copies of real ClickHouse `SecurityEventItemV1` rows to a `SecurityCase`

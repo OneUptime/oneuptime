@@ -110,11 +110,7 @@ struct DefenderEndpoints {
 }
 
 impl DefenderEndpoints {
-    fn for_cloud(
-        cloud: &str,
-        api_base_override: Option<&str>,
-        login_base_override: Option<&str>,
-    ) -> Result<Self, String> {
+    fn for_cloud(cloud: &str) -> Result<Self, String> {
         let (login, api, resource) = match cloud {
             "public" | "" => (
                 "https://login.microsoftonline.com",
@@ -132,18 +128,9 @@ impl DefenderEndpoints {
                 ));
             }
         };
-        let login_host = login_base_override
-            .or(api_base_override)
-            .unwrap_or(login)
-            .trim_end_matches('/')
-            .to_string();
-        let api_host = api_base_override
-            .unwrap_or(api)
-            .trim_end_matches('/')
-            .to_string();
         Ok(Self {
-            login_host,
-            api_host,
+            login_host: login.to_string(),
+            api_host: api.to_string(),
             resource: resource.to_string(),
         })
     }
@@ -194,18 +181,15 @@ impl std::fmt::Debug for DefenderEndpointClient {
 }
 
 impl DefenderEndpointClient {
-    /// Creates a new Defender endpoint client.
+    /// Creates a new Defender endpoint client bound strictly to the official Microsoft cloud hosts.
     pub fn new(
         tenant_id: String,
         client_id: String,
         client_secret: String,
         cloud: &str,
-        api_base_override: Option<&str>,
-        login_base_override: Option<&str>,
         transport: Arc<dyn ConnectorTransport>,
     ) -> Result<Self, String> {
-        let endpoints =
-            DefenderEndpoints::for_cloud(cloud, api_base_override, login_base_override)?;
+        let endpoints = DefenderEndpoints::for_cloud(cloud)?;
         Ok(Self {
             endpoints,
             tenant_id,
@@ -789,21 +773,11 @@ pub async fn find_defender_destinations(
                 c
             }
         };
-        let api_override = config
-            .get("apiBaseUrl")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty());
-        let login_override = config
-            .get("loginBaseUrl")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty());
         let client = DefenderEndpointClient::new(
             cfg_str("tenantId"),
             cfg_str("clientId"),
             sec_str("clientSecret"),
             &cloud,
-            api_override,
-            login_override,
             Arc::clone(transport),
         )?;
         let display = if count > 1 && !conn_name.is_empty() {

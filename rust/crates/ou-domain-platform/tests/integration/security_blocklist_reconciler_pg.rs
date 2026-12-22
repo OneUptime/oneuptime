@@ -39,7 +39,9 @@ use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_platform::security_blocklist_reconciler::types::{
     provider_name, sweep_range, SECURITY_BLOCK_HELD_BACK_PREFIX,
 };
-use ou_domain_platform::security_blocklist_reconciler::{reconcile_project, ReconcileDeps};
+use ou_domain_platform::security_blocklist_reconciler::{
+    reconcile_project, ReconcileDeps, RewriteHostTransport,
+};
 use ou_domain_platform::security_cloud_waf::service::blocklist_mutex_key;
 use ou_domain_platform::security_playbook_blocklist::SecurityPlaybookBlocklistExecutor;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
@@ -471,6 +473,14 @@ async fn cloudflare_lists_rules_asn_drift_and_teardown_settle() -> TestResult {
         )
         .with_state(Arc::clone(&st));
     let cf_mock = spawn_router(router).await?;
+    let base_transport = Arc::clone(&rec_deps.transport);
+    let rec_deps = rec_deps.with_transport(Arc::new(RewriteHostTransport::new(
+        base_transport,
+        [(
+            "https://api.cloudflare.com/client/v4",
+            cf_mock.base_url.as_str(),
+        )],
+    )));
 
     let conn_id = Uuid::new_v4();
     let secrets = encrypt(&json!({ "apiToken": "cf-tok" }).to_string(), TEST_SECRET);
@@ -482,7 +492,7 @@ async fn cloudflare_lists_rules_asn_drift_and_teardown_settle() -> TestResult {
     )
     .bind(conn_id)
     .bind(project_id)
-    .bind(json!({ "accountId": "acc-1", "zoneId": "z1", "apiBaseUrl": cf_mock.base_url }))
+    .bind(json!({ "accountId": "acc-1", "zoneId": "z1" }))
     .bind(&secrets)
     .execute(&pool)
     .await?;
@@ -1633,6 +1643,15 @@ async fn microsoft_defender_crowdstrike_and_crowdsec_end_to_end() -> TestResult 
     let st = Arc::new(EndpointAndCrowdSecState::default());
     st.defender_batch_delete_404.store(true, Ordering::SeqCst);
     let mock = spawn_endpoint_and_crowdsec_mock(Arc::clone(&st)).await?;
+    let base_transport = Arc::clone(&rec_deps.transport);
+    let rec_deps = rec_deps.with_transport(Arc::new(RewriteHostTransport::new(
+        base_transport,
+        [
+            ("https://login.microsoftonline.com", mock.base_url.as_str()),
+            ("https://api.security.microsoft.com", mock.base_url.as_str()),
+            ("https://api.crowdstrike.com", mock.base_url.as_str()),
+        ],
+    )));
 
     // Seed Defender, CrowdStrike, and CrowdSec connections with blockIndicators = true
     let def_secrets = encrypt(
@@ -1650,9 +1669,7 @@ async fn microsoft_defender_crowdstrike_and_crowdsec_end_to_end() -> TestResult 
     .bind(json!({
         "blockIndicators": true,
         "tenantId": "tenant-1",
-        "clientId": "client-1",
-        "apiBaseUrl": mock.base_url,
-        "loginBaseUrl": mock.base_url
+        "clientId": "client-1"
     }))
     .bind(&def_secrets)
     .execute(&pool)
@@ -1672,8 +1689,7 @@ async fn microsoft_defender_crowdstrike_and_crowdsec_end_to_end() -> TestResult 
     .bind(project_id)
     .bind(json!({
         "blockIndicators": true,
-        "clientId": "cs-client",
-        "apiBaseUrl": mock.base_url
+        "clientId": "cs-client"
     }))
     .bind(&cs_secrets)
     .execute(&pool)

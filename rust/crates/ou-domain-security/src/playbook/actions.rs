@@ -716,6 +716,7 @@ impl StepContext<'_> {
                 automatic_response,
                 source,
                 ssrf_policy: self.ssrf_policy,
+                transport: self.containment_transport.clone(),
             },
         )
         .await)

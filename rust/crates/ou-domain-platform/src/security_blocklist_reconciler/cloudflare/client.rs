@@ -96,19 +96,9 @@ impl std::fmt::Debug for CloudflareBlockingClient {
 }
 
 impl CloudflareBlockingClient {
-    pub(super) fn new(
-        base_url: Option<&str>,
-        api_token: String,
-        transport: Arc<dyn ConnectorTransport>,
-    ) -> Self {
-        let base = base_url
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_API_BASE)
-            .trim_end_matches('/')
-            .to_string();
+    pub(super) fn new(api_token: String, transport: Arc<dyn ConnectorTransport>) -> Self {
         Self {
-            base_url: base,
+            base_url: DEFAULT_API_BASE.to_string(),
             api_token,
             transport,
         }

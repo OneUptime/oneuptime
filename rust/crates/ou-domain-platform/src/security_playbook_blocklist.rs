@@ -96,8 +96,21 @@ pub async fn reconcile_project_blocklist(
     project_id: Uuid,
     ssrf_policy: &SsrfPolicy,
 ) -> Result<BlocklistReconcileSummary, String> {
-    let reconcile_deps = ReconcileDeps::from_executor_deps(deps, ssrf_policy.clone())
+    reconcile_project_blocklist_with_transport(deps, project_id, ssrf_policy, None).await
+}
+
+/// Reconciles one project's blocklist using an optional custom [`ConnectorTransport`] (for tests).
+pub async fn reconcile_project_blocklist_with_transport(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    ssrf_policy: &SsrfPolicy,
+    transport: Option<Arc<dyn ConnectorTransport>>,
+) -> Result<BlocklistReconcileSummary, String> {
+    let mut reconcile_deps = ReconcileDeps::from_executor_deps(deps, ssrf_policy.clone())
         .with_fast_polling(ssrf_policy.allow_private_networks);
+    if let Some(transport) = transport {
+        reconcile_deps = reconcile_deps.with_transport(transport);
+    }
     let pass = reconcile_project(&reconcile_deps, project_id, Utc::now(), false).await?;
     Ok(BlocklistReconcileSummary {
         removed: pass.removed,
@@ -112,6 +125,16 @@ pub async fn reconcile_project_blocklist(
 pub async fn expire_security_blocks(
     deps: &ExecutorDeps,
     ssrf_policy: &SsrfPolicy,
+) -> Result<u64, String> {
+    expire_security_blocks_with_transport(deps, ssrf_policy, None).await
+}
+
+/// Expires active `"SecurityBlock"` rows and reconciles affected projects using an optional
+/// custom [`ConnectorTransport`] (for tests).
+pub async fn expire_security_blocks_with_transport(
+    deps: &ExecutorDeps,
+    ssrf_policy: &SsrfPolicy,
+    transport: Option<Arc<dyn ConnectorTransport>>,
 ) -> Result<u64, String> {
     let now = Utc::now();
     let rows = sqlx::query(
@@ -160,7 +183,10 @@ pub async fn expire_security_blocks(
     }
 
     for pid in affected_projects {
-        if let Err(error) = reconcile_project_blocklist(deps, pid, ssrf_policy).await {
+        if let Err(error) =
+            reconcile_project_blocklist_with_transport(deps, pid, ssrf_policy, transport.clone())
+                .await
+        {
             tracing::warn!(
                 project_id = %pid,
                 %error,
