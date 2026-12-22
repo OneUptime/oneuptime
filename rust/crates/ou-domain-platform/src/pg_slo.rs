@@ -460,9 +460,10 @@ impl PgPlatformStore {
                     if let Some(sev_uuid) = id_of(other) {
                         sqlx::query_scalar(
                             r#"SELECT "_id" FROM "AlertSeverity"
-                               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
                         )
                         .bind(sev_uuid)
+                        .bind(project_id)
                         .fetch_optional(&mut *tx)
                         .await
                         .map_err(failed)?

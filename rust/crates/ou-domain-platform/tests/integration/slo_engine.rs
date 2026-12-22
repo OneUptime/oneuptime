@@ -6,6 +6,7 @@ use crate::common::{
 };
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::slo::{
     calendar_month_window, compute_burn_rate, compute_counter_metric_sli, compute_error_budget,
     compute_event_sli, compute_histogram_metric_sli, compute_slo_policy_tier, compute_slo_status,
@@ -19,9 +20,9 @@ use ou_domain_platform::slo::{
     ReleaseCheckOptions, ReleaseCheckVerdict, TimeInterval, TimeSliInput,
 };
 use ou_domain_platform::state::{
-    MonitorTimelineEntry, SliType, SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord,
-    SloEventBucket, SloMetricKind, SloMetricQueryConfig, SloMultiMonitorMode, SloRecord, SloStatus,
-    SloWindowType,
+    MonitorTimelineEntry, PlatformConfig, PlatformStore, SliType, SloBurnRateRuleRecord,
+    SloErrorBudgetPolicyTierRecord, SloEventBucket, SloMetricKind, SloMetricQueryConfig,
+    SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
 };
 use ou_domain_platform::PlatformError;
 use serde_json::{json, Map};
@@ -1851,5 +1852,115 @@ async fn bulk_recommendations_read_their_slos_and_answer_each_as_node_does() -> 
         assert_eq!(nothing["results"][0]["status"], "NothingMissing", "{path}");
         assert_eq!(nothing["results"][0][key], json!([]), "{path}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn r2_t3_10_pg_add_burn_rate_rules_scopes_alert_severity_by_project_id() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_a = Uuid::new_v4();
+    let project_b = Uuid::new_v4();
+    let slo_a = Uuid::new_v4();
+    let sev_a = Uuid::new_v4();
+    let sev_b = Uuid::new_v4();
+
+    for (pid, name) in [(project_a, "Project A"), (project_b, "Project B")] {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(name)
+        .bind(format!("p-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    for (sev_id, pid, name) in [(sev_a, project_a, "Sev A"), (sev_b, project_b, "Sev B")] {
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" (
+                   "_id", "projectId", "name", "slug", "color", "order",
+                   "version", "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES ($1, $2, $3, $4, '#EF4444', 1, 1, 'System', NOW(), NOW())"#,
+        )
+        .bind(sev_id)
+        .bind(pid)
+        .bind(name)
+        .bind(format!("sev-{}", sev_id.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjective" (
+               "_id", "projectId", "name", "slug", "sliType", "targetPercentage",
+               "windowType", "windowDays", "timezone", "isEnabled",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'SLO A', $3, 'MonitorUptime', 99.9, 'Rolling', 30, 'UTC', true, 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(slo_a)
+    .bind(project_a)
+    .bind(format!("slo-{}", slo_a.simple()))
+    .execute(&pool)
+    .await?;
+
+    let store = PgPlatformStore::new(pool.clone(), &PlatformConfig::default());
+    let rule_cross = Uuid::new_v4();
+    let rule_own = Uuid::new_v4();
+
+    store
+        .add_burn_rate_rules(vec![
+            SloBurnRateRuleRecord {
+                id: rule_cross.to_string(),
+                slo_id: slo_a.to_string(),
+                project_id: project_a.to_string(),
+                name: "Cross-tenant severity attempt".to_string(),
+                budget_percentage: 2.0,
+                burn_rate_threshold: 14.4,
+                long_window_in_minutes: 60,
+                short_window_in_minutes: 5,
+                refire_suppression_minutes: Some(60),
+                alert_severity: sev_b.to_string(),
+                is_enabled: true,
+            },
+            SloBurnRateRuleRecord {
+                id: rule_own.to_string(),
+                slo_id: slo_a.to_string(),
+                project_id: project_a.to_string(),
+                name: "Same-project severity".to_string(),
+                budget_percentage: 5.0,
+                burn_rate_threshold: 6.0,
+                long_window_in_minutes: 360,
+                short_window_in_minutes: 30,
+                refire_suppression_minutes: Some(60),
+                alert_severity: sev_a.to_string(),
+                is_enabled: true,
+            },
+        ])
+        .await?;
+
+    let cross_stored: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "alertSeverityId" FROM "ServiceLevelObjectiveBurnRateRule" WHERE "_id" = $1"#,
+    )
+    .bind(rule_cross)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        cross_stored, None,
+        "foreign project's AlertSeverity UUID must NOT be linked"
+    );
+
+    let own_stored: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "alertSeverityId" FROM "ServiceLevelObjectiveBurnRateRule" WHERE "_id" = $1"#,
+    )
+    .bind(rule_own)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        own_stored,
+        Some(sev_a),
+        "own project's AlertSeverity UUID must be linked"
+    );
+
+    pool.close().await;
+    drop(db);
     Ok(())
 }
