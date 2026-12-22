@@ -500,5 +500,10 @@ mod tests {
     fn a_long_body_is_logged_cut_short_and_marked() {
         assert_eq!(truncated_for_webhook_log("abc", 3), "abc");
         assert_eq!(truncated_for_webhook_log("abcd", 3), "abc…[truncated]");
+        assert_eq!(
+            without_key("http://h/workflow/trigger/secret-123 failed", "secret-123"),
+            "http://h/workflow/trigger/[key] failed"
+        );
+        assert_eq!(clip("hello", 3), "hel");
     }
 }

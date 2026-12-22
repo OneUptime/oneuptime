@@ -382,12 +382,30 @@ mod tests {
 
     #[test]
     fn a_clickhouse_time_is_read_in_utc() {
-        let row = json!({ "lastSeen": "2026-10-14 09:05:00.000000000", "never": "1970-01-01 00:00:00.000000000" });
+        let row = json!({ "lastSeen": "2026-10-14 09:05:00.000000000", "never": "1970-01-01 00:00:00.000000000", "empty": "  ", "n": 7, "s": "12" });
         assert_eq!(
             time_of(&row, "lastSeen").map(formatted_date).as_deref(),
             Some("Oct 14, 2026, 09:05 UTC")
         );
         assert_eq!(time_of(&row, "never"), None);
+        assert_eq!(time_of(&row, "empty"), None);
         assert_eq!(time_of(&row, "missing"), None);
+        assert_eq!(count_of(&row, "n"), 7);
+        assert_eq!(count_of(&row, "s"), 12);
+        assert_eq!(count_of(&row, "missing"), 0);
+
+        let ind = ActiveIndicator {
+            indicator_value: "198.51.100.0/24".to_string(),
+            matched_value: Some("198.51.100.5".to_string()),
+            indicator_name: String::new(),
+            indicator_type: String::new(),
+            feed_name: "AbuseCH".to_string(),
+            feed_id: String::new(),
+            stix_id: String::new(),
+            confidence: 90.0,
+        };
+        let line = match_line(&ind);
+        assert!(line.as_str().contains("198.51.100.0/24"));
+        assert!(line.as_str().contains("indicator"));
     }
 }

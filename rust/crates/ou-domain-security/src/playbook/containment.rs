@@ -289,3 +289,112 @@ fn summarize(
         ..Outcome::succeeded(summary).about(EVENT_RESPONSE_ACTION)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playbook::result::{Target, TargetReason};
+
+    fn make_target(value: &str, state: TargetState, detail: Option<&str>) -> Target {
+        Target {
+            entity_type: ENTITY_USER.to_string(),
+            value: value.to_string(),
+            reason: TargetReason::GroupedOn,
+            state,
+            detail: detail.map(String::from),
+            protected_by: None,
+            undone_by_user_id: None,
+            undone_at: None,
+            unvouched_proxy: None,
+        }
+    }
+
+    #[test]
+    fn containment_mapping_nouns_and_summarize_cover_all_branches() {
+        for (action, expected_entity) in [
+            (PlaybookAction::SuspendOktaUser, Some(ENTITY_USER)),
+            (PlaybookAction::UnsuspendOktaUser, Some(ENTITY_USER)),
+            (PlaybookAction::EndOktaSessions, Some(ENTITY_USER)),
+            (PlaybookAction::ContainCrowdStrikeHost, Some(ENTITY_HOST)),
+            (
+                PlaybookAction::LiftCrowdStrikeContainment,
+                Some(ENTITY_HOST),
+            ),
+            (PlaybookAction::IsolateDefenderDevice, Some(ENTITY_HOST)),
+            (PlaybookAction::ReleaseDefenderDevice, Some(ENTITY_HOST)),
+            (
+                PlaybookAction::QuarantineNeuVectorWorkload,
+                Some(ENTITY_CONTAINER),
+            ),
+            (
+                PlaybookAction::UnquarantineNeuVectorWorkload,
+                Some(ENTITY_CONTAINER),
+            ),
+            (PlaybookAction::DisableEntraIdUser, Some(ENTITY_USER)),
+            (PlaybookAction::EnableEntraIdUser, Some(ENTITY_USER)),
+            (PlaybookAction::SignOutEntraIdUser, Some(ENTITY_USER)),
+            (
+                PlaybookAction::SuspendGoogleWorkspaceUser,
+                Some(ENTITY_USER),
+            ),
+            (
+                PlaybookAction::UnsuspendGoogleWorkspaceUser,
+                Some(ENTITY_USER),
+            ),
+            (
+                PlaybookAction::SignOutGoogleWorkspaceUser,
+                Some(ENTITY_USER),
+            ),
+            (PlaybookAction::AddCaseNote, None),
+        ] {
+            assert_eq!(containment_entity_type(action), expected_entity);
+            assert_eq!(
+                containment_action_of(action).is_some(),
+                expected_entity.is_some()
+            );
+        }
+
+        assert_eq!(noun_one(ENTITY_USER), "user");
+        assert_eq!(noun_one(ENTITY_CONTAINER), "container");
+        assert_eq!(noun_one(ENTITY_IP_ADDRESS), "address");
+        assert_eq!(noun_one(ENTITY_HOST), "host");
+
+        let partial = summarize(
+            ContainmentAction::SuspendOktaUser,
+            ENTITY_USER,
+            vec![
+                make_target("alice@acme.test", TargetState::Done, Some("suspended")),
+                make_target("bob@acme.test", TargetState::Failed, Some("HTTP 500")),
+            ],
+        );
+        assert_eq!(partial.status, StepStatus::Failed);
+        assert!(partial.summary.as_str().contains("1 could not be"));
+        assert!(partial
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("bob@acme.test")));
+
+        let none_acted = summarize(
+            ContainmentAction::ContainCrowdStrikeHost,
+            ENTITY_HOST,
+            vec![make_target(
+                "host-1",
+                TargetState::NotFound,
+                Some("not found"),
+            )],
+        );
+        assert_eq!(none_acted.status, StepStatus::Failed);
+        assert!(none_acted.summary.as_str().contains("no host of the case"));
+
+        let ok = summarize(
+            ContainmentAction::QuarantineNeuVectorWorkload,
+            ENTITY_CONTAINER,
+            vec![make_target(
+                "pod-1",
+                TargetState::AlreadyDone,
+                Some("already quarantined"),
+            )],
+        );
+        assert_eq!(ok.status, StepStatus::Succeeded);
+    }
+}

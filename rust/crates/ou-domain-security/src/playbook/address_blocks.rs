@@ -970,6 +970,7 @@ fn summarize(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::playbook::result::TargetReason;
     use chrono::TimeZone;
     use ou_domain_platform::security_data_hooks::security_block_rules::NotEnforcedAt;
 
@@ -1078,5 +1079,77 @@ mod tests {
                 false
             )
         );
+        assert_eq!(
+            describe_address_block_made(
+                &base(
+                    Action::Block,
+                    None,
+                    vec!["Cloudflare"],
+                    vec![("CrowdStrike", None)],
+                    vec!["Defender"]
+                ),
+                true
+            ),
+            (
+                "blocked until someone lifts it, enforced at Cloudflare; not applied at CrowdStrike"
+                    .to_string(),
+                true
+            )
+        );
+        assert_eq!(
+            describe_address_block_made(&base(Action::Block, None, vec![], vec![], vec![]), true),
+            (
+                "blocked until someone lifts it, but no destination holds it yet".to_string(),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn summarize_covers_partial_failure_not_enforced_and_none_acted() {
+        let mk = |value: &str, state: TargetState, detail: &str| Target {
+            entity_type: ENTITY_IP_ADDRESS.to_string(),
+            value: value.to_string(),
+            reason: TargetReason::GroupedOn,
+            state,
+            detail: Some(detail.to_string()),
+            protected_by: None,
+            undone_by_user_id: None,
+            undone_at: None,
+            unvouched_proxy: None,
+        };
+        let partial = summarize(
+            "Block Address",
+            vec![
+                mk("198.51.100.1", TargetState::Done, "blocked"),
+                mk("198.51.100.2", TargetState::Failed, "refused"),
+            ],
+            &["198.51.100.1".to_string()],
+            true,
+        );
+        assert_eq!(partial.status, StepStatus::Failed);
+        assert!(partial.summary.as_str().contains("1 could not be"));
+        assert!(partial
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Not enforced anywhere")));
+
+        let no_dest = summarize(
+            "Block Address",
+            vec![mk("198.51.100.1", TargetState::Done, "blocked")],
+            &["198.51.100.1".to_string()],
+            false,
+        );
+        assert_eq!(no_dest.status, StepStatus::Failed);
+        assert_eq!(no_dest.error.as_deref(), Some(NOT_ENFORCED_ANYWHERE_ERROR));
+
+        let none_acted = summarize(
+            "Lift Address Block",
+            vec![mk("198.51.100.3", TargetState::NotFound, "not found")],
+            &[],
+            true,
+        );
+        assert_eq!(none_acted.status, StepStatus::Failed);
+        assert!(none_acted.summary.as_str().contains("no address"));
     }
 }

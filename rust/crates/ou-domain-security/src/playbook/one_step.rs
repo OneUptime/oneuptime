@@ -80,3 +80,17 @@ fn target_values(steps: &[Step], results: Option<&Value>) -> Vec<String> {
         .map(|target| target.value)
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn read_one_step_run_rejects_playbook_runs_and_non_one_step_actions() {
+        let block = json!([{ "id": "s1", "action": "Block Address" }]);
+        assert_eq!(read_one_step_run(true, Some(&block), None), None);
+        let stop = json!([{ "id": "s1", "action": "Stop Run" }]);
+        assert_eq!(read_one_step_run(false, Some(&stop), None), None);
+    }
+}

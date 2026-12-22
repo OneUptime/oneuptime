@@ -158,6 +158,16 @@ mod tests {
             why_skipped(1, &steps[2..], &results[2..]).as_deref(),
             Some("Skipped: a step it runs after is not before it in this run.")
         );
+        assert_eq!(
+            describe(StepOutcome::Found, PlaybookAction::LookUpEntityActivity),
+            "found activity"
+        );
+        assert_eq!(
+            describe(StepOutcome::FoundNothing, PlaybookAction::AddCaseNote),
+            "found nothing"
+        );
+        assert_eq!(join(&[], "and"), "");
+        assert_eq!(join(&["a".to_string()], "and"), "a");
         Ok(())
     }
 }

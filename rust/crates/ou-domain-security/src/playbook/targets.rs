@@ -587,5 +587,48 @@ mod tests {
             describe_nothing_to_act_on(ENTITY_IP_ADDRESS, &[protected]).as_str(),
             "No address to act on: `35.205.11.131` is protected: 35.205.11.131 is on your protected list."
         );
+        assert!(describe_nothing_to_act_on(ENTITY_USER, &[])
+            .as_str()
+            .contains("No user to act on"));
+        assert!(describe_nothing_to_act_on(ENTITY_CONTAINER, &[])
+            .as_str()
+            .contains("No container to act on"));
+        assert!(describe_nothing_to_act_on("Host", &[])
+            .as_str()
+            .contains("No host to act on"));
+
+        let base = |state: TargetState| Target {
+            entity_type: ENTITY_IP_ADDRESS.to_string(),
+            value: "35.205.11.131".to_string(),
+            reason: TargetReason::GroupedOn,
+            state,
+            detail: None,
+            protected_by: None,
+            undone_by_user_id: None,
+            undone_at: None,
+            unvouched_proxy: None,
+        };
+        let mut p_by = base(TargetState::Protected);
+        p_by.protected_by = Some("35.205.11.0/24".to_string());
+        assert_eq!(describe_target(&p_by), "protected (matches 35.205.11.0/24)");
+        assert_eq!(describe_target(&base(TargetState::Protected)), "protected");
+        assert_eq!(
+            describe_target(&base(TargetState::LeftOut)),
+            "left out by the approver"
+        );
+        let mut u_empty = base(TargetState::Proposed);
+        u_empty.unvouched_proxy = Some(String::new());
+        assert!(describe_target(&u_empty).contains("can't name"));
+        let mut u_named = base(TargetState::Proposed);
+        u_named.unvouched_proxy = Some("10.0.0.5".to_string());
+        assert!(describe_target(&u_named).contains("10.0.0.5"));
+        let mut ti = base(TargetState::Proposed);
+        ti.reason = TargetReason::ThreatIntel;
+        assert_eq!(describe_target(&ti), "known to threat intel");
+        assert_eq!(
+            describe_target(&base(TargetState::Proposed)),
+            "what the case is grouped on"
+        );
+        assert_eq!(describe_target(&base(TargetState::Done)), "done");
     }
 }
