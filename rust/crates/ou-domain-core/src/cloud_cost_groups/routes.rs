@@ -123,3 +123,96 @@ async fn make_groups(
     })?;
     Ok(Json(json!({ "made": made })))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn cloud_cost_groups_route_covers_validation_not_found_and_make_groups(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let view_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'CGRoute', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("cgr-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostView" (
+                   "_id", "projectId", "name", "grouping",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'TeamView', 'OwnerTeam', NOW(), NOW(), 1)"#,
+        )
+        .bind(view_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let auth = Arc::new(InMemoryAuthResolver::new("cg-secret"));
+        auth.add_project(ProjectAuthState {
+            project_id: pid.to_string(),
+            current_plan: None,
+            is_subscription_unpaid: false,
+            is_blocked: false,
+            requires_sso: false,
+        });
+        let tok = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.to_string(),
+            session_id: Some(Uuid::new_v4().to_string()),
+            is_master_admin: true,
+            exp: Some((Utc::now() + chrono::Duration::hours(1)).timestamp()),
+        })?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let products = Arc::new(ServerProducts::new(Arc::clone(&service), "", false));
+        let state = Arc::new(CostGroupRoutesState {
+            auth,
+            service,
+            pool,
+            clickhouse: None,
+            products,
+        });
+        assert!(format!("{state:?}").contains("CostGroupRoutesState"));
+        let app = routes(state);
+
+        let call = |id: &str| {
+            let app = app.clone();
+            let tok = tok.clone();
+            let pid_s = pid.to_string();
+            let path = format!("/cloud-cost-view/{id}/make-groups");
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("authorization", format!("Bearer {tok}"))
+                    .header("tenantid", pid_s)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))?;
+                Ok::<StatusCode, Box<dyn std::error::Error>>(app.oneshot(req).await?.status())
+            }
+        };
+
+        assert_eq!(call("not-a-uuid").await?, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            call(&Uuid::new_v4().to_string()).await?,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(call(&view_id.to_string()).await?, StatusCode::OK);
+        Ok(())
+    }
+}

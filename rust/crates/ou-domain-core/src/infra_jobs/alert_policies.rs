@@ -161,3 +161,97 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         }),
     );
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_workers::execution::DeadlineReason;
+    use ou_workers::queues::QueueName;
+    use serde_json::json;
+    use std::time::Duration as StdDuration;
+
+    #[tokio::test]
+    async fn alert_policies_reconcile_sweep_and_executor_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+
+        let pid = Uuid::new_v4();
+        let tpl1 = Uuid::new_v4();
+        let tpl2 = Uuid::new_v4();
+        let pol1 = Uuid::new_v4();
+        let pol2 = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'AlertPol', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("ap-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        for (tpl_id, tpl_name, pol_id, pol_name) in [
+            (tpl1, "Ping Tpl 1", pol1, "Pol 1"),
+            (tpl2, "Ping Tpl 2", pol2, "Pol 2"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "MonitorTemplate" (
+                       "_id", "projectId", "templateName", "slug", "monitorType",
+                       "createdAt", "updatedAt", "version"
+                   ) VALUES ($1, $2, $3, $4, 'Ping', NOW(), NOW(), 1)"#,
+            )
+            .bind(tpl_id)
+            .bind(pid)
+            .bind(tpl_name)
+            .bind(format!("mt-{}", tpl_id.simple()))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "NetworkAlertPolicy" (
+                       "_id", "projectId", "monitorTemplateId", "name", "scope", "isEnabled",
+                       "createdAt", "updatedAt", "version"
+                   ) VALUES ($1, $2, $3, $4, '{}'::jsonb, TRUE, NOW(), NOW(), 1)"#,
+            )
+            .bind(pol_id)
+            .bind(pid)
+            .bind(tpl_id)
+            .bind(pol_name)
+            .execute(&pool)
+            .await?;
+        }
+
+        let plans = MonitorPlanCheck::from_env(&deps.env, false);
+
+        // 1. Expired deadline stops before syncing any policy
+        let expired = JobDeadline::with_timeout(StdDuration::from_secs(10));
+        expired.end(DeadlineReason::Timeout("test".into()));
+        let stopped = sweep(&deps, &plans, &expired).await?;
+        assert_eq!(stopped.synced, 0);
+
+        // 2. Normal ReconcilePolicies executor syncs both policies
+        let spec = ou_workers::catalog::find_job_spec(RECONCILE_POLICIES, false)
+            .or_else(|| ou_workers::catalog::find_job_spec(RECONCILE_POLICIES, true))
+            .ok_or("missing reconcile spec")?;
+        let exec = ReconcilePolicies { deps, plans };
+        let ctx = WorkerJobContext::new(
+            RECONCILE_POLICIES,
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::with_timeout(StdDuration::from_secs(30)),
+        );
+        let res = exec.execute(spec, &ctx).await?;
+        assert!(res.records_processed >= 2);
+        assert!(res.summary.contains("Synced"));
+        Ok(())
+    }
+}

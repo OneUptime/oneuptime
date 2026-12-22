@@ -2228,6 +2228,255 @@ mod coverage_push_tests {
             .await
             .is_err());
         assert!(bare.pg_pool().is_none());
+
+        // Exercise every BareStore delegate so wrapper methods stay at 100% test coverage
+        let _ = bare.get_project(pid).await?;
+        let _ = bare.get_project_plan_limits(pid).await?;
+        let _ = bare.list_projects().await?;
+        let onboarding = bare.get_member_onboarding(pid, uid).await?;
+        bare.set_member_onboarding(pid, uid, onboarding).await?;
+        let _ = bare.get_team("t1").await?;
+        let _ = bare.list_teams_in_project(pid).await?;
+        let _ = bare.get_team_member("tm1").await?;
+        let _ = bare.list_team_members_in_project(pid).await?;
+        let _ = bare.list_team_members_for_user(uid).await?;
+        let _ = bare.list_all_team_members().await?;
+        bare.upsert_team_member(TeamMemberRecord {
+            id: "tm-bare".into(),
+            project_id: pid.into(),
+            team_id: "t1".into(),
+            user_id: Some(uid.into()),
+            email: "u@example.test".into(),
+            name: "U".into(),
+            has_accepted_invitation: true,
+            has_signed_up: true,
+            invitation_email_sent: true,
+            invitation_token: String::new(),
+        })
+        .await?;
+        let _ = bare.delete_team_member("tm-bare").await?;
+        let _ = bare.is_active_project_member(pid, uid).await?;
+        let _ = bare.get_project_welcome_checklist(pid).await?;
+        let _ = bare
+            .mutate_project_welcome_checklist(
+                pid,
+                WelcomeChecklistMutation::SetHiddenFor {
+                    user_id: uid.into(),
+                    is_hidden: true,
+                },
+            )
+            .await?;
+        let _ = bare.list_project_milestones(pid).await?;
+        let _ = bare.read_legacy_checklist_counts(pid).await?;
+        let _ = bare.has_finished_tool_import(pid).await?;
+        let _ = bare.has_policy_that_pages_someone(pid, false).await?;
+        let _ = bare.has_pending_project_invitation(pid).await?;
+        let _ = bare.can_user_be_paged_by_phone_or_app(pid, uid).await?;
+
+        let _ = bare.get_user(uid).await?;
+        let _ = bare.list_users().await?;
+        let _ = bare.find_totp_authenticator("a1").await?;
+        let _ = bare.consume_backup_code(uid, "h").await?;
+        bare.set_webauthn_counter(uid, "c1", 1).await?;
+        let _ = bare.revoke_live_session(uid, "s1").await?;
+        let _ = bare.count_people_with_sessions_without_sso().await?;
+        let _ = bare.end_sessions_without_sso().await?;
+        let _ = bare.end_user_sessions_without_sso(uid).await?;
+        let _ = bare.count_people_with_saved_sign_in_settings().await?;
+        let _ = bare.list_user_ids_with_saved_sign_in_settings().await?;
+        bare.rehash_password(
+            uid,
+            PasswordRehash {
+                read_hash: "old",
+                read_salt: Some("s0"),
+                hash: "h",
+                salt: "s1",
+            },
+        )
+        .await?;
+        bare.mark_password_presented(uid).await;
+        bare.upsert_api_key(ApiKeyRecord {
+            id: "k1".into(),
+            project_id: pid.into(),
+            name: "k".into(),
+            key_hash: "hash".into(),
+            api_key_hint: "1234".into(),
+            expires_at_ms: None,
+        })
+        .await?;
+        let _ = bare.get_api_key("k1").await?;
+        let _ = bare.api_key_allow_rows("k1", pid).await?;
+
+        let _ = bare.get_file_by_id("f1").await?;
+        let _ = bare.get_file_by_access_token("tok").await?;
+        let _ = bare.get_custom_field_record(pid, "incident", "r1").await?;
+        let _ = bare
+            .get_custom_field_definition("IncidentCustomField", "cf1")
+            .await?;
+        bare.upsert_domain(DomainRecord {
+            id: "d1".into(),
+            project_id: pid.into(),
+            domain: "acme.test".into(),
+            verification_token: "t".into(),
+            is_verified: false,
+        })
+        .await?;
+        let _ = bare.get_domain("d1").await?;
+        let _ = bare.get_acme_challenge("tok").await?;
+        bare.record_github_webhook("push", Value::Null).await?;
+        bare.save_github_connect_state(
+            "sh",
+            GitHubConnectStateRecord {
+                project_id: pid.into(),
+                user_id: uid.into(),
+                expires_at_ms: 1_900_000_000_000,
+            },
+        )
+        .await?;
+        let _ = bare.take_github_connect_state("sh").await?;
+
+        bare.upsert_monitor(MonitorRecord {
+            id: "m1".into(),
+            project_id: pid.into(),
+            name: "Mon".into(),
+            monitor_type: "Website".into(),
+            ..MonitorRecord::default()
+        })
+        .await?;
+        let _ = bare.get_monitor("m1").await?;
+        let _ = bare.list_monitors_in_project(pid).await?;
+        let _ = bare.count_active_monitors(pid).await?;
+        let _ = bare.get_monitor_status(pid, "ms1").await?;
+        let _ = bare.list_monitor_timeline("m1").await?;
+        bare.save_monitor_timeline("m1", Vec::new()).await?;
+        bare.set_current_monitor_status("m1", "ms1").await?;
+        let _ = bare.latest_monitor_timeline_row("m1").await?;
+        bare.append_monitor_timeline_row(
+            None,
+            MonitorStatusTimelineRow {
+                id: "tl1".into(),
+                project_id: pid.into(),
+                monitor_id: "m1".into(),
+                monitor_status_id: "ms1".into(),
+                starts_at_ms: 1_700_000_000_000,
+                ..MonitorStatusTimelineRow::default()
+            },
+        )
+        .await?;
+        bare.upsert_monitor_template(MonitorTemplateRecord {
+            id: "mt1".into(),
+            project_id: pid.into(),
+            name: "T".into(),
+            monitor_type: "Website".into(),
+            ..MonitorTemplateRecord::default()
+        })
+        .await?;
+        let _ = bare.get_monitor_template("mt1").await?;
+        bare.upsert_monitor_template_change(MonitorTemplateChangeRecord {
+            id: "mtc1".into(),
+            project_id: pid.into(),
+            monitor_template_id: "mt1".into(),
+            status: "Pending".into(),
+            ..MonitorTemplateChangeRecord::default()
+        })
+        .await?;
+        let _ = bare.get_monitor_template_change("mtc1").await?;
+        let _ = bare.list_monitor_template_changes(pid).await?;
+        let _ = bare.get_monitor_group("mg1").await?;
+        let _ = bare.get_probe("p1").await?;
+        let _ = bare.list_probes().await?;
+        let _ = bare.list_global_runners().await?;
+        let _ = bare.get_packet_capture(pid, "pc1").await?;
+        let _ = bare
+            .record_audit_log(AuditLogEntry {
+                sequence: 1,
+                project_id: pid.into(),
+                action: "test".into(),
+                item_id: "pc1".into(),
+                actor_type: "User".into(),
+                actor_id: Some(uid.into()),
+                recorded_at_ms: 1_700_000_000_000,
+            })
+            .await?;
+        let _ = bare.list_audit_logs().await?;
+        let _ = bare
+            .move_global_probe_monitors("p1", "p2", 1_700_000_000_000, Some(uid))
+            .await?;
+        let _ = bare
+            .count_monitors_without_probe("p1", &["Website"])
+            .await?;
+        let _ = bare
+            .add_probe_to_monitors("p1", &["Website"], 10, 1_700_000_000_000, Some(uid))
+            .await?;
+        let _ = bare
+            .request_packet_capture_stop(pid, "pc1", 1_700_000_000_000)
+            .await?;
+
+        bare.upsert_network_device(NetworkDeviceRecord {
+            id: "nd1".into(),
+            project_id: pid.into(),
+            name: "sw1".into(),
+            ip_address: "10.0.0.1".into(),
+            ..NetworkDeviceRecord::default()
+        })
+        .await?;
+        let _ = bare.list_network_devices(pid).await?;
+        let _ = bare.get_network_device(pid, "nd1").await?;
+        let _ = bare.list_network_sites(pid).await?;
+        let _ = bare.delete_network_site(pid, "ns1").await?;
+        bare.upsert_discovered_device(NetworkDiscoveredDeviceRecord {
+            id: "dd1".into(),
+            project_id: pid.into(),
+            scan_id: "s1".into(),
+            hostname: "pos".into(),
+            ip_address: "10.0.0.2".into(),
+            hidden_from_map: false,
+        })
+        .await?;
+        let _ = bare.list_discovered_devices(pid).await?;
+        bare.upsert_discovery_import(NetworkDiscoveryImportRecord {
+            id: "imp1".into(),
+            project_id: pid.into(),
+            status: "Pending".into(),
+            ..NetworkDiscoveryImportRecord::default()
+        })
+        .await?;
+        let _ = bare.get_discovery_import("imp1").await?;
+        let _ = bare.list_discovery_imports(pid).await?;
+        let _ = bare.list_linked_appliances(pid).await?;
+        bare.set_linked_appliance(pid, "a1", None).await?;
+        let _ = bare.list_hosts(pid).await?;
+        let _ = bare.get_host(pid, "h1").await?;
+        let _ = bare.get_host_log_session(pid, "hls1").await?;
+        bare.upsert_openstack_notice(OpenStackNoticeRecord {
+            id: "on1".into(),
+            project_id: pid.into(),
+            cloud_id: "oc1".into(),
+            title: "Notice".into(),
+            enabled: true,
+        })
+        .await?;
+        let _ = bare.get_openstack_notice(pid, "on1").await?;
+        bare.upsert_cloud_connection(CloudConnectionRecord {
+            id: "cc1".into(),
+            project_id: pid.into(),
+            provider: "aws".into(),
+            ..CloudConnectionRecord::default()
+        })
+        .await?;
+        let _ = bare.get_cloud_connection(pid, "cc1").await?;
+        let _ = bare.get_cloud_resource_metrics(pid, "i-1234").await?;
+        bare.upsert_resource_ai_agent(ResourceAiAgentRecord {
+            project_id: pid.into(),
+            resource_type: "host".into(),
+            resource_id: "h1".into(),
+            connected: false,
+            agent_key_hash: None,
+            agent_key_hint: None,
+            reset_count: 0,
+        })
+        .await?;
+        let _ = bare.get_resource_ai_agent(pid, "host", "h1").await?;
         Ok(())
     }
 }

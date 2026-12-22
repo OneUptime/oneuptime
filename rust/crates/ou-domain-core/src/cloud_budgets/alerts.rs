@@ -250,3 +250,107 @@ async fn try_resolve_alert(
         Err(err) => Err(err),
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn cloud_budget_alerts_pg_create_open_severity_and_resolve_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+
+        let pid = Uuid::new_v4();
+        let st_open = Uuid::new_v4();
+        let st_res = Uuid::new_v4();
+        let sev = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'BudAlert', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("ba-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Missing resolved state logs error cleanly on resolve_alert
+        resolve_alert(&deps, pid, Uuid::new_v4(), "done", "cloud budget").await;
+
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState", "createdAt", "updatedAt", "version")
+               VALUES ($1, $3, 'Triggered', '#ff0000', 1, TRUE, FALSE, NOW(), NOW(), 1),
+                      ($2, $3, 'Resolved', '#00aa00', 2, FALSE, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(st_open)
+        .bind(st_res)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Warning', 'warn', '#ffaa00', 2, NOW(), NOW(), 1)"#,
+        )
+        .bind(sev)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let states = alert_states(&pool, pid).await?;
+        assert_eq!(states.resolved, Some(st_res));
+        assert!(states.unresolved.contains(&st_open));
+        assert_eq!(severity_id(&pool, pid, Some(sev)).await?, Some(sev));
+        assert_eq!(severity_id(&pool, pid, None).await?, Some(sev));
+        assert!(open_alert(&pool, pid, "fp-1").await?.is_none());
+
+        // Create an Alert directly with currentAlertStateId = st_open and test open_alert & resolve_alert
+        let aid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Alert" (
+                   "_id", "projectId", "title", "seriesFingerprint",
+                   "currentAlertStateId", "alertSeverityId", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'Budget exceeded', 'fp-1', $3, $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(aid)
+        .bind(pid)
+        .bind(st_open)
+        .bind(sev)
+        .execute(&pool)
+        .await?;
+        assert_eq!(open_alert(&pool, pid, "fp-1").await?, Some(aid));
+
+        // create_alert exercises all fields (root_cause, owner_user_ids, owner_teams_ids, relations)
+        let _ = create_alert(
+            &deps,
+            &NewAlert {
+                project_id: pid,
+                title: "Cloud spend alert".into(),
+                description: "Spend passed 90%".into(),
+                root_cause: Some("EC2 surge".into()),
+                severity_id: sev,
+                fingerprint: "fp-2".into(),
+                on_call_policy_ids: Vec::new(),
+                owner_user_ids: vec![user_id],
+                owner_teams_ids: vec![team_id],
+                open_stack_cloud_ids: Vec::new(),
+                label_ids: Vec::new(),
+            },
+        )
+        .await;
+
+        resolve_alert(&deps, pid, aid, "Back under budget", "cloud budget").await;
+        Ok(())
+    }
+}

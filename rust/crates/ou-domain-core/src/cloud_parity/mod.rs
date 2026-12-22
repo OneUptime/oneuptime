@@ -385,3 +385,95 @@ pub fn build_azure_stream_state(
         "offsets": Value::Object(preserved_offsets),
     }))
 }
+
+#[cfg(test)]
+mod mod_helpers_coverage_push_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_parity_mod_helpers_cover_domain_gcp_rotation_and_azure_stream_edges(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(normalize_cloud_provider("Amazon"), Some("aws"));
+        assert_eq!(normalize_cloud_provider("GoogleCloud"), Some("gcp"));
+        assert_eq!(normalize_cloud_provider("azure"), Some("azure"));
+        assert_eq!(normalize_cloud_provider("oracle"), None);
+
+        // is_domain_name & is_gcp_project_id edge cases
+        assert!(!is_domain_name("", 2));
+        assert!(!is_domain_name(&"a".repeat(254), 1));
+        assert!(!is_domain_name("singlelabel", 2));
+        assert!(!is_domain_name("bad..domain", 2));
+        assert!(!is_domain_name(&format!("{}.com", "a".repeat(64)), 2));
+        assert!(!is_domain_name("-bad.com", 2));
+        assert!(!is_domain_name("bad-.com", 2));
+        assert!(!is_domain_name("BAD.com", 2));
+        assert!(is_domain_name("acme.example.com", 2));
+
+        assert!(!is_gcp_project_id(":my-project"));
+        assert!(!is_gcp_project_id("single:my-project"));
+        assert!(!is_gcp_project_id("short"));
+        assert!(!is_gcp_project_id("1starts-with-digit"));
+        assert!(!is_gcp_project_id("ends-with-dash-"));
+        assert!(!is_gcp_project_id("has_underscore"));
+        assert!(is_gcp_project_id("example.com:my-project-1"));
+
+        let sa = get_cloud_stream_push_service_account_email(
+            "12345678-aaaa-bbbb-cccc-1234567890ab",
+            "example.com:my-project-1",
+        );
+        assert_eq!(
+            sa.as_deref(),
+            Some("oneuptime-push-12345678@my-project-1.example.com.iam.gserviceaccount.com")
+        );
+        assert!(get_cloud_stream_push_service_account_email("short", "my-project-1").is_none());
+        assert!(extract_gcp_push_service_account("12345678-aaaa", None).is_err());
+
+        // rotate_cloud_stream_key_hashes: expired, duplicate, malformed, max cap, push SA
+        let (k1, h1) = generate_cloud_stream_key("ABCDEF12-3456");
+        assert!(k1.starts_with("oucs_abcdef12-3456_"));
+        let h2 = sha256_hex("key2");
+        let h3 = sha256_hex("key3");
+        let h4 = sha256_hex("key4");
+        let now_ms = 1_800_000_000_000i64;
+        let future = iso_millis(now_ms + 3_600_000);
+        let past = iso_millis(now_ms - 1_000);
+        let existing = json!({
+            "current": { "hash": h1 },
+            "previous": [
+                { "hash": "not-hex", "expiresAt": future },
+                { "hash": h2 },
+                { "hash": h2, "expiresAt": "not-a-date" },
+                { "hash": h2, "expiresAt": past },
+                { "hash": h1, "expiresAt": future },
+                { "hash": h2, "expiresAt": future },
+                { "hash": h3, "expiresAt": future },
+                { "hash": h4, "expiresAt": future }
+            ]
+        });
+        let (rotated, outcome) =
+            rotate_cloud_stream_key_hashes(Some(&existing), &h4, now_ms, Some("sa@p.iam"));
+        assert_eq!(outcome.push_service_account.as_deref(), Some("sa@p.iam"));
+        assert!(outcome.previous_key_works_until.is_some());
+        assert_eq!(
+            rotated["previous"].as_array().map(Vec::len),
+            Some(CLOUD_STREAM_MAX_PREVIOUS_KEYS)
+        );
+
+        // build_azure_stream_state preserves offsets when subscription matches case-insensitively, drops otherwise
+        let sub = Uuid::new_v4().to_string();
+        assert!(build_azure_stream_state(None, "not-a-uuid").is_err());
+        let kept = build_azure_stream_state(
+            Some(&json!({"hostSubscriptionId": sub.to_uppercase(), "offsets": {"ns1": {"0": 7}}})),
+            &sub,
+        )?;
+        assert_eq!(kept["offsets"]["ns1"]["0"], 7);
+        let reset = build_azure_stream_state(
+            Some(
+                &json!({"hostSubscriptionId": Uuid::new_v4().to_string(), "offsets": {"ns1": {"0": 7}}}),
+            ),
+            &sub,
+        )?;
+        assert_eq!(reset["offsets"], json!({}));
+        Ok(())
+    }
+}

@@ -107,3 +107,112 @@ impl DomainJobExecutor for AddDevices {
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     registry.register_job(ADD_DEVICES, Arc::new(AddDevices::new(deps.clone())));
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_workers::execution::JobDeadline;
+    use ou_workers::queues::QueueName;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn controller_device_add_executor_covers_missing_skipped_and_ended_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            connection_of(&json!({"data": {"connectionId": id.to_string()}})),
+            Some(id)
+        );
+        assert_eq!(
+            connection_of(&json!({"connectionId": id.to_string()})),
+            Some(id)
+        );
+        assert_eq!(connection_of(&json!({})), None);
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+
+        let spec = ou_workers::catalog::find_job_spec(ADD_DEVICES, false)
+            .or_else(|| ou_workers::catalog::find_job_spec(ADD_DEVICES, true))
+            .ok_or("missing add devices spec")?;
+        let exec = AddDevices::with_meraki(deps, MerakiEndpoint::fixed("http://127.0.0.1:1"));
+
+        // 1. Missing connectionId drops cleanly
+        let drop_ctx = WorkerJobContext::new(
+            ADD_DEVICES,
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        let dropped = exec.execute(spec, &drop_ctx).await?;
+        assert_eq!(dropped.records_processed, 0);
+        assert!(dropped.summary.contains("dropped"));
+
+        // 2. Nonexistent connectionId -> Skipped
+        let skip_ctx = WorkerJobContext::new(
+            ADD_DEVICES,
+            QueueName::Worker,
+            json!({"data": {"connectionId": Uuid::new_v4().to_string()}}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        let skipped = exec.execute(spec, &skip_ctx).await?;
+        assert_eq!(skipped.records_processed, 0);
+        assert!(skipped.summary.contains("had no ask"));
+
+        // 3. Queued ask on a connection with missing API key -> Ended with failed status
+        let pid = Uuid::new_v4();
+        let cid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'CtrlAdd', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("ca-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkControllerConnection" (
+                   "_id", "projectId", "name", "provider", "secrets", "isEnabled",
+                   "lastDeviceAdd", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'Meraki 1', 'meraki', '{}'::jsonb, TRUE, $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(cid)
+        .bind(pid)
+        .bind(json!({
+            "status": "queued",
+            "request": {
+                "productTypes": ["appliance"],
+                "groupBySite": true
+            },
+            "requestedAt": "2026-12-18T10:00:00.000Z",
+            "requestedByUserId": Uuid::new_v4().to_string(),
+            "addedCount": 0,
+            "failedCount": 0,
+            "createdSiteCount": 0
+        }))
+        .execute(&pool)
+        .await?;
+
+        let run_ctx = WorkerJobContext::new(
+            ADD_DEVICES,
+            QueueName::Worker,
+            json!({"data": {"connectionId": cid.to_string()}}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        let ended = exec.execute(spec, &run_ctx).await?;
+        assert!(ended.summary.contains("added"));
+        Ok(())
+    }
+}

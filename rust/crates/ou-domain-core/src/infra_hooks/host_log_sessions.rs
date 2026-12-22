@@ -418,3 +418,290 @@ impl ModelHooks for HostLogSessionHooks {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn host_log_sessions_hooks_and_note_cleaning_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. prepare_note & clean_note edge cases
+        assert_eq!(prepare_note(None), Ok(None));
+        assert_eq!(
+            prepare_note(Some(&json!("  \t\n\u{202e}\u{0007}  "))),
+            Ok(None)
+        );
+        assert_eq!(
+            prepare_note(Some(&json!("line1\n\t  line2\u{2066}ok"))),
+            Ok(Some("line1 line2ok".to_string()))
+        );
+        assert_eq!(
+            prepare_note(Some(&json!("a".repeat(NOTE_MAX_LENGTH + 1)))),
+            Err(NOTE_TOO_LONG_MESSAGE)
+        );
+
+        // 2. stale_change all statuses
+        let now = Utc::now();
+        let old = (now - ChronoDuration::minutes(30)).to_rfc3339();
+        let fresh = (now + ChronoDuration::minutes(30)).to_rfc3339();
+        assert_eq!(
+            stale_change(
+                &Map::from_iter([
+                    ("status".into(), json!(REQUESTED)),
+                    ("expiresAt".into(), json!(&old)),
+                ]),
+                now
+            )
+            .map(|(s, _)| s),
+            Some(EXPIRED)
+        );
+        assert_eq!(
+            stale_change(
+                &Map::from_iter([
+                    ("status".into(), json!(AWAITING_APPROVAL)),
+                    ("expiresAt".into(), json!(&old)),
+                ]),
+                now
+            )
+            .map(|(s, _)| s),
+            Some(EXPIRED)
+        );
+        assert_eq!(
+            stale_change(
+                &Map::from_iter([
+                    ("status".into(), json!(COLLECTING)),
+                    ("endsAt".into(), json!(&old)),
+                ]),
+                now
+            )
+            .map(|(s, _)| s),
+            Some(ENDED)
+        );
+        assert_eq!(
+            stale_change(
+                &Map::from_iter([
+                    ("status".into(), json!(STARTING)),
+                    ("expiresAt".into(), json!(&old)),
+                    ("durationMinutes".into(), json!(5)),
+                ]),
+                now
+            )
+            .map(|(s, _)| s),
+            Some(ENDED)
+        );
+        assert!(stale_change(
+            &Map::from_iter([
+                ("status".into(), json!(REQUESTED)),
+                ("expiresAt".into(), json!(&fresh)),
+            ]),
+            now
+        )
+        .is_none());
+        assert!(stale_change(&Map::from_iter([("status".into(), json!(ENDED))]), now).is_none());
+
+        // 3. PG lifecycle via PgService with HostLogSessionHooks registered
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let mut hooks = PgHookRegistry::new();
+        hooks.register("HostLogSession", Arc::new(HostLogSessionHooks))?;
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        );
+        let pid = Uuid::new_v4();
+        let linux_host = Uuid::new_v4();
+        let android_host = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'LogSess', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("ls-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        for (hid, name, slug, os) in [
+            (
+                linux_host,
+                "srv-1",
+                format!("l-{}", linux_host.simple()),
+                "Linux",
+            ),
+            (
+                android_host,
+                "pos-1",
+                format!("a-{}", android_host.simple()),
+                "Android",
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "Host" ("_id", "projectId", "name", "slug", "hostIdentifier", "osType", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, $4, $5, NOW(), NOW(), 1)"#,
+            )
+            .bind(hid)
+            .bind(pid)
+            .bind(name)
+            .bind(slug)
+            .bind(os)
+            .execute(&pool)
+            .await?;
+        }
+
+        let tbl = find_table("HostLogSession").ok_or("HostLogSession table")?;
+        let root = InteractionProps::root();
+
+        // Missing host, nonexistent host, non-android host, bad duration, bad level -> refused
+        assert!(service
+            .create(
+                tbl,
+                Map::from_iter([("projectId".into(), json!(pid.to_string()))]),
+                &root,
+                Vec::new()
+            )
+            .await
+            .is_err());
+        assert!(service
+            .create(
+                tbl,
+                Map::from_iter([
+                    ("projectId".into(), json!(pid.to_string())),
+                    ("hostId".into(), json!(Uuid::new_v4().to_string())),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .is_err());
+        assert!(service
+            .create(
+                tbl,
+                Map::from_iter([
+                    ("projectId".into(), json!(pid.to_string())),
+                    ("hostId".into(), json!(linux_host.to_string())),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .is_err());
+        assert!(service
+            .create(
+                tbl,
+                Map::from_iter([
+                    ("projectId".into(), json!(pid.to_string())),
+                    ("hostId".into(), json!(android_host.to_string())),
+                    ("durationMinutes".into(), json!(99)),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .is_err());
+        assert!(service
+            .create(
+                tbl,
+                Map::from_iter([
+                    ("projectId".into(), json!(pid.to_string())),
+                    ("hostId".into(), json!(android_host.to_string())),
+                    ("minimumLevel".into(), json!("trace")),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .is_err());
+
+        // Seed a stale active session so creating a new session succeeds and settles the stale one!
+        sqlx::query(
+            r#"INSERT INTO "HostLogSession" (
+                   "_id", "projectId", "hostId", "status", "durationMinutes", "minimumLevel",
+                   "expiresAt", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, 'Requested', 30, 'info', NOW() - INTERVAL '2 hours', NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(android_host)
+        .execute(&pool)
+        .await?;
+
+        let created = service
+            .create(
+                tbl,
+                Map::from_iter([
+                    ("projectId".into(), json!(pid.to_string())),
+                    ("hostId".into(), json!(android_host.to_string())),
+                    ("durationMinutes".into(), json!(60)),
+                    ("minimumLevel".into(), json!("debug")),
+                    ("note".into(), json!("Investigating crash")),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+        let sid = created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("sid")?
+            .to_string();
+
+        // Second active session on same device is refused
+        assert!(service
+            .create(
+                tbl,
+                Map::from_iter([
+                    ("projectId".into(), json!(pid.to_string())),
+                    ("hostId".into(), json!(android_host.to_string())),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .is_err());
+
+        // Non-root update: non-cancel refused, cancel allowed, second cancel on Ended refused
+        let mut person = InteractionProps::default();
+        person.user_id = Some(Uuid::new_v4().to_string());
+        person.tenant_id = Some(pid.to_string());
+        person.user_tenant_access_permission.insert(
+            pid.to_string(),
+            ou_db_pg::UserTenantAccessPermission {
+                permissions: vec![ou_db_pg::UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        assert!(service
+            .update_one_by(
+                tbl,
+                Map::from_iter([("_id".into(), json!(&sid))]),
+                Map::from_iter([("status".into(), json!(COLLECTING))]),
+                &person,
+            )
+            .await
+            .is_err());
+        service
+            .update_one_by(
+                tbl,
+                Map::from_iter([("_id".into(), json!(&sid))]),
+                Map::from_iter([("status".into(), json!(CANCELLED))]),
+                &person,
+            )
+            .await?;
+        assert!(service
+            .update_one_by(
+                tbl,
+                Map::from_iter([("_id".into(), json!(&sid))]),
+                Map::from_iter([("status".into(), json!(CANCELLED))]),
+                &person,
+            )
+            .await
+            .is_err());
+        Ok(())
+    }
+}

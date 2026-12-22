@@ -406,5 +406,26 @@ mod tests {
         assert!(names.contains(&"StatusPageCerts:VerifyCnameWhoseCnameisNotVerified".to_string()));
         assert!(names.contains(&"DashboardCerts:CheckSslProvisioningStatus".to_string()));
         assert!(names.contains(&"FormCerts:RenewCerts".to_string()));
+
+        // Direct helpers: off_because, domains_words, summary (all 5 steps & all 3 kinds)
+        for kind in KINDS {
+            assert!(!domains_words(kind).is_empty());
+            assert!(off_because(kind, "Job").contains("Skipping"));
+            for step in CertificateStep::ALL {
+                let s = summary(
+                    step,
+                    kind,
+                    &SweepCount {
+                        found: 3,
+                        verified: 2,
+                        ordered: 1,
+                        already_issued: 1,
+                        not_ordered_now: 0,
+                        failed: 1,
+                    },
+                );
+                assert!(!s.is_empty());
+            }
+        }
     }
 }

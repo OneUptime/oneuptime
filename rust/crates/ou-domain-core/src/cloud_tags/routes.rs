@@ -123,3 +123,111 @@ async fn coverage(
         DomainError::Internal(error.to_string())
     })?))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_db_pg::{DbError, PgServiceConfig, SqlxPgExecutor};
+    use serde_json::{json, Map};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn cloud_tags_coverage_route_covers_uuid_validation_refusals_and_http_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let u = Uuid::new_v4();
+        assert_eq!(account_id_of(&Map::new())?, None);
+        assert_eq!(
+            account_id_of(&Map::from_iter([("cloudAccountId".into(), json!("  "))]))?,
+            None
+        );
+        assert_eq!(
+            account_id_of(&Map::from_iter([(
+                "cloudAccountId".into(),
+                json!(u.to_string())
+            )]))?,
+            Some(u)
+        );
+        assert!(account_id_of(&Map::from_iter([(
+            "cloudAccountId".into(),
+            json!("not-a-uuid")
+        )]))
+        .is_err());
+        assert!(matches!(
+            refusal(CoverageError::Refused(DbError::NotAuthorized("no".into()))),
+            DomainError::NotAuthorized(_)
+        ));
+        assert!(matches!(
+            refusal(CoverageError::Costs(ou_db_ch::ClickHouseError::Io(
+                std::io::Error::other("boom"),
+            ))),
+            DomainError::Internal(_)
+        ));
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'TagCov', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("tc-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+
+        let auth = Arc::new(InMemoryAuthResolver::new("tag-secret"));
+        auth.add_project(ProjectAuthState {
+            project_id: pid.to_string(),
+            current_plan: None,
+            is_subscription_unpaid: false,
+            is_blocked: false,
+            requires_sso: false,
+        });
+        let tok = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.to_string(),
+            session_id: Some(Uuid::new_v4().to_string()),
+            is_master_admin: true,
+            exp: Some((Utc::now() + chrono::Duration::hours(1)).timestamp()),
+        })?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let state = Arc::new(CoverageRoutesState {
+            auth,
+            pool,
+            service,
+            clickhouse: None,
+        });
+        assert!(format!("{state:?}").contains("CoverageRoutesState"));
+        let app = routes(state);
+
+        // Missing tenantid -> 400
+        let req_no_t = Request::builder()
+            .method("POST")
+            .uri(COVERAGE_ROUTE)
+            .header("authorization", format!("Bearer {tok}"))
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?;
+        assert_eq!(
+            app.clone().oneshot(req_no_t).await?.status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Valid request -> 200
+        let req_ok = Request::builder()
+            .method("POST")
+            .uri(COVERAGE_ROUTE)
+            .header("authorization", format!("Bearer {tok}"))
+            .header("tenantid", pid.to_string())
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?;
+        assert_eq!(app.oneshot(req_ok).await?.status(), StatusCode::OK);
+        Ok(())
+    }
+}
