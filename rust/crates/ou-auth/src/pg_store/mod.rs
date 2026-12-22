@@ -134,6 +134,7 @@ pub trait AccountCreatedObserver: Send + Sync {
 pub struct PgIdentityStore {
     pool: PgPool,
     encryption_secret: String,
+    previous_encryption_secret: Option<String>,
     host: String,
     protocol: HttpProtocol,
     issues_free_custom_domain_certificates: bool,
@@ -166,6 +167,7 @@ impl PgIdentityStore {
         Self {
             pool,
             encryption_secret: config.encryption_secret.clone(),
+            previous_encryption_secret: config.previous_encryption_secret.clone(),
             host: config.host.clone(),
             protocol: config.protocol,
             issues_free_custom_domain_certificates: false,
@@ -302,12 +304,18 @@ impl PgIdentityStore {
     }
 
     /// `value` as Node reads an encrypted column: decrypted when it is
-    /// ciphertext, as written when it was kept before its column was.
+    /// ciphertext (falling back to `previous_encryption_secret` during key
+    /// rotation), as written when it was kept before its column was.
     fn decrypt(&self, value: String) -> String {
         if !value.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
             return value;
         }
-        ou_crypto::decrypt(&value, &self.encryption_secret).unwrap_or_default()
+        ou_crypto::decrypt_with_rotation(
+            &value,
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .unwrap_or_default()
     }
 }
 

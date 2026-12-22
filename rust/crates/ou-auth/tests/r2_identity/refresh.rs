@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
+use ou_auth::crypto_tokens::{cookie_names, DecodeOptions, JsonWebToken};
 use ou_auth::router::{build_identity_router, IdentityStore, SessionTimes};
 use ou_auth::session_length::{SessionLengthRule, SessionLengthSource, SessionLengths};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
@@ -377,10 +378,96 @@ async fn an_sso_sign_in_lives_no_longer_than_the_sso_length() -> TestResult {
     Ok(())
 }
 
+/// Sign-in reads session lengths BEFORE creating a `UserSession` (failing closed with zero
+/// persisted sessions when lengths cannot be read) and caps the issued access token JWT and
+/// cookie TTL to the configured Enterprise session length (#16532).
+async fn sign_in_checks_session_lengths_before_creating_session_and_caps_access_token_ttl(
+) -> TestResult {
+    // 1. Unreadable session lengths fail closed BEFORE creating any session (password + SAML SSO).
+    let base = app_with(HttpProtocol::Https, Arc::new(Unreadable))?;
+    account(&base).await?;
+    let ada = base.account(ADA).await?;
+    let (status, _, _) = base
+        .post(
+            "/api/identity/login",
+            json!({ "data": { "email": ADA, "password": password() } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        base.store.list_user_sessions(&ada.id).await?.is_empty(),
+        "password sign-in must not insert a UserSession when session lengths cannot be read"
+    );
+
+    let idp = Idp::new()?;
+    base.seed_project_saml(&idp, 5);
+    let (status, _, _) = base.saml_sign_in(&idp, ADA).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        base.store.list_user_sessions(&ada.id).await?.is_empty(),
+        "SAML SSO sign-in must not insert a UserSession when session lengths cannot be read"
+    );
+
+    // 2. Enterprise session lengths apply at sign-in for both password and SAML SSO sessions,
+    //    computing access token JWT & cookie TTL via `access_token_lifetime_in_seconds` and
+    //    reusing the single pre-creation `session_lengths()` read for the SSO cookie TTL.
+    let min_lengths = SessionLengths {
+        standard: rule(Some(15), None),
+        sso: rule(Some(20), None),
+    };
+    let capped = with_source(&base, Arc::new(Lengths(Some(min_lengths))));
+    let (status, headers, answer) = capped
+        .post(
+            "/api/identity/login",
+            json!({ "data": { "email": ADA, "password": password() } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let cookies = set_cookies(&headers);
+    let cookie_ttl = max_age(&cookies, cookie_names::USER_TOKEN)?;
+    assert!(
+        (1..=900).contains(&cookie_ttl),
+        "expected access token cookie Max-Age within 1..=900s, got {cookie_ttl}"
+    );
+    let access_jwt = cookies
+        .iter()
+        .find_map(|c| {
+            c.strip_prefix(&format!("{}=", cookie_names::USER_TOKEN))
+                .and_then(|rest| rest.split(';').next())
+        })
+        .ok_or("missing user-token cookie")?;
+    let payload = JsonWebToken::decode_json_payload(
+        &capped.state.config.token_signing_key,
+        access_jwt,
+        DecodeOptions::default(),
+    )?;
+    let exp = payload["exp"].as_i64().ok_or("missing exp")?;
+    let iat = payload["iat"].as_i64().ok_or("missing iat")?;
+    assert_eq!(
+        exp - iat,
+        cookie_ttl,
+        "access JWT lifetime must match capped user-token cookie Max-Age"
+    );
+
+    // 3. SAML SSO sign-in uses the SSO session length rule (20 min = 1200s) for the SSO cookie
+    //    without issuing a second post-insert `session_lengths()` query.
+    let (status, headers, _) = capped.saml_sign_in(&idp, ADA).await?;
+    assert_eq!(status, StatusCode::FOUND);
+    let sso_cookies = set_cookies(&headers);
+    let sso_access_ttl = max_age(&sso_cookies, cookie_names::USER_TOKEN)?;
+    assert!(
+        (1..=900).contains(&sso_access_ttl),
+        "expected SSO access token cookie Max-Age within 1..=900s, got {sso_access_ttl}"
+    );
+    assert_eq!(max_age(&sso_cookies, &format!("sso-{PROJECT}"))?, 1200);
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_refused_refresh_takes_every_cookie_away_as_nodes_does,
     a_session_the_lengths_ended_is_refused_in_nodes_words,
     a_renewal_keeps_the_reported_activity,
     refused_sessions_are_ended_for_nodes_reasons,
     an_sso_sign_in_lives_no_longer_than_the_sso_length,
+    sign_in_checks_session_lengths_before_creating_session_and_caps_access_token_ttl,
 );

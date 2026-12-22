@@ -28,9 +28,12 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
+use ou_auth::crypto_tokens::{JsonWebToken, ResellerClaims, TokenSigningKey};
 use ou_billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, InvoiceCharge,
     InvoiceEmailOptions, LiveUsageAuthorization, MarketplaceBalanceRecharge,
@@ -42,10 +45,11 @@ use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::enterprise_features::CommunityEditionFeatures;
 use ou_db_pg::{
-    find_table, DbError, DeleteBy, InteractionProps, PermissionScope, PgHookRegistry, PgService,
-    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    find_table, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete,
+    PermissionScope, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    UpdateBy, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::hooks::ProjectHooks;
 use ou_ee::billing::{
@@ -85,6 +89,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 use stripe::{list, refusal, reply, MockStripe};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -5875,5 +5880,403 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
         .iter()
         .any(|m| m.template == "SimpleMessage.hbs" && m.recipient == "owner@webplus.test"));
 
+    Ok(())
+}
+
+/// `NotificationBillingMailer::from_env` and `from_service` must decrypt `GlobalConfig`
+/// SMTP credentials with the server's real `ENCRYPTION_SECRET` and rotated
+/// `ENCRYPTION_SECRET_PREVIOUS` (never transmitting raw ciphertext under a hardcoded
+/// default key) and permit private-network SMTP when `BILLING_ENABLED=false` (Part of #16627).
+#[tokio::test]
+async fn notification_billing_mailer_decrypts_smtp_password_with_real_and_rotated_secret(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+
+    let captured_passwords: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let capture_clone = Arc::clone(&captured_passwords);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let smtp_port = listener.local_addr()?.port();
+    let smtp_srv = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let cap = Arc::clone(&capture_clone);
+            tokio::spawn(async move {
+                let (reader, mut writer) = stream.into_split();
+                let mut reader = BufReader::new(reader);
+                let _ = writer.write_all(b"220 mock-smtp.local ESMTP\r\n").await;
+                let mut line = String::new();
+                let mut in_data = false;
+                loop {
+                    line.clear();
+                    let Ok(n) = reader.read_line(&mut line).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if in_data {
+                        if trimmed == "." {
+                            in_data = false;
+                            let _ = writer.write_all(b"250 OK\r\n").await;
+                        }
+                        continue;
+                    }
+                    let upper = trimmed.to_ascii_uppercase();
+                    if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                        let _ = writer
+                            .write_all(b"250-mock-smtp.local\r\n250 AUTH PLAIN\r\n")
+                            .await;
+                    } else if upper.starts_with("AUTH PLAIN ") {
+                        let b64 = trimmed["AUTH PLAIN ".len()..].trim();
+                        if let Ok(decoded) = BASE64_STD.decode(b64) {
+                            let parts: Vec<&[u8]> = decoded.split(|&b| b == 0).collect();
+                            if let Some(pw) = parts.last() {
+                                cap.lock().push(String::from_utf8_lossy(pw).to_string());
+                            }
+                        }
+                        let _ = writer.write_all(b"235 Auth OK\r\n").await;
+                    } else if upper.starts_with("MAIL FROM") || upper.starts_with("RCPT TO") {
+                        let _ = writer.write_all(b"250 OK\r\n").await;
+                    } else if upper == "DATA" {
+                        in_data = true;
+                        let _ = writer.write_all(b"354 End with .\r\n").await;
+                    } else if upper == "QUIT" {
+                        let _ = writer.write_all(b"221 Bye\r\n").await;
+                        break;
+                    } else {
+                        let _ = writer.write_all(b"250 OK\r\n").await;
+                    }
+                }
+            });
+        }
+    });
+
+    let real_secret = "non-default-prod-encryption-secret-16627";
+    let plaintext_pw = "real-smtp-password-16627";
+    let encrypted_pw = ou_crypto::encrypt(plaintext_pw, real_secret);
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig"
+           (_id, version, "emailServerType", "isSMTPSecure", "smtpHost", "smtpPort",
+            "smtpUsername", "smtpPassword", "smtpFromEmail", "smtpFromName")
+           VALUES ('00000000-0000-0000-0000-000000000000', 1, 'Custom SMTP', false,
+                   '127.0.0.1', $1, 'billing-user', $2, 'billing@oneuptime.test', 'OneUptime')
+           ON CONFLICT (_id) DO UPDATE SET
+             "emailServerType" = EXCLUDED."emailServerType",
+             "isSMTPSecure" = EXCLUDED."isSMTPSecure",
+             "smtpHost" = EXCLUDED."smtpHost",
+             "smtpPort" = EXCLUDED."smtpPort",
+             "smtpUsername" = EXCLUDED."smtpUsername",
+             "smtpPassword" = EXCLUDED."smtpPassword",
+             "smtpFromEmail" = EXCLUDED."smtpFromEmail",
+             "smtpFromName" = EXCLUDED."smtpFromName""#,
+    )
+    .bind(i32::from(smtp_port))
+    .bind(&encrypted_pw)
+    .execute(&pool)
+    .await?;
+
+    // 1. `from_env` with real non-default `ENCRYPTION_SECRET` decrypts password accurately.
+    let env = EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", real_secret),
+        ("BILLING_ENABLED", "false"),
+    ]);
+    let mailer = NotificationBillingMailer::from_env(pool.clone(), &env, None, "https://app.test");
+    mailer
+        .send_template(
+            "owner@oneuptime.test",
+            "Invoice Ready",
+            "SimpleMessage.hbs",
+            Map::from_iter([("message".to_string(), json!("Paid"))]),
+            None,
+        )
+        .await
+        .map_err(|e| format!("from_env send failed: {e}"))?;
+
+    // 2. `from_service` with rotated `ENCRYPTION_SECRET_PREVIOUS` and live `EnterpriseFeatures`
+    //    also decrypts the password encrypted under the previous secret.
+    let rotated_env = EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", "rotated-new-encryption-secret-16627"),
+        ("ENCRYPTION_SECRET_PREVIOUS", real_secret),
+        ("BILLING_ENABLED", "false"),
+    ]);
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: rotated_env.encryption_secret_or_default(),
+            previous_encryption_secret: rotated_env.previous_encryption_secret(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let service_mailer = NotificationBillingMailer::from_service(
+        pg_service,
+        &rotated_env,
+        None,
+        "https://app.test",
+        Some(Arc::new(CommunityEditionFeatures)),
+    );
+    service_mailer
+        .send_template(
+            "owner@oneuptime.test",
+            "Invoice Ready 2",
+            "SimpleMessage.hbs",
+            Map::from_iter([("message".to_string(), json!("Paid 2"))]),
+            None,
+        )
+        .await
+        .map_err(|e| format!("from_service send failed: {e}"))?;
+
+    let seen = captured_passwords.lock().clone();
+    assert_eq!(
+        seen,
+        vec![plaintext_pw.to_string(), plaintext_pw.to_string()],
+        "SMTP server must receive decrypted plaintext password (never raw ciphertext)"
+    );
+    smtp_srv.abort();
+    Ok(())
+}
+
+/// Reseller `"refund"` deletes the project through `PgService` so `Project` billing delete
+/// hooks fire (canceling Stripe subscriptions and recording `"DeletedProject"`), handles
+/// already-deleted projects idempotently, and surfaces hook errors instead of silently
+/// succeeding (#16541).
+#[tokio::test]
+async fn reseller_plan_refund_deletes_project_through_pg_service_hooks() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+
+    let reseller_obj_id = Uuid::new_v4();
+    let reseller_plan_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Reseller" (_id, version, "resellerId", name, description, username, password)
+           VALUES ($1, 1, 'appsumo-16541', 'AppSumo', 'Reseller', 'u', 'p')"#,
+    )
+    .bind(reseller_obj_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ResellerPlan" (_id, version, "resellerId", "planId", name, "planType", description)
+           VALUES ($1, 1, $2, 'plan-16541', 'Tier 1', 'Growth', 'Desc')"#,
+    )
+    .bind(reseller_plan_id)
+    .bind(reseller_obj_id)
+    .execute(&pool)
+    .await?;
+
+    let project_id = insert_project(
+        &pool,
+        "Refunded Reseller Project",
+        Some("cus_reseller_16541"),
+        Some("price_growth_m"),
+        Some("sub_reseller_16541"),
+        None,
+        Some("active"),
+        None,
+        None,
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "resellerId" = $2, "resellerPlanId" = $3, "resellerLicenseId" = 'LIC-16541'
+           WHERE _id = $1"#,
+    )
+    .bind(project_id)
+    .bind(reseller_obj_id)
+    .bind(reseller_plan_id)
+    .execute(&pool)
+    .await?;
+
+    let mock_stripe = MockStripe::default();
+    mock_stripe.on(
+        "DELETE /subscriptions/sub_reseller_16541",
+        vec![reply(
+            200,
+            json!({ "id": "sub_reseller_16541", "status": "canceled" }),
+        )],
+    );
+    mock_stripe.on(
+        "DELETE /subscriptions/sub_fail_16541",
+        vec![refusal(500, "api_error", None, "Stripe unavailable")],
+    );
+    let stripe_base = mock_stripe.serve().await?;
+    let stripe_provider: Arc<dyn BillingProvider> = Arc::new(
+        StripeBillingProvider::new("sk_test_reseller_16541", Some(stripe_base))?
+            .with_retry_scale_ms(1),
+    );
+
+    let runtime = Arc::new(BillingHookRuntimeCell::default());
+    runtime.set(BillingHookRuntime {
+        is_billing_enabled: true,
+        pool: Some(pool.clone()),
+        provider: Some(Arc::clone(&stripe_provider)),
+        ..BillingHookRuntime::default()
+    });
+    let mut hooks = PgHookRegistry::default();
+    hooks.register(
+        "Project",
+        Arc::new(ProjectHooks::with_billing(
+            true,
+            Some(Arc::clone(&stripe_provider)),
+            None,
+        )),
+    )?;
+    register_billing_model_hooks(&mut hooks, Arc::clone(&runtime))?;
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+
+    let signing_key = TokenSigningKey::from_encryption_secret(Some("reseller-test-secret-16541"));
+    let bearer = JsonWebToken::sign_reseller_token(
+        &signing_key,
+        &ResellerClaims {
+            reseller_id: "appsumo-16541".to_string(),
+        },
+        3600,
+        None,
+    )?;
+    let ids = Identities::new();
+    let state = Arc::new(
+        PgBillingApiState::new(
+            true,
+            "whsec",
+            Some(Arc::clone(&stripe_provider)),
+            Arc::new(PgBillingStore::new(pool.clone())),
+        )
+        .with_pg_service(pg_service)
+        .with_token_signing_key(signing_key.clone()),
+    );
+    let router = build_pg_billing_router(state, ids.auth());
+
+    let refund_body = json!({
+        "action": "refund",
+        "plan_id": "plan-16541",
+        "uuid": "LIC-16541",
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/reseller-plan/action/appsumo-16541")
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(refund_body.to_string()))?;
+    let resp = router.clone().oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = resp.into_body().collect().await?.to_bytes();
+    let body_json: Value = serde_json::from_slice(&body_bytes)?;
+    assert_eq!(body_json["message"], json!("product refunded"));
+
+    // 1. Project is deleted via PgService, Stripe subscription was canceled, and DeletedProject row recorded.
+    let remaining: Option<Option<chrono::DateTime<Utc>>> =
+        sqlx::query_scalar(r#"SELECT "deletedAt" FROM "Project" WHERE _id = $1"#)
+            .bind(project_id)
+            .fetch_optional(&pool)
+            .await?;
+    assert!(
+        remaining.is_none() || remaining.flatten().is_some(),
+        "expected Project row to be deleted, got {remaining:?}"
+    );
+    assert!(
+        mock_stripe
+            .routes()
+            .iter()
+            .any(|r| r == "DELETE /subscriptions/sub_reseller_16541"),
+        "expected Project delete hook to cancel Stripe subscription: {:?}",
+        mock_stripe.routes()
+    );
+    let deleted_project_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "DeletedProject" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(deleted_project_count, 1);
+
+    // 2. Idempotent repeat refund on already-deleted project still returns 200.
+    let req2 = Request::builder()
+        .method("POST")
+        .uri("/reseller-plan/action/appsumo-16541")
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(refund_body.to_string()))?;
+    let resp2 = router.oneshot(req2).await?;
+    assert_eq!(resp2.status(), StatusCode::OK);
+
+    // 3. When a Project delete hook fails, reseller refund surfaces the error instead of faking 200.
+    let failing_project_id = insert_project(
+        &pool,
+        "Failing Refund Project",
+        Some("cus_fail_16541"),
+        Some("price_growth_m"),
+        Some("sub_fail_16541"),
+        None,
+        Some("active"),
+        None,
+        None,
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "resellerId" = $2, "resellerPlanId" = $3, "resellerLicenseId" = 'LIC-FAIL-16541'
+           WHERE _id = $1"#,
+    )
+    .bind(failing_project_id)
+    .bind(reseller_obj_id)
+    .bind(reseller_plan_id)
+    .execute(&pool)
+    .await?;
+    struct FailingProjectDeleteHook;
+
+    #[async_trait]
+    impl ModelHooks for FailingProjectDeleteHook {
+        async fn on_before_delete(
+            &self,
+            _ctx: HookContext<'_>,
+            _delete_by: DeleteBy,
+        ) -> Result<OnDelete, DbError> {
+            Err(DbError::BadData("Project delete hook refused".to_string()))
+        }
+    }
+
+    let failing_state = Arc::new(
+        PgBillingApiState::new(
+            true,
+            "whsec",
+            Some(Arc::clone(&stripe_provider)),
+            Arc::new(PgBillingStore::new(pool.clone())),
+        )
+        .with_pg_service(Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks: {
+                    let mut h = PgHookRegistry::default();
+                    h.register("Project", Arc::new(FailingProjectDeleteHook))?;
+                    h
+                },
+                ..PgServiceConfig::default()
+            },
+        )))
+        .with_token_signing_key(signing_key),
+    );
+    let failing_router = build_pg_billing_router(failing_state, ids.auth());
+    let req3 = Request::builder()
+        .method("POST")
+        .uri("/reseller-plan/action/appsumo-16541")
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "action": "refund",
+                "plan_id": "plan-16541",
+                "uuid": "LIC-FAIL-16541",
+            })
+            .to_string(),
+        ))?;
+    let resp3 = failing_router.oneshot(req3).await?;
+    assert_eq!(resp3.status(), StatusCode::BAD_REQUEST);
     Ok(())
 }

@@ -1355,11 +1355,11 @@ async fn hashed_string_password_envelopes_hash_with_fresh_salt_on_user_and_unwra
     Ok(())
 }
 
-/// Regression test for #14407: `OnWatchlist` and `NotOnWatchlist` query
-/// `SecurityWatchlistItem."securityWatchlistId"` against real PostgreSQL without SQL errors.
+/// Regression test for #16526: `OnWatchlist` and `NotOnWatchlist` are rejected on
+/// PostgreSQL tables (even for valid watchlist UUIDs from another tenant) so callers
+/// cannot probe `SecurityWatchlistItem` cross-tenant via PostgreSQL queries.
 #[tokio::test]
-async fn on_watchlist_and_not_on_watchlist_query_security_watchlist_item_on_live_pg() -> TestResult
-{
+async fn on_watchlist_and_not_on_watchlist_are_rejected_on_live_pg() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     seed(&pool).await?;
 
@@ -1370,82 +1370,71 @@ async fn on_watchlist_and_not_on_watchlist_query_security_watchlist_item_on_live
     let services = table("Service")?;
     let root = InteractionProps::root();
 
-    service
-        .create(
-            services,
-            object(json!({ "projectId": PROJECT, "name": "Checkout API" }))?,
-            &root,
-            Vec::new(),
-        )
-        .await?;
-    service
-        .create(
-            services,
-            object(json!({ "projectId": PROJECT, "name": "Payments API" }))?,
-            &root,
-            Vec::new(),
-        )
-        .await?;
+    // Seed a second victim project and a secret watchlist inside it.
+    let victim_project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug)
+           VALUES ($1, 1, 'Victim Project', 'victim-project')"#,
+    )
+    .bind(victim_project)
+    .execute(&pool)
+    .await?;
 
     let watchlist_id = Uuid::new_v4();
     let item_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "SecurityWatchlist" (_id, version, "projectId", name, "entityType")
-           VALUES ($1, 1, $2::uuid, 'Blocked Services', 'String')"#,
+           VALUES ($1, 1, $2, 'Secret Victim IOCs', 'String')"#,
     )
     .bind(watchlist_id)
-    .bind(PROJECT)
+    .bind(victim_project)
     .execute(&pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "SecurityWatchlistItem" (_id, version, "projectId", "securityWatchlistId", value)
-           VALUES ($1, 1, $2::uuid, $3, 'checkout api')"#,
+           VALUES ($1, 1, $2, $3, 'secret-ioc.example')"#,
     )
     .bind(item_id)
-    .bind(PROJECT)
+    .bind(victim_project)
     .bind(watchlist_id)
     .execute(&pool)
     .await?;
 
-    let select = object(json!({ "name": true }))?;
-    let on_list = service
-        .find_by(
+    // Attacker creates a Service in their own project with the candidate string.
+    service
+        .create(
             services,
-            object(json!({
-                "projectId": PROJECT,
-                "name": { "_type": "OnWatchlist", "value": watchlist_id.to_string() },
-            }))?,
-            Some(&select),
-            None,
-            0,
-            10,
+            object(json!({ "projectId": PROJECT, "name": "secret-ioc.example" }))?,
             &root,
-            false,
+            Vec::new(),
         )
         .await?;
-    assert_eq!(on_list.rows.len(), 1);
-    assert_eq!(on_list.rows[0].get("name"), Some(&json!("Checkout API")));
 
-    let not_on_list = service
-        .find_by(
-            services,
-            object(json!({
-                "projectId": PROJECT,
-                "name": { "_type": "NotOnWatchlist", "value": watchlist_id.to_string() },
-            }))?,
-            Some(&select),
-            None,
-            0,
-            10,
-            &root,
-            false,
-        )
-        .await?;
-    assert_eq!(not_on_list.rows.len(), 1);
-    assert_eq!(
-        not_on_list.rows[0].get("name"),
-        Some(&json!("Payments API"))
-    );
+    let select = object(json!({ "name": true }))?;
+    for op in ["OnWatchlist", "NotOnWatchlist"] {
+        let err = service
+            .find_by(
+                services,
+                object(json!({
+                    "projectId": PROJECT,
+                    "name": { "_type": op, "value": watchlist_id.to_string() },
+                }))?,
+                Some(&select),
+                None,
+                0,
+                10,
+                &root,
+                false,
+            )
+            .await
+            .err()
+            .ok_or_else(|| format!("expected {op} on PG table to be rejected"))?;
+        assert_eq!(err.http_status(), 400);
+        assert_eq!(
+            err.to_string(),
+            "A watchlist is matched only in a search of security events."
+        );
+    }
     Ok(())
 }
 

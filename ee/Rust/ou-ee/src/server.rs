@@ -40,7 +40,8 @@ use ou_billing::BillingProvider;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::{EnvSource, FreePlanLimits};
-use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
+use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry, PgService};
 use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingHooks;
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_frontend_host::spa::ProductBranding;
@@ -488,6 +489,8 @@ impl OneUptimeEnterprise {
         &self,
         env: &EnvSource,
         datastores: &Datastores,
+        pg_service: Arc<PgService>,
+        enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
     ) -> Option<Arc<dyn BillingProvider>> {
         if !is_billing_enabled(env) {
             return None;
@@ -500,12 +503,14 @@ impl OneUptimeEnterprise {
                     .as_ref()
                     .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
                 let public_url = public_url_from_env(env);
-                let mailer: Arc<dyn BillingMailer> = Arc::new(NotificationBillingMailer::from_env(
-                    datastores.postgres.clone(),
-                    env,
-                    cache,
-                    &public_url,
-                ));
+                let mailer: Arc<dyn BillingMailer> =
+                    Arc::new(NotificationBillingMailer::from_service(
+                        pg_service,
+                        env,
+                        cache,
+                        &public_url,
+                        enterprise_features,
+                    ));
                 let enterprise: Arc<dyn BillingProvider> =
                     Arc::new(EnterpriseBillingProvider::new(
                         raw,
@@ -527,14 +532,25 @@ impl OneUptimeEnterprise {
         (current, previous)
     }
 
-    fn update_billing_hook_runtime(&self, env: &EnvSource, datastores: &Datastores) {
+    fn update_billing_hook_runtime(
+        &self,
+        env: &EnvSource,
+        datastores: &Datastores,
+        pg_service: Arc<PgService>,
+        enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+    ) {
         let billing = is_billing_enabled(env);
         let cache = datastores
             .cache
             .as_ref()
             .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
         let semaphore = Arc::new(Semaphore::from_backend(datastores.cache.as_deref()));
-        let provider = self.stripe_for(env, datastores);
+        let provider = self.stripe_for(
+            env,
+            datastores,
+            Arc::clone(&pg_service),
+            enterprise_features.clone(),
+        );
         self.billing_hook_runtime.set(BillingHookRuntime {
             is_billing_enabled: billing,
             pool: Some(datastores.postgres.clone()),
@@ -560,14 +576,15 @@ impl OneUptimeEnterprise {
         let public_url = public_url_from_env(env);
         self.billing_hook_runtime
             .set_plan_change_notices(PlanChangeNoticeSettings {
-                mailer: Some(Arc::new(NotificationBillingMailer::from_env(
-                    datastores.postgres.clone(),
+                mailer: Some(Arc::new(NotificationBillingMailer::from_service(
+                    pg_service,
                     env,
                     datastores
                         .cache
                         .as_ref()
                         .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>),
                     &public_url,
+                    enterprise_features,
                 ))),
                 dashboard_url: format!("{public_url}/dashboard"),
                 operator_slack_webhook: env
@@ -607,7 +624,12 @@ impl EnterpriseModule for OneUptimeEnterprise {
             .set(Arc::new(PgMarketingEventSink::new(
                 context.datastores.postgres.clone(),
             )));
-        self.update_billing_hook_runtime(context.env, context.datastores);
+        self.update_billing_hook_runtime(
+            context.env,
+            context.datastores,
+            context.database.service(),
+            Some(context.database.enterprise_features()),
+        );
         let _ = self.update_scim_encryption_secret(context.env);
         let (_, license) = self.license_parts_for(context.datastores, Some(context.env));
         let _ = self.audit_recorder_for(context.datastores, Some(context.env));
@@ -642,7 +664,12 @@ impl EnterpriseModule for OneUptimeEnterprise {
             .set(Arc::new(PgMarketingEventSink::new(
                 context.datastores.postgres.clone(),
             )));
-        self.update_billing_hook_runtime(context.env, context.datastores);
+        self.update_billing_hook_runtime(
+            context.env,
+            context.datastores,
+            context.database.service(),
+            Some(context.database.enterprise_features()),
+        );
         let auth = resolve_ee_auth(context);
         let (license_store, license_provider) =
             self.license_parts_for(context.datastores, Some(context.env));
@@ -655,12 +682,14 @@ impl EnterpriseModule for OneUptimeEnterprise {
             .cache
             .as_ref()
             .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
-        let shared_mailer: Arc<dyn BillingMailer> = Arc::new(NotificationBillingMailer::from_env(
-            context.datastores.postgres.clone(),
-            context.env,
-            shared_cache,
-            &public_url,
-        ));
+        let shared_mailer: Arc<dyn BillingMailer> =
+            Arc::new(NotificationBillingMailer::from_service(
+                context.database.service(),
+                context.env,
+                shared_cache,
+                &public_url,
+                Some(context.database.enterprise_features()),
+            ));
         license_store.set_mailer(Some(Arc::clone(&shared_mailer)), &public_url);
         governance_store.set_mailer(Some(Arc::clone(&shared_mailer)));
 
@@ -766,13 +795,19 @@ impl EnterpriseModule for OneUptimeEnterprise {
                         Arc::new(Semaphore::from_backend(context.datastores.cache.as_deref()));
                     let dashboard_url = public_url_from_env(context.env);
                     let mailer: Arc<dyn BillingMailer> =
-                        Arc::new(NotificationBillingMailer::from_env(
-                            context.datastores.postgres.clone(),
+                        Arc::new(NotificationBillingMailer::from_service(
+                            context.database.service(),
                             context.env,
                             cache.clone(),
                             &dashboard_url,
+                            Some(context.database.enterprise_features()),
                         ));
-                    let stripe = self.stripe_for(context.env, context.datastores);
+                    let stripe = self.stripe_for(
+                        context.env,
+                        context.datastores,
+                        context.database.service(),
+                        Some(context.database.enterprise_features()),
+                    );
                     let plans = subscription_plans_from_env(context.env);
                     let marketing_sink: Arc<dyn MarketingEventSink> =
                         Arc::new(SaasBillingMarketingSink::new(
@@ -791,6 +826,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
                             stripe,
                             Arc::new(PgBillingStore::new(context.datastores.postgres.clone())),
                         )
+                        .with_pg_service(context.database.service())
                         .with_cache(cache)
                         .with_semaphore(semaphore)
                         .with_plans(plans)
@@ -866,8 +902,18 @@ impl EnterpriseModule for OneUptimeEnterprise {
         &self,
         context: &EnterpriseContext<'_>,
     ) -> Option<Arc<dyn BillingProvider>> {
-        self.update_billing_hook_runtime(context.env, context.datastores);
-        self.stripe_for(context.env, context.datastores)
+        self.update_billing_hook_runtime(
+            context.env,
+            context.datastores,
+            context.database.service(),
+            Some(context.database.enterprise_features()),
+        );
+        self.stripe_for(
+            context.env,
+            context.datastores,
+            context.database.service(),
+            Some(context.database.enterprise_features()),
+        )
     }
 
     fn project_billing_hooks(&self) -> Option<Arc<dyn CoreProjectBillingHooks>> {
@@ -928,12 +974,12 @@ impl EnterpriseModule for OneUptimeEnterprise {
     ) {
         let billing = is_billing_enabled(env);
         self.billing_enabled.store(billing, Ordering::Relaxed);
-        self.update_billing_hook_runtime(env, datastores);
+        self.update_billing_hook_runtime(env, datastores, Arc::clone(&deps.service), None);
         let (_, license) = self.license_parts_for(datastores, Some(env));
         let session_lengths = self.session_length_provider_for(datastores);
         let audit_recorder = self.audit_recorder_for(datastores, Some(env));
         let governance_store = self.governance_store_for(datastores);
-        let billing_provider = self.stripe_for(env, datastores);
+        let billing_provider = self.stripe_for(env, datastores, Arc::clone(&deps.service), None);
         let tables_provider = billing_provider.clone();
         let cache = datastores
             .cache
@@ -946,11 +992,12 @@ impl EnterpriseModule for OneUptimeEnterprise {
             .map(|c| Arc::clone(c) as Arc<dyn DistributedLock>);
         let semaphore = Arc::new(Semaphore::from_backend(datastores.cache.as_deref()));
         let dashboard_url = public_url_from_env(env);
-        let mailer: Arc<dyn BillingMailer> = Arc::new(NotificationBillingMailer::from_env(
-            datastores.postgres.clone(),
+        let mailer: Arc<dyn BillingMailer> = Arc::new(NotificationBillingMailer::from_service(
+            Arc::clone(&deps.service),
             env,
             cache.clone(),
             &dashboard_url,
+            None,
         ));
 
         let job_ctx = Arc::new(

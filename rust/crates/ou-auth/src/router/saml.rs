@@ -1111,6 +1111,7 @@ pub(super) async fn handle_status_page_saml_start(
 /// fails on it with a 500.
 pub(super) async fn handle_status_page_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((status_page_id, provider_id)): Path<(String, String)>,
     headers: HeaderMap,
     body: bytes::Bytes,
@@ -1138,6 +1139,7 @@ pub(super) async fn handle_status_page_saml_acs(
         &provider,
         &sp,
         saml_response,
+        &meta,
     )
     .await
 }
@@ -1148,6 +1150,7 @@ pub(super) async fn handle_dashboard_saml_start(
     Path((dashboard_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
+    sign_in_resource(&state, PrivateResourceKind::Dashboard, &dashboard_id, &meta).await?;
     let provider = state
         .store
         .find_saml_provider(&provider_id)
@@ -1165,6 +1168,7 @@ pub(super) async fn handle_dashboard_saml_start(
 
 pub(super) async fn handle_dashboard_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((dashboard_id, provider_id)): Path<(String, String)>,
     Form(form): Form<SamlAcsForm>,
 ) -> Result<Response, AuthError> {
@@ -1182,6 +1186,7 @@ pub(super) async fn handle_dashboard_saml_acs(
         &provider_id,
         &sp,
         &form.saml_response,
+        &meta,
     )
     .await
 }
@@ -1192,6 +1197,7 @@ pub(super) async fn handle_form_saml_start(
     Path((form_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
+    sign_in_resource(&state, PrivateResourceKind::Form, &form_id, &meta).await?;
     let provider = state
         .store
         .find_saml_provider(&provider_id)
@@ -1209,6 +1215,7 @@ pub(super) async fn handle_form_saml_start(
 
 pub(super) async fn handle_form_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((form_id, provider_id)): Path<(String, String)>,
     Form(form): Form<SamlAcsForm>,
 ) -> Result<Response, AuthError> {
@@ -1226,10 +1233,12 @@ pub(super) async fn handle_form_saml_acs(
         &provider_id,
         &sp,
         &form.saml_response,
+        &meta,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn complete_private_saml_acs(
     state: &IdentityAppState,
     res_kind: PrivateResourceKind,
@@ -1238,6 +1247,7 @@ pub(super) async fn complete_private_saml_acs(
     provider_id: &str,
     sp: &SamlServiceProvider,
     saml_response_b64: &str,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
     let provider = state
         .store
@@ -1254,6 +1264,7 @@ pub(super) async fn complete_private_saml_acs(
         &provider,
         sp,
         saml_response_b64,
+        meta,
     )
     .await
 }
@@ -1261,6 +1272,7 @@ pub(super) async fn complete_private_saml_acs(
 /// The rest of a private resource's SAML sign-in, its provider found:
 /// the response verified, from the provider's own Issuer and never used
 /// before, then the person signed in to `resource_id`.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn finish_private_saml_acs(
     state: &IdentityAppState,
     res_kind: PrivateResourceKind,
@@ -1269,6 +1281,7 @@ pub(super) async fn finish_private_saml_acs(
     provider: &SamlProviderConfig,
     sp: &SamlServiceProvider,
     saml_response_b64: &str,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
     let xml = decode_saml_response_b64(saml_response_b64)?;
     let now = Utc::now();
@@ -1287,6 +1300,12 @@ pub(super) async fn finish_private_saml_acs(
         now,
     )
     .await?;
+    if matches!(
+        res_kind,
+        PrivateResourceKind::Dashboard | PrivateResourceKind::Form
+    ) {
+        sign_in_resource(state, res_kind, resource_id, meta).await?;
+    }
     issue_private_sso_login_code_redirect(
         state,
         res_kind,

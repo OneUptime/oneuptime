@@ -190,6 +190,40 @@ pub(super) async fn issue_user_session(
     device: RequestDeviceInfo,
     sign_in: Option<SessionSignIn>,
 ) -> Result<(UserSessionRecord, String, Vec<BuiltCookie>), AuthError> {
+    let (session, access_token, cookies, _lengths) = issue_user_session_with_lengths(
+        state,
+        user,
+        is_global_login,
+        headers,
+        meta,
+        device,
+        sign_in,
+    )
+    .await?;
+    Ok((session, access_token, cookies))
+}
+
+pub(super) async fn issue_user_session_with_lengths(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    is_global_login: bool,
+    headers: &HeaderMap,
+    meta: &RequestMeta,
+    device: RequestDeviceInfo,
+    sign_in: Option<SessionSignIn>,
+) -> Result<
+    (
+        UserSessionRecord,
+        String,
+        Vec<BuiltCookie>,
+        Option<SessionLengths>,
+    ),
+    AuthError,
+> {
+    // Read before the session is written (`UserSessionService.createSession`):
+    // a sign-in whose session lengths cannot be read is refused rather than
+    // handed a session that would outlive them.
+    let lengths = state.session_lengths().await?;
     let ua = headers
         .get(http::header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
@@ -207,6 +241,8 @@ pub(super) async fn issue_user_session(
         })
         .await?;
 
+    let facts = SessionFacts::of(&session);
+    let access_token_ttl = access_token_lifetime_in_seconds(&facts, lengths.as_ref(), Utc::now());
     let access_token = JsonWebToken::sign_user_login_token(
         &state.config.token_signing_key,
         &UserSessionClaims {
@@ -220,7 +256,7 @@ pub(super) async fn issue_user_session(
             signed_in_at: Some(session.created_at.timestamp_millis()),
             last_active_at: Some(session.last_active_at.timestamp_millis()),
         },
-        DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS,
+        access_token_ttl,
         None,
     )?;
 
@@ -245,14 +281,14 @@ pub(super) async fn issue_user_session(
         is_master_admin: user.is_master_admin,
         profile_pic_id: user.profile_pic_id.as_deref(),
         access_token: &access_token,
-        access_token_ttl_seconds: DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS,
+        access_token_ttl_seconds: access_token_ttl,
         refresh_token: &session.refresh_token,
         refresh_token_ttl_seconds: refresh_ttl,
         sign_out_token: &sign_out_token,
         protocol: meta.cookie_protocol,
     });
 
-    Ok((session, access_token, cookies))
+    Ok((session, access_token, cookies, lengths))
 }
 
 /// The account a second step proves again: by the sign-in link it carries

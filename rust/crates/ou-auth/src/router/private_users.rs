@@ -462,8 +462,9 @@ pub(super) async fn private_refresh_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     headers: &HeaderMap,
-    cookie_protocol: HttpProtocol,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
+    let cookie_protocol = meta.cookie_protocol;
     let cookies = request_cookies(headers);
     let words = PrivateRefreshWords::of(kind);
     let refuse = |message: &str| {
@@ -475,6 +476,15 @@ pub(super) async fn private_refresh_common(
     let Some(token) = cookies.get(&cookie_name).filter(|t| !t.is_empty()) else {
         return refuse(words.signed_out);
     };
+    if matches!(
+        kind,
+        PrivateResourceKind::Dashboard | PrivateResourceKind::Form
+    ) {
+        if let Err(err) = sign_in_resource(state, kind, resource_id, meta).await {
+            let removed = private_session_removal_cookies(kind, resource_id, cookie_protocol);
+            return Ok(attach_cookies(err.into_response(), &removed));
+        }
+    }
     let store = &state.store;
     let now = Utc::now();
     // A status page finds a session that has expired, to end it; a
@@ -911,13 +921,19 @@ pub(super) async fn private_exchange_code_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     data: &Value,
-    cookie_protocol: HttpProtocol,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
     let code = CredentialGuard::assert_present(
         field_str(data, "loginCode").or_else(|| field_str(data, "code")),
         "Login Code",
         None,
     )?;
+    if matches!(
+        kind,
+        PrivateResourceKind::Dashboard | PrivateResourceKind::Form
+    ) {
+        sign_in_resource(state, kind, resource_id, meta).await?;
+    }
     let stored_payload = state
         .challenges
         .take(&format!("private-login-code-{kind:?}-{resource_id}-{code}"))
@@ -950,7 +966,7 @@ pub(super) async fn private_exchange_code_common(
         &user,
         sso_binding,
         false,
-        cookie_protocol,
+        meta.cookie_protocol,
     )
     .await
 }
@@ -1014,7 +1030,7 @@ pub(super) async fn handle_sp_refresh(
         PrivateResourceKind::StatusPage,
         &sp_id,
         &headers,
-        meta.cookie_protocol,
+        &meta,
     )
     .await
 }
@@ -1188,7 +1204,7 @@ pub(super) async fn handle_sp_exchange_code(
         PrivateResourceKind::StatusPage,
         &sp_id,
         payload_data(&body),
-        meta.cookie_protocol,
+        &meta,
     )
     .await
 }
@@ -1237,7 +1253,7 @@ pub(super) async fn handle_dash_refresh(
         PrivateResourceKind::Dashboard,
         &dash_id,
         &headers,
-        meta.cookie_protocol,
+        &meta,
     )
     .await
 }
@@ -1282,7 +1298,7 @@ pub(super) async fn handle_dash_exchange_code(
         PrivateResourceKind::Dashboard,
         &dash_id,
         payload_data(&body),
-        meta.cookie_protocol,
+        &meta,
     )
     .await
 }
@@ -1334,14 +1350,7 @@ pub(super) async fn handle_form_refresh(
     headers: HeaderMap,
     meta: RequestMeta,
 ) -> Result<Response, AuthError> {
-    private_refresh_common(
-        &state,
-        PrivateResourceKind::Form,
-        &form_id,
-        &headers,
-        meta.cookie_protocol,
-    )
-    .await
+    private_refresh_common(&state, PrivateResourceKind::Form, &form_id, &headers, &meta).await
 }
 
 pub(super) async fn handle_form_forgot_password(
@@ -1377,7 +1386,7 @@ pub(super) async fn handle_form_exchange_code(
         PrivateResourceKind::Form,
         &form_id,
         payload_data(&body),
-        meta.cookie_protocol,
+        &meta,
     )
     .await
 }

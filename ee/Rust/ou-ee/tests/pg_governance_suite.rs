@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::routing::post;
 use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -21,8 +21,10 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use ou_auth::session_length::{SessionLengthRule, SessionLengths};
+use ou_base_api::{McpDelegationClaims, ProjectAuthState, HEADER_MCP_DELEGATION};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::session_audit::{
     SessionAuditAction, SessionAuditEvent, SessionOwner, SignInFailureAuditEvent,
@@ -48,6 +50,7 @@ use ou_ee::pg_governance::{
 use ou_http_kit::{
     encode_cluster_key_header_value, AllowlistEntry, SsrfPolicy, CLUSTER_KEY_HEADER,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
@@ -982,7 +985,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         .0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    // Healthy project export -> entriesLostAt: null + ISO-8601 entriesLostReadAt.
+    // Healthy project export -> entriesLostAt: null + ISO-8601 readAt (#16539).
     let (ok_lost_st, ok_lost_body) = send(
         &ae,
         "POST",
@@ -993,7 +996,8 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     .await?;
     assert_eq!(ok_lost_st, StatusCode::OK);
     assert!(ok_lost_body["entriesLostAt"].is_null());
-    assert!(ok_lost_body["entriesLostReadAt"]
+    assert!(ok_lost_body.get("entriesLostReadAt").is_none());
+    assert!(ok_lost_body["readAt"]
         .as_str()
         .is_some_and(|s| s.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(s).is_ok()));
 
@@ -1047,7 +1051,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         lost_dt > sent_retention + ChronoDuration::days(10),
         "entriesLostAt must ignore already-sent earlier retention row: got {lost_dt}"
     );
-    assert!(fail_lost_body["entriesLostReadAt"]
+    assert!(fail_lost_body["readAt"]
         .as_str()
         .is_some_and(|s| s.ends_with('Z')));
 
@@ -1120,7 +1124,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     .await?;
     assert_eq!(inst_lost_st, StatusCode::OK);
     assert!(inst_lost_body["entriesLostAt"].is_null());
-    assert!(inst_lost_body["entriesLostReadAt"]
+    assert!(inst_lost_body["readAt"]
         .as_str()
         .is_some_and(|s| s.ends_with('Z')));
     assert_eq!(
@@ -2905,7 +2909,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     .await?;
     assert_eq!(st_ok, StatusCode::OK);
     assert_eq!(ok_body["ok"], json!(true));
-    // Inline destinationType with schemaVersion override + unreachable target -> 400 ok=false (3495, 3525-3534).
+    // Inline destinationType with schemaVersion override + unreachable target -> HTTP 200 isSuccessful=false (#16539).
     let (st_fail, fail_body) = send(
         &ae,
         "POST",
@@ -2918,8 +2922,25 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
         })),
     )
     .await?;
-    assert_eq!(st_fail, StatusCode::BAD_REQUEST);
+    assert_eq!(st_fail, StatusCode::OK);
     assert_eq!(fail_body["ok"], json!(false));
+    assert_eq!(fail_body["isSuccessful"], json!(false));
+    // Invalid destination settings still return 400 Bad Request.
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/test",
+            &[admin],
+            Some(json!({
+                "destinationType": "webhook",
+                "config": {},
+            })),
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
     // Invalid non-UUID project header on /audit-log-export/test -> 400 (3553).
     assert_eq!(
         send(
@@ -2935,5 +2956,373 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     );
 
     hook_handle.abort();
+    Ok(())
+}
+
+/// AuditLogExport routes enforce `ProjectOwner`/`ProjectAdmin` permissions, block read-only
+/// credentials on `/test`, enforce Cloud Enterprise plan & paid subscription gates, drop
+/// stored decrypted secrets whenever `/test` changes destination target fields (preventing
+/// secret exfiltration), and match Node's `readAt` + HTTP 200 delivery-failure wire contract
+/// (#16527, #16539).
+#[tokio::test]
+async fn audit_log_export_enforces_rbac_plan_secret_isolation_and_wire_contract() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+
+    type CapturedHeaders = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
+    let orig_headers: CapturedHeaders = Arc::new(Mutex::new(Vec::new()));
+    let evil_headers: CapturedHeaders = Arc::new(Mutex::new(Vec::new()));
+    let orig_capture = Arc::clone(&orig_headers);
+    let evil_capture = Arc::clone(&evil_headers);
+
+    let capture_app = Router::new()
+        .route(
+            "/orig",
+            post(move |headers: HeaderMap| {
+                let cap = Arc::clone(&orig_capture);
+                async move {
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    let sig = headers
+                        .get("x-oneuptime-signature")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    cap.lock().push((auth, sig));
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/evil",
+            post(move |headers: HeaderMap| {
+                let cap = Arc::clone(&evil_capture);
+                async move {
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    let sig = headers
+                        .get("x-oneuptime-signature")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    cap.lock().push((auth, sig));
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/fail",
+            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, capture_app).await;
+    });
+
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "planName")
+           VALUES ($1, 1, 'Cloud Free', 'cloud-free-16527', 'Free')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let enc_secret = "audit-export-enc-secret-16527";
+    let stored_secrets = ou_crypto::encrypt(
+        &json!({
+            "headerValue": "Bearer top-secret-siem-token",
+            "signingSecret": "webhook-hmac-secret-16527",
+        })
+        .to_string(),
+        enc_secret,
+    );
+    let export_id = Uuid::new_v4();
+    let syslog_export_id = Uuid::new_v4();
+    let orig_url = format!("http://{addr}/orig");
+    let evil_url = format!("http://{addr}/evil");
+    let fail_url = format!("http://{addr}/fail");
+    sqlx::query(
+        r#"INSERT INTO "AuditLogExport"
+           (_id, version, "projectId", name, "destinationType", config, secrets, "isEnabled", "schemaVersion")
+           VALUES
+           ($1, 1, $2, 'Saved Webhook', 'webhook', $3, $4, true, 3),
+           ($5, 1, $2, 'Saved Syslog', 'syslog', $6, '{}', true, 3)"#,
+    )
+    .bind(export_id)
+    .bind(project_id)
+    .bind(json!({ "url": orig_url, "headerName": "Authorization" }))
+    .bind(&stored_secrets)
+    .bind(syslog_export_id)
+    .bind(json!({ "host": "127.0.0.1", "port": 6514, "protocol": "tcp" }))
+    .execute(&pool)
+    .await?;
+
+    let store = Arc::new(PgGovernanceStore::new(pool.clone(), ch, None));
+    store.set_backup_env(EnvSource::from_pairs([("ENCRYPTION_SECRET", enc_secret)]));
+    store.set_webhook_ssrf_policy(SsrfPolicy {
+        allowlist: [AllowlistEntry::parse(&addr.ip().to_string())]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ..SsrfPolicy::default()
+    });
+
+    let ids = Identities::new();
+    let pid_str = ids.known_project(&project_id.to_string());
+    let plain_member = ids.member(pid_str, &["ProjectMember", "ReadMonitor"])?;
+    let owner = ids.member(pid_str, &["ProjectOwner"])?;
+    let admin_user_id = Uuid::new_v4().to_string();
+    ids.grant(&admin_user_id, pid_str, &["ProjectOwner"])?;
+    let master_admin_member = ids.session_of(&admin_user_id, true)?;
+
+    // Read-only MCP delegation credential with ProjectOwner role in the project.
+    let ro_user_id = Uuid::new_v4().to_string();
+    ids.grant(&ro_user_id, pid_str, &["ProjectOwner"])?;
+    ids.resolver().add_mcp_token(
+        "ro-audit-export-token",
+        McpDelegationClaims {
+            grant_id: Uuid::new_v4().to_string(),
+            client_id: "mcp-ro".to_string(),
+            client_name: "MCP RO".to_string(),
+            user_id: ro_user_id,
+            project_id: pid_str.to_string(),
+            can_write: false,
+        },
+    );
+    let ro_mcp: Header = (HEADER_MCP_DELEGATION, "ro-audit-export-token");
+
+    let cloud_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: true,
+        license: make_license_provider(false, false)?,
+        internal_service_secret: "sec".to_string(),
+        store: store.clone(),
+    });
+    let ae = build_pg_audit_export_router(cloud_state.clone(), ids.auth());
+
+    // 1. Non-admin project member is refused on BOTH /test and /entries-lost-at (422).
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[plain_member, tenant(pid_str)],
+            Some(json!({ "exportId": export_id.to_string() })),
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[plain_member, tenant(pid_str)],
+            Some(json!({ "exportId": export_id.to_string() })),
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // 2. Read-only MCP credential is refused on /test (422) but allowed on /entries-lost-at (200).
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[ro_mcp, tenant(pid_str)],
+            Some(json!({ "exportId": export_id.to_string() })),
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (ro_lost_st, ro_lost_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/entries-lost-at",
+        &[ro_mcp, tenant(pid_str)],
+        Some(json!({ "exportId": export_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(ro_lost_st, StatusCode::OK);
+    assert!(ro_lost_body["readAt"].is_string());
+
+    // 3. Cloud Free plan blocks /test with 402 PaymentRequired, while /entries-lost-at remains readable.
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[owner, tenant(pid_str)],
+            Some(json!({ "exportId": export_id.to_string() })),
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[owner, tenant(pid_str)],
+            Some(json!({ "exportId": export_id.to_string() })),
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // Master admin bypasses project plan/role checks on /test.
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[master_admin_member, tenant(pid_str)],
+            Some(json!({ "exportId": export_id.to_string() })),
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    orig_headers.lock().clear();
+
+    // 4. Unpaid subscription blocks /test and /entries-lost-at with 402 PaymentRequired.
+    ids.resolver().add_project(ProjectAuthState {
+        project_id: pid_str.to_string(),
+        is_blocked: false,
+        current_plan: Some(ou_db_pg::PlanType::Enterprise),
+        is_subscription_unpaid: true,
+        requires_sso: false,
+    });
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[owner, tenant(pid_str)],
+            Some(json!({ "exportId": export_id.to_string() })),
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[owner, tenant(pid_str)],
+            Some(json!({ "exportId": export_id.to_string() })),
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+
+    // 5. Upgrade project to paid Enterprise plan -> /test is allowed.
+    ids.resolver().add_project(ProjectAuthState {
+        project_id: pid_str.to_string(),
+        is_blocked: false,
+        current_plan: Some(ou_db_pg::PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    sqlx::query(r#"UPDATE "Project" SET "planName" = 'Enterprise' WHERE _id = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+    // 6. Secret exfiltration prevention: overriding `config.url` drops stored secrets!
+    let (evil_st, evil_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/test",
+        &[owner, tenant(pid_str)],
+        Some(json!({
+            "exportId": export_id.to_string(),
+            "config": { "url": evil_url },
+        })),
+    )
+    .await?;
+    assert_eq!(evil_st, StatusCode::OK);
+    assert_eq!(evil_body["isSuccessful"], json!(true));
+    let seen_evil = evil_headers.lock().clone();
+    assert_eq!(seen_evil.len(), 1);
+    assert!(
+        seen_evil[0].0.is_none() && seen_evil[0].1.is_none(),
+        "overriding config.url must NEVER transmit stored Authorization or signingSecret: {seen_evil:?}"
+    );
+
+    // Testing the unchanged target URL keeps using stored secrets cleanly.
+    let (same_st, same_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/test",
+        &[owner, tenant(pid_str)],
+        Some(json!({
+            "exportId": export_id.to_string(),
+            "config": { "url": orig_url },
+        })),
+    )
+    .await?;
+    assert_eq!(same_st, StatusCode::OK);
+    assert_eq!(same_body["isSuccessful"], json!(true));
+    let seen_orig = orig_headers.lock().clone();
+    assert_eq!(seen_orig.len(), 1);
+    assert_eq!(
+        seen_orig[0].0.as_deref(),
+        Some("Bearer top-secret-siem-token")
+    );
+    assert!(seen_orig[0]
+        .1
+        .as_deref()
+        .is_some_and(|s| s.starts_with("sha256=")));
+
+    // Non-string numeric target override (`port`) also triggers target-change comparison cleanly.
+    let (syslog_st, syslog_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/test",
+        &[owner, tenant(pid_str)],
+        Some(json!({
+            "exportId": syslog_export_id.to_string(),
+            "config": { "port": 1 },
+        })),
+    )
+    .await?;
+    assert_eq!(syslog_st, StatusCode::OK);
+    assert_eq!(syslog_body["isSuccessful"], json!(false));
+
+    // 7. Destination delivery failure (HTTP 500 from webhook) returns HTTP 200 with isSuccessful: false.
+    let (fail_st, fail_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/test",
+        &[owner, tenant(pid_str)],
+        Some(json!({
+            "destinationType": "webhook",
+            "config": { "url": fail_url },
+        })),
+    )
+    .await?;
+    assert_eq!(fail_st, StatusCode::OK);
+    assert_eq!(fail_body["isSuccessful"], json!(false));
+    assert!(fail_body["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("500")));
+
+    srv.abort();
     Ok(())
 }

@@ -1683,20 +1683,10 @@ fn compile_scalar_column_filter(
                         ));
                     }
                     ObjectType::OnWatchlist | ObjectType::NotOnWatchlist => {
-                        let raw_id = map.get("value").and_then(Value::as_str).ok_or_else(|| {
-                            DbError::BadData(format!("{tag} requires a watchlist UUID string."))
-                        })?;
-                        let wl_id = validate_uuid(raw_id)?;
-                        let sub = binder.next_alias("wl");
-                        let p = binder.push(SqlParam::Uuid(wl_id));
-                        let exists = format!(
-                            "EXISTS (SELECT 1 FROM \"SecurityWatchlistItem\" {sub} WHERE {sub}.\"securityWatchlistId\" = {p} AND {sub}.\"deletedAt\" IS NULL AND LOWER(CAST({col_ref} AS TEXT)) = LOWER({sub}.\"value\"))"
-                        );
-                        return if op == ObjectType::NotOnWatchlist {
-                            Ok(format!("({col_ref} IS NULL OR NOT {exists})"))
-                        } else {
-                            Ok(exists)
-                        };
+                        return Err(DbError::BadData(
+                            "A watchlist is matched only in a search of security events."
+                                .to_string(),
+                        ));
                     }
                     // Typed wire scalar wrappers (ObjectID, Name, Email, DateTime, Port, etc.) fall through to equality!
                     _ => {}
