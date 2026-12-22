@@ -513,17 +513,29 @@ pub(super) async fn set_teams_recorded_meeting_options(
 
 /// Creates a Microsoft Teams meeting on its organizer's calendar with recording and
 /// transcription enabled (`MicrosoftTeamsMeetingClient.createCalendarMeeting`, `#14888`).
-#[allow(clippy::too_many_arguments)]
+pub(super) struct TeamsCalendarMeetingParams<'a> {
+    pub(super) graph_origin: &'a str,
+    pub(super) access_token: &'a str,
+    pub(super) organizer: &'a TeamsOrganizer,
+    pub(super) lobby_bypass: Option<&'a str>,
+    pub(super) request: &'a VideoCallMeetingRequest,
+    pub(super) lookup_delay: Duration,
+    pub(super) connection_name: Option<String>,
+}
+
 pub(super) async fn create_teams_calendar_meeting(
     client: &reqwest::Client,
-    graph_origin: &str,
-    access_token: &str,
-    organizer: &TeamsOrganizer,
-    lobby_bypass: Option<&str>,
-    request: &VideoCallMeetingRequest,
-    lookup_delay: Duration,
-    connection_name: Option<String>,
+    params: TeamsCalendarMeetingParams<'_>,
 ) -> Result<CreatedVideoCall, VideoCallNotRecorded> {
+    let TeamsCalendarMeetingParams {
+        graph_origin,
+        access_token,
+        organizer,
+        lobby_bypass,
+        request,
+        lookup_delay,
+        connection_name,
+    } = params;
     let start_time = Utc::now();
     let end_time = start_time + MEETING_LENGTH;
     let to_graph_dt = |dt: DateTime<Utc>| dt.format("%Y-%m-%dT%H:%M:%S").to_string();
@@ -809,13 +821,15 @@ mod providers_unit_tests {
         .is_err_and(|e| e.message.contains("did not answer")));
         assert!(create_teams_calendar_meeting(
             &client,
-            "http://127.0.0.1:1",
-            "tok",
-            &organizer,
-            None,
-            &req,
-            Duration::ZERO,
-            None,
+            TeamsCalendarMeetingParams {
+                graph_origin: "http://127.0.0.1:1",
+                access_token: "tok",
+                organizer: &organizer,
+                lobby_bypass: None,
+                request: &req,
+                lookup_delay: Duration::ZERO,
+                connection_name: None,
+            },
         )
         .await
         .is_err_and(|e| e.message.contains("did not answer")));
@@ -905,13 +919,15 @@ mod providers_unit_tests {
         // Calendar event returned without id
         assert!(create_teams_calendar_meeting(
             &client,
-            &base,
-            "tok",
-            &organizer,
-            None,
-            &req,
-            Duration::ZERO,
-            None,
+            TeamsCalendarMeetingParams {
+                graph_origin: &base,
+                access_token: "tok",
+                organizer: &organizer,
+                lobby_bypass: None,
+                request: &req,
+                lookup_delay: Duration::ZERO,
+                connection_name: None,
+            },
         )
         .await
         .is_err_and(|e| e.message.contains("returned no event")));
@@ -920,13 +936,15 @@ mod providers_unit_tests {
         mode.store(1, Ordering::SeqCst);
         assert!(create_teams_calendar_meeting(
             &client,
-            &base,
-            "tok",
-            &organizer,
-            None,
-            &req,
-            Duration::ZERO,
-            None,
+            TeamsCalendarMeetingParams {
+                graph_origin: &base,
+                access_token: "tok",
+                organizer: &organizer,
+                lobby_bypass: None,
+                request: &req,
+                lookup_delay: Duration::ZERO,
+                connection_name: None,
+            },
         )
         .await
         .is_err_and(|e| e.message.contains("Microsoft Teams license")));

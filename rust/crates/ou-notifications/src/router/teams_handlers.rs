@@ -154,17 +154,27 @@ fn teams_note_card(kind: ChatRecordKind, record_id: Uuid) -> Value {
 /// The card a Teams note press is answered with: the Add Note card, opened only for somebody
 /// who could save what they type; or the note saved on the record as the member who pressed
 /// Submit, and what came of it.
-#[allow(clippy::too_many_arguments)]
+struct TeamsNoteAction<'a> {
+    workspace: ChatWorkspace<'a>,
+    teams_user_id: &'a str,
+    target: (TeamsNoteStep, ChatRecordKind, &'static str),
+    action_val: &'a str,
+    press: &'a Map<String, Value>,
+}
+
 async fn answer_teams_note(
     state: &NotificationRouterState,
     pool: &PgPool,
     service: &PgService,
-    workspace: ChatWorkspace<'_>,
-    teams_user_id: &str,
-    (step, kind, note_table): (TeamsNoteStep, ChatRecordKind, &'static str),
-    action_val: &str,
-    press: &Map<String, Value>,
+    action: TeamsNoteAction<'_>,
 ) -> Result<Value, ChatRefusal> {
+    let TeamsNoteAction {
+        workspace,
+        teams_user_id,
+        target: (step, kind, note_table),
+        action_val,
+        press,
+    } = action;
     let record_id = Uuid::try_parse(action_val.trim()).map_err(|_| {
         ChatRefusal::Said(format!("Unable to add note: missing {} id.", kind.noun()))
     })?;
@@ -243,15 +253,18 @@ async fn answer_teams_press(
         };
     }
     if is_approval_action(action_id) {
+        let ticked = teams_ticked_fields(&Value::Object(press.clone()));
         let pressed = press_playbook_approval(
             state,
             pool,
-            workspace,
-            teams_user_id,
-            action_id,
-            action_val,
-            &teams_ticked_fields(&Value::Object(press.clone())),
-            PressedIn::MicrosoftTeams,
+            PlaybookApprovalPress {
+                workspace,
+                chat_user_id: teams_user_id,
+                action_id,
+                value: action_val,
+                ticked: &ticked,
+                pressed_in: PressedIn::MicrosoftTeams,
+            },
         )
         .await;
         return match pressed {
@@ -283,11 +296,13 @@ async fn answer_teams_press(
             state,
             pool,
             service,
-            workspace,
-            teams_user_id,
-            note,
-            action_val,
-            press,
+            TeamsNoteAction {
+                workspace,
+                teams_user_id,
+                target: note,
+                action_val,
+                press,
+            },
         )
         .await
         .unwrap_or_else(|refusal| teams_text_card(&refusal.text(workspace)));
@@ -976,13 +991,15 @@ pub(crate) async fn handle_microsoft_bot_messages(
             answer_teams_message(
                 &state,
                 pool,
-                workspace,
-                &activity,
-                service_url,
-                conversation_id,
-                conv_type,
-                teams_user_id,
-                project_id,
+                TeamsMessageEvent {
+                    workspace,
+                    activity: &activity,
+                    service_url,
+                    conversation_id,
+                    conv_type,
+                    teams_user_id,
+                    project_id,
+                },
             )
             .await;
         }
@@ -1116,18 +1133,30 @@ async fn teams_graph_token_for_project(
 
 /// Answers a typed Microsoft Teams message (`personal` chat, `groupChat`, or `channel` mention)
 /// with OneUptime AI (`MicrosoftTeams.answerObservabilityQuestion`, `#15091`).
-#[allow(clippy::too_many_arguments)]
+struct TeamsMessageEvent<'a> {
+    workspace: ChatWorkspace<'a>,
+    activity: &'a Value,
+    service_url: Option<&'a str>,
+    conversation_id: &'a str,
+    conv_type: &'a str,
+    teams_user_id: &'a str,
+    project_id: Option<Uuid>,
+}
+
 async fn answer_teams_message(
     state: &NotificationRouterState,
     pool: &PgPool,
-    workspace: ChatWorkspace<'_>,
-    activity: &Value,
-    service_url: Option<&str>,
-    conversation_id: &str,
-    conv_type: &str,
-    teams_user_id: &str,
-    project_id: Option<Uuid>,
+    event: TeamsMessageEvent<'_>,
 ) {
+    let TeamsMessageEvent {
+        workspace,
+        activity,
+        service_url,
+        conversation_id,
+        conv_type,
+        teams_user_id,
+        project_id,
+    } = event;
     let Some(_) = project_id else {
         return;
     };
