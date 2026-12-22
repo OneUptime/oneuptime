@@ -58,7 +58,13 @@ pub(super) async fn eval_rich_call(
         return Ok(res);
     }
 
-    if let Some(res) = eval_math_and_time_call(ctx, name, &lower, args, eval_timestamps_ms).await? {
+    if let Some(res) = eval_math_call(ctx, name, &lower, args, eval_timestamps_ms).await? {
+        return Ok(res);
+    }
+
+    if let Some(res) =
+        eval_time_and_absent_call(ctx, name, &lower, args, eval_timestamps_ms).await?
+    {
         return Ok(res);
     }
 
@@ -313,7 +319,7 @@ async fn eval_range_call(
     Ok(None)
 }
 
-async fn eval_math_and_time_call(
+async fn eval_math_call(
     ctx: &EvalContext<'_>,
     name: &str,
     lower: &str,
@@ -488,6 +494,16 @@ async fn eval_math_and_time_call(
         return Ok(Some(EvalValue::Vector(series)));
     }
 
+    Ok(None)
+}
+
+async fn eval_time_and_absent_call(
+    ctx: &EvalContext<'_>,
+    name: &str,
+    lower: &str,
+    args: &[RichPromExpr],
+    eval_timestamps_ms: &[i64],
+) -> Result<Option<EvalValue>, PromEvalError> {
     if lower == "absent" {
         if args.len() != 1 {
             return Err(PromEvalError::BadData(

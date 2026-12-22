@@ -619,6 +619,253 @@ fn format_connection_json(
     Value::Object(obj)
 }
 
+struct AppsDiagnosticsCtx<'a> {
+    st: &'a AnalyticsApiState,
+    qs: &'a QuerySettings,
+    project_id: &'a str,
+    span_filter: &'a TelemetryServiceFilter,
+    log_filter: Option<&'a TelemetryServiceFilter>,
+    tool_service_ids: &'a HashSet<String>,
+    recent_start: DateTime<Utc>,
+    range_from: DateTime<Utc>,
+    now: DateTime<Utc>,
+    has_window: bool,
+}
+
+async fn build_apps_diagnostics_json(ctx: &AppsDiagnosticsCtx<'_>, rows: &[AppCallRow]) -> Value {
+    let mut calls_recently = 0u64;
+    let mut calls_in_window = 0u64;
+    let mut answers_recently = 0u64;
+    let mut answers_with_content = 0u64;
+    let mut newest_at_ms = 0i64;
+    let mut svc_map: HashMap<String, (u64, i64)> = HashMap::new();
+    let mut prov_map: HashMap<String, u64> = HashMap::new();
+
+    for row in rows {
+        if ctx
+            .tool_service_ids
+            .contains(&row.service_id.to_ascii_lowercase())
+        {
+            continue;
+        }
+        calls_recently = calls_recently.saturating_add(row.calls_recently);
+        calls_in_window = calls_in_window.saturating_add(row.calls_in_window);
+        answers_recently = answers_recently.saturating_add(row.answers_recently);
+        answers_with_content = answers_with_content.saturating_add(row.answers_with_content);
+        newest_at_ms = newest_at_ms.max(row.newest_at_ms);
+
+        if row.calls_recently > 0 && !row.service_id.is_empty() {
+            let entry = svc_map.entry(row.service_id.clone()).or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(row.calls_recently);
+            entry.1 = entry.1.max(row.newest_at_ms);
+        }
+        if row.calls_recently > 0 {
+            let norm_prov = normalize_llm_provider(&row.provider);
+            *prov_map.entry(norm_prov).or_insert(0) += row.calls_recently;
+        }
+    }
+
+    let app_calls_in_range = calls_recently.saturating_add(calls_in_window);
+    let tool_ids_vec: Vec<String> = ctx.tool_service_ids.iter().cloned().collect();
+    let db = ctx.st.client.database();
+
+    let newest_before_fut = async {
+        if newest_at_ms > 0 || ctx.span_filter.denies_all() {
+            return 0i64;
+        }
+        let stmt = build_newest_call_statement(
+            db,
+            ctx.project_id,
+            ctx.span_filter,
+            ctx.range_from,
+            &tool_ids_vec,
+        );
+        ctx.st
+            .client
+            .query_statement_json_values(&stmt, ctx.qs)
+            .await
+            .ok()
+            .and_then(|r| r.first().and_then(|o| json_to_i64(o.get("atMs"))))
+            .unwrap_or(0)
+    };
+
+    let uninstrumented_fut = async {
+        if app_calls_in_range > 0 || ctx.span_filter.denies_all() {
+            return None;
+        }
+        let stmt = build_uninstrumented_statement(db, ctx.project_id, ctx.span_filter, ctx.now);
+        let rows = ctx
+            .st
+            .client
+            .query_statement_json_values(&stmt, ctx.qs)
+            .await
+            .ok()?;
+        let items: Vec<Value> = rows
+            .iter()
+            .filter_map(Value::as_object)
+            .filter_map(|o| {
+                let host = o.get("host").and_then(Value::as_str).unwrap_or("");
+                let provider = llm_provider_of_host(host);
+                let calls = json_to_u64(o.get("calls"));
+                if provider.is_empty() || calls == 0 {
+                    return None;
+                }
+                Some(json!({
+                    "serviceId": o.get("serviceId").and_then(Value::as_str).unwrap_or(""),
+                    "host": host,
+                    "provider": provider,
+                    "calls": calls,
+                }))
+            })
+            .take(LLM_SETUP_CHECK_MAX_LIST)
+            .collect();
+        Some(items)
+    };
+
+    let content_logs_fut = async {
+        if answers_recently == 0 || answers_with_content > 0 {
+            return None;
+        }
+        let lf = ctx.log_filter?;
+        let stmt =
+            build_content_in_logs_statement(db, ctx.project_id, lf, ctx.recent_start, ctx.now);
+        let rows = ctx
+            .st
+            .client
+            .query_statement_json_values(&stmt, ctx.qs)
+            .await
+            .ok()?;
+        Some(has_content_in_log_rows(&rows))
+    };
+
+    let (newest_before_ms, uninstrumented, content_in_logs) =
+        tokio::join!(newest_before_fut, uninstrumented_fut, content_logs_fut);
+
+    let mut services: Vec<(String, u64, i64)> = svc_map
+        .into_iter()
+        .map(|(sid, (c, ms))| (sid, c, ms))
+        .collect();
+    services.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let services_json: Vec<Value> = services
+        .into_iter()
+        .take(LLM_SETUP_CHECK_MAX_LIST)
+        .map(|(sid, calls, ms)| {
+            json!({
+                "serviceId": sid,
+                "calls": calls,
+                "newestAt": ms_to_iso(ms),
+            })
+        })
+        .collect();
+
+    let mut providers: Vec<(String, u64)> = prov_map.into_iter().collect();
+    providers.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let providers_json: Vec<Value> = providers
+        .into_iter()
+        .take(LLM_SETUP_CHECK_MAX_LIST)
+        .map(|(name, calls)| json!({ "name": name, "calls": calls }))
+        .collect();
+
+    json!({
+        "callsInWindow": ctx.has_window.then_some(calls_in_window),
+        "callsRecently": calls_recently,
+        "newestCallAt": ms_to_iso(newest_at_ms.max(newest_before_ms)),
+        "services": services_json,
+        "providers": providers_json,
+        "answersRecently": answers_recently,
+        "answersWithContent": answers_with_content,
+        "contentInLogs": content_in_logs,
+        "uninstrumented": uninstrumented,
+    })
+}
+
+fn format_metrics_summary_json(metric_rows: Option<&[Value]>) -> Value {
+    let Some(rows) = metric_rows else {
+        return Value::Null;
+    };
+    let mut by_source: HashMap<&'static str, (u64, i64)> = HashMap::new();
+    for o in rows.iter().filter_map(Value::as_object) {
+        let name = o.get("name").and_then(Value::as_str).unwrap_or("");
+        let src = metric_source_of(name);
+        let pts = json_to_u64(o.get("points"));
+        let ms = json_to_i64(o.get("newestAtMs")).unwrap_or(0);
+        let entry = by_source.entry(src).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(pts);
+        entry.1 = entry.1.max(ms);
+    }
+    let mut list: Vec<(&'static str, u64, i64)> = by_source
+        .into_iter()
+        .map(|(s, (p, ms))| (s, p, ms))
+        .collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    Value::Array(
+        list.into_iter()
+            .map(|(src, pts, ms)| {
+                json!({
+                    "source": src,
+                    "points": pts,
+                    "newestAt": ms_to_iso(ms),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn format_connections_summary_json(
+    pg_connections: Option<&[PgLlmConnectionRow]>,
+    provider_rows: Option<&[Value]>,
+    app_rows: Option<&[AppCallRow]>,
+    tool_service_ids: &HashSet<String>,
+) -> Value {
+    let mut newest_usage_by_conn: HashMap<String, i64> = HashMap::new();
+    for o in provider_rows
+        .iter()
+        .flat_map(|r| r.iter())
+        .filter_map(Value::as_object)
+    {
+        let cid = o
+            .get("connectionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let ms = json_to_i64(o.get("newestAtMs")).unwrap_or(0);
+        if !cid.is_empty() && ms > 0 {
+            let entry = newest_usage_by_conn.entry(cid).or_insert(0);
+            *entry = (*entry).max(ms);
+        }
+    }
+
+    let mut tool_calls_by_svc: HashMap<String, u64> = HashMap::new();
+    for row in app_rows.iter().flat_map(|r| r.iter()) {
+        let sid = row.service_id.to_ascii_lowercase();
+        if tool_service_ids.contains(&sid) {
+            *tool_calls_by_svc.entry(sid).or_insert(0) += row.calls_recently;
+        }
+    }
+
+    match pg_connections {
+        Some(conns) => Value::Array(
+            conns
+                .iter()
+                .map(|c| {
+                    let newest_ms = newest_usage_by_conn
+                        .get(&c.id.to_ascii_lowercase())
+                        .copied()
+                        .unwrap_or(0);
+                    let tool_calls = app_rows.map(|_| {
+                        c.service_id
+                            .as_deref()
+                            .and_then(|s| tool_calls_by_svc.get(&s.to_ascii_lowercase()).copied())
+                            .unwrap_or(0)
+                    });
+                    format_connection_json(c, newest_ms, tool_calls)
+                })
+                .collect(),
+        ),
+        None => Value::Array(Vec::new()),
+    }
+}
+
 pub(in crate::telemetry_api) async fn llm_setup_check(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
@@ -752,220 +999,31 @@ pub(in crate::telemetry_api) async fn llm_setup_check(
 
     // Secondary probes conditioned on `app_rows` (only run when needed!).
     let apps_json = if let Some(ref rows) = app_rows {
-        let mut calls_recently = 0u64;
-        let mut calls_in_window = 0u64;
-        let mut answers_recently = 0u64;
-        let mut answers_with_content = 0u64;
-        let mut newest_at_ms = 0i64;
-        let mut svc_map: HashMap<String, (u64, i64)> = HashMap::new();
-        let mut prov_map: HashMap<String, u64> = HashMap::new();
-
-        for row in rows {
-            if tool_service_ids.contains(&row.service_id.to_ascii_lowercase()) {
-                continue;
-            }
-            calls_recently = calls_recently.saturating_add(row.calls_recently);
-            calls_in_window = calls_in_window.saturating_add(row.calls_in_window);
-            answers_recently = answers_recently.saturating_add(row.answers_recently);
-            answers_with_content = answers_with_content.saturating_add(row.answers_with_content);
-            newest_at_ms = newest_at_ms.max(row.newest_at_ms);
-
-            if row.calls_recently > 0 && !row.service_id.is_empty() {
-                let entry = svc_map.entry(row.service_id.clone()).or_insert((0, 0));
-                entry.0 = entry.0.saturating_add(row.calls_recently);
-                entry.1 = entry.1.max(row.newest_at_ms);
-            }
-            if row.calls_recently > 0 {
-                let norm_prov = normalize_llm_provider(&row.provider);
-                *prov_map.entry(norm_prov).or_insert(0) += row.calls_recently;
-            }
-        }
-
-        let app_calls_in_range = calls_recently.saturating_add(calls_in_window);
-        let tool_ids_vec: Vec<String> = tool_service_ids.iter().cloned().collect();
-
-        let newest_before_fut = async {
-            if newest_at_ms > 0 || span_filter.denies_all() {
-                return 0i64;
-            }
-            let stmt = build_newest_call_statement(
-                db,
-                &project_id,
-                &span_filter,
-                range_from,
-                &tool_ids_vec,
-            );
-            st.client
-                .query_statement_json_values(&stmt, &qs)
-                .await
-                .ok()
-                .and_then(|r| r.first().and_then(|o| json_to_i64(o.get("atMs"))))
-                .unwrap_or(0)
+        let apps_ctx = AppsDiagnosticsCtx {
+            st: &st,
+            qs: &qs,
+            project_id: &project_id,
+            span_filter: &span_filter,
+            log_filter: log_filter.as_ref(),
+            tool_service_ids: &tool_service_ids,
+            recent_start,
+            range_from,
+            now,
+            has_window: window.is_some(),
         };
-
-        let uninstrumented_fut = async {
-            if app_calls_in_range > 0 || span_filter.denies_all() {
-                return None;
-            }
-            let stmt = build_uninstrumented_statement(db, &project_id, &span_filter, now);
-            let rows = st
-                .client
-                .query_statement_json_values(&stmt, &qs)
-                .await
-                .ok()?;
-            let items: Vec<Value> = rows
-                .iter()
-                .filter_map(Value::as_object)
-                .filter_map(|o| {
-                    let host = o.get("host").and_then(Value::as_str).unwrap_or("");
-                    let provider = llm_provider_of_host(host);
-                    let calls = json_to_u64(o.get("calls"));
-                    if provider.is_empty() || calls == 0 {
-                        return None;
-                    }
-                    Some(json!({
-                        "serviceId": o.get("serviceId").and_then(Value::as_str).unwrap_or(""),
-                        "host": host,
-                        "provider": provider,
-                        "calls": calls,
-                    }))
-                })
-                .take(LLM_SETUP_CHECK_MAX_LIST)
-                .collect();
-            Some(items)
-        };
-
-        let content_logs_fut = async {
-            if answers_recently == 0 || answers_with_content > 0 {
-                return None;
-            }
-            let lf = log_filter.as_ref()?;
-            let stmt = build_content_in_logs_statement(db, &project_id, lf, recent_start, now);
-            let rows = st
-                .client
-                .query_statement_json_values(&stmt, &qs)
-                .await
-                .ok()?;
-            Some(has_content_in_log_rows(&rows))
-        };
-
-        let (newest_before_ms, uninstrumented, content_in_logs) =
-            tokio::join!(newest_before_fut, uninstrumented_fut, content_logs_fut);
-
-        let mut services: Vec<(String, u64, i64)> = svc_map
-            .into_iter()
-            .map(|(sid, (c, ms))| (sid, c, ms))
-            .collect();
-        services.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let services_json: Vec<Value> = services
-            .into_iter()
-            .take(LLM_SETUP_CHECK_MAX_LIST)
-            .map(|(sid, calls, ms)| {
-                json!({
-                    "serviceId": sid,
-                    "calls": calls,
-                    "newestAt": ms_to_iso(ms),
-                })
-            })
-            .collect();
-
-        let mut providers: Vec<(String, u64)> = prov_map.into_iter().collect();
-        providers.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let providers_json: Vec<Value> = providers
-            .into_iter()
-            .take(LLM_SETUP_CHECK_MAX_LIST)
-            .map(|(name, calls)| json!({ "name": name, "calls": calls }))
-            .collect();
-
-        json!({
-            "callsInWindow": window.map(|_| calls_in_window),
-            "callsRecently": calls_recently,
-            "newestCallAt": ms_to_iso(newest_at_ms.max(newest_before_ms)),
-            "services": services_json,
-            "providers": providers_json,
-            "answersRecently": answers_recently,
-            "answersWithContent": answers_with_content,
-            "contentInLogs": content_in_logs,
-            "uninstrumented": uninstrumented,
-        })
+        build_apps_diagnostics_json(&apps_ctx, rows).await
     } else {
         Value::Null
     };
 
-    let metrics_json = if let Some(rows) = metric_rows {
-        let mut by_source: HashMap<&'static str, (u64, i64)> = HashMap::new();
-        for o in rows.iter().filter_map(Value::as_object) {
-            let name = o.get("name").and_then(Value::as_str).unwrap_or("");
-            let src = metric_source_of(name);
-            let pts = json_to_u64(o.get("points"));
-            let ms = json_to_i64(o.get("newestAtMs")).unwrap_or(0);
-            let entry = by_source.entry(src).or_insert((0, 0));
-            entry.0 = entry.0.saturating_add(pts);
-            entry.1 = entry.1.max(ms);
-        }
-        let mut list: Vec<(&'static str, u64, i64)> = by_source
-            .into_iter()
-            .map(|(s, (p, ms))| (s, p, ms))
-            .collect();
-        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        Value::Array(
-            list.into_iter()
-                .map(|(src, pts, ms)| {
-                    json!({
-                        "source": src,
-                        "points": pts,
-                        "newestAt": ms_to_iso(ms),
-                    })
-                })
-                .collect(),
-        )
-    } else {
-        Value::Null
-    };
+    let metrics_json = format_metrics_summary_json(metric_rows.as_deref());
 
-    let mut newest_usage_by_conn: HashMap<String, i64> = HashMap::new();
-    for o in provider_rows.iter().flatten().filter_map(Value::as_object) {
-        let cid = o
-            .get("connectionId")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let ms = json_to_i64(o.get("newestAtMs")).unwrap_or(0);
-        if !cid.is_empty() && ms > 0 {
-            let entry = newest_usage_by_conn.entry(cid).or_insert(0);
-            *entry = (*entry).max(ms);
-        }
-    }
-
-    let mut tool_calls_by_svc: HashMap<String, u64> = HashMap::new();
-    for row in app_rows.iter().flatten() {
-        let sid = row.service_id.to_ascii_lowercase();
-        if tool_service_ids.contains(&sid) {
-            *tool_calls_by_svc.entry(sid).or_insert(0) += row.calls_recently;
-        }
-    }
-
-    let connections_json = match pg_connections {
-        Some(conns) => Value::Array(
-            conns
-                .iter()
-                .map(|c| {
-                    let newest_ms = newest_usage_by_conn
-                        .get(&c.id.to_ascii_lowercase())
-                        .copied()
-                        .unwrap_or(0);
-                    let tool_calls = app_rows.as_ref().map(|_| {
-                        c.service_id
-                            .as_deref()
-                            .and_then(|s| tool_calls_by_svc.get(&s.to_ascii_lowercase()).copied())
-                            .unwrap_or(0)
-                    });
-                    format_connection_json(c, newest_ms, tool_calls)
-                })
-                .collect(),
-        ),
-        None => Value::Array(Vec::new()),
-    };
+    let connections_json = format_connections_summary_json(
+        pg_connections.as_deref(),
+        provider_rows.as_deref(),
+        app_rows.as_deref(),
+        &tool_service_ids,
+    );
 
     Ok((
         StatusCode::OK,
