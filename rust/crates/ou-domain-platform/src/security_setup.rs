@@ -1680,3 +1680,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "security_setup_tests.rs"]
+mod security_setup_tests;

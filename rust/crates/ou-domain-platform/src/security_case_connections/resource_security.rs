@@ -1557,3 +1557,7 @@ pub fn object_of(row: &PgRow, key: &str) -> Map<String, Value> {
         .cloned()
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "resource_security_tests.rs"]
+mod resource_security_tests;
