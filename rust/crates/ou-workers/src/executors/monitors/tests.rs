@@ -506,6 +506,18 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
     )
     .await?;
 
+    let owner_user_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "User" (version, email, name, slug, "isMasterAdmin")
+           VALUES (1, $1, 'Template Owner', $2, true) RETURNING _id"#,
+    )
+    .bind(format!(
+        "tpl-owner-{}@example.test",
+        Uuid::new_v4().simple()
+    ))
+    .bind(format!("tpl-owner-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
     // 1. Link change with applyTemplateSettings=true + invalid monitorId + missing monitorId + type-mismatch monitor!
     let link_change_id = Uuid::new_v4();
     let missing_mon_id = Uuid::new_v4();
@@ -518,6 +530,7 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
             "projectId": project_id,
             "monitorTemplateId": tpl_id,
             "monitorTemplateName": "Web Health",
+            "createdByUserId": owner_user_id,
             "status": "Queued",
             "settings": { "kind": "link", "applyTemplateSettings": true },
             "monitorIds": [web_mon_id.to_string(), ping_mon_id.to_string(), missing_mon_id.to_string(), "bad-uuid"],
@@ -545,8 +558,8 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
     .await?;
     assert_eq!(status, "Completed");
     assert_eq!(progress["changed"], 1);
-    assert_eq!(progress["skipped"], 1);
-    assert_eq!(progress["failed"], 2);
+    assert_eq!(progress["skipped"], 2);
+    assert_eq!(progress["failed"], 1);
     assert_eq!(progress["resolvedIncidents"], 1);
     assert_eq!(progress["resolvedAlerts"], 1);
 
@@ -561,6 +574,7 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
             "projectId": project_id,
             "monitorTemplateId": tpl_id,
             "monitorTemplateName": "Web Health",
+            "createdByUserId": owner_user_id,
             "status": "Queued",
             "settings": { "kind": "unlink", "clearTemplateSettings": true, "deleteTemplateWhenDone": true },
             "monitorIds": [web_mon_id.to_string(), ping_mon_id.to_string()],
@@ -571,12 +585,15 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
     )
     .await?;
     assert!(execute_single_template_change(&deps, unlink_change_id, &JobDeadline::none()).await?);
-    let tpl_deleted: Option<DateTime<Utc>> =
+    let tpl_row: Option<Option<DateTime<Utc>>> =
         sqlx::query_scalar(r#"SELECT "deletedAt" FROM "MonitorTemplate" WHERE "_id" = $1"#)
             .bind(tpl_id)
-            .fetch_one(&pool)
+            .fetch_optional(&pool)
             .await?;
-    assert!(tpl_deleted.is_some());
+    assert!(
+        tpl_row.is_none() || tpl_row.flatten().is_some(),
+        "MonitorTemplate must be deleted after deleteTemplateWhenDone"
+    );
 
     // 3. Link change targeting now-deleted template -> Failed!
     let missing_tpl_change = Uuid::new_v4();
@@ -588,6 +605,7 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
             "_id": missing_tpl_change,
             "projectId": project_id,
             "monitorTemplateId": tpl_id,
+            "createdByUserId": owner_user_id,
             "status": "Queued",
             "settings": { "kind": "link" },
             "monitorIds": [web_mon_id.to_string()],
@@ -614,6 +632,7 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
         json!({
             "_id": stopped_change,
             "projectId": project_id,
+            "createdByUserId": owner_user_id,
             "status": "Queued",
             "stopRequestedAt": Utc::now().to_rfc3339(),
             "settings": { "kind": "unlink" },
@@ -994,6 +1013,30 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     )
     .await?;
 
+    let pg_service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        pg_service,
+        Arc::new(LocalCacheBackend::new(32)),
+    );
+    let root_actor = TemplateChangeActor::load(&deps, pid, None, Some(Uuid::new_v4()))
+        .await
+        .map_err(std::io::Error::other)?;
+    let owner_user_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "User" (version, email, name, slug, "isMasterAdmin")
+           VALUES (1, $1, 'Template Owner', $2, true) RETURNING _id"#,
+    )
+    .bind(format!(
+        "tpl-owner-{}@example.test",
+        Uuid::new_v4().simple()
+    ))
+    .bind(format!("tpl-owner-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
     let loaded_a = LoadedTemplate {
         id: tpl_a,
         name: "Tpl A".into(),
@@ -1008,7 +1051,8 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     };
     // 1. Link with template=None -> failed; already linked with apply=false -> unchanged; apply=true with no ND binding -> failed.
     let (r_none, _, _) = process_single_monitor_in_template_change(
-        &pool,
+        &deps,
+        &root_actor,
         &TemplateMonitorChangeInput {
             project_id: pid,
             monitor_id_str: &mon_a.to_string(),
@@ -1023,7 +1067,8 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     .await;
     assert_eq!(r_none["outcome"], "failed");
     let (r_unch, _, _) = process_single_monitor_in_template_change(
-        &pool,
+        &deps,
+        &root_actor,
         &TemplateMonitorChangeInput {
             project_id: pid,
             monitor_id_str: &mon_a.to_string(),
@@ -1038,7 +1083,8 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     .await;
     assert_eq!(r_unch["outcome"], "unchanged");
     let (r_nd_fail, _, _) = process_single_monitor_in_template_change(
-        &pool,
+        &deps,
+        &root_actor,
         &TemplateMonitorChangeInput {
             project_id: pid,
             monitor_id_str: &mon_a.to_string(),
@@ -1055,7 +1101,8 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
 
     // 2. Unlink: different template -> skipped; not linked -> unchanged; empty template_name fallback lookup.
     let (r_diff, _, _) = process_single_monitor_in_template_change(
-        &pool,
+        &deps,
+        &root_actor,
         &TemplateMonitorChangeInput {
             project_id: pid,
             monitor_id_str: &mon_a.to_string(),
@@ -1070,7 +1117,8 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     .await;
     assert_eq!(r_diff["outcome"], "skipped");
     let (r_un_unch, _, _) = process_single_monitor_in_template_change(
-        &pool,
+        &deps,
+        &root_actor,
         &TemplateMonitorChangeInput {
             project_id: pid,
             monitor_id_str: &mon_unlinked.to_string(),
@@ -1085,7 +1133,8 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     .await;
     assert_eq!(r_un_unch["outcome"], "unchanged");
     let (r_un_ok, _, _) = process_single_monitor_in_template_change(
-        &pool,
+        &deps,
+        &root_actor,
         &TemplateMonitorChangeInput {
             project_id: pid,
             monitor_id_str: &mon_a.to_string(),
@@ -1109,22 +1158,23 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         json!({ "_id": rule_id, "name": "Rule 1", "monitorTemplateId": tpl_a }),
     )
     .await?;
-    assert!(!try_delete_unlinked_template(&pool, pid, tpl_a).await);
+    assert!(!try_delete_unlinked_template(&deps, &root_actor, pid, tpl_a).await);
 
     // 4. try_point_auto_import_rule: missing rule, already pointing, monitors still left on old tpl, 0 monitors left -> repointed, cleared template -> None+msg.
-    let (p_miss, msg_miss) = try_point_auto_import_rule(&pool, pid, Uuid::new_v4(), tpl_b).await;
+    let (p_miss, msg_miss) =
+        try_point_auto_import_rule(&deps, &root_actor, pid, Uuid::new_v4(), tpl_b).await;
     assert!(p_miss.is_none() && msg_miss.is_some());
     assert_eq!(
-        try_point_auto_import_rule(&pool, pid, rule_id, tpl_a).await,
+        try_point_auto_import_rule(&deps, &root_actor, pid, rule_id, tpl_a).await,
         (Some(true), None)
     );
     // Re-point rule_id from tpl_a -> tpl_b when 0 auto-provisioned monitors remain on tpl_a!
     assert_eq!(
-        try_point_auto_import_rule(&pool, pid, rule_id, tpl_b).await,
+        try_point_auto_import_rule(&deps, &root_actor, pid, rule_id, tpl_b).await,
         (Some(true), None)
     );
     // Now tpl_a has no monitors, policies, or rules -> delete succeeds!
-    assert!(try_delete_unlinked_template(&pool, pid, tpl_a).await);
+    assert!(try_delete_unlinked_template(&deps, &root_actor, pid, tpl_a).await);
     // Clear rule's monitorTemplateId -> returns (None, Some(...)).
     sqlx::query(
         r#"UPDATE "NetworkDeviceAutoImportRule" SET "monitorTemplateId" = NULL WHERE "_id" = $1"#,
@@ -1132,19 +1182,11 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     .bind(rule_id)
     .execute(&pool)
     .await?;
-    let (p_clr, msg_clr) = try_point_auto_import_rule(&pool, pid, rule_id, tpl_b).await;
+    let (p_clr, msg_clr) =
+        try_point_auto_import_rule(&deps, &root_actor, pid, rule_id, tpl_b).await;
     assert!(p_clr.is_none() && msg_clr.is_some());
 
     // 5. execute_single_template_change with expired deadline leaves status Running for sweep resume.
-    let pg_service = Arc::new(ou_db_pg::PgService::new(
-        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-        ou_db_pg::PgServiceConfig::default(),
-    ));
-    let deps = ExecutorDeps::new(
-        pool.clone(),
-        pg_service,
-        Arc::new(LocalCacheBackend::new(32)),
-    );
     let dl_change = Uuid::new_v4();
     crate::test_helpers::seed_row(
         &pool,
@@ -1154,6 +1196,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             "_id": dl_change,
             "projectId": pid,
             "monitorTemplateId": tpl_b,
+            "createdByUserId": owner_user_id,
             "status": "Queued",
             "settings": { "kind": "link" },
             "monitorIds": [mon_unlinked.to_string()],
@@ -1342,7 +1385,8 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         auto_dev_id: None,
     };
     let (res_skip, _, _) = apply_unlink_template_from_monitor(
-        &pool,
+        &deps,
+        &root_actor,
         pid,
         loaded_mon.clone(),
         Some(Uuid::new_v4()),
@@ -1353,11 +1397,27 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     assert_eq!(res_skip["outcome"], json!("skipped"));
     let mut unlinked_mon = loaded_mon.clone();
     unlinked_mon.current_template_id = None;
-    let (res_unch, _, _) =
-        apply_unlink_template_from_monitor(&pool, pid, unlinked_mon, Some(tpl_b), "", false).await;
+    let (res_unch, _, _) = apply_unlink_template_from_monitor(
+        &deps,
+        &root_actor,
+        pid,
+        unlinked_mon,
+        Some(tpl_b),
+        "",
+        false,
+    )
+    .await;
     assert_eq!(res_unch["outcome"], json!("unchanged"));
-    let (res_clr, _, _) =
-        apply_unlink_template_from_monitor(&pool, pid, loaded_mon, Some(tpl_b), "", true).await;
+    let (res_clr, _, _) = apply_unlink_template_from_monitor(
+        &deps,
+        &root_actor,
+        pid,
+        loaded_mon,
+        Some(tpl_b),
+        "",
+        true,
+    )
+    .await;
     assert_eq!(res_clr["outcome"], json!("changed"));
 
     // Resolve removed criteria on ClearedOnUnlink with an open Incident + open Alert matching createdCriteriaId!

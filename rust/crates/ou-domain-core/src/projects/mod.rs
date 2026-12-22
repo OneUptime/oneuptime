@@ -640,8 +640,6 @@ pub(super) const NUMBERING_READ_PERMISSIONS: &[&str] = &[
     "ProjectMember",
     "Viewer",
     "ReadProject",
-    "ProjectApiKey",
-    "ProjectUser",
 ];
 
 pub(super) const RETENTION_READ_PERMISSIONS: &[&str] = &[
@@ -650,8 +648,6 @@ pub(super) const RETENTION_READ_PERMISSIONS: &[&str] = &[
     "ProjectMember",
     "Viewer",
     "ReadProject",
-    "ProjectApiKey",
-    "ProjectUser",
 ];
 
 pub(super) const TELEMETRY_RETENTION_READ_PERMISSIONS: &[&str] = &[

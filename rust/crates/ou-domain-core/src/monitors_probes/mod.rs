@@ -27,6 +27,9 @@ pub(super) use crate::monitors_parity::{
     serialize_template_change_view, AutoResolveTemplateIds, CriteriaReplacedBecause,
 };
 pub(super) use crate::probe_valkey;
+pub(super) use crate::shown_image_access::{
+    build_pg_service, enrich_props_for_project, extract_row_uuid, is_access_refusal,
+};
 pub(super) use crate::state::{
     AuditLogEntry, CoreDomainState, GlobalRunnerRecord, MonitorRecord, MonitorStatusRecord,
     MonitorStatusTimelineRow, MonitorTemplateChangeRecord, MonitorTemplateChangeSettings,
@@ -34,9 +37,9 @@ pub(super) use crate::state::{
 };
 pub(super) use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_credential_can_write, assert_credentials_present, assert_master_admin,
-    assert_permitted_in_project, assert_tenant_scoped, authenticate, no_cache_json,
-    parse_json_object, parse_uuid, refused_as, DomainError,
+    assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
+    assert_master_admin, assert_permitted_in_project, assert_tenant_scoped, authenticate,
+    no_cache_json, parse_json_object, parse_uuid, refused_as, DomainError,
 };
 pub(super) use axum::body::Bytes;
 pub(super) use axum::extract::{Path, Query, State};
@@ -56,7 +59,8 @@ pub(super) use ou_db_pg::table_permission::{
     MONITOR_PROBE, MONITOR_STATUS_TIMELINE, MONITOR_TEMPLATE,
 };
 pub(super) use ou_db_pg::{
-    CreateBy, DatabaseRequestType, DbError, InteractionProps, PgService, PlanType,
+    CreateBy, DatabaseRequestType, DbError, DeleteBy, InteractionProps, PgService, PlanType,
+    UpdateBy,
 };
 pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
 pub(super) use ou_workers::executors::monitor_status_follow_up;
@@ -1261,4 +1265,270 @@ pub(super) fn strip_run_screenshots(run: &Value, depth: usize) -> Value {
         out.insert("areScreenshotsOmitted".to_string(), Value::Bool(true));
     }
     Value::Object(out)
+}
+
+const REACHABLE_IDS_PAGE_SIZE: usize = 1_000;
+
+/// Returns the shared `PgService` (with hooks & RBAC) when wired, or constructs one
+/// on `pool` matching the server's encryption secrets and billing flag.
+pub(super) fn pg_service_for_monitors(state: &CoreDomainState, pool: &PgPool) -> Arc<PgService> {
+    if let Some(svc) = state.records.as_ref() {
+        return Arc::clone(svc);
+    }
+    Arc::new(build_pg_service(
+        pool,
+        &state.config.encryption_secret,
+        state.config.previous_encryption_secret.as_deref(),
+        state.config.billing_enabled,
+    ))
+}
+
+/// Target metadata for single-record RBAC reachability checks (`#16555`, `#16543`).
+pub(super) struct RecordReachTarget<'a> {
+    pub(super) table_name: &'static str,
+    pub(super) record_id: &'a str,
+    pub(super) op: DatabaseRequestType,
+    pub(super) fallback_model: &'static ModelPermissions,
+    pub(super) fallback_label_ids: &'a [String],
+}
+
+/// Set of lowercase record IDs a caller may reach for an operation on a table.
+pub(super) enum ReachableIds {
+    /// Root or master-admin caller reaches every row in the project.
+    All,
+    /// PostgreSQL `PgService` evaluated exact label + `Owned` + block predicates.
+    Set(HashSet<String>),
+    /// In-memory unit-test store without PostgreSQL falls back to `may_reach_record`.
+    FallbackInMemory,
+}
+
+impl ReachableIds {
+    pub(super) fn allows_monitor(
+        &self,
+        monitor: &MonitorRecord,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> bool {
+        match self {
+            Self::All => true,
+            Self::Set(ids) => ids.contains(&monitor.id.to_ascii_lowercase()),
+            Self::FallbackInMemory => may_reach_record(&MONITOR, props, op, &monitor.label_ids),
+        }
+    }
+}
+
+/// Checks whether `props` can reach `target` under `PgService` (evaluating BOTH label
+/// scopes AND `PermissionScope::Owned` owner-user/owner-team predicates, plus blocks
+/// and privacy narrowing), falling back to `may_reach_record` only for in-memory test
+/// stores without PostgreSQL (`#16555`).
+pub(super) async fn caller_can_reach_record(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    target: RecordReachTarget<'_>,
+) -> Result<bool, DomainError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(true);
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(may_reach_record(
+            target.fallback_model,
+            props,
+            target.op,
+            target.fallback_label_ids,
+        ));
+    };
+    let table = find_table(target.table_name).ok_or_else(|| {
+        DomainError::Internal(format!("{} table missing from schema.", target.table_name))
+    })?;
+    let Ok(id) = Uuid::parse_str(target.record_id.trim()) else {
+        return Ok(false);
+    };
+    let caller_props = enrich_props_for_project(pool, props, project_id).await?;
+    let service = pg_service_for_monitors(state, pool);
+    let id_select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    match target.op {
+        DatabaseRequestType::Read => {
+            let mut query = Map::new();
+            query.insert(
+                "projectId".to_string(),
+                Value::String(project_id.to_string()),
+            );
+            query.insert("_id".to_string(), Value::String(id.to_string()));
+            let found = service
+                .find_by(
+                    table,
+                    query,
+                    Some(&id_select),
+                    None,
+                    0,
+                    1,
+                    &caller_props,
+                    false,
+                )
+                .await?;
+            Ok(!found.rows.is_empty())
+        }
+        DatabaseRequestType::Update => Ok(service
+            .find_one_updatable_by_id(table, id, &id_select, &caller_props)
+            .await?
+            .is_some()),
+        DatabaseRequestType::Delete => Ok(service
+            .find_one_deletable_by_id(table, id, &id_select, &caller_props)
+            .await?
+            .is_some()),
+        DatabaseRequestType::Create => Ok(may_reach_record(
+            target.fallback_model,
+            props,
+            target.op,
+            target.fallback_label_ids,
+        )),
+    }
+}
+
+/// Computes the set of lowercase record UUIDs in `project_id` that `props` may reach
+/// for `op` on `table_name` via `PgService` (evaluating label scopes, `PermissionScope::Owned`,
+/// blocks, and privacy narrowing identically to CRUD, `#16555`).
+pub(super) async fn reachable_record_ids(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    table_name: &'static str,
+    op: DatabaseRequestType,
+    candidate_ids: Option<&[String]>,
+) -> Result<ReachableIds, DomainError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(ReachableIds::All);
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(ReachableIds::FallbackInMemory);
+    };
+    let table = find_table(table_name)
+        .ok_or_else(|| DomainError::Internal(format!("{table_name} table missing from schema.")))?;
+    let caller_props = enrich_props_for_project(pool, props, project_id).await?;
+    let service = pg_service_for_monitors(state, pool);
+    let id_select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let mut reachable = HashSet::new();
+
+    if let Some(raw_ids) = candidate_ids {
+        let mut parsed_ids = Vec::with_capacity(raw_ids.len());
+        let mut seen = HashSet::new();
+        for raw in raw_ids {
+            if let Ok(u) = Uuid::parse_str(raw.trim()) {
+                let norm = u.to_string();
+                if seen.insert(norm.clone()) {
+                    parsed_ids.push(norm);
+                }
+            }
+        }
+        if parsed_ids.is_empty() {
+            return Ok(ReachableIds::Set(reachable));
+        }
+        for chunk in parsed_ids.chunks(REACHABLE_IDS_PAGE_SIZE) {
+            let id_vals: Vec<Value> = chunk.iter().cloned().map(Value::String).collect();
+            let mut query = Map::new();
+            query.insert(
+                "projectId".to_string(),
+                Value::String(project_id.to_string()),
+            );
+            query.insert(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": id_vals }),
+            );
+            let limit = u32::try_from(chunk.len()).unwrap_or(u32::MAX);
+            let rows = match op {
+                DatabaseRequestType::Read => {
+                    service
+                        .find_by(
+                            table,
+                            query,
+                            Some(&id_select),
+                            None,
+                            0,
+                            limit,
+                            &caller_props,
+                            false,
+                        )
+                        .await?
+                        .rows
+                }
+                DatabaseRequestType::Update => {
+                    let mut ub = UpdateBy::new(query, Map::new(), caller_props.clone());
+                    ub.limit = limit;
+                    service
+                        .find_rows_and_hold_update_to_them(table, &mut ub, &id_select)
+                        .await?
+                }
+                DatabaseRequestType::Delete => {
+                    let mut db = DeleteBy::new(query, caller_props.clone());
+                    db.limit = limit;
+                    service
+                        .find_rows_and_hold_delete_to_them(table, &mut db, &id_select)
+                        .await?
+                }
+                DatabaseRequestType::Create => Vec::new(),
+            };
+            for row in rows {
+                if let Some(id_lower) = extract_row_uuid(row.get("_id")) {
+                    reachable.insert(id_lower);
+                }
+            }
+        }
+        return Ok(ReachableIds::Set(reachable));
+    }
+
+    let mut skip: u64 = 0;
+    let limit = u32::try_from(REACHABLE_IDS_PAGE_SIZE).unwrap_or(1_000);
+    loop {
+        let mut query = Map::new();
+        query.insert(
+            "projectId".to_string(),
+            Value::String(project_id.to_string()),
+        );
+        let rows = match op {
+            DatabaseRequestType::Read => {
+                service
+                    .find_by(
+                        table,
+                        query,
+                        Some(&id_select),
+                        None,
+                        skip,
+                        limit,
+                        &caller_props,
+                        false,
+                    )
+                    .await?
+                    .rows
+            }
+            DatabaseRequestType::Update => {
+                let mut ub = UpdateBy::new(query, Map::new(), caller_props.clone());
+                ub.skip = skip;
+                ub.limit = limit;
+                service
+                    .find_rows_and_hold_update_to_them(table, &mut ub, &id_select)
+                    .await?
+            }
+            DatabaseRequestType::Delete => {
+                let mut db = DeleteBy::new(query, caller_props.clone());
+                db.skip = skip;
+                db.limit = limit;
+                service
+                    .find_rows_and_hold_delete_to_them(table, &mut db, &id_select)
+                    .await?
+            }
+            DatabaseRequestType::Create => Vec::new(),
+        };
+        let count = rows.len();
+        for row in rows {
+            if let Some(id_lower) = extract_row_uuid(row.get("_id")) {
+                reachable.insert(id_lower);
+            }
+        }
+        if count < REACHABLE_IDS_PAGE_SIZE {
+            break;
+        }
+        skip = skip.saturating_add(u64::from(limit));
+    }
+    Ok(ReachableIds::Set(reachable))
 }

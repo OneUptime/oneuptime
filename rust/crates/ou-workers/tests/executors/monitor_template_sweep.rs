@@ -236,6 +236,43 @@ async fn insert_template_and_monitor(
     Ok((template_id, monitor_id))
 }
 
+async fn insert_owner_user(pool: &PgPool, project_id: Uuid) -> Result<Uuid, sqlx::Error> {
+    let user_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "User" (version, email, name, slug)
+           VALUES (1, $1, 'Project Owner', $2) RETURNING _id"#,
+    )
+    .bind(format!("owner-{}@example.test", Uuid::new_v4().simple()))
+    .bind(format!("owner-{}", Uuid::new_v4().simple()))
+    .fetch_one(pool)
+    .await?;
+    let team_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Team" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Owners', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(format!("owners-{}", Uuid::new_v4().simple()))
+    .fetch_one(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, $1, $2, $3, true)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" (version, "projectId", "teamId", permission, "isBlockPermission")
+           VALUES (1, $1, $2, 'ProjectOwner', false)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .execute(pool)
+    .await?;
+    Ok(user_id)
+}
+
 /// Concurrent `MonitorTemplate:RunTemplateChanges` runs for the same change ID
 /// are serialized by the PostgreSQL advisory lock and `status` guard so exactly
 /// ONE worker claims and executes the rollout, while an active `Running` row
@@ -247,16 +284,18 @@ async fn concurrent_template_change_runs_claim_and_execute_only_once() -> TestRe
     let (deps_a, _) = deps(&pool, Vec::new());
     let (deps_b, _) = deps(&pool, Vec::new());
     let project_id = project(&pool).await?;
+    let owner_id = insert_owner_user(&pool, project_id).await?;
     let (template_id, monitor_id) = insert_template_and_monitor(&pool, project_id).await?;
 
     let change_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "MonitorTemplateChange"
-             (version, "projectId", "monitorTemplateId", "monitorTemplateName", status,
-              settings, "monitorIds", results, progress, "resumeCount")
-           VALUES (1, $1, $2, 'API Template', 'Queued', $3, $4, $5, $6, 0) RETURNING _id"#,
+             (version, "projectId", "monitorTemplateId", "monitorTemplateName", "createdByUserId",
+              status, settings, "monitorIds", results, progress, "resumeCount")
+           VALUES (1, $1, $2, 'API Template', $3, 'Queued', $4, $5, $6, $7, 0) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(template_id)
+    .bind(owner_id)
     .bind(json!({ "kind": "link", "applyTemplateSettings": true }))
     .bind(json!([monitor_id.to_string()]))
     .bind(json!({ "lines": [], "processedCount": 0 }))
@@ -316,15 +355,18 @@ async fn template_change_propagates_monitor_template_label_db_error() -> TestRes
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (deps, _) = deps(&pool, Vec::new());
     let project_id = project(&pool).await?;
+    let owner_id = insert_owner_user(&pool, project_id).await?;
     let (template_id, monitor_id) = insert_template_and_monitor(&pool, project_id).await?;
 
     let change_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "MonitorTemplateChange"
-             (version, "projectId", "monitorTemplateId", status, settings, "monitorIds", results, progress, "resumeCount")
-           VALUES (1, $1, $2, 'Queued', $3, $4, $5, $6, 0) RETURNING _id"#,
+             (version, "projectId", "monitorTemplateId", "createdByUserId",
+              status, settings, "monitorIds", results, progress, "resumeCount")
+           VALUES (1, $1, $2, $3, 'Queued', $4, $5, $6, $7, 0) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(template_id)
+    .bind(owner_id)
     .bind(json!({ "kind": "link", "applyTemplateSettings": true }))
     .bind(json!([monitor_id.to_string()]))
     .bind(json!({ "lines": [], "processedCount": 0 }))
@@ -361,5 +403,182 @@ async fn sweep_never_overwrites_completed_or_cancelled_changes() -> TestResult {
     let _ = run_job(&deps, JOB, JobDeadline::none()).await?;
     assert_eq!(read(&pool, completed_id).await?.status, "Completed");
     assert_eq!(read(&pool, cancelled_id).await?.status, "Cancelled");
+    Ok(())
+}
+
+/// Regression test for `#16543` (`R3-T2-01`):
+/// `MonitorTemplate:RunTemplateChanges` refuses changes with no creator (`createdByUserId`),
+/// refuses changes whose creator lost project membership, and enforces `PermissionScope::Owned`
+/// per-monitor edit RBAC without leaking unowned monitor names.
+#[tokio::test]
+async fn template_change_worker_enforces_creator_membership_and_owned_rbac() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _) = deps(&pool, Vec::new());
+    let project_id = project(&pool).await?;
+    let (template_id, mon_owned) = insert_template_and_monitor(&pool, project_id).await?;
+    let status_id: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentMonitorStatusId" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(mon_owned)
+            .fetch_one(&pool)
+            .await?;
+    let mon_unowned: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+           VALUES (1, $1, 'Secret Unowned Prod', $2, 'Website', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(format!("unowned-{}", Uuid::new_v4().simple()))
+    .bind(status_id)
+    .fetch_one(&pool)
+    .await?;
+
+    // 1. Missing createdByUserId (with no networkAlertPolicyId) fails safely without touching monitors.
+    let no_creator_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplateChange"
+             (version, "projectId", "monitorTemplateId", status, settings, "monitorIds", results, progress, "resumeCount")
+           VALUES (1, $1, $2, 'Queued', '{"kind":"link"}'::jsonb, $3, '{"lines":[],"processedCount":0}'::jsonb, '{"total":1,"processed":0}'::jsonb, 0)
+           RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(template_id)
+    .bind(json!([mon_unowned.to_string()]))
+    .fetch_one(&pool)
+    .await?;
+    run_template_change_job(&deps, project_id, no_creator_id).await?;
+    let failed_no_creator = read(&pool, no_creator_id).await?;
+    assert_eq!(failed_no_creator.status, "Failed");
+    assert!(failed_no_creator
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("no longer in OneUptime"));
+
+    // 2. Owned-scoped EditProjectMonitor user: updates ONLY mon_owned, skips mon_unowned without leaking name.
+    let owned_user: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "User" (version, email, name, slug)
+           VALUES (1, $1, 'Owned User', $2) RETURNING _id"#,
+    )
+    .bind(format!("owned-{}@example.test", Uuid::new_v4().simple()))
+    .bind(format!("owned-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let team_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Team" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Owned Team', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(format!("owned-team-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, $1, $2, $3, true)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .bind(owned_user)
+    .execute(&pool)
+    .await?;
+    for perm in [
+        "ReadProjectMonitor",
+        "EditProjectMonitor",
+        "ReadMonitorTemplate",
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" (version, "projectId", "teamId", permission, "isBlockPermission", scope)
+               VALUES (1, $1, $2, $3, false, 'Owned')"#,
+        )
+        .bind(project_id)
+        .bind(team_id)
+        .bind(perm)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "MonitorOwnerUser" (version, "projectId", "monitorId", "userId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(project_id)
+    .bind(mon_owned)
+    .bind(owned_user)
+    .execute(&pool)
+    .await?;
+
+    let owned_change_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplateChange"
+             (version, "projectId", "monitorTemplateId", "createdByUserId", status,
+              settings, "monitorIds", results, progress, "resumeCount")
+           VALUES (1, $1, $2, $3, 'Queued', '{"kind":"link","applyTemplateSettings":true}'::jsonb,
+                   $4, '{"lines":[],"processedCount":0}'::jsonb, '{"total":2,"processed":0}'::jsonb, 0)
+           RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(template_id)
+    .bind(owned_user)
+    .bind(json!([mon_owned.to_string(), mon_unowned.to_string()]))
+    .fetch_one(&pool)
+    .await?;
+    run_template_change_job(&deps, project_id, owned_change_id).await?;
+    let owned_done = read(&pool, owned_change_id).await?;
+    assert_eq!(owned_done.status, "Completed");
+    assert_eq!(owned_done.progress["changed"], 1);
+    assert_eq!(owned_done.progress["skipped"], 1);
+    let owned_tpl: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "monitorTemplateId" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(mon_owned)
+            .fetch_one(&pool)
+            .await?;
+    let unowned_tpl: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "monitorTemplateId" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(mon_unowned)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(owned_tpl, Some(template_id));
+    assert_eq!(unowned_tpl, None);
+    assert!(
+        !owned_done
+            .results
+            .to_string()
+            .contains("Secret Unowned Prod"),
+        "worker must not leak unowned monitor name: {}",
+        owned_done.results
+    );
+
+    // 3. Removing user from project halts any newly queued change.
+    sqlx::query(
+        r#"UPDATE "TeamMember" SET "deletedAt" = NOW() WHERE "projectId" = $1 AND "userId" = $2"#,
+    )
+    .bind(project_id)
+    .bind(owned_user)
+    .execute(&pool)
+    .await?;
+    let departed_change_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplateChange"
+             (version, "projectId", "monitorTemplateId", "createdByUserId", status,
+              settings, "monitorIds", results, progress, "resumeCount")
+           VALUES (1, $1, $2, $3, 'Queued', '{"kind":"unlink"}'::jsonb,
+                   $4, '{"lines":[],"processedCount":0}'::jsonb, '{"total":1,"processed":0}'::jsonb, 0)
+           RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(template_id)
+    .bind(owned_user)
+    .bind(json!([mon_owned.to_string()]))
+    .fetch_one(&pool)
+    .await?;
+    run_template_change_job(&deps, project_id, departed_change_id).await?;
+    let departed_done = read(&pool, departed_change_id).await?;
+    assert_eq!(departed_done.status, "Failed");
+    assert!(departed_done
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("no longer a member of the project"));
+    let still_linked: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "monitorTemplateId" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(mon_owned)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(still_linked, Some(template_id));
     Ok(())
 }

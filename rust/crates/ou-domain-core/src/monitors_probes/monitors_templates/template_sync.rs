@@ -64,9 +64,20 @@ pub(in super::super) async fn template_sync_linked(
     let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;
     let total_linked = tpl.linked_monitor_ids.len();
     let update = DatabaseRequestType::Update;
-    if total_linked > 0 {
+    let reachable_updates = if total_linked > 0 {
         check_model_permissions(&MONITOR, &props, update)?;
-    }
+        reachable_record_ids(
+            &state,
+            &props,
+            &project_id,
+            "Monitor",
+            update,
+            Some(&tpl.linked_monitor_ids),
+        )
+        .await?
+    } else {
+        ReachableIds::All
+    };
 
     // Validate and materialize every monitor update before persisting any row
     // (matches Node `MonitorTemplateService.syncLinkedMonitors`).
@@ -74,7 +85,7 @@ pub(in super::super) async fn template_sync_linked(
     for mid in &tpl.linked_monitor_ids {
         if let Some(mut mon) = state.store.get_monitor(mid).await? {
             if mon.project_id.eq_ignore_ascii_case(&project_id)
-                && may_reach_record(&MONITOR, &props, update, &mon.label_ids)
+                && reachable_updates.allows_monitor(&mon, &props, update)
             {
                 let old_steps = mon.monitor_steps.clone();
                 let provenance = lookup_auto_provisioned_device_id(&state, &mon).await;
@@ -349,7 +360,8 @@ pub(in super::super) async fn template_unlink_monitor(
     })))
 }
 
-/// Validates `deleteTemplateWhenDone` permission and blocking alert policy / auto-import rule references.
+/// Validates `deleteTemplateWhenDone` permission (table-level and per-record label/`Owned`
+/// reach) and blocking alert policy / auto-import rule references (`#16543`, `#16555`).
 pub(in super::super) async fn assert_can_delete_template_when_done(
     state: &CoreDomainState,
     props: &InteractionProps,
@@ -360,6 +372,31 @@ pub(in super::super) async fn assert_can_delete_template_when_done(
         check_table_level_permissions(&MONITOR_TEMPLATE, props, DatabaseRequestType::Delete),
         DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE,
     )?;
+    if let Some(tpl) = state
+        .store
+        .get_monitor_template(template_id)
+        .await?
+        .filter(|t| t.project_id.eq_ignore_ascii_case(project_id))
+    {
+        let can_delete = caller_can_reach_record(
+            state,
+            props,
+            project_id,
+            RecordReachTarget {
+                table_name: "MonitorTemplate",
+                record_id: &tpl.id,
+                op: DatabaseRequestType::Delete,
+                fallback_model: &MONITOR_TEMPLATE,
+                fallback_label_ids: &tpl.label_ids,
+            },
+        )
+        .await?;
+        if !can_delete {
+            return Err(DomainError::NotAuthorized(
+                DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE.to_string(),
+            ));
+        }
+    }
     let (policies, rules) = state
         .store
         .list_template_blocking_references(project_id, template_id)

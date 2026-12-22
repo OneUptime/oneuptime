@@ -11,15 +11,14 @@ pub(super) const TEAM_MEMBER_READ_PERMISSIONS: &[&str] = &[
     "ProjectAdmin",
     "ProjectMember",
     "Viewer",
-    "ProjectUser",
     "SettingsAdmin",
     "SettingsMember",
     "SettingsViewer",
     "ReadProjectTeam",
-    "ReadTeamMember",
-    "ReadAllProjectResources",
-    "ProjectApiKey",
 ];
+
+pub(super) const TEAM_MEMBER_CREATE_PERMISSIONS: &[&str] =
+    &["ProjectOwner", "ProjectAdmin", "InviteProjectTeamMembers"];
 
 pub(super) const EMAIL_LOG_READ_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
@@ -27,9 +26,29 @@ pub(super) const EMAIL_LOG_READ_PERMISSIONS: &[&str] = &[
     "ProjectMember",
     "Viewer",
     "ReadEmailLog",
-    "ReadAllProjectResources",
-    "ProjectApiKey",
 ];
+
+const EMAIL_LOG_RECORD_COLUMNS: &[&str] = &[
+    "incidentId",
+    "alertId",
+    "monitorId",
+    "scheduledMaintenanceId",
+    "statusPageId",
+    "statusPageAnnouncementId",
+    "onCallDutyPolicyId",
+    "onCallDutyPolicyEscalationRuleId",
+    "onCallDutyPolicyScheduleId",
+    "teamId",
+    "userOnCallLogTimelineId",
+];
+
+const CANNOT_SEE_MEMBERS_MESSAGE: &str =
+    "You do not have permission to see this project's members.";
+const TEAM_NOT_FOUND_FOR_SUGGESTIONS_MESSAGE: &str =
+    "This team no longer exists in this project. Reload the page and pick another team.";
+const INVITE_SUGGESTIONS_LIMIT: usize = 10;
+const INVITE_SUGGESTIONS_SERVER_LIMIT: usize = 5;
+const TEAM_MEMBER_PAGE_SIZE: u32 = 1_000;
 
 pub(super) const MAX_MEMBERSHIPS_PER_SIGN_UP_READ: usize = 100;
 pub(super) const MAX_PEOPLE_PER_INVITATION_EMAILS_READ: usize = 100;
@@ -74,110 +93,208 @@ pub(super) fn rank_project_member_match(
     (score, sort_key)
 }
 
-pub(super) async fn search_members(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Response, DomainError> {
-    let payload = parse_json_object(&body)?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
-    let text = read_project_member_search_text(&payload)?;
-
-    let can_see = props.is_root
-        || props.is_master_admin
-        || holds_any_of(&props, &project_id, TEAM_MEMBER_READ_PERMISSIONS);
-    if !can_see {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to see this project's members.".to_string(),
-        ));
+/// Evaluates whether `caller_props` may read `"TeamMember"` rows selecting the requested
+/// `user_columns` (`["name"]` or `["name", "email"]`) through `PgService` / `RbacEngine`
+/// (exact mirror of Node `ProjectMemberSearch.mayReadMembers`, `#16544`).
+fn may_read_members_pg(
+    service: &PgService,
+    tm_table: &'static PgTableDescriptor,
+    project_id: &str,
+    caller_props: &InteractionProps,
+    user_columns: &[&str],
+) -> Result<bool, DomainError> {
+    if caller_props.is_root || caller_props.is_master_admin {
+        return Ok(true);
     }
+    let mut user_select = Map::new();
+    user_select.insert("_id".to_string(), Value::Bool(true));
+    for col in user_columns {
+        user_select.insert((*col).to_string(), Value::Bool(true));
+    }
+    let mut select = Map::new();
+    select.insert("user".to_string(), Value::Object(user_select));
+    let mut query = Map::new();
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    match service.rbac().check_query_permissions(
+        tm_table,
+        &query,
+        Some(&select),
+        None,
+        caller_props,
+        DatabaseRequestType::Read,
+        None,
+    ) {
+        Ok(_) => Ok(true),
+        Err(err) if is_read_refusal(&err) || matches!(err, DbError::BadData(_)) => Ok(false),
+        Err(err) => Err(DomainError::from(err)),
+    }
+}
 
+fn extract_nested_text(row: &PgRow, rel: &str, field: &str) -> String {
+    let Some(Value::Object(obj)) = row.get(rel) else {
+        return String::new();
+    };
+    match obj.get(field) {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Object(wrapped)) => wrapped
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+fn row_bool(row: &PgRow, col: &str) -> bool {
+    row.get(col).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Searches visible project members for `props` matching `text`, enforcing `TeamMember`
+/// table/block/Owned/label RBAC and `User.email` column read permissions (`#16544`).
+async fn search_project_members_for_caller(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    text: &str,
+    limit: usize,
+    include_in_memory_without_user_id: bool,
+) -> Result<Vec<(String, String, Option<String>)>, DomainError> {
     let needle = text.to_ascii_lowercase();
     let mut best_by_user: HashMap<String, (String, String, Option<String>)> = HashMap::new();
 
     if let Some(pool) = state.store.pg_pool() {
-        let pid = Uuid::parse_str(&project_id)
-            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
-        let rows = sqlx::query(
-            r#"SELECT tm."userId",
-                      tm."hasAcceptedInvitation",
-                      tm."inviteeName",
-                      tm."inviteeEmail",
-                      u."name" AS "userName",
-                      u."email" AS "userEmail"
-               FROM "TeamMember" tm
-               LEFT JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-               WHERE tm."projectId" = $1 AND tm."deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let tm_table = find_table("TeamMember").ok_or_else(|| {
+            DomainError::Internal("TeamMember table missing from schema.".to_string())
+        })?;
+        let caller_props = enrich_props_for_project(pool, props, project_id).await?;
+        let service = pg_service_for_read(state, pool);
+        if !may_read_members_pg(&service, tm_table, project_id, &caller_props, &["name"])? {
+            return Err(DomainError::NotAuthorized(
+                CANNOT_SEE_MEMBERS_MESSAGE.to_string(),
+            ));
+        }
+        let can_see_emails = may_read_members_pg(
+            &service,
+            tm_table,
+            project_id,
+            &caller_props,
+            &["name", "email"],
+        )?;
 
-        for row in rows {
-            let Some(uid): Option<Uuid> = row.try_get("userId").ok().flatten() else {
-                continue;
+        let mut user_select = Map::new();
+        user_select.insert("_id".to_string(), Value::Bool(true));
+        user_select.insert("name".to_string(), Value::Bool(true));
+        if can_see_emails {
+            user_select.insert("email".to_string(), Value::Bool(true));
+        }
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("userId".to_string(), Value::Bool(true));
+        select.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
+        select.insert("inviteeName".to_string(), Value::Bool(true));
+        if can_see_emails {
+            select.insert("inviteeEmail".to_string(), Value::Bool(true));
+        }
+        select.insert("user".to_string(), Value::Object(user_select));
+
+        let mut skip: u64 = 0;
+        loop {
+            let mut query = Map::new();
+            query.insert(
+                "projectId".to_string(),
+                Value::String(project_id.to_string()),
+            );
+            let found = match service
+                .find_by(
+                    tm_table,
+                    query,
+                    Some(&select),
+                    None,
+                    skip,
+                    TEAM_MEMBER_PAGE_SIZE,
+                    &caller_props,
+                    false,
+                )
+                .await
+            {
+                Ok(page) => page,
+                Err(err) if is_read_refusal(&err) => {
+                    return Err(DomainError::NotAuthorized(
+                        CANNOT_SEE_MEMBERS_MESSAGE.to_string(),
+                    ));
+                }
+                Err(err) => return Err(DomainError::from(err)),
             };
-            let accepted = row
-                .try_get::<Option<bool>, _>("hasAcceptedInvitation")
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-            let visible_name = if accepted {
-                row.try_get::<Option<String>, _>("userName")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default()
-            } else {
-                row.try_get::<Option<String>, _>("inviteeName")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default()
-            };
-            let visible_email = if accepted {
-                row.try_get::<Option<String>, _>("userEmail").ok().flatten()
-            } else {
-                row.try_get::<Option<String>, _>("inviteeEmail")
-                    .ok()
-                    .flatten()
-                    .or_else(|| row.try_get::<Option<String>, _>("userEmail").ok().flatten())
-            };
-            let name_trim = visible_name.trim().to_string();
-            let email_trim = visible_email
-                .map(|e| e.trim().to_string())
-                .filter(|e| !e.is_empty());
-            let name_matches = name_trim.to_ascii_lowercase().contains(&needle);
-            let email_matches = email_trim
-                .as_deref()
-                .is_some_and(|e| e.to_ascii_lowercase().contains(&needle));
-            if !name_matches && !email_matches {
-                continue;
+            let count = found.rows.len();
+            for row in found.rows {
+                let Some(uid_str) = extract_row_uuid(row.get("userId")) else {
+                    continue;
+                };
+                let accepted = row_bool(&row, "hasAcceptedInvitation");
+                let visible_name = if accepted {
+                    extract_nested_text(&row, "user", "name")
+                } else {
+                    extract_row_text(&row, "inviteeName").trim().to_string()
+                };
+                let visible_email = if !can_see_emails {
+                    None
+                } else if accepted {
+                    let em = extract_nested_text(&row, "user", "email");
+                    (!em.is_empty()).then_some(em)
+                } else {
+                    let inv = extract_row_text(&row, "inviteeEmail").trim().to_string();
+                    if !inv.is_empty() {
+                        Some(inv)
+                    } else {
+                        let em = extract_nested_text(&row, "user", "email");
+                        (!em.is_empty()).then_some(em)
+                    }
+                };
+                let name_matches = visible_name.to_ascii_lowercase().contains(&needle);
+                let email_matches = can_see_emails
+                    && visible_email
+                        .as_deref()
+                        .is_some_and(|e| e.to_ascii_lowercase().contains(&needle));
+                if !name_matches && !email_matches {
+                    continue;
+                }
+                let key = uid_str.to_ascii_lowercase();
+                best_by_user
+                    .entry(key)
+                    .and_modify(|(_, existing_name, existing_email)| {
+                        if existing_name.is_empty() && !visible_name.is_empty() {
+                            *existing_name = visible_name.clone();
+                        }
+                        if existing_email.is_none() && visible_email.is_some() {
+                            *existing_email = visible_email.clone();
+                        }
+                    })
+                    .or_insert((uid_str, visible_name, visible_email));
             }
-            let uid_str = uid.to_string();
-            let key = uid_str.to_ascii_lowercase();
-            best_by_user
-                .entry(key)
-                .and_modify(|(_, existing_name, existing_email)| {
-                    if existing_name.is_empty() && !name_trim.is_empty() {
-                        *existing_name = name_trim.clone();
-                    }
-                    if existing_email.is_none() && email_trim.is_some() {
-                        *existing_email = email_trim.clone();
-                    }
-                })
-                .or_insert((uid_str, name_trim, email_trim));
+            if count < TEAM_MEMBER_PAGE_SIZE as usize {
+                break;
+            }
+            skip = skip.saturating_add(u64::from(TEAM_MEMBER_PAGE_SIZE));
         }
     } else {
-        let members = state
-            .store
-            .list_team_members_in_project(&project_id)
-            .await?;
+        let can_see = props.is_root
+            || props.is_master_admin
+            || holds_any_of(props, project_id, TEAM_MEMBER_READ_PERMISSIONS);
+        if !can_see {
+            return Err(DomainError::NotAuthorized(
+                CANNOT_SEE_MEMBERS_MESSAGE.to_string(),
+            ));
+        }
+        let members = state.store.list_team_members_in_project(project_id).await?;
         for m in members {
-            let Some(uid) = m.user_id.as_deref().filter(|u| !u.trim().is_empty()) else {
-                continue;
+            let uid = match m.user_id.as_deref().filter(|u| !u.trim().is_empty()) {
+                Some(u) => u,
+                None if include_in_memory_without_user_id => m.id.as_str(),
+                None => continue,
             };
             let name_trim = m.name.trim().to_string();
             let email_trim = (!m.email.trim().is_empty()).then(|| m.email.trim().to_string());
@@ -191,6 +308,14 @@ pub(super) async fn search_members(
             let key = uid.to_ascii_lowercase();
             best_by_user
                 .entry(key)
+                .and_modify(|(_, existing_name, existing_email)| {
+                    if existing_name.is_empty() && !name_trim.is_empty() {
+                        *existing_name = name_trim.clone();
+                    }
+                    if existing_email.is_none() && email_trim.is_some() {
+                        *existing_email = email_trim.clone();
+                    }
+                })
                 .or_insert((uid.to_string(), name_trim, email_trim));
         }
     }
@@ -203,7 +328,31 @@ pub(super) async fn search_members(
             &needle,
         ))
     });
-    ranked.truncate(PROJECT_MEMBER_SEARCH_LIMIT);
+    ranked.truncate(limit);
+    Ok(ranked)
+}
+
+pub(super) async fn search_members(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let text = read_project_member_search_text(&payload)?;
+
+    let ranked = search_project_members_for_caller(
+        &state,
+        &props,
+        &project_id,
+        &text,
+        PROJECT_MEMBER_SEARCH_LIMIT,
+        false,
+    )
+    .await?;
 
     let members_json: Vec<Value> = ranked
         .into_iter()
@@ -260,30 +409,207 @@ pub(super) fn parse_invite_suggestions_request(
     Ok((text, team_id))
 }
 
-pub(super) fn compute_invite_standing(
-    memberships: &[&TeamMemberRecord],
+fn compute_invite_standing_from_pairs(
+    memberships: &[(String, bool)],
     team_id: Option<&str>,
 ) -> &'static str {
     if memberships.is_empty() {
         return "NotInProject";
     }
     if let Some(tid) = team_id {
-        let in_team: Vec<&&TeamMemberRecord> = memberships
+        let in_team: Vec<&(String, bool)> = memberships
             .iter()
-            .filter(|m| m.team_id.eq_ignore_ascii_case(tid))
+            .filter(|(m_tid, _)| m_tid.eq_ignore_ascii_case(tid))
             .collect();
-        if in_team.iter().any(|m| m.has_accepted_invitation) {
+        if in_team.iter().any(|(_, accepted)| *accepted) {
             return "InThisTeam";
         }
         if !in_team.is_empty() {
             return "InvitedToThisTeam";
         }
     }
-    if memberships.iter().any(|m| m.has_accepted_invitation) {
+    if memberships.iter().any(|(_, accepted)| *accepted) {
         "Member"
     } else {
         "Invited"
     }
+}
+
+async fn validate_invite_suggestion_team(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    team_id: &str,
+) -> Result<(), DomainError> {
+    if let Some(pool) = state.store.pg_pool() {
+        let team_table = find_table("Team")
+            .ok_or_else(|| DomainError::Internal("Team table missing from schema.".to_string()))?;
+        let caller_props = enrich_props_for_project(pool, props, project_id).await?;
+        let service = pg_service_for_read(state, pool);
+        let mut query = Map::new();
+        query.insert(
+            "projectId".to_string(),
+            Value::String(project_id.to_string()),
+        );
+        query.insert("_id".to_string(), Value::String(team_id.to_string()));
+        let id_select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+        let found = match service
+            .find_by(
+                team_table,
+                query,
+                Some(&id_select),
+                None,
+                0,
+                1,
+                &caller_props,
+                false,
+            )
+            .await
+        {
+            Ok(page) => page.rows,
+            Err(err) if is_read_refusal(&err) => Vec::new(),
+            Err(err) => return Err(DomainError::from(err)),
+        };
+        if found.is_empty() {
+            return Err(DomainError::BadData(
+                TEAM_NOT_FOUND_FOR_SUGGESTIONS_MESSAGE.to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    let exists = state
+        .store
+        .list_teams_in_project(project_id)
+        .await?
+        .iter()
+        .any(|t| t.id.eq_ignore_ascii_case(team_id));
+    if !exists {
+        return Err(DomainError::BadData(
+            TEAM_NOT_FOUND_FOR_SUGGESTIONS_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+async fn may_find_server_accounts_for_invite(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<bool, DomainError> {
+    if state.config.billing_enabled {
+        return Ok(false);
+    }
+    if props.is_master_admin {
+        return Ok(true);
+    }
+    // Never suggest server-wide accounts to API keys or non-human callers
+    // (Node `InviteSuggestions.mayFindServerAccounts`).
+    if assert_authenticated_user(props).is_err() || props.api_key_id.is_some() {
+        return Ok(false);
+    }
+    let may_invite = if let Some(pool) = state.store.pg_pool() {
+        let tm_table = find_table("TeamMember").ok_or_else(|| {
+            DomainError::Internal("TeamMember table missing from schema.".to_string())
+        })?;
+        let caller_props = enrich_props_for_project(pool, props, project_id).await?;
+        let service = pg_service_for_read(state, pool);
+        let held = RbacEngine::held_permissions_for(&caller_props, Some(project_id));
+        service
+            .rbac()
+            .check_table_permission(tm_table, &caller_props, DatabaseRequestType::Create, &held)
+            .is_ok()
+    } else {
+        holds_any_of(props, project_id, TEAM_MEMBER_CREATE_PERMISSIONS)
+    };
+    if !may_invite {
+        return Ok(false);
+    }
+    let global = state.store.get_global_config().await?;
+    Ok(global.suggest_server_accounts_when_inviting)
+}
+
+async fn load_visible_memberships_for_standings(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    user_ids: &[String],
+) -> Result<HashMap<String, Vec<(String, bool)>>, DomainError> {
+    let mut by_user: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+    if user_ids.is_empty() {
+        return Ok(by_user);
+    }
+    if let Some(pool) = state.store.pg_pool() {
+        let tm_table = find_table("TeamMember").ok_or_else(|| {
+            DomainError::Internal("TeamMember table missing from schema.".to_string())
+        })?;
+        let caller_props = enrich_props_for_project(pool, props, project_id).await?;
+        let service = pg_service_for_read(state, pool);
+        let id_vals: Vec<Value> = user_ids
+            .iter()
+            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
+            .map(|u| Value::String(u.to_string()))
+            .collect();
+        if id_vals.is_empty() {
+            return Ok(by_user);
+        }
+        let mut query = Map::new();
+        query.insert(
+            "projectId".to_string(),
+            Value::String(project_id.to_string()),
+        );
+        query.insert(
+            "userId".to_string(),
+            json!({ "_type": "Includes", "value": id_vals }),
+        );
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("userId".to_string(), Value::Bool(true));
+        select.insert("teamId".to_string(), Value::Bool(true));
+        select.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
+        let found = match service
+            .find_by(
+                tm_table,
+                query,
+                Some(&select),
+                None,
+                0,
+                TEAM_MEMBER_PAGE_SIZE,
+                &caller_props,
+                false,
+            )
+            .await
+        {
+            Ok(page) => page.rows,
+            Err(err) if is_read_refusal(&err) => Vec::new(),
+            Err(err) => return Err(DomainError::from(err)),
+        };
+        for row in found {
+            let Some(uid) = extract_row_uuid(row.get("userId")) else {
+                continue;
+            };
+            let tid = extract_row_uuid(row.get("teamId")).unwrap_or_default();
+            let accepted = row_bool(&row, "hasAcceptedInvitation");
+            by_user.entry(uid).or_default().push((tid, accepted));
+        }
+        return Ok(by_user);
+    }
+
+    let wanted: HashSet<String> = user_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
+    for m in state.store.list_team_members_in_project(project_id).await? {
+        let uid = m
+            .user_id
+            .as_deref()
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or(m.id.as_str())
+            .to_ascii_lowercase();
+        if wanted.contains(&uid) {
+            by_user
+                .entry(uid)
+                .or_default()
+                .push((m.team_id, m.has_accepted_invitation));
+        }
+    }
+    Ok(by_user)
 }
 
 pub(super) async fn build_invite_suggestions(
@@ -299,96 +625,94 @@ pub(super) async fn build_invite_suggestions(
             MEMBER_SEARCH_TOO_SHORT_MESSAGE.to_string(),
         ));
     }
-    let members = state.store.list_team_members_in_project(project_id).await?;
-    let mut by_user: HashMap<String, Vec<&TeamMemberRecord>> = HashMap::new();
-    let mut project_order: Vec<String> = Vec::new();
-    for m in &members {
-        let uid = m
-            .user_id
-            .as_deref()
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_else(|| m.email.to_ascii_lowercase());
-        if !by_user.contains_key(&uid) {
-            project_order.push(uid.clone());
-        }
-        by_user.entry(uid).or_default().push(m);
+
+    // 1. Enforce member-read RBAC (`ProjectMemberSearch.canSeeMembers`) and fetch
+    //    only project people whose email the caller may see (`#16544`).
+    let project_matches = search_project_members_for_caller(
+        state,
+        props,
+        project_id,
+        query,
+        INVITE_SUGGESTIONS_LIMIT,
+        true,
+    )
+    .await?;
+
+    // 2. Validate that `teamId` belongs to `project_id` and is readable by the caller.
+    if let Some(tid) = team_id {
+        validate_invite_suggestion_team(state, props, project_id, tid).await?;
     }
 
     let mut seen_emails = HashSet::new();
     let mut seen_user_ids = HashSet::new();
-    let mut people: Vec<Value> = Vec::new();
-    for uid_key in project_order {
-        if people.len() >= 10 {
+    let mut candidates: Vec<(String, String, String)> = Vec::new();
+
+    for (user_id, name, maybe_email) in project_matches {
+        if candidates.len() >= INVITE_SUGGESTIONS_LIMIT {
             break;
         }
-        let Some(rows) = by_user.get(&uid_key) else {
+        let Some(email_raw) = maybe_email else {
             continue;
         };
-        let Some(first) = rows.first() else {
-            continue;
-        };
-        let email = first.email.trim().to_ascii_lowercase();
-        let name = first.name.trim().to_string();
-        if email.is_empty() {
+        let email = email_raw.trim().to_ascii_lowercase();
+        if email.is_empty() || !seen_emails.insert(email.clone()) {
             continue;
         }
-        if !email.contains(&needle) && !name.to_ascii_lowercase().contains(&needle) {
-            continue;
-        }
-        if !seen_emails.insert(email.clone()) {
-            continue;
-        }
-        let user_id = first.user_id.clone().unwrap_or_else(|| first.id.clone());
         seen_user_ids.insert(user_id.to_ascii_lowercase());
-        let standing = compute_invite_standing(rows, team_id);
-        people.push(json!({
-            "userId": user_id,
-            "name": name,
-            "email": email,
-            "standing": standing,
-        }));
+        candidates.push((user_id, name, email));
     }
 
-    // On self-hosted servers (never Cloud), suggest other server accounts for
-    // master admins, or for anyone who may invite when the server allows it (#9744).
-    if !state.config.billing_enabled && people.len() < 10 {
-        let global = state.store.get_global_config().await?;
-        let may_invite = props.is_master_admin
-            || holds_any_of(
-                props,
-                project_id,
-                &["ProjectOwner", "ProjectAdmin", "CreateTeamMember"],
-            );
-        if props.is_master_admin || (may_invite && global.suggest_server_accounts_when_inviting) {
-            let mut added_server = 0usize;
-            for user in state.store.list_users().await? {
-                if people.len() >= 10 || added_server >= 5 {
-                    break;
-                }
-                let uid_lower = user.id.to_ascii_lowercase();
-                let email = user.email.trim().to_ascii_lowercase();
-                if email.is_empty()
-                    || seen_user_ids.contains(&uid_lower)
-                    || seen_emails.contains(&email)
-                {
-                    continue;
-                }
-                let name = user.name.trim().to_string();
-                if !email.contains(&needle) && !name.to_ascii_lowercase().contains(&needle) {
-                    continue;
-                }
-                seen_user_ids.insert(uid_lower);
-                seen_emails.insert(email.clone());
-                added_server += 1;
-                people.push(json!({
-                    "userId": user.id,
-                    "name": name,
-                    "email": email,
-                    "standing": "NotInProject",
-                }));
+    // 3. On self-hosted servers (never Cloud), suggest other server accounts only for
+    //    master admins, or for signed-in human members with unblocked CreateTeamMember
+    //    when `suggestServerAccountsWhenInviting` is enabled (#9744, #16544).
+    if candidates.len() < INVITE_SUGGESTIONS_LIMIT
+        && may_find_server_accounts_for_invite(state, props, project_id).await?
+    {
+        let mut added_server = 0usize;
+        for user in state.store.list_users().await? {
+            if candidates.len() >= INVITE_SUGGESTIONS_LIMIT
+                || added_server >= INVITE_SUGGESTIONS_SERVER_LIMIT
+            {
+                break;
             }
+            let uid_lower = user.id.to_ascii_lowercase();
+            let email = user.email.trim().to_ascii_lowercase();
+            if email.is_empty()
+                || seen_user_ids.contains(&uid_lower)
+                || seen_emails.contains(&email)
+            {
+                continue;
+            }
+            let name = user.name.trim().to_string();
+            if !email.contains(&needle) && !name.to_ascii_lowercase().contains(&needle) {
+                continue;
+            }
+            seen_user_ids.insert(uid_lower);
+            seen_emails.insert(email.clone());
+            added_server += 1;
+            candidates.push((user.id, name, email));
         }
     }
+
+    let candidate_ids: Vec<String> = candidates.iter().map(|(uid, _, _)| uid.clone()).collect();
+    let standings_by_user =
+        load_visible_memberships_for_standings(state, props, project_id, &candidate_ids).await?;
+
+    let people: Vec<Value> = candidates
+        .into_iter()
+        .map(|(user_id, name, email)| {
+            let standing = standings_by_user
+                .get(&user_id.to_ascii_lowercase())
+                .map(|rows| compute_invite_standing_from_pairs(rows, team_id))
+                .unwrap_or("NotInProject");
+            json!({
+                "userId": user_id,
+                "name": name,
+                "email": email,
+                "standing": standing,
+            })
+        })
+        .collect();
 
     Ok(json!({ "people": people }))
 }
@@ -706,74 +1030,81 @@ pub(super) async fn invitation_emails_not_sent(
         return Ok(no_cache_json(json!({ "people": [] })));
     }
 
-    let can_read_email_logs = props.is_root
-        || props.is_master_admin
-        || holds_any_of(&props, &project_id, EMAIL_LOG_READ_PERMISSIONS);
-    if !can_read_email_logs {
-        return Ok(no_cache_json(json!({ "people": [] })));
-    }
-
     let mut people: Vec<Value> = Vec::new();
     if let Some(pool) = state.store.pg_pool() {
-        let pid = Uuid::parse_str(&project_id)
-            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
-        let uids: Vec<Uuid> = user_ids
+        let email_log_table = find_table("EmailLog").ok_or_else(|| {
+            DomainError::Internal("EmailLog table missing from schema.".to_string())
+        })?;
+        let caller_props = enrich_props_for_project(pool, &props, &project_id).await?;
+        let service = pg_service_for_read(&state, pool);
+        let id_vals: Vec<Value> = user_ids
             .iter()
-            .filter_map(|s| Uuid::parse_str(s).ok())
+            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
+            .map(|u| Value::String(u.to_string()))
             .collect();
-        let limit = i64::try_from(uids.len().saturating_mul(10)).unwrap_or(1_000);
-        let rows = sqlx::query(
-            r#"SELECT "userId", "status", "statusMessage"
-               FROM "EmailLog"
-               WHERE "projectId" = $1
-                 AND "userId" = ANY($2::uuid[])
-                 AND ("templateType" IS NULL OR "templateType" IN ('InviteMember', 'InviteMember.hbs'))
-                 AND "incidentId" IS NULL
-                 AND "alertId" IS NULL
-                 AND "monitorId" IS NULL
-                 AND "scheduledMaintenanceId" IS NULL
-                 AND "statusPageId" IS NULL
-                 AND "statusPageAnnouncementId" IS NULL
-                 AND "onCallDutyPolicyId" IS NULL
-                 AND "onCallDutyPolicyEscalationRuleId" IS NULL
-                 AND "onCallDutyPolicyScheduleId" IS NULL
-                 AND "teamId" IS NULL
-                 AND "userOnCallLogTimelineId" IS NULL
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC
-               LIMIT $3"#,
-        )
-        .bind(pid)
-        .bind(&uids)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?;
+        if id_vals.is_empty() {
+            return Ok(no_cache_json(json!({ "people": [] })));
+        }
+        let mut query = Map::new();
+        query.insert(
+            "projectId".to_string(),
+            Value::String(project_id.to_string()),
+        );
+        query.insert(
+            "userId".to_string(),
+            json!({ "_type": "Includes", "value": id_vals }),
+        );
+        for col in EMAIL_LOG_RECORD_COLUMNS {
+            query.insert((*col).to_string(), json!({ "_type": "IsNull" }));
+        }
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("userId".to_string(), Value::Bool(true));
+        select.insert("status".to_string(), Value::Bool(true));
+        select.insert("statusMessage".to_string(), Value::Bool(true));
+        select.insert("templateType".to_string(), Value::Bool(true));
+        select.insert("createdAt".to_string(), Value::Bool(true));
+        let mut sort = Map::new();
+        sort.insert("createdAt".to_string(), Value::String("DESC".to_string()));
+        let limit = u32::try_from(user_ids.len().saturating_mul(10)).unwrap_or(1_000);
+
+        let rows = match service
+            .find_by(
+                email_log_table,
+                query,
+                Some(&select),
+                Some(&sort),
+                0,
+                limit,
+                &caller_props,
+                false,
+            )
+            .await
+        {
+            Ok(page) => page.rows,
+            Err(err) if is_read_refusal(&err) => {
+                return Ok(no_cache_json(json!({ "people": [] })));
+            }
+            Err(err) => return Err(DomainError::from(err)),
+        };
 
         let mut seen: HashSet<String> = HashSet::new();
         for row in rows {
-            let Some(uid): Option<Uuid> = row.try_get("userId").ok().flatten() else {
+            let tpl = extract_row_text(&row, "templateType");
+            if !tpl.is_empty() && tpl != "InviteMember" && tpl != "InviteMember.hbs" {
+                continue;
+            }
+            let Some(uid_lower) = extract_row_uuid(row.get("userId")) else {
                 continue;
             };
-            let uid_lower = uid.to_string().to_ascii_lowercase();
             if !seen.insert(uid_lower.clone()) {
                 continue;
             }
-            let status: String = row
-                .try_get::<Option<String>, _>("status")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
+            let status = extract_row_text(&row, "status");
             if status != "Error" && status != "Bounced" {
                 continue;
             }
-            let status_message = row
-                .try_get::<Option<String>, _>("statusMessage")
-                .ok()
-                .flatten()
-                .unwrap_or_default()
-                .trim()
-                .to_string();
+            let status_message = extract_row_text(&row, "statusMessage").trim().to_string();
             let mut obj = Map::new();
             obj.insert("userId".to_string(), json!(uid_lower));
             obj.insert("statusMessage".to_string(), json!(status_message));
@@ -783,6 +1114,12 @@ pub(super) async fn invitation_emails_not_sent(
             people.push(Value::Object(obj));
         }
     } else {
+        let can_read_email_logs = props.is_root
+            || props.is_master_admin
+            || holds_any_of(&props, &project_id, EMAIL_LOG_READ_PERMISSIONS);
+        if !can_read_email_logs {
+            return Ok(no_cache_json(json!({ "people": [] })));
+        }
         let asked: HashSet<String> = user_ids.iter().cloned().collect();
         let members = state
             .store
@@ -1256,7 +1593,11 @@ pub(super) async fn project_removal_reach(
         return Ok(no_cache_json(json!({ "people": [] })));
     }
 
-    // Check caller's delete permissions in this project: unscoped allow covers every team.
+    if let Some(pool) = state.store.pg_pool() {
+        return project_removal_reach_pg(&state, pool, &props, &project_id, &user_ids).await;
+    }
+
+    // In-memory store fallback (unit tests without PostgreSQL): honor unlabelled blocks.
     let project_perms = props
         .user_tenant_access_permission
         .get(&project_id)
@@ -1265,78 +1606,26 @@ pub(super) async fn project_removal_reach(
                 .user_tenant_access_permission
                 .get(&project_id.to_ascii_lowercase())
         });
+    let mut is_delete_blocked = false;
     let mut has_unscoped_delete = false;
-    let mut has_owned_delete = false;
-    let mut owned_grant_team_ids: Vec<Uuid> = Vec::new();
     if let Some(tp) = project_perms {
         for perm in &tp.permissions {
-            if perm.is_block_permission {
-                continue;
-            }
             if TEAM_MEMBER_DELETE_PERMISSIONS.contains(&perm.permission.as_str()) {
-                if perm.scope == Some(PermissionScope::Owned) {
-                    has_owned_delete = true;
-                    if let Some(tid) = perm
-                        .team_id
-                        .as_deref()
-                        .and_then(|s| Uuid::parse_str(s.trim()).ok())
-                    {
-                        owned_grant_team_ids.push(tid);
+                if perm.is_block_permission {
+                    if perm.label_ids.is_empty() {
+                        is_delete_blocked = true;
                     }
-                } else if perm.label_ids.is_empty() {
+                } else if perm.scope != Some(PermissionScope::Owned) && perm.label_ids.is_empty() {
                     has_unscoped_delete = true;
                 }
             }
         }
     }
-    if has_unscoped_delete {
+    if has_unscoped_delete && !is_delete_blocked {
         return Ok(no_cache_json(json!({ "people": [] })));
     }
 
-    // Determine which teams the caller owns (when delete is scoped to owned teams)
-    // and which teams the caller may read (for naming out-of-reach teams).
     let can_read_teams = holds_any_of(&props, &project_id, TEAM_MEMBER_READ_PERMISSIONS);
-    let owned_team_ids: HashSet<String> = if has_owned_delete {
-        let mut set: HashSet<String> = HashSet::new();
-        if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
-            if let Some(caller_uid) = props
-                .user_id
-                .as_deref()
-                .and_then(|u| Uuid::parse_str(u.trim()).ok())
-            {
-                let direct: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "ownedTeamId" FROM "TeamOwnerUser"
-                       WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(caller_uid)
-                .fetch_all(pool)
-                .await
-                .unwrap_or_default();
-                for u in direct {
-                    set.insert(u.to_string().to_ascii_lowercase());
-                }
-            }
-            if !owned_grant_team_ids.is_empty() {
-                let via_teams: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "ownedTeamId" FROM "TeamOwnerTeam"
-                       WHERE "projectId" = $1 AND "teamId" = ANY($2::uuid[]) AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(&owned_grant_team_ids)
-                .fetch_all(pool)
-                .await
-                .unwrap_or_default();
-                for u in via_teams {
-                    set.insert(u.to_string().to_ascii_lowercase());
-                }
-            }
-        }
-        set
-    } else {
-        HashSet::new()
-    };
-
     let asked_set: HashSet<String> = user_ids.iter().cloned().collect();
     let teams = state.store.list_teams_in_project(&project_id).await?;
     let team_name_by_id: HashMap<String, String> = teams
@@ -1369,10 +1658,7 @@ pub(super) async fn project_removal_reach(
             has_team_in_reach: false,
         });
         let tid_lower = m.team_id.to_ascii_lowercase();
-        let reachable = has_owned_delete && owned_team_ids.contains(&tid_lower);
-        if reachable {
-            acc.has_team_in_reach = true;
-        } else if tid_lower.is_empty() {
+        if tid_lower.is_empty() {
             acc.hidden_team_count += 1;
         } else if acc.team_ids_seen.insert(tid_lower.clone()) {
             if can_read_teams {
@@ -1405,6 +1691,181 @@ pub(super) async fn project_removal_reach(
             "userId": uid,
             "teamNames": acc.team_names,
             "hiddenTeamCount": acc.hidden_team_count,
+            "hasTeamInReach": acc.has_team_in_reach,
+        }));
+    }
+
+    Ok(no_cache_json(json!({ "people": people })))
+}
+
+/// Evaluates `POST /team-member/project-removal-reach` against PostgreSQL through
+/// `PgService` (exact mirror of Node `TeamMemberService.getTeamsOutOfRemovalReach` +
+/// `ReadableTeamNames.read`, `#16544`).
+async fn project_removal_reach_pg(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    props: &InteractionProps,
+    project_id: &str,
+    user_ids: &[String],
+) -> Result<Response, DomainError> {
+    let tm_table = find_table("TeamMember").ok_or_else(|| {
+        DomainError::Internal("TeamMember table missing from schema.".to_string())
+    })?;
+    let team_table = find_table("Team")
+        .ok_or_else(|| DomainError::Internal("Team table missing from schema.".to_string()))?;
+    let caller_props = enrich_props_for_project(pool, props, project_id).await?;
+    let service = pg_service_for_read(state, pool);
+
+    let id_vals: Vec<Value> = user_ids
+        .iter()
+        .filter_map(|s| Uuid::parse_str(s.trim()).ok())
+        .map(|u| Value::String(u.to_string()))
+        .collect();
+    if id_vals.is_empty() {
+        return Ok(no_cache_json(json!({ "people": [] })));
+    }
+    let mut query = Map::new();
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    query.insert(
+        "userId".to_string(),
+        json!({ "_type": "Includes", "value": id_vals }),
+    );
+    let mut root_select = Map::new();
+    root_select.insert("_id".to_string(), Value::Bool(true));
+    root_select.insert("userId".to_string(), Value::Bool(true));
+    root_select.insert("teamId".to_string(), Value::Bool(true));
+
+    let mut root_no_hooks = InteractionProps::root();
+    root_no_hooks.ignore_hooks = true;
+    let memberships = service
+        .find_by(
+            tm_table,
+            query.clone(),
+            Some(&root_select),
+            None,
+            0,
+            10_000,
+            &root_no_hooks,
+            false,
+        )
+        .await?
+        .rows;
+    if memberships.is_empty() {
+        return Ok(no_cache_json(json!({ "people": [] })));
+    }
+
+    // Evaluate caller's exact delete reach (honoring Block, Owned, and label scopes).
+    let id_select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let mut delete_probe = DeleteBy::new(query, caller_props.clone());
+    delete_probe.limit = 10_000;
+    let reachable_rows = match service
+        .find_rows_and_hold_delete_to_them(tm_table, &mut delete_probe, &id_select)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(err) if is_read_refusal(&err) => Vec::new(),
+        Err(err) => return Err(DomainError::from(err)),
+    };
+    let reachable_ids: HashSet<String> = reachable_rows
+        .iter()
+        .filter_map(|r| extract_row_uuid(r.get("_id")))
+        .collect();
+
+    struct PgReachAccum {
+        out_of_reach_team_ids: Vec<Uuid>,
+        seen_teams: HashSet<String>,
+        memberships_without_team: usize,
+        has_team_in_reach: bool,
+    }
+    let mut by_user: HashMap<String, PgReachAccum> = HashMap::new();
+    let mut all_out_of_reach_team_ids: Vec<Uuid> = Vec::new();
+    let mut seen_global_teams: HashSet<String> = HashSet::new();
+
+    for row in memberships {
+        let (Some(tm_id), Some(uid)) = (
+            extract_row_uuid(row.get("_id")),
+            extract_row_uuid(row.get("userId")),
+        ) else {
+            continue;
+        };
+        let acc = by_user.entry(uid).or_insert_with(|| PgReachAccum {
+            out_of_reach_team_ids: Vec::new(),
+            seen_teams: HashSet::new(),
+            memberships_without_team: 0,
+            has_team_in_reach: false,
+        });
+        if reachable_ids.contains(&tm_id) {
+            acc.has_team_in_reach = true;
+        } else if let Some(tid_str) = extract_row_uuid(row.get("teamId")) {
+            if let Ok(tid_uuid) = Uuid::parse_str(&tid_str) {
+                if acc.seen_teams.insert(tid_str.clone()) {
+                    acc.out_of_reach_team_ids.push(tid_uuid);
+                }
+                if seen_global_teams.insert(tid_str) {
+                    all_out_of_reach_team_ids.push(tid_uuid);
+                }
+            } else {
+                acc.memberships_without_team += 1;
+            }
+        } else {
+            acc.memberships_without_team += 1;
+        }
+    }
+
+    // Resolve team names ONLY for teams the caller may read (`ReadableTeamNames.read`).
+    let mut team_select = Map::new();
+    team_select.insert("_id".to_string(), Value::Bool(true));
+    team_select.insert("name".to_string(), Value::Bool(true));
+    let readable_teams = if all_out_of_reach_team_ids.is_empty() {
+        HashMap::new()
+    } else {
+        match read_visible_rows_by_ids(
+            &service,
+            team_table,
+            project_id,
+            &all_out_of_reach_team_ids,
+            &team_select,
+            &caller_props,
+        )
+        .await
+        {
+            Ok(map) => map,
+            Err(err) if is_read_refusal(&err) => HashMap::new(),
+            Err(err) => return Err(DomainError::from(err)),
+        }
+    };
+
+    let mut people: Vec<Value> = Vec::new();
+    for uid in user_ids {
+        let Some(acc) = by_user.remove(uid) else {
+            continue;
+        };
+        if acc.out_of_reach_team_ids.is_empty() && acc.memberships_without_team == 0 {
+            continue;
+        }
+        let mut team_names: Vec<String> = Vec::new();
+        let mut hidden_team_count = acc.memberships_without_team;
+        for tid in acc.out_of_reach_team_ids {
+            let tid_lower = tid.to_string();
+            let readable_name = readable_teams
+                .get(&tid_lower)
+                .map(|row| extract_row_text(row, "name").trim().to_string())
+                .filter(|s| !s.is_empty());
+            if let Some(name) = readable_name {
+                team_names.push(name);
+            } else {
+                hidden_team_count += 1;
+            }
+        }
+        team_names.sort();
+        team_names.dedup();
+        people.push(json!({
+            "userId": uid,
+            "teamNames": team_names,
+            "hiddenTeamCount": hidden_team_count,
             "hasTeamInReach": acc.has_team_in_reach,
         }));
     }
