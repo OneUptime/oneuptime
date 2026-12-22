@@ -1226,7 +1226,7 @@ mod tests {
         teams_client.sign_in_origin_override = Some(base.clone());
 
         let tags = MicrosoftTeamsTags::new(
-            Client::new(),
+            ou_http_kit::trusting_process_roots(Client::builder()).build()?,
             teams_client.clone(),
             TeamsAppCredentials {
                 client_id: Some("cid".to_owned()),
@@ -1287,7 +1287,7 @@ mod tests {
 
         // Expired token + unconfigured app credentials -> NotConnected
         let unconf_tags = MicrosoftTeamsTags::new(
-            Client::new(),
+            ou_http_kit::trusting_process_roots(Client::builder()).build()?,
             teams_client.clone(),
             TeamsAppCredentials::default(),
             Arc::clone(&svc),
@@ -1475,7 +1475,7 @@ mod tests {
         let mut dead_client = teams_client;
         dead_client.graph_origin_override = Some("http://127.0.0.1:1".to_owned());
         let dead_tags = MicrosoftTeamsTags::new(
-            Client::new(),
+            ou_http_kit::trusting_process_roots(Client::builder()).build()?,
             dead_client,
             TeamsAppCredentials::default(),
             svc,

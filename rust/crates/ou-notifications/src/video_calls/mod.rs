@@ -985,7 +985,7 @@ mod video_calls_mod_unit_tests {
         let srv = tokio::spawn(async move {
             let _ = axum::serve(listener, slow_app).await;
         });
-        let short_client = reqwest::Client::builder()
+        let short_client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .timeout(Duration::from_millis(30))
             .build()?;
         let timeout_err =
