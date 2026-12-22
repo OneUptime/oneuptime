@@ -1398,10 +1398,10 @@ impl PgClickHouseToolExecutor {
             pool: self.pool.clone(),
             language: None,
             planned: Vec::new(),
-            billing_enabled: false,
-            products: None,
-            public_origin: None,
-            plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
+            billing_enabled: self.billing_enabled,
+            products: self.products.clone(),
+            public_origin: self.public_origin.clone(),
+            plan_limits: self.plan_limits.clone(),
             // An MCP client's agent draws no card: what a card offers is said in words.
             is_outside_chat: true,
             run_feed: self.run_feed.clone(),
@@ -1409,7 +1409,7 @@ impl PgClickHouseToolExecutor {
     }
 
     /// Runs one of OneUptime AI's actions as the writer's props, with the toolbox's gates
-    /// (`prepare`, `check`, and `crate::setup_actions::execute`).
+    /// (`prepare`, `check_before_approval`, and `crate::setup_actions::execute`).
     pub(super) async fn run_setup_action(
         &self,
         action: &dyn crate::setup_actions::SetupAction,
@@ -1421,12 +1421,14 @@ impl PgClickHouseToolExecutor {
         let arguments = args.as_object().cloned().unwrap_or_default();
         let taken = crate::setup_actions::arguments_the_schema_takes(action, &arguments);
         let prepared = action.prepare(taken, &ctx).await;
-        if let Some(refusal) = action.check(&prepared.arguments, &ctx).await {
+        if let Some(refused) =
+            crate::setup_actions::check_before_approval(action, &prepared.arguments, &ctx).await
+        {
             return Ok(ToolExecutionOutcome {
                 success: false,
-                text: refusal.told_model.clone(),
+                text: refused.text_for_llm,
                 row_count: None,
-                error_message: Some(refusal.told_model),
+                error_message: refused.error_message,
             });
         }
         let outcome = crate::setup_actions::execute(action, &prepared.arguments, &ctx).await;

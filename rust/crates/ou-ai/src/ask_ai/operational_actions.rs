@@ -442,6 +442,10 @@ impl SetupAction for OperationalAction {
             },
         )
         .with_record_writer(Arc::clone(&ctx.service), ctx.props.clone())
+        .with_billing_enabled(ctx.billing_enabled)
+        .with_server_products(ctx.products.clone())
+        .with_public_origin(ctx.public_origin.clone())
+        .with_plan_limits(ctx.plan_limits.clone())
         .with_viewer_resource_access(Arc::clone(&ctx.service), ctx.props.clone())
         .with_run_feed(ctx.run_feed.clone());
 

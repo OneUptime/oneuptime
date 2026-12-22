@@ -30,12 +30,18 @@ use ou_ai::chat_ops::LiveChatAiAnswerer;
 use ou_ai::governance::AI_DISABLED_MESSAGE;
 use ou_ai::run_limits::PgAiRunLimitsReader;
 use ou_ai::service::{AiService, ProjectLlm, PROJECT_AI_CREDITS_USED_UP_MESSAGE};
+use ou_ai::telemetry_read_scope::{TelemetryReadScopes, TelemetryScope};
+use ou_ai::toolbox::TELEMETRY_NOT_HELD_MESSAGE;
 use ou_ai::{
-    LLMCompletionRequest, LLMCompletionResponse, LLMToolCall, LLMUsage, LlmCompletionBackend,
-    LlmError, ObservabilityToolExecutor, ProjectScopedToolExecutor,
+    ClickHouseQueryClient, HttpClickHouseQueryClient, LLMCompletionRequest, LLMCompletionResponse,
+    LLMToolCall, LLMUsage, LlmCompletionBackend, LlmError, ObservabilityToolExecutor,
+    ProjectScopedToolExecutor,
 };
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission, UserType,
+};
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{
@@ -1630,6 +1636,196 @@ async fn refusals_before_placeholder_private_isolation_and_stop_note() -> TestRe
     assert!(
         llm_zero.captured().is_empty(),
         "daily-limit-reached project must make zero LLM calls"
+    );
+
+    Ok(())
+}
+
+/// Regression for #16409: `ProjectScopedToolExecutor::with_telemetry_read_scopes` forwards
+/// live `TelemetryReadScopes` through `for_viewer(...)` so label-scoped ChatOps users can
+/// query telemetry for their permitted services while hidden services stay filtered out.
+#[tokio::test]
+async fn chat_ops_label_scoped_viewer_queries_permitted_telemetry_through_for_viewer() -> TestResult
+{
+    struct FixedServiceScopes {
+        allowed: Vec<String>,
+    }
+
+    #[async_trait]
+    impl TelemetryReadScopes for FixedServiceScopes {
+        async fn read_scope(
+            &self,
+            _props: &InteractionProps,
+            _table: &str,
+        ) -> Result<TelemetryScope, String> {
+            Ok(TelemetryScope {
+                readable_ids: Some(self.allowed.clone()),
+                blocked_ids: Vec::new(),
+            })
+        }
+    }
+
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3"]).await?);
+
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'ChatOps Scope', $1) RETURNING "_id""#,
+    )
+    .bind(format!("chatops-scope-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let user_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "User" (version, email, slug, "isEmailVerified") VALUES (1, $1, $2, TRUE) RETURNING "_id""#,
+    )
+    .bind(format!("chatops-{}@example.com", Uuid::new_v4().simple()))
+    .bind(format!("chatops-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let allowed_label: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Label" (version, "projectId", name, slug, color) VALUES (1, $1, 'Checkout', $2, '#00ff00') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(format!("checkout-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let allowed_svc: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Service" (version, "projectId", name, slug) VALUES (1, $1, 'checkout', $2) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(format!("checkout-svc-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let hidden_svc: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Service" (version, "projectId", name, slug) VALUES (1, $1, 'payroll', $2) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(format!("payroll-svc-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
+    let at = Utc::now() - chrono::Duration::minutes(2);
+    let ch_ts = at.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    let ch_created = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let nanos = at.timestamp_nanos_opt().unwrap_or(0);
+    let log_rows = format!(
+        "{}\n{}\n",
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project_id.to_string(),
+            "primaryEntityId": allowed_svc.to_string(),
+            "primaryEntityType": "OpenTelemetry",
+            "time": ch_ts,
+            "timeUnixNano": nanos,
+            "severityText": "ERROR",
+            "severityNumber": 17,
+            "traceId": "",
+            "spanId": "",
+            "body": "checkout payment timeout",
+            "attributes": {},
+            "entityKeys": [],
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": ch_created,
+        }),
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project_id.to_string(),
+            "primaryEntityId": hidden_svc.to_string(),
+            "primaryEntityType": "OpenTelemetry",
+            "time": ch_ts,
+            "timeUnixNano": nanos,
+            "severityText": "ERROR",
+            "severityNumber": 17,
+            "traceId": "",
+            "spanId": "",
+            "body": "payroll confidential leak",
+            "attributes": {},
+            "entityKeys": [],
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": ch_created,
+        })
+    );
+    clickhouse
+        .insert_json_each_row_bytes("LogItemV3", log_rows.as_bytes())
+        .await?;
+
+    let server = ch_db.server();
+    let ch_client: Arc<dyn ClickHouseQueryClient> = Arc::new(HttpClickHouseQueryClient::new(
+        server.base_url.clone(),
+        server.username.clone(),
+        server.password.clone(),
+        ch_db.database(),
+    )?);
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+
+    // Label-scoped viewer: holds ReadTelemetryServiceLog + ReadService ONLY for `allowed_label`.
+    let mut viewer_props = InteractionProps {
+        is_root: false,
+        is_master_admin: false,
+        user_type: UserType::User,
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        ..InteractionProps::default()
+    };
+    viewer_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: ["ReadTelemetryServiceLog", "ReadService"]
+                .into_iter()
+                .map(|perm| UserPermission {
+                    permission: perm.to_string(),
+                    label_ids: vec![allowed_label.to_string()],
+                    is_block_permission: false,
+                    scope: None,
+                    team_id: None,
+                    team_name: None,
+                })
+                .collect(),
+            is_sso_sign_in_awaited: false,
+        },
+    );
+
+    // Without TelemetryReadScopes wired -> fails closed with TELEMETRY_NOT_HELD_MESSAGE.
+    let unwired = ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&ch_client)));
+    let unwired_viewer = unwired
+        .for_viewer(Arc::clone(&pg_service), viewer_props.clone(), project_id)
+        .ok_or("expected viewer executor")?;
+    let unwired_res = unwired_viewer
+        .execute_observability_tool(&project_id.to_string(), "search_logs", &Map::new())
+        .await;
+    let unwired_failed = match &unwired_res {
+        Err(err) => err.contains(TELEMETRY_NOT_HELD_MESSAGE),
+        Ok(outcome) => !outcome.success && outcome.text.contains(TELEMETRY_NOT_HELD_MESSAGE),
+    };
+    assert!(
+        unwired_failed,
+        "unwired executor must fail closed for label-scoped viewer: {unwired_res:?}"
+    );
+
+    // With TelemetryReadScopes wired -> returns permitted service logs & filters hidden service!
+    let scopes: Arc<dyn TelemetryReadScopes> = Arc::new(FixedServiceScopes {
+        allowed: vec![allowed_svc.to_string()],
+    });
+    let wired = ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&ch_client)))
+        .with_telemetry_read_scopes(scopes);
+    let wired_viewer = wired
+        .for_viewer(Arc::clone(&pg_service), viewer_props, project_id)
+        .ok_or("expected viewer executor")?;
+    let outcome = wired_viewer
+        .execute_observability_tool(&project_id.to_string(), "search_logs", &Map::new())
+        .await
+        .map_err(|err| format!("wired label-scoped viewer search_logs failed: {err}"))?;
+    assert!(outcome.success, "expected success: {outcome:?}");
+    let body: Value = serde_json::from_str(&outcome.text)?;
+    assert_eq!(body["count"], json!(1), "{body}");
+    assert_eq!(body["logs"][0]["body"], json!("checkout payment timeout"));
+    assert!(
+        !outcome.text.contains("payroll confidential leak"),
+        "hidden service log must never leak: {}",
+        outcome.text
     );
 
     Ok(())
