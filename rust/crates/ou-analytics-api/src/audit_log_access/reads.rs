@@ -582,21 +582,19 @@ pub struct AuditLogHiddenReads {
 }
 
 impl AuditLogHiddenReads {
-    /// Inspects query, sort, groupBy, and optional aggregate column name.
+    /// Inspects query (including nested `MultiSearch.fields` and OR branches, `#16528`),
+    /// sort, groupBy, and optional aggregate column name.
     pub fn of(
         query: &Map<String, Value>,
         sort: &[(String, ou_db_ch::SortOrder)],
         group_by: &[String],
         aggregate_column_name: Option<&str>,
     ) -> Self {
-        let mut names = query
-            .get(AUDIT_LOG_NAME_COLUMN)
-            .is_some_and(|v| !v.is_null())
+        let query_cols = crate::scope::extract_non_null_query_columns(query);
+        let mut names = query_cols.iter().any(|c| c == AUDIT_LOG_NAME_COLUMN)
             || sort.iter().any(|(c, _)| c == AUDIT_LOG_NAME_COLUMN)
             || group_by.iter().any(|c| c == AUDIT_LOG_NAME_COLUMN);
-        let mut values = query
-            .get(AUDIT_LOG_CHANGES_COLUMN)
-            .is_some_and(|v| !v.is_null())
+        let mut values = query_cols.iter().any(|c| c == AUDIT_LOG_CHANGES_COLUMN)
             || sort.iter().any(|(c, _)| c == AUDIT_LOG_CHANGES_COLUMN)
             || group_by.iter().any(|c| c == AUDIT_LOG_CHANGES_COLUMN);
         if let Some(agg_col) = aggregate_column_name {

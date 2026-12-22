@@ -141,8 +141,10 @@ pub struct SchemaIrTableBillingAccessControl {
     /// Minimum plan for delete.
     pub delete: Option<String>,
     /// Whether existing rows stay readable below the read plan.
+    #[serde(default)]
     pub readable_below_plan: bool,
     /// Whether delete stays gated below the delete plan.
+    #[serde(default)]
     pub delete_stays_gated: bool,
 }
 
@@ -542,8 +544,14 @@ pub struct SchemaIrChModel {
     pub is_operational_resource: bool,
     /// Whether exported in `AnalyticsModels/Index.ts`.
     pub is_exported: bool,
+    /// Whether access remains open when subscription is unpaid.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_access_if_subscription_is_unpaid: bool,
     /// Table-level CRUD access control, or `None` for internal-only tables.
     pub table_access_control: Option<SchemaIrTableAccessControl>,
+    /// Table-level billing plan gating, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_billing_access_control: Option<SchemaIrTableBillingAccessControl>,
     /// All table columns in declaration order.
     pub columns: Vec<SchemaIrChColumn>,
     /// Projection names defined on this table.

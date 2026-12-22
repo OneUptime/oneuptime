@@ -458,6 +458,33 @@ pub(super) fn attribute_is(key: &str, value: &str) -> Statement {
     part
 }
 
+/// Index-friendly, case-insensitive attribute matching for `LogItemV3` and `SpanItemV3`
+/// recording rules (`ComputeTraceRecordingRules.ts:555-575`, `#11741`, `#16597`):
+/// - Prefixes with `has(mapValues(attributes), {val})` (when non-empty) so the table's
+///   `idx_attribute_values` bloom filter prunes granules that never hold `value`.
+/// - Fast-paths exact key match (`has(attributeKeys, {key}) AND attributes[{key}] = {val}`).
+/// - Falls back to case-insensitive `arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8({key}) AND v = {val}, ...)`.
+pub(super) fn attribute_is_case_insensitive(key: &str, value: &str) -> Statement {
+    let mut part = Statement::from_sql("(");
+    if !value.is_empty() {
+        part.push_sql("has(mapValues(attributes), ");
+        part.push_text_param(value, ParamOptions::plain());
+        part.push_sql(") AND ");
+    }
+    part.push_sql("((has(attributeKeys, ");
+    part.push_text_param(key, ParamOptions::plain());
+    part.push_sql(") AND attributes[");
+    part.push_text_param(key, ParamOptions::plain());
+    part.push_sql("] = ");
+    part.push_text_param(value, ParamOptions::plain());
+    part.push_sql(") OR arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8(");
+    part.push_text_param(key, ParamOptions::plain());
+    part.push_sql(") AND v = ");
+    part.push_text_param(value, ParamOptions::plain());
+    part.push_sql(", mapKeys(attributes), mapValues(attributes))))");
+    part
+}
+
 /// `parts` one after another with `separator` between them.
 pub(super) fn chained(parts: &[Statement], separator: &str) -> Statement {
     let mut out = Statement::new();
@@ -621,7 +648,7 @@ pub(super) async fn evaluate_log_recording_rule(
                     let v = obj.get("value").and_then(Value::as_str);
                     if let (Some(key), Some(val)) = (k, v) {
                         if is_safe_attr_key(key) {
-                            conditions.push(attribute_is(key, val));
+                            conditions.push(attribute_is_case_insensitive(key, val));
                         }
                     }
                 }
@@ -926,7 +953,7 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                     });
                 for (key, value) in listed.chain(filter_attribute) {
                     if seen_attr_keys.insert(key) {
-                        conditions.push(attribute_is(key, value));
+                        conditions.push(attribute_is_case_insensitive(key, value));
                     }
                 }
                 ("SpanItemV3", "startTime", agg_type, agg_expr, conditions)

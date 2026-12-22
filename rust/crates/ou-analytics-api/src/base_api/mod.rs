@@ -27,8 +27,9 @@ pub(super) use crate::pprof::hydrate_profile_sample_rows;
 pub(super) use crate::query_rewrites::{bind_security_watchlists, rewrite_resource_entity_filters};
 pub(super) use crate::scope::{
     authorize_and_scope_query, authorize_and_scope_query_with_columns, check_create_row_scope,
-    denied_columns_for_table, held_permissions_for_caller, owned_through_for_table, CallerContext,
-    CheckedColumns, OperationKind, SnappedWindowBucket, SnappedWindowCache,
+    denied_columns_for_table, extract_query_columns, held_permissions_for_caller,
+    owned_through_for_table, CallerContext, CheckedColumns, OperationKind, SnappedWindowBucket,
+    SnappedWindowCache,
 };
 pub(super) use crate::{AnalyticsApiError, AnalyticsApiState, RouteError};
 pub(super) use axum::extract::{Path, Query as AxumQuery, State};

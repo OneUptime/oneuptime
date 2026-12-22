@@ -13,7 +13,7 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, Duration as Span, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
-use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_ingest::auth::{
     BasicJwtOidcVerifier, IngestionKeyError, KeyType, MemoryIngestBuffer, OidcClaims,
@@ -227,6 +227,7 @@ fn cluster_key() -> Arc<ClusterKeyAuthorization> {
 /// What a store is built with.
 struct Setup {
     cache: Option<Arc<dyn CacheBackend>>,
+    pubsub: Option<Arc<dyn PubSubBackend>>,
     billing: Arc<dyn PayAsYouGo>,
 }
 
@@ -234,6 +235,7 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             cache: None,
+            pubsub: None,
             billing: Arc::new(BillingDisabled),
         }
     }
@@ -249,14 +251,14 @@ fn store_on(pool: &PgPool, clock: &Arc<ManualClock>, setup: Setup) -> Arc<PgTele
         pool.clone(),
         KeySecrets::new(node_secret(), None),
         setup.cache.clone(),
-        None,
+        setup.pubsub.clone(),
         admission,
         clock.clone(),
     ));
     Arc::new(PgTelemetryKeyStore::new(
         keys,
         setup.cache,
-        None,
+        setup.pubsub,
         cluster_key(),
     ))
 }
@@ -1024,6 +1026,91 @@ async fn a_change_node_makes_to_a_device_is_seen_through_its_generation_on_valke
         .await?
         .is_none());
     valkey.delete(&shared_key).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_t9_04_iot_device_generation_pubsub_bump_invalidates_immediately_without_ttl_wait(
+) -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let mut sub_rx = cache
+        .subscribe(ou_cache::generations::CACHE_GENERATIONS_CHANNEL)
+        .await?;
+    let sub_task = tokio::spawn(async move {
+        while let Some(msg) = sub_rx.recv().await {
+            ou_cache::generations::dispatch_bump_message(&msg);
+        }
+    });
+    let device = register_device(&db.pool, &db.project_id, NODE_DEVICE_SEALED).await?;
+    let clock = ManualClock::new();
+    let store = store_on(
+        &db.pool,
+        &clock,
+        Setup {
+            cache: Some(cache.clone()),
+            pubsub: Some(cache.clone()),
+            ..Setup::default()
+        },
+    );
+    // Warm the 60-second positive cache.
+    assert!(store
+        .find_iot_device(&device.credential_id)
+        .await?
+        .is_some());
+
+    // Disable the device in Postgres (cache still holds the enabled row until generation bumps).
+    set_device(
+        &db.pool,
+        r#"UPDATE "IoTDeviceCredential" SET "isEnabled" = false WHERE _id = $1::uuid"#,
+        &device.credential_id,
+    )
+    .await?;
+    assert!(store
+        .find_iot_device(&device.credential_id)
+        .await?
+        .is_some());
+
+    // Simulate the exact cache write + Pub/Sub bump emitted by `IoTDeviceCredentialHooks`.
+    let cred_lower = device.credential_id.to_ascii_lowercase();
+    let shared_key = format!("{IOT_DEVICE_CREDENTIAL_GENERATION_NAMESPACE}-{cred_lower}");
+    let token = "r3t904-revoked-token";
+    cache
+        .set(&shared_key, token.to_string(), Duration::from_secs(60))
+        .await?;
+    cache
+        .publish(
+            ou_cache::generations::CACHE_GENERATIONS_CHANNEL,
+            serde_json::json!([
+                IOT_DEVICE_CREDENTIAL_GENERATION_NAMESPACE,
+                cred_lower,
+                token
+            ])
+            .to_string(),
+        )
+        .await?;
+
+    // Yield briefly for the Pub/Sub subscriber task to dispatch the remote bump —
+    // NO clock advance required (invalidates immediately without waiting for TTL)!
+    let mut invalidated = false;
+    for _ in 0..40 {
+        if store
+            .find_iot_device(&device.credential_id)
+            .await?
+            .is_none()
+        {
+            invalidated = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    sub_task.abort();
+    assert!(
+        invalidated,
+        "disabled IoTDeviceCredential must be invalidated immediately upon Pub/Sub generation bump"
+    );
     Ok(())
 }
 

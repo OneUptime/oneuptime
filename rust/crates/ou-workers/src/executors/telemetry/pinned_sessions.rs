@@ -17,7 +17,7 @@
 //!   deleted when their ClickHouse retention elapses and no active pin remains
 //!   (`#16364`).
 
-use super::product_analytics_and_rum::is_session_erased;
+use super::product_analytics_and_rum::{clickhouse_ddl_client_and_settings, is_session_erased};
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::{CronRunReport, JobDeadline};
@@ -142,6 +142,8 @@ async fn delete_pin_row(pool: &sqlx::PgPool, pin_id: Uuid) -> Result<(), String>
 /// ClickHouse target context shared across pinned-session operations.
 struct PinnedChContext<'a> {
     ch: &'a ClickHouseClient,
+    ddl_ch: &'a ClickHouseClient,
+    ddl_settings: &'a QuerySettings,
     db: &'a str,
     cluster_clause: &'a str,
 }
@@ -178,8 +180,8 @@ async fn delete_erased_session_rows(
         stmt.push_sql(" AND sessionId = ");
         stmt.push_param(ChParamType::String, session_id);
         ch_ctx
-            .ch
-            .execute_statement(&stmt, &QuerySettings::default())
+            .ddl_ch
+            .execute_statement(&stmt, ch_ctx.ddl_settings)
             .await
             .map_err(|err| err.to_string())?;
     }
@@ -208,8 +210,8 @@ async fn delete_pinned_copies_only(
         stmt.push_param(ChParamType::String, target.session_id);
         stmt.push_sql(" AND isPinnedCopy = true");
         ch_ctx
-            .ch
-            .execute_statement(&stmt, &QuerySettings::default())
+            .ddl_ch
+            .execute_statement(&stmt, ch_ctx.ddl_settings)
             .await
             .map_err(|err| err.to_string())?;
     }
@@ -464,10 +466,12 @@ pub(super) async fn materialize_pinned_sessions(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(ref ch) = deps.clickhouse else {
+    let Some(ref ch_base) = deps.clickhouse else {
         return Ok(0);
     };
-    let ch = &ch.reading_from_primary();
+    let ch = &ch_base.reading_from_primary();
+    let (ddl_ch, ddl_settings) =
+        clickhouse_ddl_client_and_settings(ch_base, &deps.env).map_err(failed)?;
 
     type PendingPinRow = (Uuid, Uuid, Uuid, String, Option<DateTime<Utc>>);
     let pins: Vec<PendingPinRow> = sqlx::query_as(
@@ -491,6 +495,8 @@ pub(super) async fn materialize_pinned_sessions(
     let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
     let ch_ctx = PinnedChContext {
         ch,
+        ddl_ch: &ddl_ch,
+        ddl_settings: &ddl_settings,
         db,
         cluster_clause: &cluster_clause,
     };
@@ -813,14 +819,18 @@ pub(super) async fn reconcile_pinned_copies(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(ref ch) = deps.clickhouse else {
+    let Some(ref ch_base) = deps.clickhouse else {
         return Ok(0);
     };
-    let ch = &ch.reading_from_primary();
+    let ch = &ch_base.reading_from_primary();
+    let (ddl_ch, ddl_settings) =
+        clickhouse_ddl_client_and_settings(ch_base, &deps.env).map_err(failed)?;
     let db = ch.database();
     let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
     let ch_ctx = PinnedChContext {
         ch,
+        ddl_ch: &ddl_ch,
+        ddl_settings: &ddl_settings,
         db,
         cluster_clause: &cluster_clause,
     };

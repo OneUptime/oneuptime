@@ -108,7 +108,7 @@ impl DomainJobExecutor for TelemetryExecutor {
                     .await?
             }
             "Rum:EnforceProductAnalyticsRetention" => {
-                enforce_product_analytics_retention(&self.deps, &ctx.deadline).await?
+                enforce_product_analytics_retention(&self.deps, &ctx.deadline, &ctx.report).await?
             }
             "Rum:FinalizeEndedSessions" => {
                 finalize_rum_sessions(&self.deps, FinalizeMode::Ended, &ctx.deadline).await?

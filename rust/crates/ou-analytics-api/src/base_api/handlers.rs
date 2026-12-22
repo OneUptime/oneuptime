@@ -45,7 +45,7 @@ pub(super) async fn handle_get_list(
     let group_by = parse_bool_key_list(body_obj.and_then(|o| o.get("groupBy")));
     let sort = parse_sort_terms(body_obj.and_then(|o| o.get("sort")))?;
 
-    let query_cols: Vec<String> = query.keys().cloned().collect();
+    let query_cols = extract_query_columns(&query);
     let mut select_cols: Vec<String> = select.clone();
     select_cols.extend(group_by.iter().cloned());
     let sort_cols: Vec<String> = sort.iter().map(|(c, _)| c.clone()).collect();
@@ -241,7 +241,7 @@ pub(super) async fn handle_aggregate(
 
     let raw_query_snapshot = req.query.clone();
 
-    let query_cols: Vec<String> = req.query.keys().cloned().collect();
+    let query_cols = extract_query_columns(&req.query);
     let mut select_cols = vec![
         req.aggregate_column_name.clone(),
         req.aggregation_timestamp_column_name.clone(),
@@ -433,7 +433,7 @@ pub(super) async fn handle_count(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let query_cols: Vec<String> = query.keys().cloned().collect();
+    let query_cols = extract_query_columns(&query);
     authorize_and_scope_query_with_columns(
         &caller,
         table,

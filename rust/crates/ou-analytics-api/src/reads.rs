@@ -19,7 +19,8 @@ use crate::profiles_api::{function_focus_of, function_list_of, profile_types_of}
 use crate::query_rewrites::{bind_security_watchlists_naming_missing, WatchlistBindError};
 use crate::read_scope::{PgResourceScopeStore, ReadScopes};
 use crate::scope::{
-    authorize_and_scope_query_with_columns, CheckedColumns, OperationKind, TelemetryReadScope,
+    authorize_and_scope_query_with_columns, extract_query_columns, CheckedColumns, OperationKind,
+    TelemetryReadScope,
 };
 use crate::telemetry_api::authorize_guarded_reader;
 use crate::{AnalyticsApiError, AnalyticsApiState};
@@ -48,12 +49,13 @@ pub async fn read_rows(
     let table = find_ch_table(ask.table).ok_or_else(|| {
         AnalyticsApiError::Internal(format!("There is no analytics table {}.", ask.table))
     })?;
-    let caller = state
+    let mut caller = state
         .callers
         .scope_to_table(caller_of(props), table, OperationKind::Read)
         .await?;
+    caller.is_billing_enabled = state.is_billing_enabled();
     let mut query = ask.query;
-    let columns: Vec<String> = query.keys().cloned().collect();
+    let columns = extract_query_columns(&query);
     let select: Vec<String> = ask.select.iter().map(ToString::to_string).collect();
     let sort = vec![(ask.sort.0.to_string(), ask.sort.1)];
     authorize_and_scope_query_with_columns(
@@ -131,7 +133,7 @@ pub async fn count_rows_as(
     let caller = ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool.clone())))
         .scope_to_table(caller_of(props), table, OperationKind::Read)
         .await?;
-    let columns: Vec<String> = query.keys().cloned().collect();
+    let columns = extract_query_columns(&query);
     authorize_and_scope_query_with_columns(
         &caller,
         table,
@@ -190,10 +192,11 @@ async fn profile_scope(
     let table = find_ch_table(table).ok_or_else(|| {
         AnalyticsApiError::Internal(format!("There is no analytics table {table}."))
     })?;
-    let caller = state
+    let mut caller = state
         .callers
         .scope_to_table(caller_of(props), table, OperationKind::Read)
         .await?;
+    caller.is_billing_enabled = state.is_billing_enabled();
     let (_, project_id, scope) = authorize_guarded_reader(caller, table, "Invalid Project ID")?;
     Ok((project_id, scope))
 }

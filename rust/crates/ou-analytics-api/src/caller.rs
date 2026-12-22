@@ -117,7 +117,21 @@ impl CallerResolver for AuthenticatedCallers {
         let props = authenticate_request(self.resolver.as_ref(), &input)
             .await
             .map_err(refused_by_auth)?;
-        Ok(caller_of(&props))
+        let mut caller = caller_of(&props);
+        if caller.is_multi_tenant_query && !caller.is_root && !caller.is_master_admin {
+            for project_id in &caller.allowed_project_ids {
+                let resolved = match self.resolver.get_current_plan(project_id).await {
+                    Ok(Some(plan)) => (Some(plan.plan), plan.is_subscription_unpaid),
+                    Ok(None) => match self.resolver.get_project(project_id).await {
+                        Ok(Some(proj)) => (proj.current_plan, proj.is_subscription_unpaid),
+                        _ => (None, false),
+                    },
+                    Err(_) => (None, false),
+                };
+                caller.project_plans.insert(project_id.clone(), resolved);
+            }
+        }
+        Ok(caller)
     }
 
     async fn scope_to_table(
@@ -155,6 +169,8 @@ pub(crate) fn caller_of(props: &InteractionProps) -> CallerContext {
         is_root: props.is_root,
         is_master_admin: props.is_master_admin,
         can_write: !props.is_read_only_credential,
+        current_plan: props.current_plan,
+        is_subscription_unpaid: props.is_subscription_unpaid,
         interaction_props: Some(props.clone()),
         ..CallerContext::default()
     };
@@ -209,6 +225,7 @@ pub struct RequestCaller {
     request: Parts,
     callers: Arc<dyn CallerResolver>,
     pg_pool: Option<PgPool>,
+    is_billing_enabled: bool,
 }
 
 impl RequestCaller {
@@ -220,6 +237,7 @@ impl RequestCaller {
             request,
             callers: Arc::clone(&state.callers),
             pg_pool: state.pg_pool().cloned(),
+            is_billing_enabled: state.is_billing_enabled(),
         }
     }
 
@@ -231,8 +249,11 @@ impl RequestCaller {
         table: &ChTableDescriptor,
         op: OperationKind,
     ) -> Result<CallerContext, AnalyticsApiError> {
-        let caller = self.callers.resolve_caller(&self.request, body).await?;
-        self.callers.scope_to_table(caller, table, op).await
+        let mut caller = self.callers.resolve_caller(&self.request, body).await?;
+        caller.is_billing_enabled = self.is_billing_enabled;
+        let mut scoped = self.callers.scope_to_table(caller, table, op).await?;
+        scoped.is_billing_enabled = self.is_billing_enabled;
+        Ok(scoped)
     }
 
     /// Underlying PostgreSQL pool if available from state or caller resolver.
@@ -268,6 +289,7 @@ where
             request,
             callers: Arc::clone(&state.callers),
             pg_pool: state.pg_pool().cloned(),
+            is_billing_enabled: state.is_billing_enabled(),
         })
     }
 }
@@ -439,6 +461,7 @@ mod tests {
             request,
             callers: resolver,
             pg_pool: None,
+            is_billing_enabled: false,
         };
         assert_eq!(format!("{request:?}"), "RequestCaller { .. }");
         Ok(())

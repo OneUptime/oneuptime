@@ -125,7 +125,7 @@ pub(crate) async fn find_as_caller(
     limit: u32,
 ) -> Result<Vec<Value>, AnalyticsApiError> {
     reads_original_occurrences(table, &mut query);
-    let query_columns: Vec<String> = query.keys().cloned().collect();
+    let query_columns = extract_query_columns(&query);
     let sort_columns: Vec<String> = sort.iter().map(|(column, _)| column.clone()).collect();
     authorize_and_scope_query_with_columns(
         caller,

@@ -5,11 +5,17 @@
 //! lists are NOT NULL with no default, and a create that left one empty would fail in the
 //! database. A required setting with a default sent as null takes the default.
 
+use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor, UpdateBy,
+};
+use ou_model_hooks::cache_generations::{format_cache_key, CACHE_GENERATIONS_PUBSUB_CHANNEL};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -196,5 +202,193 @@ async fn a_required_setting_sent_as_null_takes_its_default() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert!(!stored);
+    Ok(())
+}
+
+// ============================================================================
+// #16630 (R3-T9-04): IoTDeviceCredential Byte-Exact Duplicate Guard,
+// Cross-Tenant Fleet Guard, Server-Generated Secret & Generation Cache Bump
+// ============================================================================
+
+#[tokio::test]
+async fn r3_t9_04_iot_device_credential_duplicate_guard_and_cache_generation_bump() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cache = Arc::new(LocalCacheBackend::new(1000));
+    let mut bump_rx = cache.subscribe(CACHE_GENERATIONS_PUBSUB_CHANNEL).await?;
+
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::new()
+            .with_postgres(pool.clone())
+            .with_cache(cache.clone()),
+    )?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..Default::default()
+        },
+    );
+
+    let proj_a = id_of(&create(&svc, "Project", json!({ "name": "IoT Proj A" })).await?)?;
+    let proj_b = id_of(&create(&svc, "Project", json!({ "name": "IoT Proj B" })).await?)?;
+    let fleet_a = id_of(
+        &create(
+            &svc,
+            "IoTFleet",
+            json!({ "projectId": proj_a, "name": "Fleet A" }),
+        )
+        .await?,
+    )?;
+    let fleet_b = id_of(
+        &create(
+            &svc,
+            "IoTFleet",
+            json!({ "projectId": proj_b, "name": "Fleet B" }),
+        )
+        .await?,
+    )?;
+
+    let cred_table = find_table("IoTDeviceCredential").ok_or("IoTDeviceCredential table")?;
+
+    // 1. Cross-tenant iotFleetId must be refused.
+    let cross_tenant_err = svc
+        .create(
+            cred_table,
+            obj(json!({
+                "projectId": proj_a,
+                "iotFleetId": fleet_b,
+                "externalId": "Sensor-01",
+            }))?,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(
+            cross_tenant_err,
+            Err(DbError::BadData(ref m))
+                if m.contains("IoT Fleet not found in this project")
+                    || m.contains("not in this project")
+        ),
+        "expected cross-tenant fleet refusal, got {cross_tenant_err:?}"
+    );
+
+    // 2. Create always server-generates secretKey (ignores caller-supplied weak secret).
+    let created = create(
+        &svc,
+        "IoTDeviceCredential",
+        json!({
+            "projectId": proj_a,
+            "iotFleetId": fleet_a,
+            "externalId": "Sensor-01",
+            "secretKey": "caller-weak-secret",
+        }),
+    )
+    .await?;
+    let cred_id = id_of(&created)?;
+    assert_ne!(
+        created.get("secretKey").and_then(Value::as_str),
+        Some("caller-weak-secret"),
+        "secretKey must always be server-generated"
+    );
+
+    // 3. Byte-exact duplicate externalId in the same fleet is refused.
+    let dup_err = svc
+        .create(
+            cred_table,
+            obj(json!({
+                "projectId": proj_a,
+                "iotFleetId": fleet_a,
+                "externalId": "Sensor-01",
+            }))?,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(dup_err, Err(DbError::BadData(ref m)) if m.contains("already registered in this fleet")),
+        "expected byte-exact duplicate refusal, got {dup_err:?}"
+    );
+
+    // 4. Different-case externalId in the same fleet is ALLOWED (case-sensitive device IDs).
+    let diff_case = create(
+        &svc,
+        "IoTDeviceCredential",
+        json!({
+            "projectId": proj_a,
+            "iotFleetId": fleet_a,
+            "externalId": "sensor-01",
+        }),
+    )
+    .await?;
+    let diff_case_id = id_of(&diff_case)?;
+
+    // 5. Updating isEnabled=false bumps `iot-device-credential-generation` in cache & Pub/Sub.
+    let cred_uuid = Uuid::parse_str(&cred_id)?;
+    svc.update_by(
+        cred_table,
+        UpdateBy::by_id(
+            cred_uuid,
+            obj(json!({ "isEnabled": false }))?,
+            InteractionProps::root(),
+        ),
+    )
+    .await?;
+
+    let gen_key = format_cache_key("iot-device-credential-generation", &cred_id.to_lowercase());
+    let token_after_update = cache
+        .get(&gen_key)
+        .await?
+        .ok_or("expected generation key in cache after update")?;
+    let pub_msg_update = tokio::time::timeout(std::time::Duration::from_secs(2), bump_rx.recv())
+        .await?
+        .ok_or("expected Pub/Sub bump after update")?;
+    let parsed_update: Value = serde_json::from_str(&pub_msg_update)?;
+    assert_eq!(parsed_update[0], "iot-device-credential-generation");
+    assert_eq!(parsed_update[1], cred_id.to_lowercase());
+    assert_eq!(parsed_update[2], token_after_update);
+
+    // 6. Soft-deleting bumps generation to a fresh token.
+    svc.delete_by(
+        cred_table,
+        DeleteBy::by_id(cred_uuid, InteractionProps::root()),
+    )
+    .await?;
+    let token_after_delete = cache
+        .get(&gen_key)
+        .await?
+        .ok_or("expected generation key in cache after delete")?;
+    assert_ne!(
+        token_after_delete, token_after_update,
+        "delete must bump credential generation to a new token"
+    );
+    let pub_msg_delete = tokio::time::timeout(std::time::Duration::from_secs(2), bump_rx.recv())
+        .await?
+        .ok_or("expected Pub/Sub bump after delete")?;
+    let parsed_delete: Value = serde_json::from_str(&pub_msg_delete)?;
+    assert_eq!(parsed_delete[0], "iot-device-credential-generation");
+    assert_eq!(parsed_delete[1], cred_id.to_lowercase());
+    assert_eq!(parsed_delete[2], token_after_delete);
+
+    // 7. Hard-deleting also bumps generation.
+    let diff_case_uuid = Uuid::parse_str(&diff_case_id)?;
+    svc.hard_delete_by(
+        cred_table,
+        DeleteBy::by_id(diff_case_uuid, InteractionProps::root()),
+    )
+    .await?;
+    let hard_key = format_cache_key(
+        "iot-device-credential-generation",
+        &diff_case_id.to_lowercase(),
+    );
+    assert!(
+        cache.get(&hard_key).await?.is_some(),
+        "hard_delete_by must also bump credential generation"
+    );
+
     Ok(())
 }

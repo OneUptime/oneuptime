@@ -2,17 +2,20 @@
 //! analytics models), `LlmConversationPrivacy` enforcement on `SpanItemV3`,
 //! and `SnappedWindowCache` backed by `ou-cache`.
 
-use chrono::{DateTime, TimeZone, Utc};
+mod snapped_cache;
+
+pub use snapped_cache::{SnappedWindowBucket, SnappedWindowCache, MIN_AGGREGATE_CACHE_TTL_SECS};
+
 use http::HeaderMap;
-use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_ch::{parse_datetime_value, ParamOptions, Statement, QUERY_OR_GROUPS_KEY};
+use ou_db_ch::{ParamOptions, Statement, QUERY_OR_GROUPS_KEY};
 use ou_db_pg::table_permission::{
     block_refusal_clause, column_query_refusal, column_select_refusal, column_sort_refusal,
     column_who_may, missing_permission_refusal, nobody_may_refusal,
     read_for_write_nobody_may_refusal,
 };
 use ou_db_pg::{
-    DatabaseRequestType, HeldPermissions, InteractionProps, PermissionScope, UserPermission,
+    plan_required_message, DatabaseRequestType, HeldPermissions, InteractionProps, PermissionScope,
+    PlanType, UserPermission, PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
 };
 use ou_schema_ir::{
     permission_display_title, permission_title, ChColumnDescriptor, ChTableDescriptor,
@@ -22,17 +25,11 @@ use ou_telemetry::decode_base64_like_node;
 use ou_wire::{ExceptionCode, HEADER_API_KEY};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use std::time::Duration;
 
 /// Sentinel resource ID matching zero rows when a caller's readable ID set is empty
 /// (`TelemetryReadScopeUtil.NO_RESOURCE_ID`).
 pub const NO_RESOURCE_ID: &str = "00000000-0000-0000-0000-000000000000";
-
-/// Minimum aggregate cache TTL in seconds (`ANALYTICS_AGGREGATE_CACHE_TTL_SECONDS`).
-pub const MIN_AGGREGATE_CACHE_TTL_SECS: u64 = 8;
 
 /// Database operation type for RBAC and write-scope checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,6 +304,9 @@ pub enum ScopeError {
     /// HTTP 401 Not Authenticated.
     #[error("{0}")]
     NotAuthenticated(String),
+    /// HTTP 402 Payment Required (billing plan gate or unpaid subscription lockout).
+    #[error("{0}")]
+    PaymentRequired(String),
     /// HTTP 422 Not Authorized (OneUptime convention).
     #[error("{0}")]
     NotAuthorized(String),
@@ -318,6 +318,7 @@ impl ScopeError {
         match self {
             Self::BadData(_) => ExceptionCode::BadDataException,
             Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
+            Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
             Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
         }
     }
@@ -395,6 +396,18 @@ pub struct CallerContext {
     pub llm_restricted_service_ids: Vec<String>,
     /// Columns explicitly denied to this caller on read or write.
     pub denied_columns: BTreeSet<String>,
+    /// Whether billing plan gates are enforced (`BILLING_ENABLED`, Node's `IsBillingEnabled`).
+    #[serde(default)]
+    pub is_billing_enabled: bool,
+    /// Active project's subscription plan (`InteractionProps::current_plan`).
+    #[serde(default)]
+    pub current_plan: Option<PlanType>,
+    /// Whether the active project's subscription is unpaid (`InteractionProps::is_subscription_unpaid`).
+    #[serde(default)]
+    pub is_subscription_unpaid: bool,
+    /// Per-project `(current_plan, is_subscription_unpaid)` resolved for multi-tenant reads.
+    #[serde(default)]
+    pub project_plans: BTreeMap<String, (Option<PlanType>, bool)>,
     /// Full PostgreSQL [`InteractionProps`] resolved for this request (used by
     /// audit log per-record PostgreSQL read authorization).
     #[serde(skip)]
@@ -425,6 +438,9 @@ impl std::fmt::Debug for CallerContext {
                 &self.llm_restricted_service_ids,
             )
             .field("denied_columns", &self.denied_columns)
+            .field("is_billing_enabled", &self.is_billing_enabled)
+            .field("current_plan", &self.current_plan)
+            .field("is_subscription_unpaid", &self.is_subscription_unpaid)
             .finish()
     }
 }
@@ -469,6 +485,21 @@ impl CallerContext {
             || self.is_master_admin
             || self.permissions.contains("ProjectOwner")
             || self.permissions.contains("ProjectAdmin")
+    }
+
+    /// Active project's subscription plan, falling back to `interaction_props`.
+    pub(crate) fn effective_current_plan(&self) -> Option<PlanType> {
+        self.current_plan
+            .or_else(|| self.interaction_props.as_ref().and_then(|p| p.current_plan))
+    }
+
+    /// Whether the active project's subscription is unpaid, falling back to `interaction_props`.
+    pub(crate) fn effective_is_subscription_unpaid(&self) -> bool {
+        self.is_subscription_unpaid
+            || self
+                .interaction_props
+                .as_ref()
+                .is_some_and(|p| p.is_subscription_unpaid)
     }
 }
 
@@ -1334,6 +1365,146 @@ fn check_columns_against_denied(
     Ok(())
 }
 
+/// Returns the required [`PlanType`] for `(table, op)` from `ou-schema-ir`'s
+/// `table_billing_access_control`, if any.
+pub fn required_table_billing_plan(
+    table: &ChTableDescriptor,
+    op: OperationKind,
+) -> Option<PlanType> {
+    let bac = table.table_billing_access_control?;
+    let raw = match op {
+        OperationKind::Create => bac.create,
+        OperationKind::Read => bac.read,
+        OperationKind::Update => bac.update,
+        OperationKind::Delete => bac.delete,
+    }?;
+    PlanType::parse(raw)
+}
+
+/// Enforces ClickHouse `TableBillingAccessControl` and unpaid-subscription lockout
+/// (`AnalyticsDatabase/ModelPermission.ts:2217-2261`).
+pub fn check_table_billing_permissions(
+    is_billing_enabled: bool,
+    is_root_or_master_admin: bool,
+    has_tenant_id: bool,
+    current_plan: Option<PlanType>,
+    is_subscription_unpaid: bool,
+    table: &ChTableDescriptor,
+    op: OperationKind,
+) -> Result<(), ScopeError> {
+    if !is_billing_enabled || is_root_or_master_admin {
+        return Ok(());
+    }
+    if is_subscription_unpaid && !table.allow_access_if_subscription_is_unpaid {
+        return Err(ScopeError::PaymentRequired(
+            SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+        ));
+    }
+    let required_plan = required_table_billing_plan(table, op);
+    let Some(current_plan) = current_plan else {
+        if let Some(required) = required_plan {
+            if has_tenant_id && !PlanType::Free.satisfies(required) {
+                return Err(ScopeError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()));
+            }
+        }
+        return Ok(());
+    };
+    if let Some(required) = required_plan {
+        if !current_plan.satisfies(required) {
+            return Err(ScopeError::PaymentRequired(plan_required_message(required)));
+        }
+    }
+    Ok(())
+}
+
+/// Extracts every column referenced by a ClickHouse wire `query`, recursively expanding
+/// `MultiSearch.fields` (both top-level and inside operator arrays) and `QUERY_OR_GROUPS_KEY`
+/// branches (`QueryColumnsCompared.ts:41-43`, `#16528`).
+pub fn extract_query_columns(query: &Map<String, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    collect_query_columns(query, true, 0, &mut seen, &mut out);
+    out
+}
+
+/// Like [`extract_query_columns`], skipping `null` filter values (used by `AuditLogHiddenReads`
+/// so `{ "changes": null }` is treated as no filter).
+pub(crate) fn extract_non_null_query_columns(query: &Map<String, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    collect_query_columns(query, false, 0, &mut seen, &mut out);
+    out
+}
+
+fn push_unique_col(col: &str, seen: &mut BTreeSet<String>, out: &mut Vec<String>) {
+    if !col.is_empty() && seen.insert(col.to_string()) {
+        out.push(col.to_string());
+    }
+}
+
+fn multi_search_fields(value: &Value) -> Option<&[Value]> {
+    let obj = value.as_object()?;
+    if obj.get("_type").and_then(Value::as_str) != Some("MultiSearch") {
+        return None;
+    }
+    obj.get("fields")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+}
+
+fn collect_query_columns(
+    query: &Map<String, Value>,
+    include_null_keys: bool,
+    depth: usize,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    if depth >= 16 {
+        return;
+    }
+    for (key, value) in query {
+        if !include_null_keys && value.is_null() {
+            continue;
+        }
+        if key == QUERY_OR_GROUPS_KEY {
+            if let Some(branches) = value.as_array() {
+                for branch in branches {
+                    if let Some(map) = branch.as_object() {
+                        collect_query_columns(map, include_null_keys, depth + 1, seen, out);
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(fields) = multi_search_fields(value) {
+            for field in fields.iter().filter_map(Value::as_str) {
+                push_unique_col(field, seen, out);
+            }
+            if include_null_keys {
+                push_unique_col(key, seen, out);
+            }
+            continue;
+        }
+        if let Some(items) = value.as_array() {
+            let mut has_non_multi_search = false;
+            for item in items {
+                if let Some(fields) = multi_search_fields(item) {
+                    for field in fields.iter().filter_map(Value::as_str) {
+                        push_unique_col(field, seen, out);
+                    }
+                } else {
+                    has_non_multi_search = true;
+                }
+            }
+            if has_non_multi_search || items.is_empty() || include_null_keys {
+                push_unique_col(key, seen, out);
+            }
+            continue;
+        }
+        push_unique_col(key, seen, out);
+    }
+}
+
 /// Checks table-level RBAC, tenant scoping, multi-tenant write prohibition,
 /// column RBAC, `@OwnedThrough` scoping, and `LlmConversationPrivacy` on `SpanItemV3`.
 pub fn authorize_and_scope_query(
@@ -1415,6 +1586,20 @@ pub fn authorize_and_scope_query_with_columns(
         )));
     }
 
+    // Extract all columns compared by `query` (including `MultiSearch.fields`) BEFORE
+    // mutating `query` with tenant/scope predicates so no caller can bypass column RBAC.
+    let mut merged_query_cols: Vec<String> = checked.query.to_vec();
+    for col in extract_query_columns(query) {
+        if !merged_query_cols.contains(&col) {
+            merged_query_cols.push(col);
+        }
+    }
+    let checked = CheckedColumns {
+        query: &merged_query_cols,
+        select: checked.select,
+        sort: checked.sort,
+    };
+
     if caller.is_multi_tenant_query {
         return authorize_and_scope_multi_tenant_read(caller, table, query, checked);
     }
@@ -1432,6 +1617,17 @@ pub fn authorize_and_scope_query_with_columns(
 
     // Table-level RBAC check (`ModelPermission.checkModelLevelPermissions`)
     check_table_level_permissions(&held, table, op)?;
+
+    // Table-level billing plan gate & unpaid subscription lockout (`#16529`)
+    check_table_billing_permissions(
+        caller.is_billing_enabled,
+        caller.is_root || caller.is_master_admin,
+        true,
+        caller.effective_current_plan(),
+        caller.effective_is_subscription_unpaid(),
+        table,
+        op,
+    )?;
 
     // A write requires read access too (`ModelPermission.checkModelLevelReadForWrite`).
     // For Create, Node checks it on @OwnedThrough models; for Update/Delete, always.
@@ -1493,6 +1689,22 @@ fn authorize_and_scope_multi_tenant_read(
             let Some(proj_scope) = caller.project_scopes.get(project_id) else {
                 continue;
             };
+            let (plan, unpaid) = caller.project_plans.get(project_id).copied().unwrap_or((
+                caller.effective_current_plan(),
+                caller.effective_is_subscription_unpaid(),
+            ));
+            if let Err(err) = check_table_billing_permissions(
+                caller.is_billing_enabled,
+                false,
+                true,
+                plan,
+                unpaid,
+                table,
+                OperationKind::Read,
+            ) {
+                last_refusal = Some(err.to_string());
+                continue;
+            }
             let mut denied = proj_scope.denied_columns.clone();
             denied.extend(caller.denied_columns.iter().cloned());
             if let Err(err) =
@@ -1588,6 +1800,17 @@ fn authorize_and_scope_multi_tenant_read(
     // Flat multi-tenant caller (e.g. constructed directly without `ReadScopes`).
     let held = held_permissions_for_caller(caller, None);
     check_table_level_permissions(&held, table, OperationKind::Read)?;
+    if caller.project_plans.is_empty() {
+        check_table_billing_permissions(
+            caller.is_billing_enabled,
+            false,
+            !caller.allowed_project_ids.is_empty(),
+            caller.effective_current_plan(),
+            caller.effective_is_subscription_unpaid(),
+            table,
+            OperationKind::Read,
+        )?;
+    }
 
     let mut effective_denied = denied_columns_for_table(&held, table, OperationKind::Read);
     effective_denied.extend(caller.denied_columns.iter().cloned());
@@ -1711,176 +1934,6 @@ pub fn check_create_row_scope_with_spec(
         )));
     }
     Ok(())
-}
-
-// ============================================================================
-// SnappedWindowCache (15s / 60s / 2m / 5m snapping, max(8s, bucket_ttl), ou-cache)
-// ============================================================================
-
-/// Quantization bucket and TTL for rolling-window aggregate caching.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SnappedWindowBucket {
-    /// Timestamp quantization grid in milliseconds (`15_000`, `60_000`, `120_000`, `300_000`).
-    pub bucket_ms: i64,
-    /// Recommended TTL in seconds (`15`, `30`, `45`, `60`).
-    pub ttl_secs: u64,
-}
-
-impl SnappedWindowBucket {
-    /// Computes the snapped bucket for `[start, end]` (`SnappedWindowCache.ts`):
-    /// - `<= 1h`  -> 15s bucket, 15s TTL
-    /// - `<= 24h` -> 60s bucket, 30s TTL
-    /// - `< 7d`   -> 2m bucket,  45s TTL
-    /// - `>= 7d`  -> 5m bucket,  60s TTL
-    pub fn for_window(start: Option<DateTime<Utc>>, end: Option<DateTime<Utc>>) -> Self {
-        let (Some(s), Some(e)) = (start, end) else {
-            return Self {
-                bucket_ms: 15_000,
-                ttl_secs: 15,
-            };
-        };
-        const ONE_HOUR_MS: i64 = 3_600_000;
-        const TWENTY_FOUR_HOURS_MS: i64 = 24 * ONE_HOUR_MS;
-        const SEVEN_DAYS_MS: i64 = 7 * TWENTY_FOUR_HOURS_MS;
-
-        let duration = (e.timestamp_millis() - s.timestamp_millis()).abs();
-        if duration <= ONE_HOUR_MS {
-            Self {
-                bucket_ms: 15_000,
-                ttl_secs: 15,
-            }
-        } else if duration <= TWENTY_FOUR_HOURS_MS {
-            Self {
-                bucket_ms: 60_000,
-                ttl_secs: 30,
-            }
-        } else if duration < SEVEN_DAYS_MS {
-            Self {
-                bucket_ms: 120_000,
-                ttl_secs: 45,
-            }
-        } else {
-            Self {
-                bucket_ms: 300_000,
-                ttl_secs: 60,
-            }
-        }
-    }
-
-    /// Effective TTL obeying `max(8s, bucket_ttl)`.
-    pub fn effective_ttl(self) -> Duration {
-        Duration::from_secs(self.ttl_secs.max(MIN_AGGREGATE_CACHE_TTL_SECS))
-    }
-
-    /// Quantizes `ts_ms` down to the nearest multiple of `self.bucket_ms`.
-    pub fn snap_ms(self, ts_ms: i64) -> i64 {
-        if self.bucket_ms <= 0 {
-            return ts_ms;
-        }
-        ts_ms.div_euclid(self.bucket_ms) * self.bucket_ms
-    }
-
-    /// Quantizes a `DateTime<Utc>` and formats as ISO-8601 UTC.
-    pub fn snap_datetime_iso(self, dt: DateTime<Utc>) -> String {
-        let snapped_ms = self.snap_ms(dt.timestamp_millis());
-        Utc.timestamp_millis_opt(snapped_ms)
-            .single()
-            .map(|d| d.to_rfc3339())
-            .unwrap_or_else(|| dt.to_rfc3339())
-    }
-}
-
-/// Window-snapped aggregate cache backed by `ou-cache::CacheBackend`.
-#[derive(Clone)]
-pub struct SnappedWindowCache {
-    backend: Arc<dyn CacheBackend>,
-}
-
-impl std::fmt::Debug for SnappedWindowCache {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SnappedWindowCache").finish()
-    }
-}
-
-impl Default for SnappedWindowCache {
-    fn default() -> Self {
-        Self::new(Arc::new(LocalCacheBackend::new(10_000)))
-    }
-}
-
-impl SnappedWindowCache {
-    /// Creates a `SnappedWindowCache` backed by any `ou-cache::CacheBackend`.
-    pub fn new(backend: Arc<dyn CacheBackend>) -> Self {
-        Self { backend }
-    }
-
-    /// Returns the underlying `ou-cache::CacheBackend` (Valkey in HA mode,
-    /// `LocalCacheBackend` in single-node mode).
-    pub fn backend(&self) -> &Arc<dyn CacheBackend> {
-        &self.backend
-    }
-
-    /// Canonicalizes a JSON payload by sorting keys deterministically and snapping
-    /// `DateTime` values (`{"_type": "DateTime", "value": ...}`) to `bucket`
-    /// (`SnappedWindowCache.canonicalize`). As Node snaps only `Date` instances,
-    /// a string is kept whole even when it reads as a time: it is a value the
-    /// query compares, and two of them in one bucket ask different questions.
-    pub fn canonicalize_value(value: &Value, bucket: SnappedWindowBucket) -> Value {
-        match value {
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => value.clone(),
-            Value::Object(map) if map.get("_type").and_then(Value::as_str) == Some("DateTime") => {
-                match parse_datetime_value(value) {
-                    Ok(dt) => Value::String(bucket.snap_datetime_iso(dt)),
-                    // Not a time: kept as the object it is.
-                    Err(_) => Self::canonicalize_object(map, bucket),
-                }
-            }
-            Value::Object(map) => Self::canonicalize_object(map, bucket),
-            Value::Array(items) => Value::Array(
-                items
-                    .iter()
-                    .map(|el| Self::canonicalize_value(el, bucket))
-                    .collect(),
-            ),
-        }
-    }
-
-    /// An object with its keys sorted and each value canonicalized.
-    fn canonicalize_object(map: &Map<String, Value>, bucket: SnappedWindowBucket) -> Value {
-        let sorted: BTreeMap<&String, &Value> = map.iter().collect();
-        let mut out = Map::new();
-        for (key, field) in sorted {
-            out.insert(key.clone(), Self::canonicalize_value(field, bucket));
-        }
-        Value::Object(out)
-    }
-
-    /// Builds a hashed cache key `<namespace>:<tenant_id>:<sha256>`.
-    pub fn build_key(
-        namespace: &str,
-        tenant_id: &str,
-        payload: &Value,
-        bucket: SnappedWindowBucket,
-    ) -> String {
-        let canonical = Self::canonicalize_value(payload, bucket);
-        let serialized = canonical.to_string();
-        let hash = hex::encode(Sha256::digest(serialized.as_bytes()));
-        format!("{namespace}:{tenant_id}:{hash}")
-    }
-
-    /// Reads a cached JSON object, gracefully ignoring backend errors.
-    pub async fn get_json(&self, key: &str) -> Option<Value> {
-        let raw = self.backend.get(key).await.ok()??;
-        serde_json::from_str(&raw).ok()
-    }
-
-    /// Stores a JSON object with `bucket.effective_ttl()`, gracefully ignoring backend errors.
-    pub async fn set_json(&self, key: &str, value: &Value, bucket: SnappedWindowBucket) {
-        let _ = self
-            .backend
-            .set(key, value.to_string(), bucket.effective_ttl())
-            .await;
-    }
 }
 
 #[cfg(test)]
