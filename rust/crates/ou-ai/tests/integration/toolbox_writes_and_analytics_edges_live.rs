@@ -20,6 +20,7 @@ use ou_ai::docs_tool_reads::{
     DocsPage, DocsSearchHit, DocsSection, DocsToolReader, DOCS_UNAVAILABLE_MESSAGE,
     MAX_DOCS_READ_CHARS,
 };
+use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
     enqueue_kubectl_job, enqueue_resource_command_job, test_resource_ai_access, BranchCommitResult,
@@ -2166,5 +2167,216 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         "query_feature_flag_impact failed: {:?}",
         ff_res.error_message
     );
+    Ok(())
+}
+
+/// Regression for #16408: `fix_data_security_issue_with_ai` emits valid Runner-claimable
+/// `CodeFixTaskType` values (`CodeRequest` / `FixSensitiveDataInTelemetry` — never the
+/// unclaimable `"DataSecurityIssue"`), populates `taskContext`, respects `enableAi`, and
+/// produces runs claimable by `PgAiPipelinesStore::claim_next_code_fix_run`.
+#[tokio::test]
+async fn fix_data_security_issue_with_ai_emits_claimable_task_types_and_context() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug, "useGlobalRunners")
+           VALUES (1, 'DS Fix 16408', $1, TRUE) RETURNING "_id""#,
+    )
+    .bind(format!("ds-fix-16408-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let user_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "User" (version, email, slug, "isEmailVerified")
+           VALUES (1, $1, $2, TRUE) RETURNING "_id""#,
+    )
+    .bind(format!("ds-fix-{}@example.com", Uuid::new_v4().simple()))
+    .bind(format!("ds-fix-user-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
+    let repo_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug, "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "gitHubAppInstallationId")
+           VALUES (1, $1, 'app', 'app', 'GitHub', 'acme', 'app', 'main', 'inst-1') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let svc_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Service" (version, "projectId", name, slug)
+           VALUES (1, $1, 'checkout-api', 'checkout-api') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let cloud_store: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DataStore" (version, "projectId", name, kind, "storeKey", environment, exposure, sensitivity, "findingCount", "openIssueCount", "riskScore", "isAiData", "isArchived", "isContentScanEnabled", "isPublicByDesign", "isTableHealthEnabled")
+           VALUES (1, $1, 'prod-s3', 'Amazon S3', 'aws:s3:prod-s3', 'Production', 'Public', 'Restricted', 0, 1, 90, FALSE, FALSE, TRUE, FALSE, TRUE) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let logs_store: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DataStore" (version, "projectId", name, kind, "storeKey", "serviceId", environment, exposure, sensitivity, "findingCount", "openIssueCount", "riskScore", "isAiData", "isArchived", "isContentScanEnabled", "isPublicByDesign", "isTableHealthEnabled")
+           VALUES (1, $1, 'checkout logs', 'Logs', $2, $3, 'Production', 'Internal', 'Confidential', 1, 1, 80, FALSE, FALSE, TRUE, FALSE, TRUE) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(format!("telemetry:logs:{svc_id}"))
+    .bind(svc_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let infra_issue: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DataSecurityIssue" (version, "projectId", "dataStoreId", "issueKey", "checkId", title, evidence, severity, status)
+           VALUES (1, $1, $2, 'k-infra', 'public-bucket', 'S3 bucket is public', 'ACL grants AllUsers', 'High', 'Open') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(cloud_store)
+    .fetch_one(&pool)
+    .await?;
+
+    let telemetry_issue: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DataSecurityIssue" (version, "projectId", "dataStoreId", "issueKey", "checkId", title, evidence, severity, status)
+           VALUES (1, $1, $2, 'k-tel', 'sensitive-data-in-telemetry', 'SSN logged in checkout-api', 'log.body matched ssn', 'Critical', 'Open') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(logs_store)
+    .fetch_one(&pool)
+    .await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let exec = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: Some(user_id),
+            ai_run_id: None,
+            allow_mutations: true,
+            shared_report_of: None,
+        },
+    )
+    .with_record_writer(pg_service, owner_props(project_id, user_id));
+
+    let pipelines = PgAiPipelinesStore::new(pool.clone());
+    let runner_task_types: Vec<String> =
+        ou_code_host::task_type::CodeFixTaskType::runner_task_types()
+            .into_iter()
+            .map(|t| t.as_str().to_string())
+            .collect();
+    let claimer = CodeFixClaimer {
+        kind: CodeWorkerKind::GlobalRunner,
+        worker_id: Some(Uuid::new_v4().to_string()),
+        project_id: Some(project_id.to_string()),
+        claimable_task_types: runner_task_types,
+        keeps_connection_repositories_off: false,
+        pushes_with_run_tokens: false,
+    };
+
+    // 1. Standard Data Security issue -> CodeRequest with request.message, claimable by Runner.
+    let res1 = run_tool(
+        &exec,
+        "fix_data_security_issue_with_ai",
+        json!({ "dataSecurityIssueId": infra_issue, "codeRepositoryId": repo_id }),
+    )
+    .await;
+    assert!(res1.success, "infra fix failed: {:?}", res1.error_message);
+    let out1: Value = serde_json::from_str(&res1.text)?;
+    let run1_id = out1["runId"].as_str().ok_or("missing runId")?;
+    assert_eq!(out1["codeFixTaskType"], json!("CodeRequest"));
+
+    let (tt1, ctx1): (String, Value) = sqlx::query_as(
+        r#"SELECT "codeFixTaskType", "taskContext" FROM "AIRun" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(run1_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(ou_code_host::task_type::CodeFixTaskType::is_valid_task_type(&tt1));
+    assert_eq!(
+        ou_code_host::task_type::CodeFixTaskType::from_database_value(Some(&tt1)),
+        ou_code_host::task_type::CodeFixTaskType::CodeRequest
+    );
+    assert!(
+        ctx1["request"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("S3 bucket is public"),
+        "expected request.message in taskContext: {ctx1}"
+    );
+    let claimed1 = pipelines
+        .claim_next_code_fix_run(&claimer)
+        .await?
+        .ok_or("Runner must be able to claim CodeRequest run")?;
+    assert_eq!(claimed1.id, run1_id);
+
+    // 2. Telemetry leak issue -> FixSensitiveDataInTelemetry with telemetryLeakFix context, claimable by Runner.
+    let res2 = run_tool(
+        &exec,
+        "fix_data_security_issue_with_ai",
+        json!({ "dataSecurityIssueId": telemetry_issue, "codeRepositoryId": repo_id }),
+    )
+    .await;
+    assert!(
+        res2.success,
+        "telemetry fix failed: {:?}",
+        res2.error_message
+    );
+    let out2: Value = serde_json::from_str(&res2.text)?;
+    let run2_id = out2["runId"].as_str().ok_or("missing runId")?;
+    assert_eq!(
+        out2["codeFixTaskType"],
+        json!("FixSensitiveDataInTelemetry")
+    );
+
+    let (tt2, ctx2): (String, Value) = sqlx::query_as(
+        r#"SELECT "codeFixTaskType", "taskContext" FROM "AIRun" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(run2_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(ou_code_host::task_type::CodeFixTaskType::is_valid_task_type(&tt2));
+    assert_eq!(
+        ou_code_host::task_type::CodeFixTaskType::from_database_value(Some(&tt2)),
+        ou_code_host::task_type::CodeFixTaskType::FixSensitiveDataInTelemetry
+    );
+    assert_eq!(
+        ctx2["telemetryLeakFix"]["serviceId"],
+        json!(svc_id.to_string())
+    );
+    assert_eq!(ctx2["telemetryLeakFix"]["ownerKind"], json!("Service"));
+    let claimed2 = pipelines
+        .claim_next_code_fix_run(&claimer)
+        .await?
+        .ok_or("Runner must be able to claim FixSensitiveDataInTelemetry run")?;
+    assert_eq!(claimed2.id, run2_id);
+
+    // 3. Disabled AI on project -> refuses cleanly without queueing a run.
+    let disabled_issue: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DataSecurityIssue" (version, "projectId", "dataStoreId", "issueKey", "checkId", title, severity, status)
+           VALUES (1, $1, $2, 'k-disabled', 'public-bucket', 'Disabled AI check', 'Medium', 'Open') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(cloud_store)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let res3 = run_tool(
+        &exec,
+        "fix_data_security_issue_with_ai",
+        json!({ "dataSecurityIssueId": disabled_issue, "codeRepositoryId": repo_id }),
+    )
+    .await;
+    assert!(
+        !res3.success,
+        "disabled AI project must refuse fix_data_security_issue_with_ai"
+    );
+
     Ok(())
 }

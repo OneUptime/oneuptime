@@ -9,6 +9,7 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use ou_http_kit::egress::{check_address, BlockedAddress};
@@ -20,8 +21,68 @@ use ou_http_kit::{
 use super::error::{FailureKind, McpError};
 use crate::llm::{DnsLookup, SystemDnsLookup};
 
+/// Resolves the outbound proxy for `url`, failing closed when a proxy is configured for the
+/// request's scheme and `url` is not bypassed by `NO_PROXY` / local-host rules, yet the
+/// configured proxy URL is invalid or rejected by `reqwest` (#16413).
+fn resolve_reqwest_proxy(
+    proxies: &ProxyConfig,
+    url: &reqwest::Url,
+) -> Result<Option<reqwest::Proxy>, McpError> {
+    if let Some(proxy_url) = proxies.proxy_for(url) {
+        let proxy = reqwest::Proxy::all(proxy_url).map_err(|err| {
+            McpError::new(
+                FailureKind::Unreachable,
+                format!(
+                    "OneUptime could not use the configured outbound proxy for the {}: {err}",
+                    TARGET_LABEL.to_lowercase()
+                ),
+            )
+        })?;
+        return Ok(Some(proxy));
+    }
+
+    let raw_configured = match url.scheme() {
+        "https" => proxies
+            .https_proxy
+            .as_deref()
+            .or(proxies.all_proxy.as_deref()),
+        "http" => proxies
+            .http_proxy
+            .as_deref()
+            .or(proxies.all_proxy.as_deref()),
+        _ => None,
+    };
+    if let Some(raw) = raw_configured.map(str::trim).filter(|s| !s.is_empty()) {
+        // Ask `ProxyConfig` with a valid sentinel URL whether `url` would be proxied (i.e. not
+        // bypassed by loopback/own-service/`NO_PROXY`). If so, the configured proxy URL itself
+        // was rejected as malformed or an unsupported scheme -> fail closed!
+        let probe = ProxyConfig {
+            http_proxy: Some("http://proxy-probe.invalid:8080".to_string()),
+            https_proxy: Some("http://proxy-probe.invalid:8080".to_string()),
+            all_proxy: None,
+            no_proxy: proxies.no_proxy.clone(),
+            own_service_hosts: proxies.own_service_hosts.clone(),
+            cluster_domain: proxies.cluster_domain.clone(),
+        };
+        if probe.proxy_for(url).is_some() {
+            return Err(McpError::new(
+                FailureKind::Unreachable,
+                format!(
+                    "OneUptime could not use the configured outbound proxy for the {}: invalid proxy URL ({raw}).",
+                    TARGET_LABEL.to_lowercase()
+                ),
+            ));
+        }
+    }
+
+    Ok(None)
+}
+
 /// What the egress check calls the server (`GuardedMcpHttpTransport`'s `targetLabel`).
 const TARGET_LABEL: &str = "MCP server";
+
+/// Upper bound on TCP/TLS handshake establishment before failing the request.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Where OneUptime's requests to a project's MCP servers may go: the deployment's egress
 /// settings (`DataSourceEgressGuard`).
@@ -195,15 +256,14 @@ impl McpEgress {
         // Node's `http` asks for no compressed answer, and reads none.
         let mut builder = reqwest::Client::builder()
             .use_preconfigured_tls(tls)
+            .connect_timeout(CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .no_gzip()
             .no_brotli()
             .no_deflate();
-        builder = match self
-            .proxies
-            .proxy_for(&url)
-            .and_then(|proxy| reqwest::Proxy::all(proxy).ok())
-        {
+        // Fail closed when a configured outbound proxy URL cannot be parsed — never fall back
+        // to dialing the target directly without the proxy (#16413).
+        builder = match resolve_reqwest_proxy(&self.proxies, &url)? {
             Some(proxy) => builder.proxy(proxy),
             None if is_name => builder
                 .no_proxy()
@@ -346,5 +406,94 @@ impl Answer {
             body.extend_from_slice(&chunk);
         }
         Ok(String::from_utf8_lossy(&body).into_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    #[derive(Debug)]
+    struct FixedDns(Vec<IpAddr>);
+
+    #[async_trait]
+    impl DnsLookup for FixedDns {
+        async fn resolve(
+            &self,
+            _host: &str,
+            _port: u16,
+        ) -> Result<Vec<IpAddr>, crate::llm::LlmError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// Regression for #16413: an invalid or unsupported outbound proxy URL MUST fail closed
+    /// and NEVER fall back to dialing the destination server directly.
+    #[tokio::test]
+    async fn invalid_proxy_url_fails_closed_without_direct_dial() -> Result<(), Box<dyn StdError>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let server = tokio::spawn(async move {
+            while let Ok((_stream, _)) = listener.accept().await {
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let allow_host =
+            AllowlistEntry::parse("mcp.example.test").ok_or("failed to parse host allowlist")?;
+        let allow_ip =
+            AllowlistEntry::parse("127.0.0.1").ok_or("failed to parse loopback allowlist")?;
+        let dns: Arc<dyn DnsLookup> = Arc::new(FixedDns(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]));
+
+        for bad_proxy in ["://invalid proxy url", "ftp://proxy.internal:21", "http://"] {
+            let egress = McpEgress {
+                block_private: false,
+                allowlist: vec![allow_host.clone(), allow_ip.clone()],
+                proxies: ProxyConfig {
+                    http_proxy: Some(bad_proxy.to_string()),
+                    ..ProxyConfig::default()
+                },
+                dns: Arc::clone(&dns),
+                ..McpEgress::default()
+            };
+
+            let result = egress
+                .send(
+                    reqwest::Method::GET,
+                    &format!("http://mcp.example.test:{}/mcp", addr.port()),
+                    &[],
+                    None,
+                    1024,
+                )
+                .await;
+
+            let err = match result {
+                Ok(_) => {
+                    server.abort();
+                    return Err(format!("expected bad proxy '{bad_proxy}' to fail closed").into());
+                }
+                Err(err) => err,
+            };
+            assert_eq!(err.kind, FailureKind::Unreachable, "bad_proxy={bad_proxy}");
+            assert!(
+                err.message.to_ascii_lowercase().contains("proxy"),
+                "error should mention proxy failure for '{bad_proxy}': {}",
+                err.message
+            );
+        }
+
+        server.abort();
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "egress must never dial the target directly when proxy config is invalid"
+        );
+        Ok(())
     }
 }

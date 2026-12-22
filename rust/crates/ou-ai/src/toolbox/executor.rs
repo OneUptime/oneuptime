@@ -79,6 +79,8 @@ pub struct PgClickHouseToolExecutor {
         Option<Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>>,
     /// What reads connected code repositories, when not the ones the server installed.
     pub(super) code_readers: Option<Arc<crate::code_task::RepositoryReaders>>,
+    /// Code task starter & gate state for Data Security AI fixes (`fix_data_security_issue_with_ai`).
+    pub(super) code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
     /// What searches/reads OneUptime documentation (`search_docs`, `read_docs`), when not the
     /// process-wide reader installed by `ou-app`.
     pub(super) docs_tool_reader: Option<Arc<dyn crate::docs_tool_reads::DocsToolReader>>,
@@ -179,6 +181,7 @@ impl PgClickHouseToolExecutor {
             cloud_live_reader: None,
             incidents_tool_reader: None,
             code_readers: None,
+            code_tasks: None,
             docs_tool_reader: None,
             code_writer: None,
             data_store_responder: None,
@@ -306,6 +309,14 @@ impl PgClickHouseToolExecutor {
     #[must_use]
     pub fn with_code_readers(mut self, readers: Arc<crate::code_task::RepositoryReaders>) -> Self {
         self.code_readers = Some(readers);
+        self
+    }
+
+    /// Starts Data Security AI code-fix tasks through `code_tasks` (running `CodeTaskGate`,
+    /// valid `CodeFixTaskType`, and full task context).
+    #[must_use]
+    pub fn with_code_tasks(mut self, code_tasks: Arc<crate::code_task::CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
         self
     }
 
