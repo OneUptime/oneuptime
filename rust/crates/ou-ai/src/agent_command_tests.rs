@@ -75,7 +75,7 @@ async fn agent_command_finished_covers_terminal_claim_timeout_run_timeout_and_mi
         "kubectl get pods",
     )
     .await
-    .map_err(|e| format!("{e}"))?;
+    .map_err(|e| e.to_string())?;
     assert!(ok_out.success);
     assert!(ok_out.text.contains("pod-a Running"));
 
@@ -93,7 +93,7 @@ async fn agent_command_finished_covers_terminal_claim_timeout_run_timeout_and_mi
         "df -h",
     )
     .await
-    .map_err(|e| format!("{e}"))?;
+    .map_err(|e| e.to_string())?;
     assert!(!cancel_out.success);
     assert!(cancel_out.text.contains("cancelled"));
 
@@ -111,7 +111,7 @@ async fn agent_command_finished_covers_terminal_claim_timeout_run_timeout_and_mi
         "kubectl get nodes",
     )
     .await
-    .map_err(|e| format!("{e}"))?;
+    .map_err(|e| e.to_string())?;
     assert!(!pending_out.success);
     assert!(pending_out.text.contains("Nothing was run"));
 
@@ -136,7 +136,7 @@ async fn agent_command_finished_covers_terminal_claim_timeout_run_timeout_and_mi
         "uptime",
     )
     .await
-    .map_err(|e| format!("{e}"))?;
+    .map_err(|e| e.to_string())?;
     assert!(!claimed_out.success);
     assert!(claimed_out.text.contains("is unknown"));
 

@@ -423,7 +423,7 @@ async fn read_connection_and_scheduler_cover_plan_gates_usage_chats_and_due_enqu
     // 9. Scheduler: enqueue_read + enqueue_due_reads (including out_of_time short-circuit & Cursor 60m interval)
     enqueue_read(&pool, anth_id)
         .await
-        .map_err(|e| format!("{e}"))?;
+        .map_err(|e| e.to_string())?;
     assert_eq!(enqueue_due_reads(&pool, now, &|| true).await?, 0);
 
     sqlx::query(

@@ -263,7 +263,7 @@ fn telemetry_sinks_metrics_attributes_and_all_error_types_are_covered() {
 #[test]
 fn telemetry_message_conversion_and_bounded_json_cover_system_tool_calls_and_tail_drop() {
     // Exercise MessageRole::System (empty and non-empty), Tool, Assistant with tool calls
-    let msgs = vec![
+    let msgs = [
         LLMMessage::system(""),
         LLMMessage::system("You are helpful"),
         LLMMessage::user("Hello"),

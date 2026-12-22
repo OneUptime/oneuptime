@@ -89,22 +89,28 @@ impl ObservabilityToolExecutor for StubObsTools {
     }
 }
 
-fn make_turn(
-    deps: TurnDeps,
+struct TurnIds {
     project_id: Uuid,
     user_id: Uuid,
     conversation_id: Uuid,
     assistant_message_id: Uuid,
     ai_run_id: Uuid,
+}
+
+fn make_turn(
+    deps: TurnDeps,
+    ids: TurnIds,
     permission_mode: PermissionMode,
     shared_thread: Option<SharedThread>,
 ) -> Arc<Turn> {
-    let mut props = InteractionProps::default();
-    props.user_type = UserType::User;
-    props.tenant_id = Some(project_id.to_string());
-    props.user_id = Some(user_id.to_string());
+    let mut props = InteractionProps {
+        user_type: UserType::User,
+        tenant_id: Some(ids.project_id.to_string()),
+        user_id: Some(ids.user_id.to_string()),
+        ..InteractionProps::default()
+    };
     props.user_tenant_access_permission.insert(
-        project_id.to_string(),
+        ids.project_id.to_string(),
         UserTenantAccessPermission {
             permissions: vec![UserPermission::allow("ProjectOwner")],
             is_sso_sign_in_awaited: false,
@@ -113,11 +119,11 @@ fn make_turn(
     Arc::new(Turn {
         deps,
         request: TurnRequest {
-            project_id,
-            user_id,
-            conversation_id,
-            assistant_message_id,
-            ai_run_id,
+            project_id: ids.project_id,
+            user_id: ids.user_id,
+            conversation_id: ids.conversation_id,
+            assistant_message_id: ids.assistant_message_id,
+            ai_run_id: ids.ai_run_id,
             llm_provider_id: None,
             page_context: RequestedPageContext::Keep,
             language: Some("en"),
@@ -268,18 +274,20 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
     };
     let turn1 = make_turn(
         deps1,
-        project_id,
-        user_id,
-        conv_id,
-        msg1,
-        run1,
+        TurnIds {
+            project_id,
+            user_id,
+            conversation_id: conv_id,
+            assistant_message_id: msg1,
+            ai_run_id: run1,
+        },
         PermissionMode::AskForApproval,
         Some(SharedThread {
             instructions: Some("Shared thread instructions".to_string()),
             ai_context_rules: Vec::new(),
         }),
     );
-    let end1 = answer(&turn1).await.map_err(|e| format!("{e}"))?;
+    let end1 = answer(&turn1).await.map_err(|e| e.to_string())?;
     assert_eq!(end1, TurnEnd::Answered);
 
     // 2. answer() proposing a setup action that requires approval -> Paused; then resume() with Deny & Approve & stale!
@@ -315,25 +323,29 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
     };
     let turn2 = make_turn(
         deps2.clone(),
-        project_id,
-        user_id,
-        conv_id,
-        msg2,
-        run2,
+        TurnIds {
+            project_id,
+            user_id,
+            conversation_id: conv_id,
+            assistant_message_id: msg2,
+            ai_run_id: run2,
+        },
         PermissionMode::AskForApproval,
         None,
     );
-    let end2 = answer(&turn2).await.map_err(|e| format!("{e}"))?;
+    let end2 = answer(&turn2).await.map_err(|e| e.to_string())?;
     assert_eq!(end2, TurnEnd::Paused);
 
     // Resume in ReadOnly mode so approved call hits "not served" branch and call_deny hits Denied branch!
     let turn2_resume = make_turn(
         deps2.clone(),
-        project_id,
-        user_id,
-        conv_id,
-        msg2,
-        run2,
+        TurnIds {
+            project_id,
+            user_id,
+            conversation_id: conv_id,
+            assistant_message_id: msg2,
+            ai_run_id: run2,
+        },
         PermissionMode::ReadOnly,
         None,
     );
@@ -351,14 +363,14 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
         ],
     )
     .await
-    .map_err(|e| format!("{e}"))?;
+    .map_err(|e| e.to_string())?;
     assert_eq!(resumed_end, TurnEnd::Answered);
 
     // Second resume on Completed run -> TakenByOthers!
     assert_eq!(
         resume(&turn2_resume, &[])
             .await
-            .map_err(|e| format!("{e}"))?,
+            .map_err(|e| e.to_string())?,
         TurnEnd::TakenByOthers
     );
 
@@ -376,11 +388,13 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
     };
     let turn3 = make_turn(
         deps3,
-        project_id,
-        user_id,
-        conv_id,
-        msg3,
-        run3,
+        TurnIds {
+            project_id,
+            user_id,
+            conversation_id: conv_id,
+            assistant_message_id: msg3,
+            ai_run_id: run3,
+        },
         PermissionMode::ReadOnly,
         None,
     );

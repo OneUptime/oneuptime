@@ -119,10 +119,12 @@ impl TelemetryReads for StubTelemetry {
 }
 
 fn owner_props(project_id: Uuid) -> InteractionProps {
-    let mut props = InteractionProps::default();
-    props.user_type = UserType::User;
-    props.tenant_id = Some(project_id.to_string());
-    props.user_id = Some(Uuid::new_v4().to_string());
+    let mut props = InteractionProps {
+        user_type: UserType::User,
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(Uuid::new_v4().to_string()),
+        ..InteractionProps::default()
+    };
     props.user_tenant_access_permission.insert(
         project_id.to_string(),
         UserTenantAccessPermission {

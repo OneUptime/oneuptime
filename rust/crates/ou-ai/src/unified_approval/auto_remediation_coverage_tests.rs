@@ -16,10 +16,12 @@ use crate::unified_approval::UnifiedApprovalDecisionRequest;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn viewer_props(project_id: Uuid, user_id: Uuid, perms: &[&str]) -> InteractionProps {
-    let mut props = InteractionProps::default();
-    props.user_type = UserType::User;
-    props.tenant_id = Some(project_id.to_string());
-    props.user_id = Some(user_id.to_string());
+    let mut props = InteractionProps {
+        user_type: UserType::User,
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        ..InteractionProps::default()
+    };
     props.user_tenant_access_permission.insert(
         project_id.to_string(),
         UserTenantAccessPermission {

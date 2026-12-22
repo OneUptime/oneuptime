@@ -214,7 +214,7 @@ async fn mcp_fix_runner_covers_dispatch_gates_change_handler_settling_and_server
     let stale_run = insert_ai_run(&pool, project_id, Some(other_round_sug)).await?;
     let quiet = execute_remediation(&services, &remediation, stale_run, project_id, None)
         .await
-        .map_err(|e| format!("{e}"))?;
+        .map_err(|e| e.to_string())?;
     assert_eq!(quiet.run_id, stale_run);
 
     // 5. execute_mcp_fix: non-Planning status -> completes quietly
@@ -403,7 +403,7 @@ async fn mcp_fix_runner_covers_dispatch_gates_change_handler_settling_and_server
     .await?;
     let target = fix_target(&pool, &fix_missing_rule, true, "OneUptime AI")
         .await?
-        .map_err(|e| format!("{e}"))?;
+        .map_err(|e| e.to_string())?;
     assert_eq!(target.mode, McpFixMode::MakeChanges);
     assert_eq!(
         target.allowance,

@@ -909,7 +909,10 @@ mod tests {
             p99_duration_ms: 1_000.0,
             ..service(5)
         };
-        let eval_p99_ok = evaluate_services(&[slow_only_before.clone()], &[slow_recovered_after]);
+        let eval_p99_ok = evaluate_services(
+            std::slice::from_ref(&slow_only_before),
+            &[slow_recovered_after],
+        );
         assert_eq!(eval_p99_ok.verdict, RecoveryVerdict::Recovered);
         assert!(eval_p99_ok.summary.contains("p99 latency dropped"));
 

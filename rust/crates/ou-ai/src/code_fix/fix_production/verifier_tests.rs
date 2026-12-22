@@ -25,7 +25,7 @@ struct StubDataSecurityVerifier {
 #[async_trait]
 impl DataSecurityFixVerifier for StubDataSecurityVerifier {
     async fn read_linked_fixes_to_verify(&self) -> Result<Vec<FollowedFix>, AiError> {
-        self.linked.clone().map_err(|msg| AiError::Internal(msg))
+        self.linked.clone().map_err(AiError::Internal)
     }
 
     async fn verify_telemetry_leak(

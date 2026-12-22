@@ -123,9 +123,10 @@ struct HighLimitSource;
 #[async_trait]
 impl AiRunLimitsSource for HighLimitSource {
     async fn read(&self, _project_id: &str, _lane: Option<AIRunLane>) -> AIAgentRunLimits {
-        let mut limits = AIAgentRunLimits::default();
-        limits.max_wall_clock_ms = 60 * 60 * 1000;
-        limits
+        AIAgentRunLimits {
+            max_wall_clock_ms: 60 * 60 * 1000,
+            ..AIAgentRunLimits::default()
+        }
     }
 
     fn settings_url(
@@ -139,10 +140,12 @@ impl AiRunLimitsSource for HighLimitSource {
 }
 
 fn owner_props(project_id: Uuid, user_id: Uuid) -> InteractionProps {
-    let mut props = InteractionProps::default();
-    props.user_type = UserType::User;
-    props.tenant_id = Some(project_id.to_string());
-    props.user_id = Some(user_id.to_string());
+    let mut props = InteractionProps {
+        user_type: UserType::User,
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        ..InteractionProps::default()
+    };
     props.user_tenant_access_permission.insert(
         project_id.to_string(),
         UserTenantAccessPermission {

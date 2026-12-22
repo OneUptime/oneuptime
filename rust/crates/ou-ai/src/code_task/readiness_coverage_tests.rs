@@ -191,15 +191,21 @@ fn runner_blocker_and_readiness_helpers_cover_every_decision_and_reason() {
 
     // assert_person_in_project directly across all 4 refusal branches
     assert!(assert_person_in_project(&InteractionProps::default()).is_err());
-    let mut api_props = InteractionProps::default();
-    api_props.user_type = UserType::Api;
+    let api_props = InteractionProps {
+        user_type: UserType::Api,
+        ..InteractionProps::default()
+    };
     assert!(assert_person_in_project(&api_props).is_err());
-    let mut no_tenant = InteractionProps::default();
-    no_tenant.user_type = UserType::User;
-    no_tenant.user_id = Some(Uuid::new_v4().to_string());
+    let no_tenant = InteractionProps {
+        user_type: UserType::User,
+        user_id: Some(Uuid::new_v4().to_string()),
+        ..InteractionProps::default()
+    };
     assert!(assert_person_in_project(&no_tenant).is_err());
-    let mut no_access = no_tenant;
-    no_access.tenant_id = Some(Uuid::new_v4().to_string());
+    let no_access = InteractionProps {
+        tenant_id: Some(Uuid::new_v4().to_string()),
+        ..no_tenant
+    };
     assert!(assert_person_in_project(&no_access).is_err());
 }
 

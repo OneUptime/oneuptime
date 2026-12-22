@@ -291,7 +291,7 @@ async fn connection_review_host_covers_gitlab_and_forgejo_comment_status_suggest
         },
     };
     assert!(gl
-        .write_suggestions(&pr, "rev", &[suggestion.clone()])
+        .write_suggestions(&pr, "rev", std::slice::from_ref(&suggestion))
         .await?
         .is_empty());
     pr.diff_refs = Some(CodeHostDiffRefs {
@@ -300,7 +300,7 @@ async fn connection_review_host_covers_gitlab_and_forgejo_comment_status_suggest
         start_sha: "0000".to_string(),
     });
     assert_eq!(
-        gl.write_suggestions(&pr, "rev", &[suggestion.clone()])
+        gl.write_suggestions(&pr, "rev", std::slice::from_ref(&suggestion))
             .await?,
         vec!["k1"]
     );

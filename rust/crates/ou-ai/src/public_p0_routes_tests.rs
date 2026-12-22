@@ -110,11 +110,13 @@ fn make_user_props(
     permissions: Vec<UserPermission>,
     is_master_admin: bool,
 ) -> InteractionProps {
-    let mut props = InteractionProps::default();
-    props.user_type = UserType::User;
-    props.tenant_id = Some(project_id.to_string());
-    props.user_id = Some(user_id.to_string());
-    props.is_master_admin = is_master_admin;
+    let mut props = InteractionProps {
+        user_type: UserType::User,
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        is_master_admin,
+        ..InteractionProps::default()
+    };
     props.user_tenant_access_permission.insert(
         project_id.to_string(),
         UserTenantAccessPermission {
