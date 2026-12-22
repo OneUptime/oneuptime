@@ -430,7 +430,7 @@ impl SetupAction for OperationalAction {
         args: &Map<String, Value>,
         ctx: &SetupActionContext,
     ) -> Result<ActionResult, ActionFailure> {
-        let executor = PgClickHouseToolExecutor::new(
+        let mut executor = PgClickHouseToolExecutor::new(
             ctx.pool.clone(),
             None,
             ToolCallerContext {
@@ -448,6 +448,9 @@ impl SetupAction for OperationalAction {
         .with_plan_limits(ctx.plan_limits.clone())
         .with_viewer_resource_access(Arc::clone(&ctx.service), ctx.props.clone())
         .with_run_feed(ctx.run_feed.clone());
+        if let Some(code_tasks) = &ctx.code_tasks {
+            executor = executor.with_code_tasks(Arc::clone(code_tasks));
+        }
 
         let outcome = executor
             .execute_observability_tool(&ctx.project_id.to_string(), self.name, args)

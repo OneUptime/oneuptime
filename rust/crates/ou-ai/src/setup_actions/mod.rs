@@ -84,6 +84,8 @@ pub struct SetupActionContext {
     pub is_outside_chat: bool,
     /// Relays on-call policy runs into `ou-domain-incidents`' record feed.
     pub run_feed: OnCallRunFeedRelay,
+    /// Code-task gate and starter for Data Security AI code fixes (`fix_data_security_issue_with_ai`).
+    pub code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
 }
 
 impl std::fmt::Debug for SetupActionContext {

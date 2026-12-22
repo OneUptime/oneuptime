@@ -3893,6 +3893,7 @@ async fn int_batch_12b_covers_ask_ai_turn_approvals_and_exception_insight_fix() 
         public_origin: Some("https://app.example.com".to_string()),
         plan_limits: PlanLimits::default(),
         run_feed: OnCallRunFeedRelay::default(),
+        code_tasks: None,
     };
     assert!(format!("{action_deps:?}").contains("ActionDeps"));
     let turn_deps = TurnDeps {

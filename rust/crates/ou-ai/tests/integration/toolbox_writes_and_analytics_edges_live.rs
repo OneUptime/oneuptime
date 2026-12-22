@@ -16,10 +16,14 @@
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_ai::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::docs_tool_reads::{
     DocsPage, DocsSearchHit, DocsSection, DocsToolReader, DOCS_UNAVAILABLE_MESSAGE,
     MAX_DOCS_READ_CHARS,
 };
+use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
@@ -29,6 +33,8 @@ use ou_ai::toolbox::{
     EnqueueResourceCommandJobRequest, HttpClickHouseQueryClient, OpenPullRequestRequest,
     OpenedPullRequestResult, PgClickHouseToolExecutor, ToolCallerContext,
 };
+use ou_ai::usage::AiUsage;
+use ou_base_api::InMemoryAuthResolver;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
@@ -41,6 +47,69 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+async fn seed_ready_code_tasks(
+    pool: &sqlx::PgPool,
+    service: &Arc<PgService>,
+    project_id: Uuid,
+) -> Result<Arc<CodeTaskApiState>, Box<dyn std::error::Error>> {
+    let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(service)));
+    let usage = AiUsage::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(
+        ai_store.clone(),
+        RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let code_tasks = Arc::new(CodeTaskApiState::new(
+        Arc::new(InMemoryAuthResolver::new("jwt-ds-edges")),
+        Arc::clone(service),
+        pool.clone(),
+        ai_store.clone(),
+        ai_store,
+        usage,
+        billing,
+    ));
+    let llm_id = Uuid::new_v4();
+    let runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "modelName", "isDefault")
+           VALUES ($1, 1, $2, 'OpenAI', $3, 'OpenAI', 'gpt-4o', TRUE)"#,
+    )
+    .bind(llm_id)
+    .bind(project_id)
+    .bind(format!("llm-{}", llm_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key",
+               "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes", "lastAlive")
+           VALUES ($1, 1, NULL, 'Global Runner', $2, 'test-key', TRUE, FALSE, TRUE, TRUE, NOW())"#,
+    )
+    .bind(runner_id)
+    .bind(format!("runner-{}", runner_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "gitHubAppInstallationId" = 'inst-1', "useGlobalRunners" = TRUE WHERE "_id" = $1"#,
+    )
+        .bind(project_id)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = 'inst-1' WHERE "projectId" = $1 AND "repositoryHostedAt" = 'GitHub'"#,
+    )
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    Ok(code_tasks)
+}
 
 fn owner_props(project_id: Uuid, user_id: Uuid) -> InteractionProps {
     InteractionProps {
@@ -313,6 +382,7 @@ async fn toolbox_data_security_writes_full_lifecycle_live_pg() -> TestResult {
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
+    let code_tasks = seed_ready_code_tasks(&pool, &pg_service, project_id).await?;
     let responder = Arc::new(MockDataStoreResponder {
         seen: Mutex::new(Vec::new()),
     });
@@ -328,7 +398,8 @@ async fn toolbox_data_security_writes_full_lifecycle_live_pg() -> TestResult {
         },
     )
     .with_record_writer(pg_service.clone(), owner_props(project_id, user_id))
-    .with_data_store_responder(responder.clone());
+    .with_data_store_responder(responder.clone())
+    .with_code_tasks(code_tasks);
 
     // 1. run_security_playbook
     assert!(
@@ -2249,6 +2320,7 @@ async fn fix_data_security_issue_with_ai_emits_claimable_task_types_and_context(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
+    let code_tasks = seed_ready_code_tasks(&pool, &pg_service, project_id).await?;
     let exec = PgClickHouseToolExecutor::new(
         pool.clone(),
         None,
@@ -2260,7 +2332,8 @@ async fn fix_data_security_issue_with_ai_emits_claimable_task_types_and_context(
             shared_report_of: None,
         },
     )
-    .with_record_writer(pg_service, owner_props(project_id, user_id));
+    .with_record_writer(pg_service, owner_props(project_id, user_id))
+    .with_code_tasks(code_tasks);
 
     let pipelines = PgAiPipelinesStore::new(pool.clone());
     let runner_task_types: Vec<String> =

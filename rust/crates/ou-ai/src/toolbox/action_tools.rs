@@ -1405,6 +1405,7 @@ impl PgClickHouseToolExecutor {
             // An MCP client's agent draws no card: what a card offers is said in words.
             is_outside_chat: true,
             run_feed: self.run_feed.clone(),
+            code_tasks: self.code_tasks.clone(),
         })
     }
 

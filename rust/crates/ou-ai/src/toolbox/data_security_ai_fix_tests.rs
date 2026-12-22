@@ -346,7 +346,8 @@ async fn tool_fix_data_security_issue_with_ai_delegates_to_code_tasks_and_handle
     .execute(&pool)
     .await?;
 
-    let fallback_exec = PgClickHouseToolExecutor::new(
+    // 6. Without code_tasks wired, executor fails closed instead of inserting a bare AIRun!
+    let unwired_exec = PgClickHouseToolExecutor::new(
         pool.clone(),
         None,
         ToolCallerContext {
@@ -360,48 +361,55 @@ async fn tool_fix_data_security_issue_with_ai_delegates_to_code_tasks_and_handle
     .with_record_writer(Arc::clone(&service), owner_props(project_id, user_id));
 
     // Missing/bad dataSecurityIssueId validation
-    assert!(fallback_exec
+    assert!(unwired_exec
         .tool_fix_data_security_issue_with_ai(&json!({}))
         .await
         .is_err());
-    assert!(fallback_exec
+    assert!(unwired_exec
         .tool_fix_data_security_issue_with_ai(&json!({
             "dataSecurityIssueId": Uuid::new_v4().to_string()
         }))
         .await
         .is_err());
-
-    // enableAi = FALSE -> refuses before creating AIRun
-    sqlx::query(r#"UPDATE "Project" SET "enableAi" = FALSE WHERE "_id" = $1"#)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-    let disabled_err = fallback_exec
+    let unwired_err = unwired_exec
         .tool_fix_data_security_issue_with_ai(&json!({
             "dataSecurityIssueId": log_issue_id.to_string(),
             "codeRepositoryId": repo_id.to_string()
         }))
         .await;
-    assert!(disabled_err
+    assert!(unwired_err
         .err()
-        .is_some_and(|e| e.contains("OneUptime AI is disabled")));
+        .is_some_and(|e| e.contains("not configured")));
 
-    // enableAi = TRUE -> resolves Service telemetry owner & creates AIRun directly via PgService
+    // 7. With code_tasks wired: enableAi = FALSE refuses via CodeTaskGate, enableAi = TRUE
+    //    resolves Service telemetry owner & dedupes repeat call!
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let disabled_err = exec
+        .tool_fix_data_security_issue_with_ai(&json!({
+            "dataSecurityIssueId": log_issue_id.to_string(),
+            "codeRepositoryId": repo_id.to_string()
+        }))
+        .await;
+    assert!(disabled_err.is_err());
+
     sqlx::query(r#"UPDATE "Project" SET "enableAi" = TRUE WHERE "_id" = $1"#)
         .bind(project_id)
         .execute(&pool)
         .await?;
-    let fallback_out = fallback_exec
+    let svc_out = exec
         .tool_fix_data_security_issue_with_ai(&json!({
             "dataSecurityIssueId": log_issue_id.to_string(),
             "codeRepositoryId": repo_id.to_string()
         }))
         .await?;
-    assert!(fallback_out.text.contains("FixSensitiveDataInTelemetry"));
-    assert!(fallback_out.text.contains("Queued"));
+    assert!(svc_out.text.contains("FixSensitiveDataInTelemetry"));
+    assert!(svc_out.text.contains("Queued"));
 
     // Repeat call on same issue hits direct triggeredByDataSecurityIssueId dedupe
-    let dup_direct = fallback_exec
+    let dup_direct = exec
         .tool_fix_data_security_issue_with_ai(&json!({
             "dataSecurityIssueId": log_issue_id.to_string(),
             "codeRepositoryId": repo_id.to_string()

@@ -1009,6 +1009,7 @@ async fn setup_action_run(
         // Run for an MCP client: there is no chat to answer in.
         is_outside_chat: true,
         run_feed: deps.run_feed,
+        code_tasks: deps.code_tasks,
     };
     // Arguments that are not given are none; ones that are not an object are refused.
     let arguments = body.get("arguments").cloned().unwrap_or_else(|| json!({}));

@@ -126,6 +126,7 @@ async fn set_up_monitor_covers_refusals_prepare_check_and_execute_for_all_kinds(
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
+        code_tasks: None,
     };
 
     let action = SetUpMonitor;

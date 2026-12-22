@@ -141,6 +141,8 @@ pub struct ActionDeps {
     pub plan_limits: crate::setup_actions::plan_limits::PlanLimits,
     /// Relays on-call policy runs into `ou-domain-incidents`' record feed.
     pub run_feed: OnCallRunFeedRelay,
+    /// Code-task gate and starter for Data Security AI code fixes (`fix_data_security_issue_with_ai`).
+    pub code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
 }
 
 impl std::fmt::Debug for ActionDeps {
@@ -368,6 +370,7 @@ impl Turn {
             plan_limits: deps.plan_limits.clone(),
             is_outside_chat: false,
             run_feed: deps.run_feed.clone(),
+            code_tasks: deps.code_tasks.clone(),
         })
     }
 }

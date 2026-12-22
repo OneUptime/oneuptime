@@ -74,6 +74,7 @@ async fn set_up_paging_covers_metadata_prepare_check_and_execute() -> TestResult
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
+        code_tasks: None,
     };
 
     // Check refusal when nobody is named to page

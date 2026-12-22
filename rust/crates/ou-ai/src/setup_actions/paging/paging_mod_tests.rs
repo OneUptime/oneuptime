@@ -60,6 +60,7 @@ fn owner_ctx(
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
+        code_tasks: None,
     }
 }
 
