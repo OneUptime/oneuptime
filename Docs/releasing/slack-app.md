@@ -186,7 +186,7 @@ without saving, so finish a page in one go.
    (`https://oneuptime.com/docs/workspace-connections/slack`, which must link
    to the privacy policy), privacy policy (`https://oneuptime.com/legal/privacy`),
    support URL (`https://oneuptime.com/support`), support email
-   (`slacksupport@oneuptime.com`), pricing "Free and paid plans available".
+   (`slacksupport@oneuptime.com`), pricing "Paid with free trial".
    Screenshots must be real Slack screenshots of the app. The images on the
    `pr-assets` branch are test renderings and will not pass.
 2. **Review scopes**: a reason for every scope. Use the table below.
@@ -200,14 +200,15 @@ without saving, so finish a page in one go.
    answer is a company fact: take it from a maintainer or a public OneUptime
    page, never from guesswork. Slack shows these answers on the listing.
 4. **Testing information**: who Slack notifies, test-account details, how to
-   test, and a **video or screenshots URL** of the full install flow
-   (required). Never put a password in this form. Point the reviewers at their
-   own account instead. The October 2026 video,
-   `https://youtu.be/ucgFztdCcHE`, installs the app into a fresh test
-   workspace from a OneUptime project with no Slack connection: **Connect with
-   Slack**, Slack's consent page, the connected cards, **Send Test** to a
-   channel, the Home and Messages tabs, "help", and `/oneuptime incident`
-   creating an incident that the Home tab then lists.
+   test, and a **video or screenshots URL** of the full install flow and every
+   requested scope (required). Slack reviewers cannot read the
+   `slack-app-reviews@salesforce.com` inbox for verification emails, so choose
+   **Testing method: Test account** and provide a dedicated verified OneUptime
+   test account email and password with dummy project data and no Slack
+   connection yet. The October 2026 video,
+   `https://youtu.be/ucgFztdCcHE`, installed the app into a fresh test
+   workspace; the December 2026 review asked for a single narrated video in a
+   separate external test workspace demonstrating every requested scope live.
 5. **Automated checks**: Slack's own checks, and **Submit App for Review**.
    In October 2026 the only finding was a warning that `users:read.email` needs
    people's consent before you email them. OneUptime sends no email with it (it
@@ -252,7 +253,6 @@ leans on the row above it.
 | `channels:read`          | To list public channels when a project picks where notifications go, and to look up a channel's name and members.                                                                                                                       |
 | `groups:read`            | To list the private channels OneUptime has been added to when a project picks where notifications go, and to look up a channel's name and members.                                                                                      |
 | `im:read`                | When someone runs `/oneuptime incident`, `maintenance` or `page` in the app's direct messages, OneUptime posts the confirmation there and first looks the conversation up (`conversations.info`, `conversations.members`).              |
-| `mpim:read`              | When someone runs `/oneuptime incident`, `maintenance` or `page` in a group DM OneUptime has been added to, OneUptime posts the confirmation there and first looks the conversation up (`conversations.info`, `conversations.members`). |
 | `channels:join`          | To join the public channel a project chose for notifications, so OneUptime can post there.                                                                                                                                              |
 | `channels:manage`        | To create a public channel for each incident when a project turns on incident channels, and to archive it afterwards.                                                                                                                   |
 | `groups:write`           | To create a private channel for each incident when a project uses private incident channels, to invite the people involved into it, and to archive it afterwards.                                                                       |
@@ -260,7 +260,6 @@ leans on the row above it.
 | `channels:history`       | To read the thread a person asks OneUptime AI about, and the message someone pins or marks with 📌 to save it as an incident note, in public channels OneUptime is in.                                                                  |
 | `groups:history`         | To read the thread a person asks OneUptime AI about, and the message someone pins or marks with 📌 to save it as an incident note, in private channels OneUptime is a member of.                                                        |
 | `im:history`             | To read what people send OneUptime in its Messages tab, so it can answer them.                                                                                                                                                          |
-| `mpim:history`           | To read messages addressed to OneUptime in group DMs it was added to, so it can answer them.                                                                                                                                            |
 | `users:read`             | To show people's names and timezones, and to match Slack users with OneUptime users for paging and on-call.                                                                                                                             |
 | `users:read.email`       | To find the Slack member who is a OneUptime user (by email) when paging someone or keeping an on-call user group up to date.                                                                                                            |
 | `usergroups:read`        | To list the workspace's user groups so a project can connect one to an on-call schedule.                                                                                                                                                |
@@ -282,6 +281,15 @@ leans on the row above it.
 | 7   | Minimum scopes: drop `im:read`/`im:write` and the user-token `users:read` if unused.        | Removed the unused `im:write`, `mpim:write`, `channels:write.topic` and the user-token `users:read` from the manifest (PR #4860) and from the production app's configuration (16 October 2026). `im:read` and `mpim:read` stay, for the reason in the scope table. With no user scope Slack returns no user token, so `WorkspaceUserAuthTokenService` accepts an empty one; without that every install would fail. `SlackAppManifest.test.ts` fails if a scope is unused or a called method's scope is missing. |
 | 8   | `oneuptime.com` must not accept TLS 1.0 or 1.1.                                             | Verified in October 2026 with `nmap --script ssl-enum-ciphers -p 443 oneuptime.com`, and again on 16 October with `openssl s_client -tls1` and `-tls1_1` (OpenSSL 3 offers them only with `-cipher 'DEFAULT:@SECLEVEL=0'`): the server refuses both with a protocol-version alert. TLS 1.2 and 1.3 connect.                                                                                                                                                                                                     |
 | 9   | Write the data policies out instead of linking to them.                                     | Written out in Security and compliance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+
+### The second review's feedback (December 2026) and how it was answered
+
+| #   | Slack's item                                                                                | Answer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Privacy policy must cover Slack data received, used, stored, retained and deleted.          | Added a **Connected Services: Slack** section to `rust/crates/ou-home/templates/privacy.html.j2` and `packages/Home/Views/privacy.ejs` covering all Slack scopes, active-only triggers (no passive reading), private channel isolation, OneUptime AI, storage, retention and deletion.                                                                                                                                                                                                                         |
+| 2   | Provide test account email and password with dummy data (no inbox access for verification). | Created a verified OneUptime test account with email and password (no 2FA), extended the Enterprise trial on **Slack Marketplace Review**, populated realistic dummy monitors/incidents/alerts/on-call/maintenance data (leaving Slack disconnected), and entered credentials under **Testing method: Test account**.                                                                                                                                                                                           |
+| 3   | Pricing model should match Growth+ plans with 14-day free trial and update long description.| Changed Pricing on **1. Your App Listing** to **Paid with free trial** and updated the long description to state that OneUptime Cloud Slack integration requires the Growth, Scale or Enterprise plan (each starting with a 14-day free trial) and that OneUptime is free to self-host.                                                                                                                                                                                                                      |
+| 4   | Record narrated demo video in a separate external workspace covering every scope.           | Removed unused group-DM scopes (`mpim:read`, `mpim:history`, `message.mpim`) from the manifest so only active scopes remain; once deployed to production, remove them from `A08CBJX7KBJ`, record the narrated walkthrough covering every remaining scope (including private channel isolation, explicit history triggers and `usergroups:write`), paste its URL in **4. Testing information**, mark all 4 feedback items fixed, and resubmit.                                                                     |
 
 ## Notes for agents driving the browser
 

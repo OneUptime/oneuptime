@@ -63,8 +63,6 @@
         "groups:history",
         "im:read",
         "im:history",
-        "mpim:read",
-        "mpim:history",
         "pins:read",
         "reactions:read"
       ]
@@ -93,8 +91,7 @@
         "app_mention",
         "message.im",
         "message.channels",
-        "message.groups",
-        "message.mpim"
+        "message.groups"
       ]
     }
   }

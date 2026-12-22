@@ -568,6 +568,48 @@ fn the_manifest_served_is_the_one_the_docs_give() {
     );
 }
 
+#[test]
+fn the_manifest_excludes_unused_group_dm_scopes() -> TestResult {
+    let manifest: Value = serde_json::from_str(APP_MANIFEST)?;
+    let bot_scopes: Vec<&str> = manifest
+        .pointer("/oauth_config/scopes/bot")
+        .and_then(Value::as_array)
+        .ok_or("missing bot scopes")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let user_scopes: Vec<&str> = manifest
+        .pointer("/oauth_config/scopes/user")
+        .and_then(Value::as_array)
+        .ok_or("missing user scopes")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let bot_events: Vec<&str> = manifest
+        .pointer("/settings/event_subscriptions/bot_events")
+        .and_then(Value::as_array)
+        .ok_or("missing bot events")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+
+    assert!(
+        user_scopes.is_empty(),
+        "manifest must request no user scopes"
+    );
+    for unused in ["mpim:read", "mpim:history", "mpim:write", "im:write"] {
+        assert!(
+            !bot_scopes.contains(&unused),
+            "unused scope {unused} must not be requested"
+        );
+    }
+    assert!(
+        !bot_events.contains(&"message.mpim"),
+        "unused event message.mpim must not be subscribed"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn connect_slack_and_sign_in_with_slack_from_the_dashboard() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

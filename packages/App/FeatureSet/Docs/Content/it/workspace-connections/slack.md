@@ -363,7 +363,7 @@ Quando le note pubbliche del progetto richiedono approvazione e attivi Slack per
 
 OneUptime legge da Slack solo ciò che serve a queste funzioni, con le autorizzazioni che concedi quando lo installi:
 
-- **Messaggi rivolti a OneUptime.** Un messaggio che lo menziona con @, uno che gli mandi in un messaggio diretto e le tue risposte in una conversazione con lui, insieme ai messaggi precedenti di quel thread o messaggio diretto, perché OneUptime AI possa rispondere. Slack gli invia anche gli altri messaggi dei canali e dei messaggi diretti di gruppo in cui si trova; OneUptime non vi risponde e non li conserva.
+- **Messaggi rivolti a OneUptime.** Un messaggio che lo menziona con @, uno che gli mandi in un messaggio diretto e le tue risposte in una conversazione con lui, insieme ai messaggi precedenti di quel thread o messaggio diretto, perché OneUptime AI possa rispondere. Slack gli invia anche gli altri messaggi dei canali in cui si trova; OneUptime non vi risponde e non li conserva.
 - **Messaggi che salvi come note.** Un messaggio a cui reagisci con 📌 o 📢, o che fissi, nel canale di un incidente, di un avviso, di un episodio o di un evento di manutenzione, salvato come nota su quel record con il nome del suo autore.
 - **Nomi di canali e persone.** I canali in cui può pubblicare, così puoi sceglierli, i nomi delle persone, per mostrare chi ha scritto o fatto qualcosa, e chi è nel canale di un record, letto quando la pagina del record lo mostra.
 - **Indirizzi email.** L'indirizzo email che Slack ha per una persona, per abbinare il suo account Slack al suo account OneUptime quando non lo ha collegato: per chiamarla, per inserirla in un gruppo di utenti di reperibilità, per aggiungerla al canale di un record o per chiederle di collegarlo.

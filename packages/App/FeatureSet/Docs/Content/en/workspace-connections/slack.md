@@ -363,7 +363,7 @@ When your project's public notes need approval and you turn on Slack for **Publi
 
 OneUptime reads from Slack only what these features need, with the permissions you grant when you install it:
 
-- **Messages addressed to OneUptime.** A message that @mentions it, one you send it in a direct message, and your replies in a conversation with it, with the earlier messages of that thread or direct message, so OneUptime AI can answer. Slack also sends it the other messages of the channels and group DMs it is in; OneUptime neither answers nor keeps them.
+- **Messages addressed to OneUptime.** A message that @mentions it, one you send it in a direct message, and your replies in a conversation with it, with the earlier messages of that thread or direct message, so OneUptime AI can answer. Slack also sends it the other messages of the channels it is in; OneUptime neither answers nor keeps them.
 - **Messages you save as notes.** A message you react to with 📌 or 📢, or pin, in the channel of an incident, alert, episode or maintenance event, saved as a note on that record with its author's name.
 - **Names of channels and people.** The channels it can post to, so you can pick them, people's names, to show who wrote or did something, and who is in a record's own channel, read when the record's page shows it.
 - **Email addresses.** The email address Slack has for a person, to match their Slack account to their OneUptime account when they have not connected it: to page them, to put them in an on-call user group, to add them to a record's channel, or to ask them to connect it.
