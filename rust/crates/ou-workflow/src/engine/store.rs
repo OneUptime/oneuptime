@@ -1,6 +1,7 @@
 //! Workflow queue and persistence traits, `PgWorkflowQueue`, `enqueue_workflow_run`,
 //! and in-memory test doubles.
 
+use crate::api::StepSampleRun;
 use crate::engine::{kept_trigger_values, WORKFLOW_TURNED_OFF_MESSAGE};
 use crate::principal::RunAsGrant;
 use crate::run_records::RunRecordRead;
@@ -297,6 +298,53 @@ pub trait WorkflowStore: Send + Sync + Debug {
         _props: &InteractionProps,
     ) -> Result<Vec<Map<String, Value>>, WorkflowError> {
         Ok(Vec::new())
+    }
+
+    /// Reads whether `workflow_id` belongs to `project_id` and is readable by `props`
+    /// (enforcing label allow/block, `Owned` scope, and unpaid-subscription lockout, matching
+    /// Node `WorkflowService.findOneById({ id: workflowId, select: { _id, projectId }, props })`).
+    /// Returns `Ok(Some(workflow_id))` when readable in `project_id`, `Ok(None)` when absent,
+    /// in another project, or filtered out by per-record permissions, and `Err(NotAuthorized)`
+    /// when the caller lacks table permission or the subscription is unpaid.
+    async fn read_workflow_for_caller(
+        &self,
+        workflow_id: &str,
+        project_id: &str,
+        _props: &InteractionProps,
+    ) -> Result<Option<String>, WorkflowError> {
+        let Some(wf) = self.get_workflow(workflow_id).await? else {
+            return Ok(None);
+        };
+        if wf.project_id != project_id {
+            return Ok(None);
+        }
+        Ok(Some(wf.id))
+    }
+
+    /// Reads one page of `WorkflowLog` runs (newest first) for `POST /workflow/step-samples/{id}`
+    /// under the caller's own permissions when `props` is `Some` (matching Node
+    /// `StepSamplesAPI.readRuns` -> `WorkflowLogService.findBy(..., props)`).
+    async fn list_step_sample_runs_for_caller(
+        &self,
+        workflow_id: &str,
+        project_id: &str,
+        skip: usize,
+        limit: usize,
+        _props: Option<&InteractionProps>,
+    ) -> Result<Vec<StepSampleRun>, WorkflowError> {
+        let logs = self
+            .list_logs_for_workflow(workflow_id, skip.saturating_add(limit))
+            .await?;
+        Ok(logs
+            .into_iter()
+            .filter(|log| log.project_id == project_id)
+            .skip(skip)
+            .take(limit)
+            .map(|log| StepSampleRun {
+                created_at: Some(log.created_at),
+                step_trace: crate::step_trace::serialize_step_trace(&log),
+            })
+            .collect())
     }
 }
 

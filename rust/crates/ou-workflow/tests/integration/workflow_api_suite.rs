@@ -283,7 +283,8 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
     );
     assert_eq!(step_job.request.pinned_step_outputs["t1"]["val"], json!(7));
 
-    // 5. POST /workflow/step-samples/{workflowId} masks secret-like fields
+    // 5. POST /workflow/step-samples/{workflowId} returns Node's Array<StepSample> wire format
+    //    and hides secret-like keys without exposing their values
     let samples_resp = app
         .clone()
         .oneshot(
@@ -298,11 +299,24 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .await?;
     assert_eq!(samples_resp.status(), StatusCode::OK);
     let samples_json = read_json(samples_resp).await?;
-    assert_eq!(samples_json["samples"]["t1"]["safe"], json!("ok"));
+    let samples_arr = samples_json["samples"]
+        .as_array()
+        .ok_or("samples must be a JSON array matching Node StepSamplesResponse")?;
+    assert_eq!(samples_arr.len(), 1);
+    assert_eq!(samples_arr[0]["componentId"], json!("t1"));
     assert_eq!(
-        samples_json["samples"]["t1"]["apiToken"],
-        json!("[REDACTED]")
+        samples_arr[0]["returnValues"]["safe"]["kind"],
+        json!("Text")
     );
+    assert_eq!(
+        samples_arr[0]["returnValues"]["safe"]["preview"],
+        json!("\"ok\"")
+    );
+    assert_eq!(
+        samples_arr[0]["returnValues"]["apiToken"]["isHidden"],
+        json!(true)
+    );
+    assert!(samples_arr[0]["returnValues"]["apiToken"]["preview"].is_null());
 
     // 6. POST /workflow/run-records/{workflowId} reads the records with the caller's own
     //    permissions (`RunRecordSearch`, on PostgreSQL in workflow_run_records.rs): a member a

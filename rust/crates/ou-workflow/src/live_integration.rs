@@ -21,6 +21,8 @@ use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email::{
     EmailMessage, MailTransport, SmtpAuth, SmtpRetries, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
 };
+use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
+use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
     is_valid_discord_webhook_url, send_signed_webhook, TelegramClient, TelegramMessage,
 };
@@ -220,6 +222,12 @@ impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
 pub struct LiveIntegrationBackend {
     /// Optional default mail transport used when a `send-email` step omits `smtp-host`.
     mail_transport: Option<Arc<dyn MailTransport>>,
+    /// Optional server [`MailService`] used by `request-approval-notify` (`email:` targets)
+    /// so approval emails use the project/server mail settings and enforce `Project.isBlocked`.
+    mail_service: Option<Arc<MailService>>,
+    /// Optional Dashboard base URL (`https://oneuptime.com`) used to link approval cards back
+    /// to the Approval Inbox.
+    dashboard_base_url: Option<String>,
     /// Optional Twilio client for `send-sms` and `make-call` / `send-call` steps.
     twilio_client: Option<Arc<TwilioClient>>,
     /// Optional Call & SMS Gateway client used as fallback when `twilio_client` is absent.
@@ -268,6 +276,8 @@ impl fmt::Debug for LiveIntegrationBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LiveIntegrationBackend")
             .field("has_mail_transport", &self.mail_transport.is_some())
+            .field("has_mail_service", &self.mail_service.is_some())
+            .field("has_dashboard_base_url", &self.dashboard_base_url.is_some())
             .field("has_twilio_client", &self.twilio_client.is_some())
             .field("has_gateway_client", &self.gateway_client.is_some())
             .field("has_slack_client", &self.slack_client.is_some())
@@ -318,9 +328,11 @@ impl LiveIntegrationBackend {
         };
         Self {
             mail_transport: None,
+            mail_service: None,
+            dashboard_base_url: None,
             twilio_client: None,
             gateway_client: None,
-            slack_client: Some(Arc::new(SlackClient::new("https://slack.com", true))),
+            slack_client: Some(Arc::new(SlackClient::new("https://slack.com/api", true))),
             teams_client: Some(Arc::new(MicrosoftTeamsClient::new(teams_cloud, true))),
             workspace_auth: None,
             telegram_client: Some(Arc::new(TelegramClient::new("https://api.telegram.org"))),
@@ -344,6 +356,26 @@ impl LiveIntegrationBackend {
     #[must_use]
     pub fn with_project_send_checks(mut self, checks: Arc<ProjectSendChecks>) -> Self {
         self.project_sends = Some(checks);
+        self
+    }
+
+    /// Configures the server [`MailService`] used for workflow approval email notifications
+    /// (`request-approval-notify`, `#16602`).
+    #[must_use]
+    pub fn with_mail_service(mut self, mail_service: Arc<MailService>) -> Self {
+        self.mail_service = Some(mail_service);
+        self
+    }
+
+    /// Configures the Dashboard base URL included in workflow approval notification cards.
+    #[must_use]
+    pub fn with_dashboard_url(mut self, dashboard_base_url: impl Into<String>) -> Self {
+        let trimmed = dashboard_base_url
+            .into()
+            .trim()
+            .trim_end_matches('/')
+            .to_owned();
+        self.dashboard_base_url = (!trimmed.is_empty()).then_some(trimmed);
         self
     }
 
@@ -1024,33 +1056,32 @@ impl LiveIntegrationBackend {
                 ));
             };
             let misc = auth.misc_data.as_ref().and_then(Value::as_object);
-            let resolved_team_id = optional_str(args, &["team-id", "teamId"])
-                .or_else(|| {
-                    misc.and_then(|m| m.get("teamId"))
-                        .and_then(Value::as_str)
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                })
-                .or_else(|| {
-                    let avail = misc
-                        .and_then(|m| m.get("availableTeams"))
-                        .and_then(Value::as_object)?;
-                    if avail.len() == 1 {
-                        avail.keys().next().cloned()
-                    } else {
-                        None
-                    }
-                });
-            let Some(team_id) = resolved_team_id else {
-                return Err(WorkflowError::BadData(
-                    "Connected Teams Team is required when posting to a connected Microsoft Teams channel."
-                        .to_owned(),
-                ));
-            };
-
             let conversation_id = if channel_target.starts_with("19:") {
                 channel_target
             } else {
+                let resolved_team_id = optional_str(args, &["team-id", "teamId"])
+                    .or_else(|| {
+                        misc.and_then(|m| m.get("teamId"))
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or_else(|| {
+                        let avail = misc
+                            .and_then(|m| m.get("availableTeams"))
+                            .and_then(Value::as_object)?;
+                        if avail.len() == 1 {
+                            avail.keys().next().cloned()
+                        } else {
+                            None
+                        }
+                    });
+                let Some(team_id) = resolved_team_id else {
+                    return Err(WorkflowError::BadData(
+                        "Connected Teams Team is required when posting to a connected Microsoft Teams channel."
+                            .to_owned(),
+                    ));
+                };
                 resolve_teams_channel_id(misc, &team_id, &channel_target).ok_or_else(|| {
                     WorkflowError::BadData(format!(
                         "Could not find connected Microsoft Teams channel \"{channel_target}\" in team \"{team_id}\"."
@@ -1192,6 +1223,270 @@ impl LiveIntegrationBackend {
             "attempts": delivery.attempts,
         }))
     }
+
+    /// Delivers a `RequestApproval` `notify-channels` card across Slack, Microsoft Teams,
+    /// Mattermost, or Email (`WorkflowApprovalNotifier.ts`, `#16602`).
+    async fn execute_request_approval_notify(
+        &self,
+        project_id: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
+        let kind = required_str(args, &["kind"])?.to_ascii_lowercase();
+        let target = required_str(args, &["channel"])?;
+        let title =
+            optional_str(args, &["title"]).unwrap_or_else(|| "Workflow Approval".to_owned());
+        let summary = optional_str(args, &["summary"]).unwrap_or_default();
+        let risk_level = optional_str(args, &["riskLevel"]).unwrap_or_else(|| "Medium".to_owned());
+        let required_approvals = args
+            .get("requiredApprovals")
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+        let expires_at = optional_str(args, &["expiresAt"]).unwrap_or_default();
+        let plan_fingerprint = optional_str(args, &["planFingerprint"]).unwrap_or_default();
+        let action_preview = optional_str(args, &["actionPreview"]).unwrap_or_default();
+        let deep_link_path = optional_str(args, &["deepLinkPath"]);
+
+        let review_url = match (&self.dashboard_base_url, &deep_link_path) {
+            (Some(base), Some(path)) => Some(format!(
+                "{}/{}",
+                base.trim_end_matches('/'),
+                path.trim_start_matches('/')
+            )),
+            _ => None,
+        };
+
+        let mut lines = vec![
+            format!("A workflow is waiting for your approval: {title}"),
+            String::new(),
+        ];
+        if !summary.is_empty() {
+            lines.push(summary.clone());
+            lines.push(String::new());
+        }
+        lines.push(format!("Risk Level: {risk_level}"));
+        lines.push(format!("Required Approvals: {required_approvals}"));
+        if !expires_at.is_empty() {
+            lines.push(format!("Expires At: {expires_at}"));
+        }
+        if !plan_fingerprint.is_empty() {
+            lines.push(format!("Plan Fingerprint: {plan_fingerprint}"));
+        }
+        if !action_preview.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("Action Preview:\n{action_preview}"));
+        }
+        if let Some(url) = &review_url {
+            lines.push(String::new());
+            lines.push(format!("Review in OneUptime: {url}"));
+        }
+        let body_text = lines.join("\n");
+
+        match kind.as_str() {
+            "slack" => {
+                let mut slack_args = Map::new();
+                slack_args.insert("channel-name".to_owned(), Value::String(target));
+                slack_args.insert("text".to_owned(), Value::String(body_text));
+                self.execute_slack(project_id, &slack_args).await
+            }
+            "teams" => {
+                let mut teams_args = Map::new();
+                teams_args.insert("channel-name".to_owned(), Value::String(target));
+                teams_args.insert(
+                    "title".to_owned(),
+                    Value::String(format!("[{risk_level} Risk Approval] {title}")),
+                );
+                teams_args.insert("text".to_owned(), Value::String(body_text));
+                self.execute_teams(project_id, &teams_args).await
+            }
+            "mattermost" => {
+                self.execute_mattermost_approval_card(project_id, &target, &body_text)
+                    .await
+            }
+            "email" => {
+                let subject = format!("[{risk_level} Risk Approval] {title}");
+                if let Some(mail_service) = &self.mail_service {
+                    let mut vars = Map::new();
+                    vars.insert("subject".to_owned(), Value::String(subject.clone()));
+                    vars.insert("message".to_owned(), Value::String(body_text));
+                    let outgoing = OutgoingEmail {
+                        to_email: target.clone(),
+                        envelope: EmailEnvelope {
+                            subject,
+                            is_subject_literal: true,
+                            template_type: Some("SimpleMessage.hbs".to_owned()),
+                            vars,
+                            body: None,
+                            language: None,
+                        },
+                        project_log_subject: None,
+                        cc_emails: Vec::new(),
+                        reply_to_email: None,
+                        attachments: Vec::new(),
+                    };
+                    let options = EmailSendOptions {
+                        project_id: Some(project_id.to_owned()),
+                        ..EmailSendOptions::default()
+                    };
+                    mail_service
+                        .send(&outgoing, &options)
+                        .await
+                        .map_err(|err| WorkflowError::ServiceUnavailable(err.to_string()))?;
+                    return Ok(json!({ "delivered": true, "channel": target, "kind": "email" }));
+                }
+                if let Some(transport) = &self.mail_transport {
+                    let msg = EmailMessage {
+                        to: target.clone(),
+                        cc: Vec::new(),
+                        from_email: "noreply@oneuptime.com".to_owned(),
+                        from_name: Some("OneUptime".to_owned()),
+                        reply_to: None,
+                        subject,
+                        html: body_text.clone(),
+                        text: Some(body_text),
+                        inline_images: Vec::new(),
+                        attachments: Vec::new(),
+                        headers: BTreeMap::new(),
+                        idempotency_key: None,
+                    };
+                    transport
+                        .send_mail(&msg)
+                        .await
+                        .map_err(|err| WorkflowError::ServiceUnavailable(err.to_string()))?;
+                    return Ok(json!({ "delivered": true, "channel": target, "kind": "email" }));
+                }
+                Err(WorkflowError::ServiceUnavailable(
+                    "Approval email delivery is not configured on this server.".to_owned(),
+                ))
+            }
+            other => Err(WorkflowError::BadData(format!(
+                "Unsupported workflow approval notification channel kind: \"{other}\"."
+            ))),
+        }
+    }
+
+    async fn execute_mattermost_approval_card(
+        &self,
+        project_id: &str,
+        channel_target: &str,
+        text: &str,
+    ) -> Result<Value, WorkflowError> {
+        let auth_record = match &self.workspace_auth {
+            Some(loader) => loader.load_auth_record(project_id, "Mattermost").await?,
+            None => None,
+        };
+        let Some(auth) = auth_record else {
+            return Err(WorkflowError::BadData(
+                "Mattermost is not connected for this project.".to_owned(),
+            ));
+        };
+        let Some((server_url, access_token, team_id)) =
+            parse_mattermost_credentials(&auth.auth_token, auth.misc_data.as_ref())
+        else {
+            return Err(WorkflowError::BadData(
+                "Mattermost connection credentials are incomplete.".to_owned(),
+            ));
+        };
+
+        let base = server_url.trim_end_matches('/');
+        let trimmed = channel_target.trim().trim_start_matches('#').trim();
+        if trimmed.is_empty() {
+            return Err(WorkflowError::BadData(
+                "Mattermost channel cannot be empty.".to_owned(),
+            ));
+        }
+
+        let is_mattermost_id =
+            trimmed.len() == 26 && trimmed.bytes().all(|b| b.is_ascii_alphanumeric());
+        let channel_id = if is_mattermost_id {
+            trimmed.to_owned()
+        } else {
+            let Some(team_id) = team_id.filter(|t| !t.trim().is_empty()) else {
+                return Err(WorkflowError::BadData(format!(
+                    "Mattermost connection is missing a default team ID to look up channel \"{trimmed}\"."
+                )));
+            };
+            let lookup_url = format!("{base}/api/v4/teams/{team_id}/channels/name/{trimmed}");
+            let ips = self.resolve_and_validate_url(&lookup_url).await?;
+            let mut headers = HeaderMap::new();
+            let bearer =
+                HeaderValue::from_str(&format!("Bearer {access_token}")).map_err(|_| {
+                    WorkflowError::BadData("Invalid Mattermost access token header.".to_owned())
+                })?;
+            headers.insert(http::header::AUTHORIZATION, bearer);
+            let resp = send_pinned_request_direct(
+                &self.ssrf_policy,
+                &RetryConfig::default(),
+                Method::GET,
+                &lookup_url,
+                ips,
+                headers,
+                None,
+            )
+            .await
+            .map_err(|err| {
+                WorkflowError::ServiceUnavailable(format!(
+                    "Mattermost channel lookup failed: {err}"
+                ))
+            })?;
+            if !resp.status.is_success() {
+                return Err(WorkflowError::BadData(format!(
+                    "Mattermost channel \"{trimmed}\" was not found (HTTP {}).",
+                    resp.status.as_u16()
+                )));
+            }
+            let parsed: Value = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+            parsed
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    WorkflowError::BadData(format!(
+                        "Mattermost channel \"{trimmed}\" was not found."
+                    ))
+                })?
+        };
+
+        let post_url = format!("{base}/api/v4/posts");
+        let ips = self.resolve_and_validate_url(&post_url).await?;
+        let mut headers = HeaderMap::new();
+        let bearer = HeaderValue::from_str(&format!("Bearer {access_token}")).map_err(|_| {
+            WorkflowError::BadData("Invalid Mattermost access token header.".to_owned())
+        })?;
+        headers.insert(http::header::AUTHORIZATION, bearer);
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let payload = serde_json::to_vec(&json!({
+            "channel_id": channel_id,
+            "message": fit_text_to_length(text, MATTERMOST_MAX_MESSAGE_CHARS),
+        }))
+        .map_err(|err| WorkflowError::Internal(err.to_string()))?;
+
+        let resp = send_pinned_request_direct(
+            &self.ssrf_policy,
+            &RetryConfig::default(),
+            Method::POST,
+            &post_url,
+            ips,
+            headers,
+            Some(Bytes::from(payload)),
+        )
+        .await
+        .map_err(|err| {
+            WorkflowError::ServiceUnavailable(format!("Mattermost API failed: {err}"))
+        })?;
+        if !resp.status.is_success() {
+            return Err(WorkflowError::ServiceUnavailable(format!(
+                "Mattermost API returned HTTP {}",
+                resp.status.as_u16()
+            )));
+        }
+        Ok(json!({
+            "delivered": true,
+            "channel": channel_id,
+            "kind": "mattermost",
+        }))
+    }
 }
 
 #[async_trait]
@@ -1215,6 +1510,9 @@ impl IntegrationBackend for LiveIntegrationBackend {
             "telegram-send-message-to-chat" => self.execute_telegram(args).await,
             "send-webhook" | "outgoing-webhook" | "webhook-send" => {
                 self.execute_webhook(args).await
+            }
+            "request-approval-notify" => {
+                self.execute_request_approval_notify(project_id, args).await
             }
             "page-users"
             | "page-team"
@@ -1400,6 +1698,43 @@ fn resolve_teams_channel_id(
         }
     }
     None
+}
+
+fn parse_mattermost_credentials(
+    auth_token: &str,
+    misc_data: Option<&Value>,
+) -> Option<(String, String, Option<String>)> {
+    let token_json = serde_json::from_str::<Value>(auth_token).ok();
+    let read_field = |key: &str| -> Option<String> {
+        token_json
+            .as_ref()
+            .and_then(|v| v.get(key))
+            .or_else(|| misc_data.and_then(|v| v.get(key)))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let server = read_field("serverUrl")?.trim_end_matches('/').to_owned();
+    if server.is_empty() {
+        return None;
+    }
+    let bot_token = token_json
+        .as_ref()
+        .and_then(|v| {
+            v.get("botToken")
+                .or_else(|| v.get("accessToken"))
+                .or_else(|| v.get("token"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            let t = auth_token.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        })?;
+    Some((server, bot_token, read_field("teamId")))
 }
 
 fn optional_str(args: &Map<String, Value>, keys: &[&str]) -> Option<String> {

@@ -33,6 +33,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::api::StepSampleRun;
 use crate::engine::{RunByHand, WorkflowStore, HUNTRESS_ERROR_RECORD_INTERVAL_MS};
 use crate::principal::RunAsGrant;
 use crate::run_queue::{
@@ -989,6 +990,85 @@ impl WorkflowStore for PgWorkflowStore {
             .await
             .map_err(read_refusal)?;
         Ok(found.rows)
+    }
+
+    async fn read_workflow_for_caller(
+        &self,
+        workflow_id: &str,
+        project_id: &str,
+        props: &InteractionProps,
+    ) -> Result<Option<String>, WorkflowError> {
+        let Ok(wf_uuid) = Uuid::parse_str(workflow_id) else {
+            return Ok(None);
+        };
+        let mut caller_props = props.clone();
+        caller_props.tenant_id = Some(project_id.to_string());
+        let select = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+        ]);
+        let row = self
+            .service
+            .find_one_by_id(table_of("Workflow")?, wf_uuid, Some(&select), &caller_props)
+            .await
+            .map_err(read_refusal)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        if text(&row, "projectId") != project_id {
+            return Ok(None);
+        }
+        Ok(Some(text(&row, "_id")))
+    }
+
+    async fn list_step_sample_runs_for_caller(
+        &self,
+        workflow_id: &str,
+        project_id: &str,
+        skip: usize,
+        limit: usize,
+        props: Option<&InteractionProps>,
+    ) -> Result<Vec<StepSampleRun>, WorkflowError> {
+        let select = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("createdAt".to_string(), Value::Bool(true)),
+            ("stepTrace".to_string(), Value::Bool(true)),
+        ]);
+        let sort = Map::from_iter([("createdAt".to_string(), json!("DESC"))]);
+        let query = object(json!({
+            "workflowId": workflow_id,
+            "projectId": project_id,
+        }));
+        let caller_props = match props {
+            Some(p) => {
+                let mut cloned = p.clone();
+                cloned.tenant_id = Some(project_id.to_string());
+                cloned
+            }
+            None => InteractionProps::root(),
+        };
+        let found = self
+            .service
+            .find_by(
+                table_of("WorkflowLog")?,
+                query,
+                Some(&select),
+                Some(&sort),
+                u64::try_from(skip).unwrap_or(u64::MAX),
+                u32::try_from(limit).unwrap_or(LIMIT_MAX),
+                &caller_props,
+                false,
+            )
+            .await
+            .map_err(read_refusal)?;
+        Ok(found
+            .rows
+            .into_iter()
+            .map(|row| StepSampleRun {
+                created_at: optional_time(&row, "createdAt"),
+                step_trace: row.get("stepTrace").cloned().unwrap_or(Value::Null),
+            })
+            .collect())
     }
 
     async fn resolve_run_as_grant(

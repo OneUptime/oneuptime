@@ -1222,7 +1222,10 @@ async fn domain_steps_cover_paging_runbook_and_ai_with_backends_and_fallbacks() 
         "Runbook",
         &project_id,
         &runbook_id,
-        map_of(json!({ "name": "Restart Pod" })),
+        map_of(json!({
+            "name": "Restart Pod",
+            "steps": [{ "id": "s1", "type": "HttpRequest", "title": "Restart", "order": 1 }]
+        })),
         false,
     );
 
@@ -1409,6 +1412,52 @@ async fn domain_steps_cover_paging_runbook_and_ai_with_backends_and_fallbacks() 
     )
     .await?;
     assert_eq!(o_fb_ok.execute_port, "out");
+    let created_exec_id = o_fb_ok.return_values["runbookExecutionId"]
+        .as_str()
+        .ok_or("missing runbookExecutionId")?;
+    let fb_principal = RunPrincipal {
+        project_id: project_id.clone(),
+        ..RunPrincipal::default()
+    };
+    let created_execs = models
+        .find_many(
+            "RunbookExecution",
+            &fb_principal,
+            &map_of(json!({ "_id": created_exec_id })),
+            1,
+        )
+        .await?;
+    let created_exec = created_execs
+        .first()
+        .ok_or("RunbookExecution must exist in model store")?;
+    assert!(
+        created_exec
+            .get("stepExecutions")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.len() == 1 && arr[0]["step"]["id"] == json!("s1")),
+        "model-store fallback must snapshot stepExecutions: {created_exec:?}"
+    );
+    assert!(created_exec.get("stuckAfter").is_some());
+
+    // #16599: empty-steps runbook must be refused by model-store fallback too
+    let empty_rb_id = Uuid::new_v4().to_string();
+    models.seed_record(
+        "Runbook",
+        &project_id,
+        &empty_rb_id,
+        map_of(json!({ "name": "Empty", "steps": [] })),
+        false,
+    );
+    let (o_fb_empty, _) = exec_step(
+        &fallback,
+        "runbook-run",
+        json!({ "runbookId": empty_rb_id }),
+        &models,
+        &project_id,
+        30_000,
+    )
+    .await?;
+    assert_eq!(o_fb_empty.execute_port, "error");
 
     let (o_fb_miss, _) = exec_step(
         &fallback,

@@ -568,7 +568,7 @@ impl ApprovalStore {
     /// The card sent to `target` (a `slack`, `teams`, `mattermost` or
     /// `email` target) about `record`.
     pub fn build_interactive_card(record: &ApprovalRecord, kind: &str, target: &str) -> Value {
-        json!({
+        let mut card = json!({
             "kind": kind,
             "channel": target,
             "approvalId": record.approval_id,
@@ -580,7 +580,13 @@ impl ApprovalStore {
             "expiresAt": iso_string(record.expires_at),
             "actionPreview": record.action_preview,
             "actions": ["approve", "reject"]
-        })
+        });
+        if let (Some(obj), Some(deep_link)) = (card.as_object_mut(), &record.deep_link_path) {
+            if !deep_link.trim().is_empty() {
+                obj.insert("deepLinkPath".to_string(), Value::String(deep_link.clone()));
+            }
+        }
+        card
     }
 }
 
@@ -2237,6 +2243,7 @@ mod tests {
                     "expiresAt": "2026-01-01T01:00:00.000Z",
                     "actionPreview": "kubectl",
                     "actions": ["approve", "reject"],
+                    "deepLinkPath": format!("/dashboard/{PROJECT}/workflows/{WORKFLOW}/logs"),
                 })
             )]
         );

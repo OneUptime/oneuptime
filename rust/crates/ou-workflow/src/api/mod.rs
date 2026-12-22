@@ -5,10 +5,12 @@
 //! and private incident/alert/episode refusal.
 
 mod member_routes;
+mod step_samples;
 mod webhooks_and_triggers;
 
 pub(crate) use member_routes::record_trigger;
 pub use member_routes::{start_run_by_hand, RunByHandAsk};
+pub use step_samples::StepSampleRun;
 pub use webhooks_and_triggers::{recognize_webhook_handshake, WebhookHandshakeAnswer};
 
 use member_routes::*;
@@ -20,7 +22,6 @@ use crate::components::{
 use crate::engine::{RunByHand, WorkflowEngine, WorkflowQueue, WorkflowStore};
 use crate::huntress::ParsedWebhook;
 use crate::record_events::is_update_watched;
-use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
 use crate::run_records::{
     as_cannot_read, resolve_run_record_values, search_run_records, NOT_A_RECORD_TRIGGER_MESSAGE,
     RUN_RECORD_SEARCH_MAX_LENGTH, SEARCH_TOO_LONG_MESSAGE,

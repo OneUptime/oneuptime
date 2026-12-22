@@ -5,6 +5,10 @@ use ou_schema_ir::{
     effective_pg_column_update_permissions, PgRelationDescriptor,
 };
 
+use super::step_samples::{
+    collect_step_samples, sampled_component_ids, StepSampleRun, STEP_SAMPLES_MAX_RUNS,
+    STEP_SAMPLES_PAGE_SIZE,
+};
 use super::*;
 
 // ============================================================================
@@ -532,25 +536,51 @@ pub(super) async fn step_samples(
             STEP_SAMPLES_READ_REFUSED_MESSAGE,
         ));
     }
-    let wf = workflow_in_project(state, &member, workflow_id).await?;
-    let logs = state
-        .store
-        .list_logs_for_workflow(&wf.id, 10)
-        .await
-        .map_err(error_answer)?;
 
-    let mut samples: BTreeMap<String, Value> = BTreeMap::new();
-    for log in &logs {
-        for entry in &log.step_trace {
-            if !wanted.is_empty() && !wanted.contains(&entry.node_id) {
-                continue;
-            }
-            samples
-                .entry(entry.node_id.clone())
-                .or_insert_with(|| redact_preview_secret_keys(&entry.return_values));
+    // Read the workflow with the caller's own permissions when the session resolver ran,
+    // enforcing label allow/block, Owned scope, and unpaid-subscription lockout on Workflow.
+    let authorized_wf_id = match request.props.as_ref() {
+        Some(props) => state
+            .store
+            .read_workflow_for_caller(workflow_id, &member.project_id, props)
+            .await
+            .map_err(error_answer)?
+            .ok_or_else(not_authorized_for_project)?,
+        None => workflow_in_project(state, &member, workflow_id).await?.id,
+    };
+
+    // Paginate WorkflowLog newest first (up to STEP_SAMPLES_MAX_RUNS in pages of
+    // STEP_SAMPLES_PAGE_SIZE), stopping early once every requested component has a
+    // successful non-empty sample (matching Node `StepSamplesAPI.readRuns`).
+    let mut runs: Vec<StepSampleRun> = Vec::new();
+    let mut skip = 0usize;
+    while skip < STEP_SAMPLES_MAX_RUNS {
+        let limit = STEP_SAMPLES_PAGE_SIZE.min(STEP_SAMPLES_MAX_RUNS - skip);
+        let page = state
+            .store
+            .list_step_sample_runs_for_caller(
+                &authorized_wf_id,
+                &member.project_id,
+                skip,
+                limit,
+                request.props.as_ref(),
+            )
+            .await
+            .map_err(error_answer)?;
+        let page_len = page.len();
+        runs.extend(page);
+
+        if page_len < STEP_SAMPLES_PAGE_SIZE || wanted.is_empty() {
+            break;
         }
+        let sampled = sampled_component_ids(&runs);
+        if wanted.iter().all(|id| sampled.contains(id)) {
+            break;
+        }
+        skip += STEP_SAMPLES_PAGE_SIZE;
     }
 
+    let samples = collect_step_samples(&runs, &wanted);
     Ok((StatusCode::OK, Json(json!({ "samples": samples }))).into_response())
 }
 
@@ -634,32 +664,6 @@ pub(super) fn parse_search(value: Option<&Value>) -> Result<String, Response> {
         return Err(bad_request(SEARCH_TOO_LONG_MESSAGE));
     }
     Ok(search.clone())
-}
-
-pub(super) fn redact_preview_secret_keys(val: &Value) -> Value {
-    match val {
-        Value::Object(map) => {
-            let mut out = Map::new();
-            for (k, v) in map {
-                let lower = k.to_ascii_lowercase();
-                if lower.contains("secret")
-                    || lower.contains("token")
-                    || lower.contains("password")
-                    || lower.contains("authorization")
-                {
-                    out.insert(
-                        k.clone(),
-                        Value::String(WORKFLOW_LOG_REDACTED_VALUE.to_string()),
-                    );
-                } else {
-                    out.insert(k.clone(), redact_preview_secret_keys(v));
-                }
-            }
-            Value::Object(out)
-        }
-        Value::Array(arr) => Value::Array(arr.iter().map(redact_preview_secret_keys).collect()),
-        other => other.clone(),
-    }
 }
 
 pub(super) async fn handle_run_records(

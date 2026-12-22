@@ -2792,9 +2792,22 @@ async fn step_samples_name_only_the_steps_asked_for() -> TestResult {
     )
     .await?;
     assert_eq!(answer.status, StatusCode::OK);
+    let payload = answer.json()?;
+    let samples = payload["samples"]
+        .as_array()
+        .ok_or("samples must be an array")?;
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0]["componentId"], serde_json::json!("t1"));
+    let list_sample = &samples[0]["returnValues"]["list"];
+    assert_eq!(list_sample["kind"], serde_json::json!("List"));
+    assert_eq!(list_sample["preview"], serde_json::json!("2 items"));
+    assert!(list_sample["ranAt"].is_string());
     assert_eq!(
-        answer.json()?,
-        serde_json::json!({ "samples": { "t1": { "list": [{ "apiToken": "[REDACTED]" }, 1] } } })
+        list_sample["fields"],
+        serde_json::json!([
+            { "path": "[0]", "kind": "Object", "preview": "1 field" },
+            { "path": "[0].apiToken", "kind": "Text", "isHidden": true }
+        ])
     );
     Ok(())
 }
