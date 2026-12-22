@@ -666,9 +666,11 @@ mod coverage_push_tests {
             .is_err());
 
         // Non-root update: non-cancel refused, cancel allowed, second cancel on Ended refused
-        let mut person = InteractionProps::default();
-        person.user_id = Some(Uuid::new_v4().to_string());
-        person.tenant_id = Some(pid.to_string());
+        let mut person = InteractionProps {
+            user_id: Some(Uuid::new_v4().to_string()),
+            tenant_id: Some(pid.to_string()),
+            ..Default::default()
+        };
         person.user_tenant_access_permission.insert(
             pid.to_string(),
             ou_db_pg::UserTenantAccessPermission {

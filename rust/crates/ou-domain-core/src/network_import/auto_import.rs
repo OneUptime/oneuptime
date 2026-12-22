@@ -1194,9 +1194,11 @@ mod coverage_push_tests {
 
         // Unprivileged person actor fails make_device (covers retry & devices_failed)
         // and repeated monitor failures hit MAX_ALIKE_MONITOR_FAILURES -> monitor_provisioning_halted
-        let mut unpriv_props = InteractionProps::default();
-        unpriv_props.user_id = Some(Uuid::new_v4().to_string());
-        unpriv_props.tenant_id = Some(pid.to_string());
+        let unpriv_props = InteractionProps {
+            user_id: Some(Uuid::new_v4().to_string()),
+            tenant_id: Some(pid.to_string()),
+            ..Default::default()
+        };
         let fail_scan = Uuid::new_v4();
         let fail_hosts = json!([
             {"ipAddress": "10.60.0.10", "hostname": "fail-a", "isReachable": true},

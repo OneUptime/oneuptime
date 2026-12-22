@@ -1249,9 +1249,11 @@ mod coverage_push_tests {
         assert_eq!(fake_run.results[1].monitor, MonitorOutcome::Failed);
 
         // 10. make_monitor with unprivileged Actor::Person -> check_monitor refusal sets run.halted (lines 804-813)
-        let mut unpriv_props = InteractionProps::default();
-        unpriv_props.user_id = Some(Uuid::new_v4().to_string());
-        unpriv_props.tenant_id = Some(pid.to_string());
+        let unpriv_props = InteractionProps {
+            user_id: Some(Uuid::new_v4().to_string()),
+            tenant_id: Some(pid.to_string()),
+            ..Default::default()
+        };
         fake_run.halted = None;
         fake_run.actor = Actor::Person(unpriv_props);
         fake_run.template = load_device_templates(&pool, pid, &[tpl_id])

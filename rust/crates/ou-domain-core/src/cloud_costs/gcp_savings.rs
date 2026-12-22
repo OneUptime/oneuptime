@@ -714,7 +714,7 @@ mod tests {
                                     json!({"error": {"message": "Permission denied"}}).to_string(),
                                 );
                             }
-                            if q.get("pageToken").is_none()
+                            if !q.contains_key("pageToken")
                                 && !paged_rec_srv.swap(true, Ordering::SeqCst)
                             {
                                 return (

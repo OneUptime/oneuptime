@@ -2491,9 +2491,11 @@ mod coverage_push_tests {
         assert!(bad_res.is_err());
 
         // 11. site_id_of: NotAuthorized refusal for unprivileged person + duplicate site fallback lookup (lines 1592-1601)
-        let mut unpriv = InteractionProps::default();
-        unpriv.user_id = Some(Uuid::new_v4().to_string());
-        unpriv.tenant_id = Some(pid.to_string());
+        let unpriv = InteractionProps {
+            user_id: Some(Uuid::new_v4().to_string()),
+            tenant_id: Some(pid.to_string()),
+            ..Default::default()
+        };
         let mut sites_unpriv = AskSites {
             site_name_by_serial: HashMap::from([(dev.serial.clone(), "New Branch".into())]),
             id_by_key: HashMap::new(),

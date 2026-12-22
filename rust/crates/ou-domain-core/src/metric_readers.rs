@@ -2166,7 +2166,7 @@ mod tests {
                 metric_recording_rule: Some(HashSet::from([r3_id.clone()])),
             },
         );
-        assert_eq!(found.get(MetricReaderKind::Monitor).is_checked, true);
+        assert!(found.get(MetricReaderKind::Monitor).is_checked);
         assert_eq!(
             found
                 .get(MetricReaderKind::ServiceLevelObjective)
@@ -2333,8 +2333,10 @@ mod tests {
         );
 
         // Unauthorized caller triggers is_permission_refusal -> all readers become hidden_count
-        let mut unauth = InteractionProps::default();
-        unauth.tenant_id = Some(pid.to_string());
+        let unauth = InteractionProps {
+            tenant_id: Some(pid.to_string()),
+            ..Default::default()
+        };
         let hidden_res = find_metric_readers_pg(
             &pool,
             &service,

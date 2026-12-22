@@ -919,8 +919,10 @@ mod tests {
         .await?;
 
         // enrich_props_for_project populates user_team_ids
-        let mut user_props = InteractionProps::default();
-        user_props.user_id = Some(uid.to_string());
+        let user_props = InteractionProps {
+            user_id: Some(uid.to_string()),
+            ..Default::default()
+        };
         let enriched = enrich_props_for_project(&pool, &user_props, &pid.to_string()).await?;
         assert_eq!(enriched.user_team_ids, vec![team_id.to_string()]);
 
@@ -949,7 +951,14 @@ mod tests {
         assert!(!is_shown_to(&pool, "", None, false, &file_rec, &pid.to_string(), &root).await?);
 
         // record_shown_images + is_shown_to (root -> true, unauthorized -> false)
-        record_shown_images(&pool, "Incident", &[inc_id], &[pid], &[token.clone()]).await?;
+        record_shown_images(
+            &pool,
+            "Incident",
+            &[inc_id],
+            &[pid],
+            std::slice::from_ref(&token),
+        )
+        .await?;
         assert!(is_shown_to(&pool, "", None, false, &file_rec, &pid.to_string(), &root).await?);
         assert!(
             !is_shown_to(

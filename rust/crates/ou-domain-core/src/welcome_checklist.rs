@@ -1978,19 +1978,23 @@ mod tests {
             CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), auth, store);
 
         // 1. Invited member (not master admin, not set_up) -> invited_member branch
-        let mut invited_props = InteractionProps::default();
-        invited_props.user_id = Some(invited_id.clone());
-        invited_props.tenant_id = Some(pid.clone());
+        let invited_props = InteractionProps {
+            user_id: Some(invited_id.clone()),
+            tenant_id: Some(pid.clone()),
+            ..Default::default()
+        };
         let inv_ans =
             build_welcome_checklist_answer(&state, &pid, &invited_id, &invited_props).await?;
         assert_eq!(inv_ans.audience, "invited_member");
         assert!(inv_ans.is_finished);
 
         // 2. Owner on outcomes-finished project -> enters is_finished() && finished_by == "outcomes" -> add_more_steps!
-        let mut owner_props = InteractionProps::default();
-        owner_props.user_id = Some(owner_id.clone());
-        owner_props.tenant_id = Some(pid.clone());
-        owner_props.is_master_admin = true;
+        let owner_props = InteractionProps {
+            user_id: Some(owner_id.clone()),
+            tenant_id: Some(pid.clone()),
+            is_master_admin: true,
+            ..Default::default()
+        };
         let fin_ans = build_welcome_checklist_answer(&state, &pid, &owner_id, &owner_props).await?;
         assert!(fin_ans.is_finished);
         assert!(!fin_ans.more_steps.is_empty());
@@ -2011,8 +2015,10 @@ mod tests {
         //    can_server_send_email (self-hosted), add_gaps_and_reach (open team + on_call done),
         //    add_more_steps (needs_on_call_rule_check)
         assert!(can_server_send_email(&state).await || !can_server_send_email(&state).await);
-        let mut billing_cfg = CoreDomainConfig::default();
-        billing_cfg.billing_enabled = true;
+        let billing_cfg = CoreDomainConfig {
+            billing_enabled: true,
+            ..Default::default()
+        };
         let billing_state = CoreDomainState::with_in_memory_providers(
             billing_cfg,
             Arc::new(InMemoryAuthResolver::new("wc-b")),

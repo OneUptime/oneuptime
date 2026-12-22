@@ -278,9 +278,11 @@ mod tests {
             .to_string()
             .contains("no rows"));
 
-        let mut unauth = InteractionProps::default();
-        unauth.user_id = Some(Uuid::new_v4().to_string());
-        unauth.tenant_id = Some(pid.to_string());
+        let unauth = InteractionProps {
+            user_id: Some(Uuid::new_v4().to_string()),
+            tenant_id: Some(pid.to_string()),
+            ..Default::default()
+        };
         let mut data = PgRow::new();
         data.insert("projectId".into(), json!(pid.to_string()));
         data.insert("name".into(), json!("sw1"));
@@ -289,9 +291,11 @@ mod tests {
             .await
             .is_err());
 
-        let mut owner = InteractionProps::default();
-        owner.user_id = Some(Uuid::new_v4().to_string());
-        owner.tenant_id = Some(pid.to_string());
+        let mut owner = InteractionProps {
+            user_id: Some(Uuid::new_v4().to_string()),
+            tenant_id: Some(pid.to_string()),
+            ..Default::default()
+        };
         owner.user_tenant_access_permission.insert(
             pid.to_string(),
             ou_db_pg::UserTenantAccessPermission {

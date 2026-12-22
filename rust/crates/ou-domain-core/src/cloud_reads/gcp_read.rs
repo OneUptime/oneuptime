@@ -1789,7 +1789,7 @@ mod tests {
                         if rest.contains("timeSeries") {
                             let filter = q.get("filter").map(String::as_str).unwrap_or("");
                             if filter.contains("compute.googleapis.com/instance/cpu/utilization") {
-                                if q.get("pageToken").is_none()
+                                if !q.contains_key("pageToken")
                                     && !page_hit_srv.swap(true, std::sync::atomic::Ordering::SeqCst)
                                 {
                                     return (
