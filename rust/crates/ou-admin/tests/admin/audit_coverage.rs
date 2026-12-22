@@ -416,12 +416,12 @@ async fn admin_health_routes_and_state_builders_cover_connected_paths() -> TestR
 
     let job_queue = PgJobQueue::new(pool.clone());
     job_queue.ensure_schema().await?;
-    let job = EnqueueJob::new("alerts", json!({ "jobName": "DispatchAlert" }));
+    let job = EnqueueJob::new("Worker", json!({ "jobName": "DispatchAlert" }));
     let _ = job_queue.enqueue(&job).await?;
     sqlx::query(
         r#"INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at")
-           VALUES (101, 'alerts', '{"jobName":"DispatchAlert"}'::jsonb, 3, 'SMTP timeout', NOW()),
-                  (102, 'cleanup', '{"type":"Prune"}'::jsonb, 3, 'disk busy', NOW())"#,
+           VALUES (101, 'Worker', '{"jobName":"DispatchAlert"}'::jsonb, 3, 'SMTP timeout', NOW()),
+                  (102, 'Workflow', '{"type":"Prune"}'::jsonb, 3, 'disk busy', NOW())"#,
     )
     .execute(&pool)
     .await?;
@@ -497,27 +497,33 @@ async fn admin_health_routes_and_state_builders_cover_connected_paths() -> TestR
         assert_eq!(status, StatusCode::OK, "GET {path} -> {body}");
     }
 
-    // Queue retry & discard + whitespace queue refusal
+    // Queue retry & discard + unknown/whitespace queue refusal
     let (st, body) = req_json(
         &router,
         Method::POST,
-        "/api/admin/health/queues/alerts/failed-jobs/retry",
+        "/api/admin/health/queues/Worker/failed-jobs/retry",
         &hdr,
         None,
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["affected"], 1);
+    assert_eq!(
+        body,
+        json!({ "queue": "Worker", "job": null, "action": "retry", "count": 1 })
+    );
     let (st, body) = req_json(
         &router,
         Method::POST,
-        "/api/admin/health/queues/cleanup/failed-jobs/discard",
+        "/api/admin/health/queues/Workflow/failed-jobs/discard",
         &hdr,
         None,
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["affected"], 1);
+    assert_eq!(
+        body,
+        json!({ "queue": "Workflow", "job": null, "action": "discard", "count": 1 })
+    );
     let (st, _) = req_json(
         &router,
         Method::POST,

@@ -36,10 +36,9 @@
 //! - `GET /api/admin/health/visitor-addresses`
 //! - `POST /api/admin/health/actions/{kind}`
 
-use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
@@ -53,9 +52,15 @@ use crate::answers::{exception_answer, request_id};
 use crate::delivery_ledger;
 use crate::receiving_history;
 use crate::scheduled_jobs::{scheduled_jobs_answer, ScheduledJobsUnread};
+use crate::support_bundle_probes::{
+    application_logs_filtered, clickhouse_stats, diagnostic_logs_filtered, FleetLogQuery,
+    HttpLogsFilterParams,
+};
 use crate::AdminState;
 
 mod actions;
+mod fleet_and_versions;
+mod queues;
 mod reports_and_checks;
 #[cfg(test)]
 mod tests;
@@ -64,6 +69,14 @@ pub(crate) use actions::handle_post_health_action;
 pub use actions::{
     ADOPTION_REFUSED_UNCONNECTED, ENCRYPTION_SECRET_ADOPTION_HEALTH_READ_SECONDS,
     MIGRATIONS_APPLIED_BY_A_JOB,
+};
+pub(crate) use fleet_and_versions::{
+    collect_versions, handle_get_clickhouse_mutations, handle_get_fleet, handle_get_probe_replicas,
+    handle_get_versions,
+};
+pub(crate) use queues::{
+    handle_get_job_failures, handle_get_queue_failures, handle_post_queue_failed_jobs_discard,
+    handle_post_queue_failed_jobs_retry,
 };
 pub(crate) use reports_and_checks::{
     handle_post_address_check, handle_post_backup_run, handle_post_host_checks,
@@ -129,128 +142,10 @@ async fn pg_table_exists(pool: &PgPool, table_name: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 async fn collect_clickhouse_capacity(state: &AdminState) -> Value {
-    let now = Utc::now().to_rfc3339();
-    let Some(ch) = state.clickhouse_client() else {
-        return json!({
-            "checked": false,
-            "checkedAt": now,
-            "configured": false,
-            "reachable": false,
-            "disks": [],
-            "tables": [],
-            "totalBytes": 0,
-            "freeBytes": 0,
-            "usedBytes": 0,
-            "usedPercent": 0.0,
-            "error": Value::Null,
-        });
-    };
-
-    if let Err(err) = ch.ping().await {
-        return json!({
-            "checked": false,
-            "checkedAt": now,
-            "configured": true,
-            "reachable": false,
-            "disks": [],
-            "tables": [],
-            "totalBytes": 0,
-            "freeBytes": 0,
-            "usedBytes": 0,
-            "usedPercent": 0.0,
-            "error": err.to_string(),
-        });
-    }
-
-    #[derive(Deserialize)]
-    struct DiskRow {
-        name: String,
-        #[serde(default)]
-        free_space: Value,
-        #[serde(default)]
-        total_space: Value,
-    }
-
-    #[derive(Deserialize)]
-    struct TableRow {
-        database: String,
-        table: String,
-        #[serde(default)]
-        bytes_on_disk: Value,
-        #[serde(default)]
-        rows: Value,
-        #[serde(default)]
-        parts: Value,
-    }
-
-    let mut total_bytes: u64 = 0;
-    let mut free_bytes: u64 = 0;
-    let mut disks_json = Vec::new();
-
-    if let Ok(rows) = ch
-        .query_json_rows::<DiskRow>("SELECT name, free_space, total_space FROM system.disks")
-        .await
-    {
-        for row in rows {
-            let free = parse_u64_json(&row.free_space);
-            let total = parse_u64_json(&row.total_space);
-            let used = total.saturating_sub(free);
-            let used_percent = if total > 0 {
-                ((used as f64) / (total as f64)) * 100.0
-            } else {
-                0.0
-            };
-            total_bytes = total_bytes.saturating_add(total);
-            free_bytes = free_bytes.saturating_add(free);
-            disks_json.push(json!({
-                "name": row.name,
-                "freeBytes": free,
-                "totalBytes": total,
-                "usedBytes": used,
-                "usedPercent": (used_percent * 100.0).round() / 100.0,
-            }));
-        }
-    }
-
-    let mut tables_json = Vec::new();
-    if let Ok(rows) = ch
-        .query_json_rows::<TableRow>(
-            "SELECT database, table, sum(bytes_on_disk) AS bytes_on_disk, sum(rows) AS rows, count() AS parts \
-             FROM system.parts WHERE active = 1 GROUP BY database, table ORDER BY bytes_on_disk DESC LIMIT 50",
-        )
-        .await
-    {
-        for row in rows {
-            tables_json.push(json!({
-                "database": row.database,
-                "table": row.table,
-                "bytesOnDisk": parse_u64_json(&row.bytes_on_disk),
-                "rows": parse_u64_json(&row.rows),
-                "parts": parse_u64_json(&row.parts),
-            }));
-        }
-    }
-
-    let used_bytes = total_bytes.saturating_sub(free_bytes);
-    let used_percent = if total_bytes > 0 {
-        ((used_bytes as f64) / (total_bytes as f64)) * 100.0
-    } else {
-        0.0
-    };
-
-    json!({
-        "checked": true,
-        "checkedAt": now,
-        "configured": true,
-        "reachable": true,
-        "disks": disks_json,
-        "tables": tables_json,
-        "totalBytes": total_bytes,
-        "freeBytes": free_bytes,
-        "usedBytes": used_bytes,
-        "usedPercent": (used_percent * 100.0).round() / 100.0,
-        "error": Value::Null,
-    })
+    let ch = state.clickhouse_client().map(Arc::as_ref);
+    let pool = state.postgres_pool();
+    let cluster = &state.health_settings().clickhouse_cluster;
+    clickhouse_stats(ch, pool, cluster, Utc::now()).await
 }
 
 pub(crate) async fn handle_get_clickhouse_capacity(State(state): State<AdminState>) -> Response {
@@ -258,128 +153,7 @@ pub(crate) async fn handle_get_clickhouse_capacity(State(state): State<AdminStat
 }
 
 // ---------------------------------------------------------------------------
-// 2. ClickHouse Mutations (`GET /api/admin/health/clickhouse-mutations`)
-//    SECURITY: NEVER selects `command` from `system.mutations` (may contain row values).
-// ---------------------------------------------------------------------------
-
-async fn collect_clickhouse_mutations(state: &AdminState) -> Value {
-    let Some(ch) = state.clickhouse_client() else {
-        return json!({
-            "checked": false,
-            "unfinished": Value::Null,
-            "failed": Value::Null,
-            "mutations": [],
-            "activeMerges": Value::Null,
-            "settings": [],
-        });
-    };
-
-    if ch.ping().await.is_err() {
-        return json!({
-            "checked": false,
-            "unfinished": Value::Null,
-            "failed": Value::Null,
-            "mutations": [],
-            "activeMerges": Value::Null,
-            "settings": [],
-        });
-    }
-
-    #[derive(Deserialize)]
-    struct MutationRow {
-        database: String,
-        table: String,
-        mutation_id: String,
-        #[serde(default)]
-        parts_to_do: Value,
-        #[serde(default)]
-        create_time: Option<String>,
-        #[serde(default)]
-        latest_fail_time: Option<String>,
-        #[serde(default)]
-        latest_fail_reason: Option<String>,
-    }
-
-    #[derive(Deserialize)]
-    struct CountRow {
-        #[serde(default)]
-        cnt: Value,
-    }
-
-    #[derive(Deserialize)]
-    struct SettingRow {
-        name: String,
-        value: String,
-    }
-
-    let mut mutations_json = Vec::new();
-    let mut failed_count: u64 = 0;
-
-    // Deliberately excludes `command` (may hold customer row literals).
-    if let Ok(rows) = ch
-        .query_json_rows::<MutationRow>(
-            "SELECT database, table, mutation_id, parts_to_do, \
-             toString(create_time) AS create_time, \
-             toString(latest_fail_time) AS latest_fail_time, \
-             latest_fail_reason \
-             FROM system.mutations WHERE is_done = 0 ORDER BY create_time ASC LIMIT 100",
-        )
-        .await
-    {
-        for row in rows {
-            let fail_reason = row.latest_fail_reason.filter(|s| !s.trim().is_empty());
-            if fail_reason.is_some() {
-                failed_count += 1;
-            }
-            mutations_json.push(json!({
-                "database": row.database,
-                "table": row.table,
-                "mutationId": row.mutation_id,
-                "partsToDo": parse_u64_json(&row.parts_to_do),
-                "createdAt": row.create_time,
-                "failedAt": row.latest_fail_time.filter(|s| !s.starts_with("1970-01-01")),
-                "failReason": fail_reason,
-            }));
-        }
-    }
-
-    let active_merges = ch
-        .query_json_rows::<CountRow>("SELECT count() AS cnt FROM system.merges")
-        .await
-        .ok()
-        .and_then(|rows| rows.first().map(|r| parse_u64_json(&r.cnt)))
-        .unwrap_or(0);
-
-    let settings_json = ch
-        .query_json_rows::<SettingRow>(
-            "SELECT name, value FROM system.settings \
-             WHERE name IN ('parts_to_delay_insert', 'parts_to_throw_insert', 'max_parts_in_total', 'max_concurrent_queries') \
-             ORDER BY name ASC",
-        )
-        .await
-        .map(|rows| {
-            rows.into_iter()
-                .map(|r| json!({ "name": r.name, "value": r.value }))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    json!({
-        "checked": true,
-        "unfinished": mutations_json.len(),
-        "failed": failed_count,
-        "mutations": mutations_json,
-        "activeMerges": active_merges,
-        "settings": settings_json,
-    })
-}
-
-pub(crate) async fn handle_get_clickhouse_mutations(State(state): State<AdminState>) -> Response {
-    json_ok(collect_clickhouse_mutations(&state).await)
-}
-
-// ---------------------------------------------------------------------------
-// 3. Migrations (`GET /api/admin/health/migrations`)
+// 2. Migrations (`GET /api/admin/health/migrations`)
 // ---------------------------------------------------------------------------
 
 /// What the Migrations page reads, as the Node release answers it
@@ -399,7 +173,20 @@ pub(crate) async fn handle_get_migrations(State(state): State<AdminState>) -> Re
 #[derive(Debug, Deserialize)]
 pub(crate) struct LimitQuery {
     pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct DiagnosticLogsQuery {
+    pub part: Option<String>,
     pub level: Option<String>,
+    pub role: Option<String>,
+    pub roles: Option<String>,
+    pub service: Option<String>,
+    pub replica: Option<String>,
+    pub minutes: Option<i64>,
+    pub search: Option<String>,
+    pub limit: Option<usize>,
+    pub before: Option<String>,
 }
 
 async fn collect_instance_health_logs(state: &AdminState, limit: i64) -> Value {
@@ -473,18 +260,29 @@ pub(crate) async fn handle_get_instance_health_logs(
 
 pub(crate) async fn handle_get_logs(
     State(state): State<AdminState>,
-    Query(query): Query<LimitQuery>,
+    Query(query): Query<DiagnosticLogsQuery>,
 ) -> Response {
-    let level = query
-        .level
-        .unwrap_or_else(|| state.log_level().current_level_name().to_string());
-    let limit = query.limit.unwrap_or(100).clamp(1, 500);
-    let health_logs = collect_instance_health_logs(&state, limit).await;
-    json_ok(json!({
-        "checkedAt": Utc::now().to_rfc3339(),
-        "level": level,
-        "logs": health_logs["logs"],
-    }))
+    let now = Utc::now();
+    let filter = FleetLogQuery::from_http_params(&HttpLogsFilterParams {
+        level: query.level.as_deref(),
+        role: query.role.as_deref(),
+        roles: query.roles.as_deref(),
+        service: query.service.as_deref(),
+        replica: query.replica.as_deref(),
+        minutes: query.minutes,
+        search: query.search.as_deref(),
+        limit: query.limit,
+        before: query.before.as_deref(),
+    });
+    if query
+        .part
+        .as_deref()
+        .is_some_and(|part| part.trim().eq_ignore_ascii_case("application"))
+    {
+        let application = application_logs_filtered(&state, now, &filter).await;
+        return json_ok(json!({ "application": application }));
+    }
+    json_ok(diagnostic_logs_filtered(&state, now, &filter).await)
 }
 
 // ---------------------------------------------------------------------------
@@ -541,283 +339,8 @@ pub(crate) async fn handle_get_findings_history(
 }
 
 // ---------------------------------------------------------------------------
-// 7. Fleet (`GET /api/admin/health/fleet`) & Probe Replicas (`GET /api/admin/health/probe-replicas`)
+// 7. Running Processes (`running-processes`, `processes`)
 // ---------------------------------------------------------------------------
-
-async fn collect_fleet(state: &AdminState) -> Value {
-    let now = Utc::now().to_rfc3339();
-    let install_kind = install_kind_from_state(state);
-    let server_version = state.app_version().to_string();
-
-    let Some(pool) = state.postgres_pool() else {
-        return json!({
-            "checkedAt": now,
-            "installKind": install_kind,
-            "serverVersion": server_version,
-            "globalProbes": Value::Null,
-            "globalRunners": Value::Null,
-        });
-    };
-
-    let global_probes = if pg_table_exists(pool, "Probe").await {
-        let rows = sqlx::query(
-            r#"
-            SELECT "_id", "name", "lastAlive", "reportedVersion", "probeVersion",
-                   "connectionStatus", "checksLateSince", "checksLastLateAt",
-                   "checksLastLateDueAt", "devicePollsLateSince", "devicePollsLastLateAt"
-            FROM "Probe"
-            WHERE "deletedAt" IS NULL AND "isGlobalProbe" = true
-            ORDER BY "name" ASC
-            "#,
-        )
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        let list: Vec<Value> = rows
-            .into_iter()
-            .map(|row| {
-                let id: Uuid = row.try_get("_id").unwrap_or_default();
-                let last_alive: Option<DateTime<Utc>> = row.try_get("lastAlive").ok().flatten();
-                let reported_ver: Option<String> = row.try_get("reportedVersion").ok().flatten();
-                let probe_ver: Option<String> = row.try_get("probeVersion").ok().flatten();
-                let conn_status: Option<String> = row.try_get("connectionStatus").ok().flatten();
-                let is_connected = conn_status
-                    .as_deref()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("connected"))
-                    || last_alive.is_some_and(|t| Utc::now().signed_duration_since(t).num_seconds() <= 300);
-                json!({
-                    "id": id.to_string(),
-                    "name": row.try_get::<String, _>("name").unwrap_or_default(),
-                    "lastAlive": last_alive.map(|t| t.to_rfc3339()),
-                    "checksLateSince": row.try_get::<Option<DateTime<Utc>>, _>("checksLateSince").ok().flatten().map(|t| t.to_rfc3339()),
-                    "checksLastLateAt": row.try_get::<Option<DateTime<Utc>>, _>("checksLastLateAt").ok().flatten().map(|t| t.to_rfc3339()),
-                    "checksLastLateDueAt": row.try_get::<Option<DateTime<Utc>>, _>("checksLastLateDueAt").ok().flatten().map(|t| t.to_rfc3339()),
-                    "devicePollsLateSince": row.try_get::<Option<DateTime<Utc>>, _>("devicePollsLateSince").ok().flatten().map(|t| t.to_rfc3339()),
-                    "devicePollsLastLateAt": row.try_get::<Option<DateTime<Utc>>, _>("devicePollsLastLateAt").ok().flatten().map(|t| t.to_rfc3339()),
-                    "devicePollsLastLateDueAt": Value::Null,
-                    "version": reported_ver.or(probe_ver),
-                    "replicaCount": if is_connected { 1 } else { 0 },
-                    "unhealthyReplicaCount": 0,
-                    "load": Value::Null,
-                    "autoscaler": Value::Null,
-                    "maxReplicas": Value::Null,
-                })
-            })
-            .collect();
-        Value::Array(list)
-    } else {
-        Value::Array(Vec::new())
-    };
-
-    let global_runners = if pg_table_exists(pool, "Runner").await {
-        let rows = sqlx::query(
-            r#"
-            SELECT "_id", "name", "lastAlive", "agentVersion"
-            FROM "Runner"
-            WHERE "deletedAt" IS NULL AND "isGlobalRunner" = true
-            ORDER BY "name" ASC
-            "#,
-        )
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        let list: Vec<Value> = rows
-            .into_iter()
-            .map(|row| {
-                let id: Uuid = row.try_get("_id").unwrap_or_default();
-                let last_alive: Option<DateTime<Utc>> = row.try_get("lastAlive").ok().flatten();
-                json!({
-                    "id": id.to_string(),
-                    "name": row.try_get::<String, _>("name").unwrap_or_default(),
-                    "lastAlive": last_alive.map(|t| t.to_rfc3339()),
-                    "version": row.try_get::<Option<String>, _>("agentVersion").ok().flatten(),
-                })
-            })
-            .collect();
-        Value::Array(list)
-    } else {
-        Value::Array(Vec::new())
-    };
-
-    json!({
-        "checkedAt": now,
-        "installKind": install_kind,
-        "serverVersion": server_version,
-        "globalProbes": global_probes,
-        "globalRunners": global_runners,
-    })
-}
-
-pub(crate) async fn handle_get_fleet(State(state): State<AdminState>) -> Response {
-    json_ok(collect_fleet(&state).await)
-}
-
-pub(crate) async fn handle_get_probe_replicas(State(state): State<AdminState>) -> Response {
-    let Some(pool) = state.postgres_pool() else {
-        return json_ok(json!({ "checked": false, "probes": [] }));
-    };
-    if !pg_table_exists(pool, "Probe").await {
-        return json_ok(json!({ "checked": true, "probes": [] }));
-    }
-    let rows = sqlx::query(
-        r#"
-        SELECT "_id", "name", "lastAlive", "reportedVersion", "probeVersion"
-        FROM "Probe"
-        WHERE "deletedAt" IS NULL AND "isGlobalProbe" = true
-        ORDER BY "name" ASC
-        "#,
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let probes: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            let id: Uuid = row.try_get("_id").unwrap_or_default();
-            let name: String = row.try_get("name").unwrap_or_default();
-            let last_alive: Option<DateTime<Utc>> = row.try_get("lastAlive").ok().flatten();
-            let version: Option<String> = row
-                .try_get::<Option<String>, _>("reportedVersion")
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    row.try_get::<Option<String>, _>("probeVersion")
-                        .ok()
-                        .flatten()
-                });
-            let mut replicas = Vec::new();
-            if let Some(ts) = last_alive {
-                if Utc::now().signed_duration_since(ts).num_seconds() <= 300 {
-                    replicas.push(json!({
-                        "instanceId": id.to_string(),
-                        "hostname": name,
-                        "version": version,
-                        "reportedAt": ts.to_rfc3339(),
-                        "issues": [],
-                    }));
-                }
-            }
-            json!({
-                "probeId": id.to_string(),
-                "probeName": name,
-                "replicas": replicas,
-            })
-        })
-        .collect();
-
-    json_ok(json!({
-        "checked": true,
-        "probes": probes,
-    }))
-}
-
-// ---------------------------------------------------------------------------
-// 8. Versions (`GET /api/admin/health/versions`) & Processes (`running-processes`, `processes`)
-// ---------------------------------------------------------------------------
-
-pub(crate) async fn collect_versions(state: &AdminState) -> Value {
-    let now = Utc::now().to_rfc3339();
-    let app_version = state.app_version().to_string();
-    let install_kind = install_kind_from_state(state);
-
-    let mut datastores = Vec::new();
-    if let Some(pool) = state.postgres_pool() {
-        let pg_ver: Option<String> = sqlx::query_scalar("SHOW server_version")
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-        datastores.push(json!({ "name": "PostgreSQL", "version": pg_ver }));
-    }
-    if let Some(ch) = state.clickhouse_client() {
-        #[derive(Deserialize)]
-        struct VerRow {
-            v: String,
-        }
-        let ch_ver = ch
-            .query_json_rows::<VerRow>("SELECT version() AS v")
-            .await
-            .ok()
-            .and_then(|rows| rows.into_iter().next().map(|r| r.v));
-        datastores.push(json!({ "name": "ClickHouse", "version": ch_ver }));
-    }
-    if state.cache_backend().is_some() {
-        datastores.push(json!({ "name": "Valkey", "version": Value::Null }));
-    }
-
-    let fleet = collect_fleet(state).await;
-    let global_probes = fleet["globalProbes"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .map(|p| {
-                    json!({
-                        "id": p["id"],
-                        "name": p["name"],
-                        "version": p["version"],
-                        "isConnected": p["replicaCount"].as_u64().unwrap_or(0) > 0,
-                        "replicas": [],
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    let global_runners = fleet["globalRunners"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .map(|r| {
-                    let is_connected = r["lastAlive"].as_str().is_some();
-                    json!({
-                        "id": r["id"],
-                        "name": r["name"],
-                        "version": r["version"],
-                        "isConnected": is_connected,
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    // Every server process and the release it runs, from the process
-    // registry, as the Node release read them: null while Valkey cannot be read.
-    let processes = read_process_fleet(state).await.map(|fleet| {
-        fleet
-            .running
-            .iter()
-            .map(|process| {
-                json!({
-                    "role": process.view.role,
-                    "hostname": process.view.hostname,
-                    "version": process.view.version,
-                    "build": process.view.build,
-                    "startedAt": process.view.started_at,
-                })
-            })
-            .collect::<Vec<_>>()
-    });
-
-    json!({
-        "checkedAt": now,
-        "installKind": install_kind,
-        "server": {
-            "version": app_version,
-            "runtime": "rust",
-        },
-        "processes": processes,
-        "globalProbes": global_probes,
-        "globalRunners": global_runners,
-        "datastores": datastores,
-    })
-}
-
-pub(crate) async fn handle_get_versions(State(state): State<AdminState>) -> Response {
-    json_ok(collect_versions(&state).await)
-}
 
 /// Every OneUptime process that says it runs, as the Node release answers
 /// it (`getFleetProcesses`): see [`crate::fleet_processes`].
@@ -892,282 +415,6 @@ pub(crate) async fn handle_get_capacity_plan(State(state): State<AdminState>) ->
     )
     .await;
     json_ok(serde_json::to_value(plan).unwrap_or_else(|_| json!({})))
-}
-
-// ---------------------------------------------------------------------------
-// 10. Job Failures & Queue Failures & Retry / Discard
-// ---------------------------------------------------------------------------
-
-async fn collect_job_failures(state: &AdminState) -> Value {
-    let now = Utc::now().to_rfc3339();
-    let Some(pool) = state.postgres_pool() else {
-        return json!({
-            "isChecked": false,
-            "checkedAt": now,
-            "jobs": [],
-        });
-    };
-
-    if !pg_table_exists(pool, "ou_job_dead_letters").await {
-        return json!({
-            "isChecked": true,
-            "checkedAt": now,
-            "jobs": [],
-        });
-    }
-
-    let rows = sqlx::query(
-        r#"
-        SELECT "queue",
-               COALESCE("payload"->>'jobName', "payload"->>'type', "queue") AS job_name,
-               COALESCE("last_error", 'Unknown error') AS reason,
-               COUNT(*) AS last_hour,
-               COUNT(*) FILTER (WHERE "failed_at" >= NOW() - INTERVAL '15 minutes') AS last_fifteen,
-               MIN("failed_at") AS first_at,
-               MAX("failed_at") AS last_at
-        FROM "ou_job_dead_letters"
-        WHERE "failed_at" >= NOW() - INTERVAL '1 hour'
-        GROUP BY "queue", job_name, reason
-        ORDER BY last_hour DESC
-        LIMIT 100
-        "#,
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let jobs: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            let first_at: DateTime<Utc> = row.try_get("first_at").unwrap_or_else(|_| Utc::now());
-            let last_at: DateTime<Utc> = row.try_get("last_at").unwrap_or_else(|_| Utc::now());
-            json!({
-                "queue": row.try_get::<String, _>("queue").unwrap_or_default(),
-                "job": row.try_get::<String, _>("job_name").unwrap_or_default(),
-                "lastHour": row.try_get::<i64, _>("last_hour").unwrap_or(0),
-                "lastFifteenMinutes": row.try_get::<i64, _>("last_fifteen").unwrap_or(0),
-                "firstAt": first_at.to_rfc3339(),
-                "lastAt": last_at.to_rfc3339(),
-                "reason": row.try_get::<String, _>("reason").unwrap_or_default(),
-            })
-        })
-        .collect();
-
-    json!({
-        "isChecked": true,
-        "checkedAt": now,
-        "jobs": jobs,
-    })
-}
-
-pub(crate) async fn handle_get_job_failures(State(state): State<AdminState>) -> Response {
-    json_ok(collect_job_failures(&state).await)
-}
-
-async fn collect_queue_failures(state: &AdminState) -> Value {
-    let Some(pool) = state.postgres_pool() else {
-        return json!({
-            "checked": false,
-            "queues": [],
-            "unreadQueues": [],
-        });
-    };
-
-    if !pg_table_exists(pool, "ou_job_dead_letters").await {
-        return json!({
-            "checked": true,
-            "queues": [],
-            "unreadQueues": [],
-        });
-    }
-
-    let waiting_by_queue: HashMap<String, i64> = if pg_table_exists(pool, "ou_jobs").await {
-        sqlx::query(
-            r#"SELECT "queue", COUNT(*) AS cnt FROM "ou_jobs" WHERE "status" = 'queued' GROUP BY "queue""#,
-        )
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|row| {
-            (
-                row.try_get::<String, _>("queue").unwrap_or_default(),
-                row.try_get::<i64, _>("cnt").unwrap_or(0),
-            )
-        })
-        .collect()
-    } else {
-        HashMap::new()
-    };
-
-    let rows = sqlx::query(
-        r#"
-        SELECT "queue",
-               "last_error",
-               COUNT(*) AS cnt,
-               MAX("failed_at") AS last_failed_at
-        FROM "ou_job_dead_letters"
-        GROUP BY "queue", "last_error"
-        ORDER BY "queue" ASC, cnt DESC
-        "#,
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let mut by_queue: BTreeMap<String, (i64, Vec<Value>)> = BTreeMap::new();
-    for row in rows {
-        let queue: String = row.try_get("queue").unwrap_or_default();
-        let reason: Option<String> = row.try_get("last_error").ok().flatten();
-        let cnt: i64 = row.try_get("cnt").unwrap_or(0);
-        let last_failed_at: Option<DateTime<Utc>> = row.try_get("last_failed_at").ok().flatten();
-        let entry = by_queue.entry(queue).or_insert_with(|| (0, Vec::new()));
-        entry.0 += cnt;
-        entry.1.push(json!({
-            "reason": reason,
-            "count": cnt,
-            "lastFailedAt": last_failed_at.map(|t| t.to_rfc3339()),
-        }));
-    }
-
-    let queues: Vec<Value> = by_queue
-        .into_iter()
-        .map(|(queue_name, (failed, reasons))| {
-            let waiting = waiting_by_queue.get(&queue_name).copied().unwrap_or(0);
-            json!({
-                "queueName": queue_name,
-                "failed": failed,
-                "waiting": waiting,
-                "reasons": reasons,
-            })
-        })
-        .collect();
-
-    json!({
-        "checked": true,
-        "queues": queues,
-        "unreadQueues": [],
-    })
-}
-
-pub(crate) async fn handle_get_queue_failures(State(state): State<AdminState>) -> Response {
-    json_ok(collect_queue_failures(&state).await)
-}
-
-async fn retry_queue_dead_letters(
-    pool: &PgPool,
-    queue_name: Option<&str>,
-) -> Result<u64, sqlx::Error> {
-    if !pg_table_exists(pool, "ou_job_dead_letters").await
-        || !pg_table_exists(pool, "ou_jobs").await
-    {
-        return Ok(0);
-    }
-    let mut tx = pool.begin().await?;
-    let rows = match queue_name {
-        Some(q) => {
-            sqlx::query(
-                r#"
-                DELETE FROM "ou_job_dead_letters"
-                WHERE "queue" = $1
-                RETURNING "queue", "payload"
-                "#,
-            )
-            .bind(q)
-            .fetch_all(&mut *tx)
-            .await?
-        }
-        None => {
-            sqlx::query(
-                r#"
-                DELETE FROM "ou_job_dead_letters"
-                RETURNING "queue", "payload"
-                "#,
-            )
-            .fetch_all(&mut *tx)
-            .await?
-        }
-    };
-
-    let mut requeued: u64 = 0;
-    for row in rows {
-        let queue: String = row.try_get("queue")?;
-        let payload: Value = row.try_get("payload")?;
-        sqlx::query(
-            r#"
-            INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "available_at")
-            VALUES ($1, $2, 'queued', 0, NOW())
-            "#,
-        )
-        .bind(queue)
-        .bind(payload)
-        .execute(&mut *tx)
-        .await?;
-        requeued += 1;
-    }
-    tx.commit().await?;
-    Ok(requeued)
-}
-
-async fn discard_queue_dead_letters(pool: &PgPool, queue_name: &str) -> Result<u64, sqlx::Error> {
-    if !pg_table_exists(pool, "ou_job_dead_letters").await {
-        return Ok(0);
-    }
-    let res = sqlx::query(r#"DELETE FROM "ou_job_dead_letters" WHERE "queue" = $1"#)
-        .bind(queue_name)
-        .execute(pool)
-        .await?;
-    Ok(res.rows_affected())
-}
-
-pub(crate) async fn handle_post_queue_failed_jobs_retry(
-    State(state): State<AdminState>,
-    Path(queue_name): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if queue_name.trim().is_empty() {
-        return bad_data(&headers, "Queue name is required.");
-    }
-    let affected = match state.postgres_pool() {
-        Some(pool) => match retry_queue_dead_letters(pool, Some(&queue_name)).await {
-            Ok(n) => n,
-            Err(err) => {
-                tracing::error!(error = %err, queue = %queue_name, "failed to retry dead-letter jobs");
-                return server_error(&headers, "Failed to re-queue failed jobs.");
-            }
-        },
-        None => 0,
-    };
-    json_ok(json!({
-        "queueName": queue_name,
-        "action": "retry",
-        "affected": affected,
-    }))
-}
-
-pub(crate) async fn handle_post_queue_failed_jobs_discard(
-    State(state): State<AdminState>,
-    Path(queue_name): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if queue_name.trim().is_empty() {
-        return bad_data(&headers, "Queue name is required.");
-    }
-    let affected = match state.postgres_pool() {
-        Some(pool) => match discard_queue_dead_letters(pool, &queue_name).await {
-            Ok(n) => n,
-            Err(err) => {
-                tracing::error!(error = %err, queue = %queue_name, "failed to discard dead-letter jobs");
-                return server_error(&headers, "Failed to discard failed jobs.");
-            }
-        },
-        None => 0,
-    };
-    json_ok(json!({
-        "queueName": queue_name,
-        "action": "discard",
-        "affected": affected,
-    }))
 }
 
 // ---------------------------------------------------------------------------

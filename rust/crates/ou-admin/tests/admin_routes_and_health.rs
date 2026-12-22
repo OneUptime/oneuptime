@@ -21,12 +21,16 @@ use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::admin_log_level::{
     DynamicLogLevelController, LogLevelSwitch, RaisedLogLevel, RaisedLogsOf,
 };
-use ou_admin::admin_self_monitoring::SELF_MONITORING_ENABLED_REQUIRED_MESSAGE;
+use ou_admin::admin_self_monitoring::{
+    SELF_MONITORING_BUSY_MESSAGE, SELF_MONITORING_DASHBOARD_NAME,
+    SELF_MONITORING_ENABLED_REQUIRED_MESSAGE, SELF_MONITORING_INGESTION_KEY_NAME,
+    SELF_MONITORING_LOCK_KEY, SELF_MONITORING_ON_CLOUD_MESSAGE, SELF_MONITORING_PROJECT_NAME,
+};
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
-use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
+use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, DistributedLock, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::enterprise_features::{EnterpriseFeatures, COMMUNITY_EDITION_MESSAGE};
@@ -2120,8 +2124,8 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     sqlx::query(
         r#"
         INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at")
-        VALUES (101, 'alerts', '{"type":"send-alert"}'::jsonb, 5, 'SMTP timeout', NOW()),
-               (102, 'webhooks', '{"type":"post-webhook"}'::jsonb, 5, 'Connection reset', NOW())
+        VALUES (101, 'Worker', '{"jobName":"SendAlert"}'::jsonb, 5, 'SMTP timeout', NOW()),
+               (102, 'Workflow', '{"jobName":"PostWebhook"}'::jsonb, 5, 'Connection reset', NOW())
         "#,
     )
     .execute(&pool)
@@ -2257,12 +2261,9 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(replicas["checked"], true);
-    assert_eq!(replicas["probes"][0]["probeName"], "Global-US");
-    assert_eq!(
-        replicas["probes"][0]["replicas"].as_array().map(Vec::len),
-        Some(1)
-    );
+    // Without Valkey attached, probe-replicas reports unchecked (`UNCHECKED_PROBE_REPLICAS`).
+    assert_eq!(replicas["checked"], false);
+    assert_eq!(replicas["probes"], json!([]));
 
     let (st, _, logs) = send(
         &router,
@@ -2342,28 +2343,34 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     assert_eq!(qf["checked"], true);
     assert_eq!(qf["queues"].as_array().map(Vec::len), Some(2));
 
-    // Retry failed jobs on `alerts` queue and discard on `webhooks` queue.
+    // Retry failed jobs on `Worker` queue and discard on `Workflow` queue.
     let (st, _, retry_res) = send(
         &router,
         Method::POST,
-        "/api/admin/health/queues/alerts/failed-jobs/retry",
+        "/api/admin/health/queues/Worker/failed-jobs/retry",
         &auth_hdr,
         None,
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(retry_res["affected"], 1);
+    assert_eq!(
+        retry_res,
+        json!({ "queue": "Worker", "job": null, "action": "retry", "count": 1 })
+    );
 
     let (st, _, discard_res) = send(
         &router,
         Method::POST,
-        "/api/admin/health/queues/webhooks/failed-jobs/discard",
+        "/api/admin/health/queues/Workflow/failed-jobs/discard",
         &auth_hdr,
         None,
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(discard_res["affected"], 1);
+    assert_eq!(
+        discard_res,
+        json!({ "queue": "Workflow", "job": null, "action": "discard", "count": 1 })
+    );
 
     let (st, _, sched) = send(
         &router,
@@ -5834,6 +5841,594 @@ async fn the_support_bundle_collects_all_13_sections_redacts_secrets_and_gzips()
         bundle["tlsCertificates"]["expiringSoon"][0]["domain"],
         expiring_domain
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_admin_health_capacity_logs_failed_jobs_self_monitoring_and_live_telemetry_parity(
+) -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let Some(ch) = connect_clickhouse()? else {
+        return Ok(());
+    };
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+
+    let master_id = seed_master_admin(&pool).await?;
+    let auth = Arc::new(InMemoryAuthResolver::new("r3-admin-parity-secret"));
+    let exp = Some((Utc::now() + ChronoDuration::hours(1)).timestamp());
+    let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: master_id.to_string(),
+        session_id: Some("sess-r3-admin".to_string()),
+        is_master_admin: true,
+        exp,
+    })?;
+    let auth_hdr = [("authorization", format!("Bearer {master_jwt}"))];
+    let auth_ref = [("authorization", auth_hdr[0].1.as_str())];
+
+    let encryption_secret = "r3-self-monitoring-enc-secret-32b";
+    let mut settings = HealthSettings {
+        is_enterprise_edition: Some(true),
+        git_sha: Some("abc123def".to_string()),
+        is_billing_enabled: false,
+        ..HealthSettings::default()
+    };
+    settings.app_role = "app".to_string();
+
+    let rl = Arc::new(InMemoryRateLimitStore::new());
+    let cluster_key = Arc::new(ClusterKeyAuthorization::new(
+        Some("r3-parity-cluster-key".to_string()),
+        "r3-parity-signing-key",
+        Arc::new(WrongClusterKeyLimit::new(rl)),
+        ClientIpResolver::new(1),
+    ));
+    let state = AdminState::new(
+        pool.clone(),
+        AdminSettings {
+            host: "admin.example.test".to_string(),
+            encryption: EncryptionSecrets::new(encryption_secret, None),
+        },
+        AdminServices {
+            cluster_key,
+            rate_limit_store: None,
+            client_ip: ClientIpResolver::new(1),
+            installation_health: None,
+        },
+    )
+    .with_process_registry_keys(ou_admin::process_registry::ProcessRegistryKeys {
+        views: format!("ou-admin-test:{}:process-registry:views", Uuid::new_v4()),
+        boots: format!("ou-admin-test:{}:process-registry:boots", Uuid::new_v4()),
+    })
+    .with_app_version("18.8.0")
+    .with_health_settings(settings)
+    .with_clickhouse(Arc::clone(&ch))
+    .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+    .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+    .with_pg_installation_health(HealthThresholds::default());
+
+    let router = build_admin_router(state.clone());
+
+    // 1. #16535: GET /api/admin/health/clickhouse-capacity returns Node/UI schema.
+    let (st, _, cap) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/clickhouse-capacity",
+        &auth_ref,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "clickhouse-capacity failed: {cap}");
+    assert_eq!(cap["connected"], true);
+    assert!(cap["diskTotalInBytes"].as_u64().unwrap_or(0) > 0);
+    assert!(cap["diskFreeInBytes"].as_u64().is_some());
+    let disk_by_node = cap["diskByNode"].as_array().ok_or("diskByNode array")?;
+    assert!(!disk_by_node.is_empty(), "diskByNode must not be empty");
+    assert!(disk_by_node[0]["shardNum"].is_number());
+    assert!(disk_by_node[0]["host"].is_string());
+    assert!(disk_by_node[0]["diskName"].is_string());
+    assert!(disk_by_node[0]["totalInBytes"].as_u64().unwrap_or(0) > 0);
+    assert!(cap["localTableSizesByShard"].is_array());
+    assert!(cap["unansweredReplicas"].is_array());
+
+    // 2. #16536: GET /api/admin/health/logs returns 4 diagnostic surfaces + `?part=application` filtering.
+    let unique_ref = format!("ref-{}", Uuid::new_v4().simple());
+    let err_line = json!({
+        "time": Utc::now().to_rfc3339(),
+        "level": "ERROR",
+        "replica": "worker-pod-r3",
+        "reference": unique_ref,
+        "message": format!("Failure {unique_ref} with Authorization: Bearer sk-log-leak-999"),
+    })
+    .to_string();
+    let warn_line = json!({
+        "time": Utc::now().to_rfc3339(),
+        "level": "WARN",
+        "replica": "worker-pod-r3",
+        "reference": unique_ref,
+        "message": format!("Warning {unique_ref} only"),
+    })
+    .to_string();
+    valkey
+        .stream_add_capped_with_expiry(
+            "fleet-logs:worker",
+            "line",
+            &[err_line, warn_line],
+            1000,
+            Duration::from_secs(600),
+        )
+        .await?;
+
+    let (st, _, full_logs) = send(
+        &router,
+        Method::GET,
+        &format!("/api/admin/health/logs?search={unique_ref}"),
+        &auth_ref,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "logs failed: {full_logs}");
+    assert!(full_logs["application"].is_object());
+    assert!(full_logs["clickhouse"].is_object());
+    assert!(full_logs["postgres"].is_object());
+    assert!(full_logs["redis"].is_object());
+    assert_eq!(full_logs["clickhouse"]["connected"], true);
+    assert_eq!(full_logs["redis"]["connected"], true);
+
+    let (st, _, app_only) = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/admin/health/logs?part=application&level=errors&role=worker&search={unique_ref}"
+        ),
+        &auth_ref,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "logs part=application failed: {app_only}"
+    );
+    assert!(app_only.get("clickhouse").is_none());
+    let app_entries = app_only["application"]["entries"]
+        .as_array()
+        .ok_or("application entries")?;
+    assert_eq!(app_entries.len(), 1);
+    assert_eq!(app_entries[0]["level"], "ERROR");
+    let msg = app_entries[0]["message"].as_str().unwrap_or("");
+    assert!(msg.contains(&unique_ref));
+    assert!(
+        !msg.contains("sk-log-leak-999"),
+        "log message must scrub secrets: {msg}"
+    );
+
+    // 3. #16537 + #16540: failed-jobs per-job filter, Node response schema, secret scrubbing, keptFailed, sorting, audit.
+    let queue = PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
+    let job_a_id = Uuid::new_v4();
+    let job_b_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at")
+        VALUES
+            (201, 'Worker', jsonb_build_object('jobName', 'JobA:' || $1::text), 3, E'Auth failed Authorization: Bearer sk-dlq-secret-111\nstack line 2', NOW() - INTERVAL '2 minutes'),
+            (202, 'Worker', jsonb_build_object('jobName', 'JobB:' || $2::text), 3, 'Timeout password=supersecretpass', NOW() - INTERVAL '3 minutes'),
+            (203, 'Workflow', '{"jobName":"WfJob"}'::jsonb, 3, 'Old failure', NOW() - INTERVAL '25 minutes'),
+            (204, 'Workflow', '{"jobName":"WfJob"}'::jsonb, 3, 'Old failure', NOW() - INTERVAL '30 minutes'),
+            (205, 'Workflow', '{"jobName":"WfJob"}'::jsonb, 3, 'Old failure', NOW() - INTERVAL '35 minutes')
+        "#,
+    )
+    .bind(job_a_id)
+    .bind(job_b_id)
+    .execute(&pool)
+    .await?;
+
+    let (st, _, qf) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/queue-failures",
+        &auth_ref,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let q_list = qf["queues"].as_array().ok_or("queues array")?;
+    assert_eq!(q_list.len(), 2);
+    // Sorted by failed DESC: Workflow (3) before Worker (2), and `keptFailed` present.
+    assert_eq!(q_list[0]["queueName"], "Workflow");
+    assert_eq!(q_list[0]["failed"], 3);
+    assert_eq!(q_list[0]["keptFailed"], 3);
+    assert_eq!(q_list[1]["queueName"], "Worker");
+    assert_eq!(q_list[1]["failed"], 2);
+    assert_eq!(q_list[1]["keptFailed"], 2);
+    let qf_text = serde_json::to_string(&qf)?;
+    assert!(!qf_text.contains("sk-dlq-secret-111"));
+    assert!(!qf_text.contains("supersecretpass"));
+
+    let (st, _, jf) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/job-failures",
+        &auth_ref,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let j_list = jf["jobs"].as_array().ok_or("jobs array")?;
+    // Worker jobs failed within 15 minutes so they sort ahead of Workflow's 25-35m old failures.
+    assert_eq!(j_list[0]["queue"], "Worker");
+    assert_eq!(j_list[0]["lastFifteenMinutes"], 1);
+    assert_eq!(j_list[0]["kept"], 1);
+    assert_eq!(j_list[2]["queue"], "Workflow");
+    assert_eq!(j_list[2]["lastFifteenMinutes"], 0);
+    assert_eq!(j_list[2]["lastHour"], 3);
+    assert_eq!(j_list[2]["kept"], 3);
+    let jf_text = serde_json::to_string(&jf)?;
+    assert!(!jf_text.contains("sk-dlq-secret-111"));
+    assert!(!jf_text.contains("supersecretpass"));
+
+    // Unknown queue -> 400 BadData.
+    let (st, _, _) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/queues/NotARealQueue/failed-jobs/discard",
+        &auth_ref,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Discard ONLY `JobA:<id>` on Worker -> leaves `JobB:<id>` intact!
+    let (st, _, disc) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/queues/Worker/failed-jobs/discard",
+        &auth_ref,
+        Some(json!({ "job": "JobA:<id>" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "discard JobA failed: {disc}");
+    assert_eq!(
+        disc,
+        json!({ "queue": "Worker", "job": "JobA:<id>", "action": "discard", "count": 1 })
+    );
+    let remaining_worker: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_job_dead_letters" WHERE "queue" = 'Worker'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        remaining_worker, 1,
+        "JobB must remain intact after discarding JobA"
+    );
+
+    // Retry ONLY `JobB:<id>` on Worker -> requeues into ou_jobs and writes FailedJobsRetried audit log.
+    let (st, _, ret) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/queues/Worker/failed-jobs/retry",
+        &auth_ref,
+        Some(json!({ "job": "JobB:<id>" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "retry JobB failed: {ret}");
+    assert_eq!(
+        ret,
+        json!({ "queue": "Worker", "job": "JobB:<id>", "action": "retry", "count": 1 })
+    );
+    let audit_events: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "eventType" FROM "InstanceHealthLog" WHERE "eventType" IN ('FailedJobsDiscarded', 'FailedJobsRetried') ORDER BY "createdAt" ASC"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        audit_events,
+        vec!["FailedJobsDiscarded", "FailedJobsRetried"]
+    );
+
+    // 4. #16540: ClickHouse mutations settings + live Valkey probe-replicas, fleet, versions.
+    let (st, _, muts) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/clickhouse-mutations",
+        &auth_ref,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(muts["checked"], true);
+    let ch_settings = muts["settings"].as_array().ok_or("ch settings")?;
+    let setting_names: Vec<&str> = ch_settings
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    assert!(
+        setting_names.contains(&"max_concurrent_queries")
+            || setting_names.contains(&"background_pool_size"),
+        "expected CLICKHOUSE_INSERT_SETTINGS from system.server_settings, got {setting_names:?}"
+    );
+
+    let probe_id = Uuid::new_v4();
+    let probe_key = format!("probe-replica-diagnostics:{probe_id}");
+    sqlx::query(
+        r#"
+        INSERT INTO "Probe" (
+            "_id", "createdAt", "updatedAt", "version", "name", "slug", "key",
+            "isGlobalProbe", "connectionStatus", "lastAlive", "probeVersion", "reportedVersion"
+        )
+        VALUES ($1, NOW(), NOW(), 1, 'Global-R3', $2, $3, true, 'connected', NOW(), '18.8.0', '18.8.0')
+        "#,
+    )
+    .bind(probe_id)
+    .bind(format!("global-r3-{}", &probe_id.simple().to_string()[..8]))
+    .bind(Uuid::new_v4().to_string())
+    .execute(&pool)
+    .await?;
+    let replica_payload = json!({
+        "instanceId": "probe-r3-pod-1",
+        "hostname": "probe-r3-pod-1",
+        "reportedVersion": "18.8.0",
+        "reportedAt": Utc::now().to_rfc3339(),
+        "receivedAt": Utc::now().to_rfc3339(),
+        "uptimeSeconds": 600,
+        "monitoringWorkers": 4,
+        "monitorFetchLimit": 25,
+        "invertedBatching": false,
+        "monitorSlotsUsed": 2,
+        "monitorSlotsTotal": 10,
+        "syntheticSlotsUsed": 1,
+        "syntheticSlotsTotal": 4,
+        "syntheticWaiterCount": 0,
+        "syntheticRejectedCount": 0,
+        "devicePollSlotsUsed": 1,
+        "devicePollSlotsTotal": 8,
+        "devicePollSaturated": false,
+        "monitorBatcherQueueSize": 3,
+        "monitorBatcherDroppedCount": 0,
+        "deviceBatcherQueueSize": 1,
+        "deviceBatcherDroppedCount": 0,
+        "eventLoopMaxDriftMs": 2500,
+        "rssBytes": 128_000_000,
+        "heapUsedBytes": 64_000_000,
+        "icmpCapable": true,
+        "playwrightReady": true,
+        "devShmFreeBytes": 268_435_456,
+        "helmDeployment": {
+            "valuesPath": "probes.global",
+            "autoscaler": "hpa",
+            "maxReplicas": 6
+        }
+    });
+    valkey
+        .hash_set_with_expiry(
+            &probe_key,
+            "probe-r3-pod-1",
+            &replica_payload.to_string(),
+            Duration::from_secs(300),
+        )
+        .await?;
+
+    let (st, _, pr) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/probe-replicas",
+        &auth_ref,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "probe-replicas failed: {pr}");
+    assert_eq!(pr["checked"], true);
+    let p_row = pr["probes"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|p| p["probeId"] == probe_id.to_string()))
+        .ok_or("probe missing in probe-replicas")?;
+    assert_eq!(p_row["replicas"][0]["hostname"], "probe-r3-pod-1");
+    assert_eq!(
+        p_row["replicas"][0]["issues"],
+        json!(["high_event_loop_drift"])
+    );
+    assert_eq!(p_row["replicas"][0]["facts"]["monitorSlotsUsed"], 2);
+    assert_eq!(p_row["replicas"][0]["facts"]["longestStallMs"], 2500);
+
+    let (st, _, fl) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/fleet",
+        &auth_ref,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let fp = fl["globalProbes"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|p| p["id"] == probe_id.to_string()))
+        .ok_or("probe missing in fleet")?;
+    assert_eq!(fp["replicaCount"], 1);
+    assert_eq!(fp["unhealthyReplicaCount"], 1);
+    assert_eq!(fp["load"]["monitorSlotsUsed"], 2);
+    assert_eq!(fp["load"]["resultsQueued"], 4);
+    assert_eq!(fp["autoscaler"], "hpa");
+    assert_eq!(fp["maxReplicas"], 6);
+
+    let (st, _, ver) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/versions",
+        &auth_ref,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ver["server"]["build"], "abc123def");
+    assert_eq!(ver["server"]["edition"], "Enterprise");
+    let valkey_ds = ver["datastores"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|d| d["name"] == "Valkey"))
+        .ok_or("Valkey datastore missing")?;
+    assert!(
+        valkey_ds["version"].as_str().is_some_and(|s| !s.is_empty()),
+        "Valkey version must be populated from INFO server: {valkey_ds}"
+    );
+    let vp = ver["globalProbes"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|p| p["id"] == probe_id.to_string()))
+        .ok_or("probe missing in versions")?;
+    assert_eq!(vp["replicas"][0]["hostname"], "probe-r3-pod-1");
+    assert_eq!(vp["replicas"][0]["version"], "18.8.0");
+    let _ = valkey.delete(&probe_key).await;
+
+    // 5. #16538: Self-monitoring full provisioning, decryption parity, Service.lastSeenAt, Cloud refusal, lock contention.
+    let (st, _, sm_on) = send(
+        &router,
+        Method::POST,
+        "/api/admin/self-monitoring",
+        &auth_ref,
+        Some(json!({ "enabled": true })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "self-monitoring turn on failed: {sm_on}"
+    );
+    assert_eq!(sm_on["isAvailable"], true);
+    assert_eq!(sm_on["enabled"], true);
+    assert_eq!(sm_on["project"]["name"], SELF_MONITORING_PROJECT_NAME);
+    assert_eq!(sm_on["dashboard"]["name"], SELF_MONITORING_DASHBOARD_NAME);
+    assert_eq!(
+        sm_on["ingestionKey"]["name"],
+        SELF_MONITORING_INGESTION_KEY_NAME
+    );
+    assert_eq!(sm_on["isIngestionKeyUsable"], true);
+    assert_eq!(
+        sm_on["monitors"].as_array().map(Vec::len),
+        Some(6),
+        "must provision 6 starter alert monitors"
+    );
+
+    // Verify stored TelemetryIngestionKey decrypts cleanly and its secretKeyHash matches.
+    let key_id: Uuid = Uuid::parse_str(
+        sm_on["ingestionKey"]["id"]
+            .as_str()
+            .ok_or("ingestionKey.id")?,
+    )?;
+    let (stored_secret, stored_hash): (String, String) = sqlx::query_as(
+        r#"SELECT "secretKey", "secretKeyHash" FROM "TelemetryIngestionKey" WHERE "_id" = $1"#,
+    )
+    .bind(key_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(stored_secret.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
+    let decrypted = ou_crypto::decrypt(&stored_secret, encryption_secret)?;
+    assert_eq!(
+        stored_hash,
+        ou_crypto::legacy_hash_bare(&decrypted.to_ascii_lowercase(), encryption_secret)
+    );
+
+    // Insert a Service with distinct `lastSeenAt` vs `updatedAt` and verify `GET` reads `lastSeenAt`.
+    let project_id: Uuid = Uuid::parse_str(sm_on["project"]["id"].as_str().ok_or("project.id")?)?;
+    let expected_last_seen = Utc::now() - ChronoDuration::hours(2);
+    sqlx::query(
+        r#"
+        INSERT INTO "Service" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "lastSeenAt")
+        VALUES ($1, NOW(), NOW(), 1, $2, 'oneuptime-app', 'oneuptime-app', $3)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(expected_last_seen)
+    .execute(&pool)
+    .await?;
+    let (st, _, sm_after_svc) = send(
+        &router,
+        Method::GET,
+        "/api/admin/self-monitoring",
+        &auth_ref,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let svc_last_seen = sm_after_svc["services"][0]["lastSeenAt"]
+        .as_str()
+        .ok_or("service lastSeenAt")?;
+    let parsed_last_seen = chrono::DateTime::parse_from_rfc3339(svc_last_seen)?;
+    assert!(
+        (parsed_last_seen.timestamp() - expected_last_seen.timestamp()).abs() <= 2,
+        "must read Service.lastSeenAt, not updatedAt"
+    );
+
+    // Turning off preserves provisioned IDs and writes SelfMonitoringTurnedOff audit entry.
+    let (st, _, sm_off) = send(
+        &router,
+        Method::POST,
+        "/api/admin/self-monitoring",
+        &auth_ref,
+        Some(json!({ "enabled": false })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sm_off["enabled"], false);
+    assert_eq!(sm_off["project"]["id"], sm_on["project"]["id"]);
+    assert_eq!(sm_off["dashboard"]["id"], sm_on["dashboard"]["id"]);
+    assert_eq!(sm_off["monitors"].as_array().map(Vec::len), Some(6));
+    let sm_audit: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "eventType" FROM "InstanceHealthLog" WHERE "eventType" IN ('SelfMonitoringTurnedOn', 'SelfMonitoringTurnedOff') ORDER BY "createdAt" ASC"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        sm_audit,
+        vec!["SelfMonitoringTurnedOn", "SelfMonitoringTurnedOff"]
+    );
+
+    // Contended distributed lock `self-monitoring:setup` -> 400 SELF_MONITORING_BUSY_MESSAGE.
+    let held = valkey
+        .acquire(SELF_MONITORING_LOCK_KEY, Duration::from_secs(30))
+        .await?
+        .ok_or("acquire setup lock")?;
+    let (st, _, busy_body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/self-monitoring",
+        &auth_ref,
+        Some(json!({ "enabled": true })),
+    )
+    .await?;
+    let _ = valkey.release(&held).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(busy_body["error"], SELF_MONITORING_BUSY_MESSAGE);
+
+    // Cloud (`is_billing_enabled = true`) -> GET says isAvailable: false, POST { enabled: true } -> 400.
+    let cloud_state = state.clone().with_health_settings(HealthSettings {
+        is_billing_enabled: true,
+        ..HealthSettings::default()
+    });
+    let cloud_router = build_admin_router(cloud_state);
+    let (st, _, cloud_get) = send(
+        &cloud_router,
+        Method::GET,
+        "/api/admin/self-monitoring",
+        &auth_ref,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cloud_get["isAvailable"], false);
+
+    let (st, _, cloud_post) = send(
+        &cloud_router,
+        Method::POST,
+        "/api/admin/self-monitoring",
+        &auth_ref,
+        Some(json!({ "enabled": true })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(cloud_post["error"], SELF_MONITORING_ON_CLOUD_MESSAGE);
 
     Ok(())
 }

@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ou_wire::ExceptionCode;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
@@ -22,6 +22,13 @@ use crate::master_admin_auth::MasterAdminPrincipal;
 use crate::AdminState;
 use ou_cache::CacheBackend;
 use std::sync::Arc;
+
+mod setup;
+pub use setup::{
+    SELF_MONITORING_BUSY_MESSAGE, SELF_MONITORING_DASHBOARD_NAME,
+    SELF_MONITORING_INGESTION_KEY_NAME, SELF_MONITORING_LOCK_KEY, SELF_MONITORING_ON_CLOUD_MESSAGE,
+    SELF_MONITORING_PROJECT_NAME,
+};
 
 /// Exact validation error message matching Node's `SELF_MONITORING_ENABLED_REQUIRED_MESSAGE`.
 pub const SELF_MONITORING_ENABLED_REQUIRED_MESSAGE: &str =
@@ -112,17 +119,17 @@ pub struct SelfMonitoringStatus {
 }
 
 #[derive(Debug, Default)]
-struct StoredSelfMonitoringSettings {
-    enabled: bool,
-    project_id: Option<Uuid>,
-    telemetry_ingestion_key_id: Option<Uuid>,
-    dashboard_id: Option<Uuid>,
-    monitor_ids: Vec<Uuid>,
-    changed_at: Option<String>,
-    changed_by_user_id: Option<Uuid>,
+pub(super) struct StoredSelfMonitoringSettings {
+    pub(super) enabled: bool,
+    pub(super) project_id: Option<Uuid>,
+    pub(super) telemetry_ingestion_key_id: Option<Uuid>,
+    pub(super) dashboard_id: Option<Uuid>,
+    pub(super) monitor_ids: Vec<Uuid>,
+    pub(super) changed_at: Option<String>,
+    pub(super) changed_by_user_id: Option<Uuid>,
 }
 
-fn parse_stored_settings(val: Option<Value>) -> StoredSelfMonitoringSettings {
+pub(super) fn parse_stored_settings(val: Option<Value>) -> StoredSelfMonitoringSettings {
     let Some(Value::Object(obj)) = val else {
         return StoredSelfMonitoringSettings::default();
     };
@@ -376,10 +383,10 @@ pub async fn read_self_monitoring_status_with_heartbeat(
     let services = match settings.project_id {
         Some(pid) => sqlx::query(
             r#"
-            SELECT "name", "updatedAt"
+            SELECT "name", "lastSeenAt"
             FROM "Service"
             WHERE "projectId" = $1 AND "deletedAt" IS NULL
-            ORDER BY "updatedAt" DESC
+            ORDER BY "lastSeenAt" DESC NULLS LAST, "name" ASC
             LIMIT 50
             "#,
         )
@@ -390,10 +397,10 @@ pub async fn read_self_monitoring_status_with_heartbeat(
         .into_iter()
         .filter_map(|row| {
             let name: String = row.try_get("name").ok()?;
-            let updated: Option<DateTime<Utc>> = row.try_get("updatedAt").ok();
+            let last_seen: Option<DateTime<Utc>> = row.try_get("lastSeenAt").ok().flatten();
             Some(SelfMonitoringService {
                 name,
-                last_seen_at: updated.map(|dt| dt.to_rfc3339()),
+                last_seen_at: last_seen.map(|dt| dt.to_rfc3339()),
             })
         })
         .collect(),
@@ -419,77 +426,6 @@ pub async fn read_self_monitoring_status_with_heartbeat(
         heartbeat,
         probe_heartbeats,
     })
-}
-
-async fn update_self_monitoring_enabled(
-    pool: &PgPool,
-    enabled: bool,
-    changed_by_user_id: Option<&str>,
-) -> Result<(), sqlx::Error> {
-    let existing: Option<(Uuid, Option<Value>)> = sqlx::query(
-        r#"
-        SELECT "_id", "selfMonitoring"
-        FROM "GlobalConfig"
-        WHERE "deletedAt" IS NULL
-        ORDER BY "createdAt" ASC
-        LIMIT 1
-        "#,
-    )
-    .fetch_optional(pool)
-    .await?
-    .and_then(|row| {
-        Some((
-            row.try_get::<Uuid, _>("_id").ok()?,
-            row.try_get::<Option<Value>, _>("selfMonitoring")
-                .ok()
-                .flatten(),
-        ))
-    });
-
-    let mut next_obj = match existing.as_ref().and_then(|(_, v)| v.as_ref()) {
-        Some(Value::Object(map)) => map.clone(),
-        _ => Map::new(),
-    };
-    next_obj.insert("enabled".to_string(), Value::Bool(enabled));
-    next_obj.insert(
-        "changedAt".to_string(),
-        Value::String(Utc::now().to_rfc3339()),
-    );
-    next_obj.insert(
-        "changedByUserId".to_string(),
-        changed_by_user_id
-            .map(|id| Value::String(id.to_string()))
-            .unwrap_or(Value::Null),
-    );
-    let next_json = Value::Object(next_obj);
-
-    if let Some((config_id, _)) = existing {
-        sqlx::query(
-            r#"
-            UPDATE "GlobalConfig"
-            SET "selfMonitoring" = $2,
-                "updatedAt" = NOW(),
-                "version" = "version" + 1
-            WHERE "_id" = $1
-            "#,
-        )
-        .bind(config_id)
-        .bind(&next_json)
-        .execute(pool)
-        .await?;
-    } else {
-        sqlx::query(
-            r#"
-            INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version", "selfMonitoring")
-            VALUES ($1, NOW(), NOW(), 1, $2)
-            "#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(&next_json)
-        .execute(pool)
-        .await?;
-    }
-    Ok(())
 }
 
 fn json_ok_no_store(status: &SelfMonitoringStatus) -> Response {
@@ -519,7 +455,10 @@ pub(crate) async fn handle_get(State(state): State<AdminState>, headers: HeaderM
     )
     .await
     {
-        Ok(status) => json_ok_no_store(&status),
+        Ok(mut status) => {
+            status.is_available = !state.health_settings().is_billing_enabled;
+            json_ok_no_store(&status)
+        }
         Err(_) => unexplained_answer(&req_id),
     }
 }
@@ -549,11 +488,21 @@ pub(crate) async fn handle_post(
         return unexplained_answer(&req_id);
     };
 
-    if update_self_monitoring_enabled(pool, enabled, principal.user_id.as_deref())
-        .await
-        .is_err()
-    {
-        return unexplained_answer(&req_id);
+    let outcome = if enabled {
+        setup::turn_on(&state, pool, principal.user_id.as_deref()).await
+    } else {
+        setup::turn_off(&state, pool, principal.user_id.as_deref()).await
+    };
+    if let Err(err) = outcome {
+        return match err {
+            setup::SelfMonitoringError::BadData(msg) => {
+                exception_answer(ExceptionCode::BadDataException, &msg, &req_id)
+            }
+            setup::SelfMonitoringError::Internal(msg) => {
+                tracing::error!(error = %msg, "Monitor This OneUptime toggle failed");
+                unexplained_answer(&req_id)
+            }
+        };
     }
     ou_runtime::own_telemetry::notify_self_monitoring_changed();
 
@@ -567,7 +516,10 @@ pub(crate) async fn handle_post(
     )
     .await
     {
-        Ok(status) => json_ok_no_store(&status),
+        Ok(mut status) => {
+            status.is_available = !state.health_settings().is_billing_enabled;
+            json_ok_no_store(&status)
+        }
         Err(_) => unexplained_answer(&req_id),
     }
 }

@@ -31,6 +31,9 @@ pub use diagnostics::{
     postgres_cluster_health, postgres_diagnostics, postgres_session_diagnostics,
     probe_fleet_diagnostics, tls_certificates_summary,
 };
+pub(crate) use logs_and_queues::{
+    application_logs_filtered, diagnostic_logs_filtered, FleetLogQuery, HttpLogsFilterParams,
+};
 pub use logs_and_queues::{diagnostic_logs, queue_diagnostics, redact_failed_job};
 
 /// All 13 background job queues in Node's `SUPPORT_QUEUE_NAMES` order.
@@ -57,12 +60,12 @@ const MAX_STACK_TRACE_LENGTH: usize = 8000;
 const MAX_JOB_LOG_LINES: usize = 200;
 const MAX_JOB_LOG_LINE_LENGTH: usize = 2000;
 const MAX_JOB_VALUE_BYTES: usize = 32_768;
-const QUEUE_JOB_NAME_MAX_LENGTH: usize = 120;
+pub(crate) const QUEUE_JOB_NAME_MAX_LENGTH: usize = 120;
 const QUEUE_JOB_NAME_ID_MARK: &str = "<id>";
 
 /// ClickHouse diagnostic query execution cap (seconds).
 const CH_QUERY_TIMEOUT_SECONDS: u64 = 10;
-const CH_MESSAGE_MAX_LENGTH: usize = 500;
+pub(crate) const CH_MESSAGE_MAX_LENGTH: usize = 500;
 
 /// Postgres server log tail caps (`PG_LOG_TAIL_BYTES`, `PG_LOG_TAIL_MAX_LINES`).
 const PG_LOG_TAIL_BYTES: i64 = 65_536;
@@ -168,7 +171,7 @@ fn to_iso_or_null(value: &Value) -> Value {
     parse_time(raw).map_or(Value::Null, |at| Value::String(iso(at)))
 }
 
-fn clip_chars(text: &str, max: usize) -> String {
+pub(crate) fn clip_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
@@ -692,7 +695,7 @@ async fn postgres_stats(pool: Option<&PgPool>) -> Value {
     }
 }
 
-async fn clickhouse_stats(
+pub(crate) async fn clickhouse_stats(
     client: Option<&ClickHouseClient>,
     pool: Option<&PgPool>,
     cluster_name: &str,
@@ -1109,7 +1112,7 @@ static JOB_NAME_PATTERNS: LazyLock<Option<JobNamePatterns>> = LazyLock::new(|| {
     })
 });
 
-fn job_group_name(job_name: &str) -> String {
+pub(crate) fn job_group_name(job_name: &str) -> String {
     let named = JOB_NAME_PATTERNS.as_ref().map_or_else(
         || job_name.to_string(),
         |patterns| {
@@ -1124,7 +1127,7 @@ fn job_group_name(job_name: &str) -> String {
     clip_chars(trimmed, QUEUE_JOB_NAME_MAX_LENGTH)
 }
 
-fn job_name_of(queue: &str, payload: &Value) -> String {
+pub(crate) fn job_name_of(queue: &str, payload: &Value) -> String {
     payload
         .get("jobName")
         .and_then(Value::as_str)
