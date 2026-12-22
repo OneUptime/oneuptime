@@ -196,16 +196,26 @@ fn choose_zabbix_update(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn call_zabbix_rpc(
-    ssrf_policy: &SsrfPolicy,
-    api_url: &str,
-    ips: &[IpAddr],
-    token: &str,
+struct ZabbixRpcEndpoint<'a> {
+    ssrf_policy: &'a SsrfPolicy,
+    api_url: &'a str,
+    ips: &'a [IpAddr],
+    token: &'a str,
     token_in_body: bool,
+}
+
+async fn call_zabbix_rpc(
+    endpoint: &ZabbixRpcEndpoint<'_>,
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    let ZabbixRpcEndpoint {
+        ssrf_policy,
+        api_url,
+        ips,
+        token,
+        token_in_body,
+    } = *endpoint;
     let mut body_obj = Map::new();
     body_obj.insert("jsonrpc".to_string(), Value::String("2.0".to_string()));
     if token_in_body {
@@ -349,6 +359,14 @@ pub(crate) async fn run_zabbix_update_problem(
         ));
     }
 
+    let zabbix_endpoint = ZabbixRpcEndpoint {
+        ssrf_policy,
+        api_url: &api_url,
+        ips: &ips,
+        token,
+        token_in_body,
+    };
+
     let (action, sent_message, summary) = if wanted == ZabbixUpdateKind::Message {
         if message.is_empty() {
             return Ok(finish(
@@ -364,11 +382,7 @@ pub(crate) async fn run_zabbix_update_problem(
         )
     } else {
         let read_result = match call_zabbix_rpc(
-            ssrf_policy,
-            &api_url,
-            &ips,
-            token,
-            token_in_body,
+            &zabbix_endpoint,
             "event.get",
             json!({
                 "eventids": [event_id],
@@ -404,25 +418,16 @@ pub(crate) async fn run_zabbix_update_problem(
         params.insert("message".to_string(), Value::String(sent_message));
     }
 
-    let ack_result = match call_zabbix_rpc(
-        ssrf_policy,
-        &api_url,
-        &ips,
-        token,
-        token_in_body,
-        "event.acknowledge",
-        Value::Object(params),
-    )
-    .await
-    {
-        Ok(res) => res,
-        Err(err) => {
-            return Ok(fail(
-                format!("Zabbix did not update problem {event_id}: {err}"),
-                logs,
-            ));
-        }
-    };
+    let ack_result =
+        match call_zabbix_rpc(&zabbix_endpoint, "event.acknowledge", Value::Object(params)).await {
+            Ok(res) => res,
+            Err(err) => {
+                return Ok(fail(
+                    format!("Zabbix did not update problem {event_id}: {err}"),
+                    logs,
+                ));
+            }
+        };
 
     let updated_ids = ack_result
         .get("eventids")

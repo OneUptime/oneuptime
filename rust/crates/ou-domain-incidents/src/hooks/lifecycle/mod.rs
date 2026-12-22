@@ -226,7 +226,6 @@ pub(crate) fn extract_and_check_state_change_side_effects(
 /// feed items, and subscriber notifications all execute cleanly. Answers whether the written
 /// root cause was saved (`StateChangeRootCause.save`): the investigation of a record the change
 /// resolves is graded against it then.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_state_change_side_effects(
     ctx: HookContext<'_>,
     record_kind: StateTimelineRecordKind,
@@ -404,20 +403,33 @@ impl ResolveGrading {
 /// 4. Releases held monitors (`holdsMonitors`, pause flag, operational status) on resolve.
 /// 5. Refreshes `nextReminderNotificationAt`.
 ///
+/// Context for [`run_incident_state_change_follow_ups`].
+pub(crate) struct IncidentStateFollowUp<'a> {
+    pub(crate) project_id: Uuid,
+    pub(crate) incident_id: Uuid,
+    pub(crate) new_state_id: Uuid,
+    pub(crate) starts_at: DateTime<Utc>,
+    pub(crate) had_before: bool,
+    pub(crate) actor_user_id: Option<&'a str>,
+    pub(crate) grading: &'a ResolveGrading,
+}
+
 /// Answers with `(moved_alerts, is_resolved)`: the linked alerts that moved along, whose
 /// channels are still to be told, and whether the incident's new state is resolved.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_incident_state_change_follow_ups(
     ctx: HookContext<'_>,
     pool: &PgPool,
-    project_id: Uuid,
-    incident_id: Uuid,
-    new_state_id: Uuid,
-    starts_at: DateTime<Utc>,
-    had_before: bool,
-    actor_user_id: Option<&str>,
-    grading: &ResolveGrading,
+    follow_up: IncidentStateFollowUp<'_>,
 ) -> (Vec<MovedRecord>, bool) {
+    let IncidentStateFollowUp {
+        project_id,
+        incident_id,
+        new_state_id,
+        starts_at,
+        had_before,
+        actor_user_id,
+        grading,
+    } = follow_up;
     let states = match load_state_definitions(pool, "IncidentState", project_id).await {
         Ok(s) => s,
         Err(err) => {

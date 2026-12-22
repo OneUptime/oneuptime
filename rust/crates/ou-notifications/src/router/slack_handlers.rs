@@ -168,11 +168,13 @@ pub(crate) async fn handle_slack_events(
                         &state,
                         pool,
                         service,
-                        workspace,
-                        person,
-                        ch,
-                        ts,
-                        is_public_rxn,
+                        ReactionNoteTarget {
+                            workspace,
+                            person,
+                            channel_id: ch,
+                            message_id: ts,
+                            is_public: is_public_rxn,
+                        },
                         read_text,
                     )
                     .await;
@@ -463,13 +465,15 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
                 {
                     log_remediation_button_press(
                         ctx.pool,
-                        pid,
-                        uid,
-                        WorkspaceType::Slack,
-                        channel_id,
-                        action,
-                        incident_id,
-                        alert_id,
+                        RemediationButtonPressLog {
+                            project_id: pid,
+                            user_id: uid,
+                            workspace_type: WorkspaceType::Slack,
+                            channel_id,
+                            button_action: action,
+                            incident_id,
+                            alert_id,
+                        },
                     )
                     .await;
                 }
@@ -492,12 +496,14 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
         let pressed = press_playbook_approval(
             ctx.state,
             ctx.pool,
-            ctx.workspace,
-            ctx.slack_user_id,
-            action_id,
-            action_val,
-            &[],
-            PressedIn::Slack,
+            PlaybookApprovalPress {
+                workspace: ctx.workspace,
+                chat_user_id: ctx.slack_user_id,
+                action_id,
+                value: action_val,
+                ticked: &[],
+                pressed_in: PressedIn::Slack,
+            },
         )
         .await;
         return match pressed {

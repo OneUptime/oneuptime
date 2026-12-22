@@ -217,13 +217,15 @@ pub(super) async fn create_meeting_with_loaded_connection(
             }
             match create_teams_calendar_meeting(
                 &client,
-                graph,
-                &resolved.access_token,
-                &organizer,
-                lobby_bypass,
-                request,
-                endpoints.microsoft_teams_lookup_delay,
-                conn.name.clone(),
+                TeamsCalendarMeetingParams {
+                    graph_origin: graph,
+                    access_token: &resolved.access_token,
+                    organizer: &organizer,
+                    lobby_bypass,
+                    request,
+                    lookup_delay: endpoints.microsoft_teams_lookup_delay,
+                    connection_name: conn.name.clone(),
+                },
             )
             .await
             {

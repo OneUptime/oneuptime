@@ -141,13 +141,15 @@ pub(super) async fn apply_privacy_rules_on_create_now(
                 created.insert("isPrivate".to_string(), Value::Bool(true));
                 feeds::write_feed_entry(
                     ctx.service,
-                    feed_kind,
-                    &project_id,
-                    &record_id,
-                    "PrivacyRuleExecuted",
-                    markdown,
-                    None,
-                    Some(RED_500.to_string()),
+                    feeds::FeedEntryWrite {
+                        kind: feed_kind,
+                        project_id: &project_id,
+                        record_id: &record_id,
+                        event_type: "PrivacyRuleExecuted",
+                        markdown,
+                        more_info: None,
+                        display_color: Some(RED_500.to_string()),
+                    },
                     props,
                 )
                 .await;
@@ -969,13 +971,15 @@ pub(super) async fn post_episode_update_feeds(
         let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
         feeds::write_feed_entry(
             ctx.service,
-            feed_kind,
-            project_id,
-            record_id,
-            "RootCause",
-            "Episode root cause was updated.",
-            more,
-            Some(BLUE_500.to_string()),
+            feeds::FeedEntryWrite {
+                kind: feed_kind,
+                project_id,
+                record_id,
+                event_type: "RootCause",
+                markdown: "Episode root cause was updated.".to_string(),
+                more_info: more,
+                display_color: Some(BLUE_500.to_string()),
+            },
             props,
         )
         .await;
@@ -986,13 +990,15 @@ pub(super) async fn post_episode_update_feeds(
             let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
             feeds::write_feed_entry(
                 ctx.service,
-                feed_kind,
-                project_id,
-                record_id,
-                "RemediationNotes",
-                "Episode remediation notes were updated.",
-                more,
-                Some(BLUE_500.to_string()),
+                feeds::FeedEntryWrite {
+                    kind: feed_kind,
+                    project_id,
+                    record_id,
+                    event_type: "RemediationNotes",
+                    markdown: "Episode remediation notes were updated.".to_string(),
+                    more_info: more,
+                    display_color: Some(BLUE_500.to_string()),
+                },
                 props,
             )
             .await;
@@ -1002,13 +1008,15 @@ pub(super) async fn post_episode_update_feeds(
             let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
             feeds::write_feed_entry(
                 ctx.service,
-                feed_kind,
-                project_id,
-                record_id,
-                "PostmortemNote",
-                "Episode postmortem note was updated.",
-                more,
-                Some(BLUE_500.to_string()),
+                feeds::FeedEntryWrite {
+                    kind: feed_kind,
+                    project_id,
+                    record_id,
+                    event_type: "PostmortemNote",
+                    markdown: "Episode postmortem note was updated.".to_string(),
+                    more_info: more,
+                    display_color: Some(BLUE_500.to_string()),
+                },
                 props,
             )
             .await;
@@ -1017,13 +1025,15 @@ pub(super) async fn post_episode_update_feeds(
     if data.contains_key("incidentSeverityId") || data.contains_key("alertSeverityId") {
         feeds::write_feed_entry(
             ctx.service,
-            feed_kind,
-            project_id,
-            record_id,
-            "SeverityChanged",
-            "Episode severity was updated.",
-            None,
-            Some(BLUE_500.to_string()),
+            feeds::FeedEntryWrite {
+                kind: feed_kind,
+                project_id,
+                record_id,
+                event_type: "SeverityChanged",
+                markdown: "Episode severity was updated.".to_string(),
+                more_info: None,
+                display_color: Some(BLUE_500.to_string()),
+            },
             props,
         )
         .await;
@@ -1042,13 +1052,15 @@ pub(super) async fn post_episode_update_feeds(
         let label = changed_fields.join(", ");
         feeds::write_feed_entry(
             ctx.service,
-            feed_kind,
-            project_id,
-            record_id,
-            "EpisodeUpdated",
-            format!("Episode updated ({label})."),
-            None,
-            Some(BLUE_500.to_string()),
+            feeds::FeedEntryWrite {
+                kind: feed_kind,
+                project_id,
+                record_id,
+                event_type: "EpisodeUpdated",
+                markdown: format!("Episode updated ({label})."),
+                more_info: None,
+                display_color: Some(BLUE_500.to_string()),
+            },
             props,
         )
         .await;

@@ -174,30 +174,43 @@ pub(crate) async fn run_openstack_propose_fix(
     }
 
     run_in_memory_fallback(
-        alert_id,
-        incident_id,
-        explicit_cloud_id,
-        &workflow_name,
-        &command,
-        &reason,
+        OpenStackFixFallbackInput {
+            alert_id,
+            incident_id,
+            explicit_cloud_id,
+            workflow_name: &workflow_name,
+            command: &command,
+            reason: &reason,
+        },
         ctx,
     )
     .await
 }
 
-/// Fallback used only in unit tests that run `StepHarness` without `ou-ai` wired. Writes exact
-/// Node `AIRun` and `AutoRemediationSuggestion` schema columns and reports any write failure
-/// rather than dropping it.
-#[allow(clippy::too_many_arguments)]
-async fn run_in_memory_fallback(
+struct OpenStackFixFallbackInput<'a> {
     alert_id: Option<Uuid>,
     incident_id: Option<Uuid>,
     explicit_cloud_id: Option<Uuid>,
-    workflow_name: &str,
-    command: &str,
-    reason: &str,
+    workflow_name: &'a str,
+    command: &'a str,
+    reason: &'a str,
+}
+
+/// Fallback used only in unit tests that run `StepHarness` without `ou-ai` wired. Writes exact
+/// Node `AIRun` and `AutoRemediationSuggestion` schema columns and reports any write failure
+/// rather than dropping it.
+async fn run_in_memory_fallback(
+    input: OpenStackFixFallbackInput<'_>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
+    let OpenStackFixFallbackInput {
+        alert_id,
+        incident_id,
+        explicit_cloud_id,
+        workflow_name,
+        command,
+        reason,
+    } = input;
     if command.is_empty() {
         return Ok(refuse(
             "The step has no command to propose.".to_string(),

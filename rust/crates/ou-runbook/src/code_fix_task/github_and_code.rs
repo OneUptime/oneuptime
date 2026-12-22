@@ -531,13 +531,15 @@ pub(super) async fn github_issue_fix(
     let title = format!("fix: {} (#{})", short_title(&issue.title, 70), issue.number);
     let change = finish_pushed_change(
         run,
-        repo,
-        &token,
-        &branch,
-        &cloned.base_branch,
-        title,
-        body,
-        &work,
+        PushedChangeSpec {
+            repo,
+            token: &token,
+            head_branch: &branch,
+            base_branch: &cloned.base_branch,
+            title,
+            body,
+            work: &work,
+        },
     )
     .await?;
     match change {
@@ -1182,13 +1184,15 @@ pub(super) async fn execute_code_request(
     );
     let change = finish_pushed_change(
         run,
-        &repo,
-        &token,
-        &branch,
-        &cloned.base_branch,
-        words.title.clone(),
-        body,
-        &work,
+        PushedChangeSpec {
+            repo: &repo,
+            token: &token,
+            head_branch: &branch,
+            base_branch: &cloned.base_branch,
+            title: words.title.clone(),
+            body,
+            work: &work,
+        },
     )
     .await?;
     let PushedChange::PullRequest(OpenedPullRequest { url, number }) = change else {

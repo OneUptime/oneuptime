@@ -359,11 +359,13 @@ impl PgOnCallStore {
                 table,
                 project_id,
                 user_id,
-                method_id,
-                raw_ident,
-                is_masked,
-                method.is_verified,
-                method.is_added_by_admin,
+                ReadinessMethodUpsert {
+                    method_id,
+                    raw_ident,
+                    is_masked,
+                    is_verified: method.is_verified,
+                    is_added_by_admin: method.is_added_by_admin,
+                },
             )
             .await?;
         }
@@ -826,18 +828,28 @@ fn mask_identifier(value: Option<&str>, kind: MaskedIdentifierKind) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ReadinessMethodUpsert<'a> {
+    method_id: Uuid,
+    raw_ident: &'a str,
+    is_masked: bool,
+    is_verified: bool,
+    is_added_by_admin: bool,
+}
+
 async fn upsert_readiness_method(
     tx: &mut Transaction<'static, Postgres>,
     table: &MethodTable,
     project_id: Uuid,
     user_id: Uuid,
-    method_id: Uuid,
-    raw_ident: &str,
-    is_masked: bool,
-    is_verified: bool,
-    is_added_by_admin: bool,
+    method: ReadinessMethodUpsert<'_>,
 ) -> Result<(), DomainError> {
+    let ReadinessMethodUpsert {
+        method_id,
+        raw_ident,
+        is_masked,
+        is_verified,
+        is_added_by_admin,
+    } = method;
     match table.table {
         "UserPush" => {
             let device_name = fit(raw_ident, 100);

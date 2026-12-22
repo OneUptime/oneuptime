@@ -305,13 +305,15 @@ impl ModelHooks for TimelineHooks {
                             lifecycle::run_incident_state_change_follow_ups(
                                 ctx,
                                 pool,
-                                proj_uuid,
-                                rec_uuid,
-                                state_uuid,
-                                starts_at,
-                                had_before,
-                                on_create.create_by.props.user_id.as_deref(),
-                                &grading,
+                                lifecycle::IncidentStateFollowUp {
+                                    project_id: proj_uuid,
+                                    incident_id: rec_uuid,
+                                    new_state_id: state_uuid,
+                                    starts_at,
+                                    had_before,
+                                    actor_user_id: on_create.create_by.props.user_id.as_deref(),
+                                    grading: &grading,
+                                },
                             )
                             .await;
                         moved_alerts = alerts;

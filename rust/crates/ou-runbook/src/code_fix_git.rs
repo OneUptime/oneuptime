@@ -562,7 +562,6 @@ fn repository_label(spec: &CodeFixRepositorySpec, token_info: &CodeFixRepository
 /// Basic auth, falling back to the remote's default branch if `base_branch`
 /// does not exist on the remote (`cloneRepository`). A repository that is not on GitHub is
 /// dialled only where `guard` lets this Runner go.
-#[allow(clippy::too_many_arguments)]
 pub async fn clone_repository(
     spec: &CodeFixRepositorySpec,
     token_info: &CodeFixRepositoryToken,

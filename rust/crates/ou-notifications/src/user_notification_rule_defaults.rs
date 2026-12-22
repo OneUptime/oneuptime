@@ -356,17 +356,28 @@ async fn has_rule(
 
 /// Inserts one rule through `service` (running its model hooks and audit log)
 /// when one is given, or directly into PostgreSQL otherwise.
-#[allow(clippy::too_many_arguments)]
-async fn write_rule(
-    pool: &PgPool,
-    service: Option<&PgService>,
+struct DefaultRuleWrite<'a> {
     project_id: Uuid,
     user_id: Uuid,
     method: VerifiedNotificationMethod,
-    rule_type: &str,
-    severity: Option<(&str, Uuid)>,
-    step: &DefaultRuleStep,
+    rule_type: &'a str,
+    severity: Option<(&'a str, Uuid)>,
+    step: &'a DefaultRuleStep,
+}
+
+async fn write_rule(
+    pool: &PgPool,
+    service: Option<&PgService>,
+    write: DefaultRuleWrite<'_>,
 ) -> Result<(), DbError> {
+    let DefaultRuleWrite {
+        project_id,
+        user_id,
+        method,
+        rule_type,
+        severity,
+        step,
+    } = write;
     let is_push = matches!(method, VerifiedNotificationMethod::Push(_));
     if let Some(service) = service {
         let mut row = Map::new();
@@ -524,12 +535,14 @@ pub async fn add_default_notification_rules_for_verified_method_with_options(
                     write_rule(
                         pool,
                         service,
-                        project_id,
-                        user_id,
-                        method,
-                        rule_type,
-                        Some((severity_column, severity_id)),
-                        step,
+                        DefaultRuleWrite {
+                            project_id,
+                            user_id,
+                            method,
+                            rule_type,
+                            severity: Some((severity_column, severity_id)),
+                            step,
+                        },
                     )
                     .await?;
                     added = added.saturating_add(1);
@@ -544,7 +557,16 @@ pub async fn add_default_notification_rules_for_verified_method_with_options(
             continue;
         }
         write_rule(
-            pool, service, project_id, user_id, method, rule_type, None, &immediate,
+            pool,
+            service,
+            DefaultRuleWrite {
+                project_id,
+                user_id,
+                method,
+                rule_type,
+                severity: None,
+                step: &immediate,
+            },
         )
         .await?;
         added = added.saturating_add(1);

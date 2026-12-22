@@ -647,9 +647,17 @@ pub async fn poll_code_fix_work_once(
             raw_task_type.unwrap_or_default()
         )),
         Some(handler) => {
-            run_code_fix_task(
-                client, config, standing, task, &task_id, task_type, handler, &log, &redactor,
-            )
+            run_code_fix_task(CodeFixTaskInputs {
+                client,
+                config,
+                standing,
+                task,
+                task_id: &task_id,
+                task_type,
+                handler,
+                log: &log,
+                redactor: &redactor,
+            })
             .await
         }
     };
@@ -720,19 +728,31 @@ pub async fn poll_code_fix_work_once(
     }))
 }
 
-/// Prepares the task's workspace and agent, and runs it.
-#[allow(clippy::too_many_arguments)]
-async fn run_code_fix_task(
-    client: &CodeFixBackendClient,
-    config: &RunnerConfig,
-    standing: &RunnerStanding,
-    task: &Value,
-    task_id: &str,
+struct CodeFixTaskInputs<'a> {
+    client: &'a CodeFixBackendClient,
+    config: &'a RunnerConfig,
+    standing: &'a RunnerStanding,
+    task: &'a Value,
+    task_id: &'a str,
     task_type: CodeFixTaskType,
-    handler: &TaskHandlerSpec,
-    log: &CodeFixTaskLog,
-    redactor: &Arc<SecretRedactor>,
-) -> Result<CodeFixTaskFinish, String> {
+    handler: &'a TaskHandlerSpec,
+    log: &'a CodeFixTaskLog,
+    redactor: &'a Arc<SecretRedactor>,
+}
+
+/// Prepares the task's workspace and agent, and runs it.
+async fn run_code_fix_task(inputs: CodeFixTaskInputs<'_>) -> Result<CodeFixTaskFinish, String> {
+    let CodeFixTaskInputs {
+        client,
+        config,
+        standing,
+        task,
+        task_id,
+        task_type,
+        handler,
+        log,
+        redactor,
+    } = inputs;
     let workspace_dir = config
         .temp_dir
         .join(format!("oneuptime-code-fix-{}", Uuid::new_v4()));

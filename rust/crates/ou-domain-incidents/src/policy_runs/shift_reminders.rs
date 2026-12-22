@@ -986,84 +986,79 @@ async fn sweep_project(
     let mut ledger = Ledger::new(
         load_ledger_rows(deps.pool, plan.project_id, Some(&user_ids), None, now).await?,
     );
+    let mut sweep = ShiftSweepContext {
+        project_id: plan.project_id,
+        materialized: &materialized,
+        now,
+        lookback_from,
+        ledger: &mut ledger,
+        stats,
+    };
     for user in &plan.users {
-        if let Err(err) = sweep_user(
-            deps,
-            plan.project_id,
-            user,
-            &materialized,
-            now,
-            lookback_from,
-            &mut ledger,
-            stats,
-        )
-        .await
-        {
-            stats.errors = stats.errors.saturating_add(1);
+        if let Err(err) = sweep_user(deps, user, &mut sweep).await {
+            sweep.stats.errors = sweep.stats.errors.saturating_add(1);
             tracing::error!(project_id = %plan.project_id, user_id = %user.user_id, error = %err, "OnCallDutySchedule:SendShiftReminders: failed to remind a person");
         }
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn sweep_user(
-    deps: &ShiftReminderDeps<'_>,
+struct ShiftSweepContext<'a> {
     project_id: Uuid,
-    user: &UserPlan,
-    materialized: &Materialized,
+    materialized: &'a Materialized,
     now: DateTime<Utc>,
     lookback_from: DateTime<Utc>,
-    ledger: &mut Ledger,
-    stats: &mut SweepStats,
+    ledger: &'a mut Ledger,
+    stats: &'a mut SweepStats,
+}
+
+async fn sweep_user(
+    deps: &ShiftReminderDeps<'_>,
+    user: &UserPlan,
+    ctx: &mut ShiftSweepContext<'_>,
 ) -> Result<(), DomainError> {
     let user_key = user.user_id.to_string();
-    for shift in materialized.shifts_of(&user_key) {
+    for shift in ctx.materialized.shifts_of(&user_key) {
         for lead in &user.leads {
-            if !is_due(shift.start, *lead, now, lookback_from) {
+            if !is_due(shift.start, *lead, ctx.now, ctx.lookback_from) {
                 continue;
             }
             // Never "starts in 15 minutes" after it started.
-            if shift.start <= now {
-                stats.skipped_late = stats.skipped_late.saturating_add(1);
+            if shift.start <= ctx.now {
+                ctx.stats.skipped_late = ctx.stats.skipped_late.saturating_add(1);
                 count_shift_reminder(ShiftReminderOutcome::SkippedLate);
                 continue;
             }
             // A schedule no policy pages from pages nobody.
             if shift.policies.is_empty() {
-                stats.skipped_no_policy = stats.skipped_no_policy.saturating_add(1);
+                ctx.stats.skipped_no_policy = ctx.stats.skipped_no_policy.saturating_add(1);
                 count_shift_reminder(ShiftReminderOutcome::SkippedNoPolicy);
                 continue;
             }
-            send_regular_reminder(
-                deps,
-                project_id,
-                user.user_id,
-                shift,
-                *lead,
-                materialized,
-                now,
-                ledger,
-                stats,
-            )
-            .await?;
+            send_regular_reminder(deps, user.user_id, shift, *lead, ctx).await?;
         }
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn send_regular_reminder(
     deps: &ShiftReminderDeps<'_>,
-    project_id: Uuid,
     user_id: Uuid,
     shift: &MaterializedShift,
     lead: i32,
-    materialized: &Materialized,
-    now: DateTime<Utc>,
-    ledger: &mut Ledger,
-    stats: &mut SweepStats,
+    ctx: &mut ShiftSweepContext<'_>,
 ) -> Result<(), DomainError> {
+    let ShiftSweepContext {
+        project_id,
+        materialized,
+        now,
+        ledger,
+        stats,
+        ..
+    } = ctx;
+    let project_id = *project_id;
+    let materialized = *materialized;
+    let now = *now;
     let shift_starts_at = truncate_to_minute(shift.start);
     // A catch-up claimed at or after this lead's moment (less the tolerance) already was
     // this lead's reminder.
@@ -1360,34 +1355,22 @@ async fn change_pass(
             .filter(|shift| shift.start > now)
             .collect();
         let outcome = async {
+            let mut pass = ShiftChangeContext {
+                project_id,
+                held: &held,
+                materialized: &materialized,
+                people: &people,
+                now,
+                ledger: &mut ledger,
+                stats,
+            };
             if let Some(user) = plan
                 .as_ref()
                 .and_then(|plan| plan.users.iter().find(|user| user.user_id == *user_id))
             {
-                send_catch_ups(
-                    deps,
-                    project_id,
-                    user,
-                    &held,
-                    &people,
-                    now,
-                    &mut ledger,
-                    stats,
-                )
-                .await?;
+                send_catch_ups(deps, user, &mut pass).await?;
             }
-            send_reassigned_notices(
-                deps,
-                project_id,
-                *user_id,
-                &held,
-                &materialized,
-                &people,
-                now,
-                &mut ledger,
-                stats,
-            )
-            .await
+            send_reassigned_notices(deps, *user_id, &mut pass).await
         }
         .await;
         if let Err(err) = outcome {
@@ -1398,17 +1381,34 @@ async fn change_pass(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ShiftChangeContext<'a> {
+    project_id: Uuid,
+    held: &'a [&'a MaterializedShift],
+    materialized: &'a Materialized,
+    people: &'a HashMap<String, ShiftPerson>,
+    now: DateTime<Utc>,
+    ledger: &'a mut Ledger,
+    stats: &'a mut ChangePassStats,
+}
+
 async fn send_catch_ups(
     deps: &ShiftReminderDeps<'_>,
-    project_id: Uuid,
     user: &UserPlan,
-    held: &[&MaterializedShift],
-    people: &HashMap<String, ShiftPerson>,
-    now: DateTime<Utc>,
-    ledger: &mut Ledger,
-    stats: &mut ChangePassStats,
+    ctx: &mut ShiftChangeContext<'_>,
 ) -> Result<(), DomainError> {
+    let ShiftChangeContext {
+        project_id,
+        held,
+        people,
+        now,
+        ledger,
+        stats,
+        ..
+    } = ctx;
+    let project_id = *project_id;
+    let held = *held;
+    let people = *people;
+    let now = *now;
     for shift in held {
         if shift.policies.is_empty() {
             continue;
@@ -1502,18 +1502,25 @@ async fn send_catch_ups(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn send_reassigned_notices(
     deps: &ShiftReminderDeps<'_>,
-    project_id: Uuid,
     user_id: Uuid,
-    held: &[&MaterializedShift],
-    materialized: &Materialized,
-    people: &HashMap<String, ShiftPerson>,
-    now: DateTime<Utc>,
-    ledger: &mut Ledger,
-    stats: &mut ChangePassStats,
+    ctx: &mut ShiftChangeContext<'_>,
 ) -> Result<(), DomainError> {
+    let ShiftChangeContext {
+        project_id,
+        held,
+        materialized,
+        people,
+        now,
+        ledger,
+        stats,
+    } = ctx;
+    let project_id = *project_id;
+    let held = *held;
+    let materialized = *materialized;
+    let people = *people;
+    let now = *now;
     // One notice for each shift, however many leads it was reminded at.
     let mut seen = HashSet::new();
     let reminded: Vec<LedgerRow> = ledger

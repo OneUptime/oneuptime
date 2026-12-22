@@ -299,19 +299,31 @@ pub fn breach_request(
     }
 }
 
-/// The facts of `incident_id`'s breach, read as Node's job reads them; none when the
-/// incident is gone.
-#[allow(clippy::too_many_arguments)]
-async fn read_facts(
-    pool: &PgPool,
-    base_url: &str,
+struct SlaBreachReadInput<'a> {
+    base_url: &'a str,
     project_id: Uuid,
     incident_id: Uuid,
     breach_type: SlaBreachType,
     deadline: Option<DateTime<Utc>>,
     sla_rule_name: Option<String>,
     now: DateTime<Utc>,
+}
+
+/// The facts of `incident_id`'s breach, read as Node's job reads them; none when the
+/// incident is gone.
+async fn read_facts(
+    pool: &PgPool,
+    input: SlaBreachReadInput<'_>,
 ) -> Result<Option<SlaBreachFacts>, sqlx::Error> {
+    let SlaBreachReadInput {
+        base_url,
+        project_id,
+        incident_id,
+        breach_type,
+        deadline,
+        sla_rule_name,
+        now,
+    } = input;
     let row = sqlx::query(
         r#"SELECT i."title", i."incidentNumber", i."incidentNumberWithPrefix",
                   COALESCE(i."declaredAt", i."createdAt") AS "openedAt",
@@ -367,13 +379,15 @@ pub async fn tell_owners_of_breach(
 ) -> usize {
     let facts = match read_facts(
         pool,
-        base_url,
-        project_id,
-        incident_id,
-        breach_type,
-        deadline,
-        sla_rule_name,
-        now,
+        SlaBreachReadInput {
+            base_url,
+            project_id,
+            incident_id,
+            breach_type,
+            deadline,
+            sla_rule_name,
+            now,
+        },
     )
     .await
     {

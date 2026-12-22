@@ -12,7 +12,7 @@
 //!   (`Open`, `Done`, `WontDo`), stamps/clears `closedAt` and `closedByUserId` on close/reopen,
 //!   and records every create/change on `IncidentFeed`.
 
-use super::feeds::{read_user_display_name, write_feed_entry, FeedRecordKind};
+use super::feeds::{read_user_display_name, write_feed_entry, FeedEntryWrite, FeedRecordKind};
 use super::{
     columns, find_rows, id_of, is_uuid, now_text, object, project_of, refuse, table,
     IncidentsHookDeps, PostmortemMarkdownReader,
@@ -846,13 +846,15 @@ impl ModelHooks for PostmortemActionItemHooks {
         };
         write_feed_entry(
             ctx.service,
-            FeedRecordKind::Incident,
-            &project_id,
-            &incident_id,
-            "PostmortemNote",
-            markdown,
-            None,
-            Some(BLUE_500.to_string()),
+            FeedEntryWrite {
+                kind: FeedRecordKind::Incident,
+                project_id: &project_id,
+                record_id: &incident_id,
+                event_type: "PostmortemNote",
+                markdown,
+                more_info: None,
+                display_color: Some(BLUE_500.to_string()),
+            },
             &on_create.create_by.props,
         )
         .await;
@@ -980,15 +982,17 @@ impl ModelHooks for PostmortemActionItemHooks {
                         let mon_name = read_monitor_name(ctx, mon_id).await;
                         write_feed_entry(
                             ctx.service,
-                            FeedRecordKind::Incident,
-                            &old.project_id,
-                            &old.incident_id,
-                            "PostmortemNote",
-                            format!(
-                                "Monitor **{mon_name}** was linked to postmortem action item **{title}**."
-                            ),
-                            None,
-                            Some(BLUE_500.to_string()),
+                            FeedEntryWrite {
+                                kind: FeedRecordKind::Incident,
+                                project_id: &old.project_id,
+                                record_id: &old.incident_id,
+                                event_type: "PostmortemNote",
+                                markdown: format!(
+                                    "Monitor **{mon_name}** was linked to postmortem action item **{title}**."
+                                ),
+                                more_info: None,
+                                display_color: Some(BLUE_500.to_string()),
+                            },
                             &on_update.update_by.props,
                         )
                         .await;
@@ -1024,13 +1028,15 @@ impl ModelHooks for PostmortemActionItemHooks {
                     };
                     write_feed_entry(
                         ctx.service,
-                        FeedRecordKind::Incident,
-                        &old.project_id,
-                        &old.incident_id,
-                        "PostmortemNote",
-                        markdown,
-                        None,
-                        Some(color.to_string()),
+                        FeedEntryWrite {
+                            kind: FeedRecordKind::Incident,
+                            project_id: &old.project_id,
+                            record_id: &old.incident_id,
+                            event_type: "PostmortemNote",
+                            markdown,
+                            more_info: None,
+                            display_color: Some(color.to_string()),
+                        },
                         &on_update.update_by.props,
                     )
                     .await;
@@ -1054,13 +1060,15 @@ impl ModelHooks for PostmortemActionItemHooks {
                     };
                     write_feed_entry(
                         ctx.service,
-                        FeedRecordKind::Incident,
-                        &old.project_id,
-                        &old.incident_id,
-                        "PostmortemNote",
-                        markdown,
-                        None,
-                        Some(BLUE_500.to_string()),
+                        FeedEntryWrite {
+                            kind: FeedRecordKind::Incident,
+                            project_id: &old.project_id,
+                            record_id: &old.incident_id,
+                            event_type: "PostmortemNote",
+                            markdown,
+                            more_info: None,
+                            display_color: Some(BLUE_500.to_string()),
+                        },
                         &on_update.update_by.props,
                     )
                     .await;

@@ -927,13 +927,15 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                 .deliver_one_timeline_with_content(
                     &channel_dispatcher,
                     &page,
-                    &content,
-                    rule_id,
-                    target,
-                    push_level.as_deref(),
-                    message,
-                    0,
-                    true,
+                    delivery::TimelineDeliveryParams {
+                        content: &content,
+                        rule_id,
+                        target,
+                        push_level_override: push_level.as_deref(),
+                        message,
+                        repeat_number: 0,
+                        is_level_delivery: true,
+                    },
                 )
                 .await?;
         }

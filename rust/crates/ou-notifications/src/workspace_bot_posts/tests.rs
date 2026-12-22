@@ -140,13 +140,15 @@ async fn mattermost_and_matrix_reject_private_metadata_dns_and_empty_ips_before_
         for ips in &bad_ip_sets {
             let err = call_pinned_server(
                 &strict,
-                workspace,
-                Method::POST,
-                &format!("http://chat.public-example.test:{port}"),
-                "/api/v4/posts",
-                "secret-bot-token",
-                Some(&json!({"message": "hi"})),
-                ips.clone(),
+                PinnedServerCall {
+                    workspace_type: workspace,
+                    method: Method::POST,
+                    server_url: &format!("http://chat.public-example.test:{port}"),
+                    path: "/api/v4/posts",
+                    token: "secret-bot-token",
+                    body: Some(&json!({"message": "hi"})),
+                    resolved_ips: ips.clone(),
+                },
             )
             .await;
             assert!(
@@ -167,13 +169,15 @@ async fn mattermost_and_matrix_reject_private_metadata_dns_and_empty_ips_before_
     };
     let redirect_err = call_pinned_server(
         &loopback_allowed,
-        WorkspaceType::Mattermost,
-        Method::GET,
-        &format!("http://chat.pinned.test:{port}"),
-        "/redirect",
-        "secret-bot-token",
-        None,
-        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        PinnedServerCall {
+            workspace_type: WorkspaceType::Mattermost,
+            method: Method::GET,
+            server_url: &format!("http://chat.pinned.test:{port}"),
+            path: "/redirect",
+            token: "secret-bot-token",
+            body: None,
+            resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        },
     )
     .await;
     assert!(
@@ -225,13 +229,15 @@ async fn mattermost_and_matrix_pin_dns_to_validated_ips_and_block_live_localhost
     };
     let answer = call_pinned_server(
         &loopback_allowed,
-        WorkspaceType::Mattermost,
-        Method::POST,
-        &format!("http://mattermost.pinned.test:{port}"),
-        "/api/v4/posts",
-        "pinned-token",
-        Some(&json!({"message": "hello"})),
-        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        PinnedServerCall {
+            workspace_type: WorkspaceType::Mattermost,
+            method: Method::POST,
+            server_url: &format!("http://mattermost.pinned.test:{port}"),
+            path: "/api/v4/posts",
+            token: "pinned-token",
+            body: Some(&json!({"message": "hello"})),
+            resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        },
     )
     .await
     .map_err(|e| format!("expected pinned call to succeed: {e:?}"))?;

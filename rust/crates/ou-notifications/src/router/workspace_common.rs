@@ -217,17 +217,28 @@ pub(super) enum PlaybookPressed {
 /// value this installation did not sign is refused before anything is read; the press is then
 /// read as the member the account is connected to in the value's project, which must be
 /// connected to this workspace, and decided by the Security product's own decision.
-#[allow(clippy::too_many_arguments)]
+pub(super) struct PlaybookApprovalPress<'a> {
+    pub(super) workspace: ChatWorkspace<'a>,
+    pub(super) chat_user_id: &'a str,
+    pub(super) action_id: &'a str,
+    pub(super) value: &'a str,
+    pub(super) ticked: &'a [String],
+    pub(super) pressed_in: PressedIn,
+}
+
 pub(super) async fn press_playbook_approval(
     state: &NotificationRouterState,
     pool: &PgPool,
-    workspace: ChatWorkspace<'_>,
-    chat_user_id: &str,
-    action_id: &str,
-    value: &str,
-    ticked: &[String],
-    pressed_in: PressedIn,
+    press: PlaybookApprovalPress<'_>,
 ) -> PlaybookPressed {
+    let PlaybookApprovalPress {
+        workspace,
+        chat_user_id,
+        action_id,
+        value,
+        ticked,
+        pressed_in,
+    } = press;
     let Some(round) = read_press_value(value, state.token_signing_key.as_deref()) else {
         return PlaybookPressed::Refused(ApprovalAnswer::NotReadable.text());
     };
@@ -283,12 +294,14 @@ pub(super) async fn approve_some_submitted(
     let pressed = press_playbook_approval(
         state,
         pool,
-        workspace,
-        slack_user_id,
-        SUBMIT_APPROVE_SOME,
-        value,
-        &ticked,
-        PressedIn::Slack,
+        PlaybookApprovalPress {
+            workspace,
+            chat_user_id: slack_user_id,
+            action_id: SUBMIT_APPROVE_SOME,
+            value,
+            ticked: &ticked,
+            pressed_in: PressedIn::Slack,
+        },
     )
     .await;
     match pressed {
@@ -324,17 +337,29 @@ pub(super) enum RemediationPressed {
 
 /// Logs a Slack button press on a remediation fix into `"WorkspaceNotificationLog"`
 /// (`SlackRemediationActions.logPress`).
-#[allow(clippy::too_many_arguments)]
+pub(super) struct RemediationButtonPressLog<'a> {
+    pub(super) project_id: Uuid,
+    pub(super) user_id: Uuid,
+    pub(super) workspace_type: WorkspaceType,
+    pub(super) channel_id: Option<&'a str>,
+    pub(super) button_action: &'a str,
+    pub(super) incident_id: Option<Uuid>,
+    pub(super) alert_id: Option<Uuid>,
+}
+
 pub(super) async fn log_remediation_button_press(
     pool: &PgPool,
-    project_id: Uuid,
-    user_id: Uuid,
-    workspace_type: WorkspaceType,
-    channel_id: Option<&str>,
-    button_action: &str,
-    incident_id: Option<Uuid>,
-    alert_id: Option<Uuid>,
+    entry: RemediationButtonPressLog<'_>,
 ) {
+    let RemediationButtonPressLog {
+        project_id,
+        user_id,
+        workspace_type,
+        channel_id,
+        button_action,
+        incident_id,
+        alert_id,
+    } = entry;
     let now = Utc::now();
     let message = format!("User pressed button: {button_action}");
     if let Err(err) = sqlx::query(
@@ -523,13 +548,15 @@ pub(super) async fn remediation_approval_submitted(
         if let (Some(pid), Some(uid), Some(action)) = (project_id, user_id, log_button_action) {
             log_remediation_button_press(
                 pool,
-                pid,
-                uid,
-                WorkspaceType::Slack,
-                meta.channel_id.as_deref(),
-                action,
-                incident_id,
-                alert_id,
+                RemediationButtonPressLog {
+                    project_id: pid,
+                    user_id: uid,
+                    workspace_type: WorkspaceType::Slack,
+                    channel_id: meta.channel_id.as_deref(),
+                    button_action: action,
+                    incident_id,
+                    alert_id,
+                },
             )
             .await;
         }
@@ -706,22 +733,32 @@ pub(super) async fn note_exists(
 /// message once that member is known. `Ok(false)` when there is nothing to save: no record has
 /// this channel, the message is saved already, or it has no text. A refusal is what the person
 /// is told.
-#[allow(clippy::too_many_arguments)]
+pub(super) struct ReactionNoteTarget<'a> {
+    pub(super) workspace: ChatWorkspace<'a>,
+    pub(super) person: &'a str,
+    pub(super) channel_id: &'a str,
+    pub(super) message_id: &'a str,
+    pub(super) is_public: bool,
+}
+
 pub(super) async fn save_reaction_note<F, Fut>(
     state: &NotificationRouterState,
     pool: &PgPool,
     service: &PgService,
-    workspace: ChatWorkspace<'_>,
-    person: &str,
-    channel_id: &str,
-    message_id: &str,
-    is_public: bool,
+    target: ReactionNoteTarget<'_>,
     text: F,
 ) -> Result<bool, ChatRefusal>
 where
     F: FnOnce(Uuid) -> Fut,
     Fut: std::future::Future<Output = Option<String>>,
 {
+    let ReactionNoteTarget {
+        workspace,
+        person,
+        channel_id,
+        message_id,
+        is_public,
+    } = target;
     let projects = connected_projects(pool, workspace).await?;
     let Some((kind, record_id)) = record_of_channel(pool, &projects, channel_id).await else {
         return Ok(false);

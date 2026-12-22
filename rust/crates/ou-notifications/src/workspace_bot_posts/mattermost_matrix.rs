@@ -32,17 +32,29 @@ async fn resolve_workspace_host_ips(parsed: &Url) -> Result<Vec<IpAddr>, String>
 /// Executes one Mattermost or Matrix API call after validating `server_url + path` and
 /// `resolved_ips` against `ssrf_policy`, pinning DNS resolution to `resolved_ips` and
 /// disabling HTTP redirects.
-#[allow(clippy::too_many_arguments)]
+pub(super) struct PinnedServerCall<'a> {
+    pub(super) workspace_type: WorkspaceType,
+    pub(super) method: Method,
+    pub(super) server_url: &'a str,
+    pub(super) path: &'a str,
+    pub(super) token: &'a str,
+    pub(super) body: Option<&'a Value>,
+    pub(super) resolved_ips: Vec<IpAddr>,
+}
+
 pub(super) async fn call_pinned_server(
     ssrf_policy: &SsrfPolicy,
-    workspace_type: WorkspaceType,
-    method: Method,
-    server_url: &str,
-    path: &str,
-    token: &str,
-    body: Option<&Value>,
-    resolved_ips: Vec<IpAddr>,
+    call: PinnedServerCall<'_>,
 ) -> Result<Value, ServerError> {
+    let PinnedServerCall {
+        workspace_type,
+        method,
+        server_url,
+        path,
+        token,
+        body,
+        resolved_ips,
+    } = call;
     let base = server_url.trim_end_matches('/');
     let full_url = format!("{base}{path}");
     let refused = |message: String| ServerError {
@@ -136,13 +148,15 @@ impl WorkspaceBotPosts {
         let resolved_ips = resolve_workspace_host_ips(&parsed).await.map_err(refused)?;
         call_pinned_server(
             &self.ssrf_policy,
-            workspace_type,
-            method,
-            server_url,
-            path,
-            token,
-            body,
-            resolved_ips,
+            PinnedServerCall {
+                workspace_type,
+                method,
+                server_url,
+                path,
+                token,
+                body,
+                resolved_ips,
+            },
         )
         .await
     }

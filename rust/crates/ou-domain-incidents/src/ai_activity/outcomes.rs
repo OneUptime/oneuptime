@@ -458,17 +458,25 @@ fn count_remediation_fixes(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PullRequestFixTally<'a> {
+    week_data: &'a mut [WeekCounts],
+    fix_models: &'a mut ModelTally,
+    is_partial: &'a mut bool,
+}
+
 fn count_pull_request_fixes(
     window_start: DateTime<Utc>,
     logs: &[AiActivityLogEntry],
     extras: &AiActivityStoreExtras,
     subjects: &HashMap<(String, String), ReadableSubject>,
     investigations: &[CountedInvestigation],
-    week_data: &mut [WeekCounts],
-    fix_models: &mut ModelTally,
-    is_partial: &mut bool,
+    tally: PullRequestFixTally<'_>,
 ) -> (Value, Value) {
+    let PullRequestFixTally {
+        week_data,
+        fix_models,
+        is_partial,
+    } = tally;
     let pr_rows = collect_pull_request_fixes(logs, extras);
     if pr_rows.len() >= AI_OUTCOMES_SCAN_LIMIT {
         *is_partial = true;
@@ -633,9 +641,11 @@ pub fn build_outcomes_response(
             extras,
             subjects,
             &investigations,
-            &mut week_data,
-            &mut fix_models,
-            &mut is_partial,
+            PullRequestFixTally {
+                week_data: &mut week_data,
+                fix_models: &mut fix_models,
+                is_partial: &mut is_partial,
+            },
         )
     } else {
         (Value::Null, Value::Null)

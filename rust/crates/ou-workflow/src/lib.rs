@@ -62,9 +62,9 @@ pub use components::{
     static_builtin_descriptors, workflow_private_record_refusal, ApprovalDecision, ApprovalRecord,
     ApprovalStatus, ApprovalStore, BaseModelStore, ChildWorkflowInvoker, ComponentCategory,
     ComponentDescriptor, ComponentRegistry, ComponentRunContext, ComponentRunOutcome,
-    IntegrationBackend, StoredWorkflowFile, API_COMPONENT_MAX_RESPONSE_BYTES,
-    FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS, PRIVATE_RECORD_TABLES,
-    WORKFLOW_PRIVATE_RECORDS_SENTENCE,
+    CustomFieldMergeUpdate, IntegrationBackend, StoredWorkflowFile,
+    API_COMPONENT_MAX_RESPONSE_BYTES, FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS,
+    PRIVATE_RECORD_TABLES, WORKFLOW_PRIVATE_RECORDS_SENTENCE,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use components::{InMemoryBaseModelStore, RecordingIntegrationBackend};

@@ -524,15 +524,16 @@ fn lint(nodes: &[LintNode<'_>], edges: &[LintEdge]) -> Vec<WorkflowLintIssue> {
             }
 
             // -- references
+            let graph = LintReferenceGraph {
+                nodes_by_step_id: &nodes_by_step_id,
+                adjacency: &adjacency,
+                triggers: &triggers,
+                reachable_from_trigger: &reachable_from_trigger,
+            };
             lint_argument_references(
                 node,
-                &argument.id,
-                name,
-                value,
-                &nodes_by_step_id,
-                &adjacency,
-                &triggers,
-                &reachable_from_trigger,
+                (&argument.id, name, value),
+                &graph,
                 &mut descendants,
                 &mut add,
             );
@@ -546,19 +547,27 @@ fn lint(nodes: &[LintNode<'_>], edges: &[LintEdge]) -> Vec<WorkflowLintIssue> {
     issues
 }
 
-#[allow(clippy::too_many_arguments)]
+struct LintReferenceGraph<'a, 'b> {
+    nodes_by_step_id: &'b HashMap<&'a str, &'a LintNode<'a>>,
+    adjacency: &'b HashMap<&'a str, Vec<&'a str>>,
+    triggers: &'b [&'a LintNode<'a>],
+    reachable_from_trigger: &'b HashSet<&'a str>,
+}
+
 fn lint_argument_references<'a>(
     node: &'a LintNode<'a>,
-    argument_id: &str,
-    name: &str,
-    value: &Value,
-    nodes_by_step_id: &HashMap<&'a str, &'a LintNode<'a>>,
-    adjacency: &HashMap<&'a str, Vec<&'a str>>,
-    triggers: &[&'a LintNode<'a>],
-    reachable_from_trigger: &HashSet<&'a str>,
+    argument: (&str, &str, &Value),
+    graph: &LintReferenceGraph<'a, '_>,
     descendants: &mut HashMap<&'a str, HashSet<&'a str>>,
     add: &mut impl FnMut(WorkflowLintRule, WorkflowLintSeverity, Option<&str>, String),
 ) {
+    let (argument_id, name, value) = argument;
+    let LintReferenceGraph {
+        nodes_by_step_id,
+        adjacency,
+        triggers,
+        reachable_from_trigger,
+    } = *graph;
     for text in collect_argument_strings(value) {
         for expression in parse_template_expressions(text) {
             if expression.kind != TemplateExpressionKind::Reference

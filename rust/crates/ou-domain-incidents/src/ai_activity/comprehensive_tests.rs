@@ -27,26 +27,27 @@ fn all_access() -> AiActivityAccess {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn subject(
-    kind: &str,
-    id: &str,
-    title: &str,
+struct SubjectSpec<'a> {
+    kind: &'a str,
+    id: &'a str,
+    title: &'a str,
     number: Option<i64>,
-    prefix: Option<&str>,
+    prefix: Option<&'a str>,
     created_at: DateTime<Utc>,
-    monitors: &[&str],
-    services: &[&str],
-) -> ReadableSubject {
+    monitors: &'a [&'a str],
+    services: &'a [&'a str],
+}
+
+fn subject(spec: SubjectSpec<'_>) -> ReadableSubject {
     ReadableSubject {
-        kind: kind.to_string(),
-        id: id.to_lowercase(),
-        title: title.to_string(),
-        number,
-        number_with_prefix: prefix.map(str::to_string),
-        created_at,
-        monitor_ids: monitors.iter().map(|m| m.to_lowercase()).collect(),
-        service_ids: services.iter().map(|s| s.to_lowercase()).collect(),
+        kind: spec.kind.to_string(),
+        id: spec.id.to_lowercase(),
+        title: spec.title.to_string(),
+        number: spec.number,
+        number_with_prefix: spec.prefix.map(str::to_string),
+        created_at: spec.created_at,
+        monitor_ids: spec.monitors.iter().map(|m| m.to_lowercase()).collect(),
+        service_ids: spec.services.iter().map(|s| s.to_lowercase()).collect(),
     }
 }
 
@@ -137,12 +138,30 @@ fn readable_subject_helpers_and_classifiers_cover_all_variants() {
         problem_key_for_subject(&alert_subj),
         ("monitor:mon-b".to_string(), "Monitor mon-b".to_string())
     );
-    let title_only = subject("incident", "s-1", "Redis OOM", None, None, now, &[], &[]);
+    let title_only = subject(SubjectSpec {
+        kind: "incident",
+        id: "s-1",
+        title: "Redis OOM",
+        number: None,
+        prefix: None,
+        created_at: now,
+        monitors: &[],
+        services: &[],
+    });
     assert_eq!(
         problem_key_for_subject(&title_only),
         ("title:redis oom".to_string(), "Redis OOM".to_string())
     );
-    let untitled = subject("incident", "s-2", "  ", None, None, now, &[], &[]);
+    let untitled = subject(SubjectSpec {
+        kind: "incident",
+        id: "s-2",
+        title: "  ",
+        number: None,
+        prefix: None,
+        created_at: now,
+        monitors: &[],
+        services: &[],
+    });
     assert_eq!(
         problem_key_for_subject(&untitled),
         ("subject:s-2".to_string(), "Untitled".to_string())
@@ -270,16 +289,16 @@ fn build_logs_response_covers_all_kinds_hiding_filtering_tie_breaks_and_paginati
     let Some(now) = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).single() else {
         return;
     };
-    let s1 = subject(
-        "incident",
-        "inc-1",
-        "API 502s",
-        Some(10),
-        Some("INC-10"),
-        now,
-        &["mon-1"],
-        &["svc-1"],
-    );
+    let s1 = subject(SubjectSpec {
+        kind: "incident",
+        id: "inc-1",
+        title: "API 502s",
+        number: Some(10),
+        prefix: Some("INC-10"),
+        created_at: now,
+        monitors: &["mon-1"],
+        services: &["svc-1"],
+    });
     let mut subjects = HashMap::new();
     subjects.insert(("incident".to_string(), "inc-1".to_string()), s1);
 
@@ -438,98 +457,98 @@ fn build_insights_response_exercises_every_aggregation_hotspot_trend_and_insight
     // 4 subjects on mon-1 / svc-1 (3 recent, 1 previous -> triggers Critical RecurringProblem)
     // + 3 subjects on mon-2 / svc-2 (1 recent, 2 previous -> triggers Warning RecurringProblem)
     // + 1 uninvestigated subject with not_started_code
-    let s1 = subject(
-        "incident",
-        "s-1",
-        "Checkout latency spike",
-        Some(1),
-        Some("INC-1"),
-        now - Duration::days(1),
-        &["mon-1"],
-        &["svc-1"],
-    );
-    let s2 = subject(
-        "incident",
-        "s-2",
-        "Checkout latency spike",
-        Some(2),
-        Some("INC-2"),
-        now - Duration::days(2),
-        &["mon-1"],
-        &["svc-1"],
-    );
-    let s3 = subject(
-        "incident",
-        "s-3",
-        "Checkout latency spike",
-        Some(3),
-        Some("INC-3"),
-        now - Duration::days(3),
-        &["mon-1"],
-        &["svc-1"],
-    );
-    let s4 = subject(
-        "incident",
-        "s-4",
-        "Checkout latency spike",
-        Some(4),
-        Some("INC-4"),
-        now - Duration::days(10),
-        &["mon-1"],
-        &["svc-1"],
-    );
-    let s5 = subject(
-        "incident",
-        "s-5",
-        "Worker queue backlog",
-        Some(5),
-        Some("INC-5"),
-        now - Duration::days(2),
-        &["mon-2"],
-        &["svc-2"],
-    );
-    let s6 = subject(
-        "incident",
-        "s-6",
-        "Worker queue backlog",
-        Some(6),
-        Some("INC-6"),
-        now - Duration::days(9),
-        &["mon-2"],
-        &["svc-2"],
-    );
-    let s7 = subject(
-        "incident",
-        "s-7",
-        "Worker queue backlog",
-        Some(7),
-        Some("INC-7"),
-        now - Duration::days(11),
-        &["mon-2"],
-        &["svc-2"],
-    );
-    let s8 = subject(
-        "incident",
-        "s-8",
-        "Uninvestigated blip",
-        Some(8),
-        Some("INC-8"),
-        now - Duration::days(1),
-        &["mon-unmapped"],
-        &["svc-unmapped"],
-    );
+    let s1 = subject(SubjectSpec {
+        kind: "incident",
+        id: "s-1",
+        title: "Checkout latency spike",
+        number: Some(1),
+        prefix: Some("INC-1"),
+        created_at: now - Duration::days(1),
+        monitors: &["mon-1"],
+        services: &["svc-1"],
+    });
+    let s2 = subject(SubjectSpec {
+        kind: "incident",
+        id: "s-2",
+        title: "Checkout latency spike",
+        number: Some(2),
+        prefix: Some("INC-2"),
+        created_at: now - Duration::days(2),
+        monitors: &["mon-1"],
+        services: &["svc-1"],
+    });
+    let s3 = subject(SubjectSpec {
+        kind: "incident",
+        id: "s-3",
+        title: "Checkout latency spike",
+        number: Some(3),
+        prefix: Some("INC-3"),
+        created_at: now - Duration::days(3),
+        monitors: &["mon-1"],
+        services: &["svc-1"],
+    });
+    let s4 = subject(SubjectSpec {
+        kind: "incident",
+        id: "s-4",
+        title: "Checkout latency spike",
+        number: Some(4),
+        prefix: Some("INC-4"),
+        created_at: now - Duration::days(10),
+        monitors: &["mon-1"],
+        services: &["svc-1"],
+    });
+    let s5 = subject(SubjectSpec {
+        kind: "incident",
+        id: "s-5",
+        title: "Worker queue backlog",
+        number: Some(5),
+        prefix: Some("INC-5"),
+        created_at: now - Duration::days(2),
+        monitors: &["mon-2"],
+        services: &["svc-2"],
+    });
+    let s6 = subject(SubjectSpec {
+        kind: "incident",
+        id: "s-6",
+        title: "Worker queue backlog",
+        number: Some(6),
+        prefix: Some("INC-6"),
+        created_at: now - Duration::days(9),
+        monitors: &["mon-2"],
+        services: &["svc-2"],
+    });
+    let s7 = subject(SubjectSpec {
+        kind: "incident",
+        id: "s-7",
+        title: "Worker queue backlog",
+        number: Some(7),
+        prefix: Some("INC-7"),
+        created_at: now - Duration::days(11),
+        monitors: &["mon-2"],
+        services: &["svc-2"],
+    });
+    let s8 = subject(SubjectSpec {
+        kind: "incident",
+        id: "s-8",
+        title: "Uninvestigated blip",
+        number: Some(8),
+        prefix: Some("INC-8"),
+        created_at: now - Duration::days(1),
+        monitors: &["mon-unmapped"],
+        services: &["svc-unmapped"],
+    });
     // An extra subject present in subjects_by_key but NOT in window_subjects to exercise the
     // `or_insert_with` fallback in `group_problems` for investigations.
-    let s_extra = subject(
-        "incident",
-        "s-extra",
-        "Ad-hoc investigation",
-        Some(9),
-        Some("INC-9"),
-        now - Duration::days(10),
-        &[],
-        &[],
-    );
+    let s_extra = subject(SubjectSpec {
+        kind: "incident",
+        id: "s-extra",
+        title: "Ad-hoc investigation",
+        number: Some(9),
+        prefix: Some("INC-9"),
+        created_at: now - Duration::days(10),
+        monitors: &[],
+        services: &[],
+    });
 
     let window_subjects = vec![
         s1.clone(),
@@ -813,26 +832,26 @@ fn build_outcomes_and_records_cover_all_parts_models_changes_pr_fallback_and_per
         None
     );
 
-    let s1 = subject(
-        "incident",
-        "inc-1",
-        "DB deadlock",
-        Some(1),
-        Some("INC-1"),
-        w_start + Duration::days(2),
-        &[],
-        &[],
-    );
-    let s2 = subject(
-        "alert",
-        "alt-1",
-        "CPU high",
-        Some(2),
-        Some("ALT-2"),
-        w_start + Duration::weeks(2),
-        &[],
-        &[],
-    );
+    let s1 = subject(SubjectSpec {
+        kind: "incident",
+        id: "inc-1",
+        title: "DB deadlock",
+        number: Some(1),
+        prefix: Some("INC-1"),
+        created_at: w_start + Duration::days(2),
+        monitors: &[],
+        services: &[],
+    });
+    let s2 = subject(SubjectSpec {
+        kind: "alert",
+        id: "alt-1",
+        title: "CPU high",
+        number: Some(2),
+        prefix: Some("ALT-2"),
+        created_at: w_start + Duration::weeks(2),
+        monitors: &[],
+        services: &[],
+    });
     let mut subjects = HashMap::new();
     subjects.insert(("incident".to_string(), "inc-1".to_string()), s1);
     subjects.insert(("alert".to_string(), "alt-1".to_string()), s2);

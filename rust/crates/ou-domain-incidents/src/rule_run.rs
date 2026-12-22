@@ -18,7 +18,7 @@
 //! with what they match sync again when they are run ([`sync_rule_of`], [`run_sync_pass`]): one
 //! page or one SLO, in one pass.
 
-use crate::hooks::{write_feed_entry, FeedRecordKind};
+use crate::hooks::{write_feed_entry, FeedEntryWrite, FeedRecordKind};
 use crate::rules::{
     apply_chosen_label_rules, apply_chosen_owner_rules, plan_privacy_rules, privacy_rule_record,
     LabelRuleTableSpec, OwnerRuleTableSpec, PrivacyRulePlan, RuleApplication, RuleOutcome,
@@ -390,13 +390,15 @@ async fn mark_private(
     }
     write_feed_entry(
         service,
-        feed_of(kind),
-        &pass.project_id.to_string(),
-        &record_id.to_string(),
-        "PrivacyRuleExecuted",
-        feed_markdown,
-        None,
-        Some(RED_500.to_string()),
+        FeedEntryWrite {
+            kind: feed_of(kind),
+            project_id: &pass.project_id.to_string(),
+            record_id: &record_id.to_string(),
+            event_type: "PrivacyRuleExecuted",
+            markdown: feed_markdown,
+            more_info: None,
+            display_color: Some(RED_500.to_string()),
+        },
         &by,
     )
     .await;
