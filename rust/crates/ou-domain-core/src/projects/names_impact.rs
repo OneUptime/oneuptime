@@ -9,11 +9,138 @@ use super::*;
 
 pub(super) const MAX_DUPLICATE_GROUPS_PER_KIND: usize = 50;
 pub(super) const MAX_DUPLICATE_RECORDS_PER_GROUP: usize = 10;
-pub(super) const MAX_CHECKED_NAME_LENGTH: usize = 200;
+pub(super) const MAX_CHECKED_NAME_LENGTH: usize = 1000;
 pub(super) const USED_BY_PREVIEW_ROW_COUNT: usize = 3;
 pub(super) const USED_BY_PAGE_SIZE: usize = 50;
 pub(super) const USED_BY_MAX_PAGE_SIZE: usize = 100;
 pub(super) const USED_BY_BULK_MAX_RECORDS: usize = 1000;
+const VISIBLE_READ_CHUNK_SIZE: usize = 1000;
+const USED_BY_TARGET_NOT_FOUND_MESSAGE: &str = "This record was not found in the project, or you may not read it. Check the link, or ask a Project Admin for access.";
+
+fn pg_service_for_read(state: &CoreDomainState, pool: &PgPool) -> Arc<PgService> {
+    if let Some(svc) = state.records.as_ref() {
+        return Arc::clone(svc);
+    }
+    let cfg = PgServiceConfig {
+        rbac: RbacEngine::new().with_billing_enabled(state.config.billing_enabled),
+        encryption_secret: state.config.encryption_secret.clone(),
+        ..PgServiceConfig::default()
+    };
+    Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        cfg,
+    ))
+}
+
+fn is_read_refusal(err: &DbError) -> bool {
+    matches!(
+        err,
+        DbError::NotAuthorized(_) | DbError::Forbidden(_) | DbError::PaymentRequired(_)
+    )
+}
+
+fn check_table_read_permission(
+    rbac: &RbacEngine,
+    table: &'static PgTableDescriptor,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    rbac.check_query_permissions(
+        table,
+        &Map::new(),
+        None,
+        None,
+        props,
+        DatabaseRequestType::Read,
+        None,
+    )?;
+    Ok(())
+}
+
+fn extract_row_text(row: &PgRow, col: &str) -> String {
+    match row.get(col) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Object(obj)) => obj
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+fn extract_row_timestamp(row: &PgRow, col: &str) -> Option<String> {
+    match row.get(col) {
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(Value::Object(obj)) => obj
+            .get("value")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        _ => None,
+    }
+}
+
+async fn read_visible_rows_by_ids(
+    service: &PgService,
+    table: &'static PgTableDescriptor,
+    project_id: &str,
+    ids: &[Uuid],
+    select: &Map<String, Value>,
+    caller_props: &InteractionProps,
+) -> Result<HashMap<String, PgRow>, DbError> {
+    let mut out = HashMap::new();
+    for chunk in ids.chunks(VISIBLE_READ_CHUNK_SIZE) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let id_values: Vec<Value> = chunk
+            .iter()
+            .map(|id| Value::String(id.to_string()))
+            .collect();
+        let mut query = Map::new();
+        query.insert(
+            "projectId".to_string(),
+            Value::String(project_id.to_string()),
+        );
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": id_values }),
+        );
+        let limit = u32::try_from(chunk.len()).unwrap_or(u32::MAX);
+        let found = service
+            .find_by(
+                table,
+                query,
+                Some(select),
+                None,
+                0,
+                limit,
+                caller_props,
+                false,
+            )
+            .await?;
+        for row in found.rows {
+            if let Some(id_lower) = extract_row_uuid(row.get("_id")) {
+                out.insert(id_lower, row);
+            }
+        }
+    }
+    Ok(out)
+}
+
+struct SharedNameEntry {
+    uuid: Uuid,
+    id_lower: String,
+    created_at: String,
+}
+
+struct DuplicateRecordEntry {
+    uuid: Uuid,
+    id_lower: String,
+    name: String,
+    created_at: String,
+    is_archived: bool,
+}
 
 /// `GET /shared-names/{kind}` (`SharedNamesAPI.ts`, #14411).
 pub(super) async fn get_shared_names(
@@ -43,18 +170,30 @@ pub(super) async fn get_shared_names(
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
 
-    let Some(pool) = state.store.pg_pool() else {
+    let Some(table_desc) = find_table(table_name) else {
         return Ok(no_cache_json(if include_created_at {
             json!({ "groups": [], "createdAt": {} })
         } else {
             json!({ "groups": [] })
         }));
     };
+    let Some(pool) = state.store.pg_pool() else {
+        let mut caller_props = props.clone();
+        caller_props.tenant_id = Some(project_id.to_ascii_lowercase());
+        let rbac = RbacEngine::new().with_billing_enabled(state.config.billing_enabled);
+        check_table_read_permission(&rbac, table_desc, &caller_props)?;
+        return Ok(no_cache_json(if include_created_at {
+            json!({ "groups": [], "createdAt": {} })
+        } else {
+            json!({ "groups": [] })
+        }));
+    };
+    let caller_props = enrich_props_for_project(pool, &props, &project_id).await?;
+    let service = pg_service_for_read(&state, pool);
+    check_table_read_permission(service.rbac(), table_desc, &caller_props)?;
+
     let pid = Uuid::parse_str(&project_id)
         .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
-    let Some(table_desc) = find_table(table_name) else {
-        return Ok(no_cache_json(json!({ "groups": [] })));
-    };
     let has_archived = find_column(table_desc, "isArchived").is_some();
     let tbl_sql =
         quote_table_ident(table_name).map_err(|e| DomainError::Internal(e.to_string()))?;
@@ -73,7 +212,7 @@ pub(super) async fn get_shared_names(
         r#"SELECT "_id", {col_sql}::text, "createdAt", {archived_expr}
            FROM {tbl_sql}
            WHERE "projectId" = $1 AND "deletedAt" IS NULL{archived_where}
-           ORDER BY "createdAt" ASC"#
+           ORDER BY "createdAt" ASC, "_id" ASC"#
     );
     let rows: Vec<(Uuid, Option<String>, DateTime<Utc>, bool)> =
         sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -82,7 +221,7 @@ pub(super) async fn get_shared_names(
             .await
             .map_err(|e| DomainError::Internal(e.to_string()))?;
 
-    let mut by_group: BTreeMap<(bool, String), Vec<(String, String)>> = BTreeMap::new();
+    let mut by_group: BTreeMap<(bool, String), Vec<SharedNameEntry>> = BTreeMap::new();
     for (id, raw_name, created_at, is_archived) in rows {
         let Some(name) = raw_name else { continue };
         let key = normalize_unique_name_key(&name);
@@ -90,20 +229,61 @@ pub(super) async fn get_shared_names(
             continue;
         }
         let bucket = (include_created_at && is_archived, key);
-        by_group.entry(bucket).or_default().push((
-            id.to_string().to_ascii_lowercase(),
-            created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
-        ));
+        by_group.entry(bucket).or_default().push(SharedNameEntry {
+            uuid: id,
+            id_lower: id.to_string().to_ascii_lowercase(),
+            created_at: created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+        });
     }
 
+    let candidate_ids: Vec<Uuid> = by_group
+        .values()
+        .filter(|entries| entries.len() >= 2)
+        .flat_map(|entries| entries.iter().map(|entry| entry.uuid))
+        .collect();
+    if candidate_ids.is_empty() {
+        return Ok(no_cache_json(if include_created_at {
+            json!({ "groups": [], "createdAt": {} })
+        } else {
+            json!({ "groups": [] })
+        }));
+    }
+
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    if include_created_at {
+        select.insert("createdAt".to_string(), Value::Bool(true));
+    }
+    let readable = read_visible_rows_by_ids(
+        &service,
+        table_desc,
+        &project_id,
+        &candidate_ids,
+        &select,
+        &caller_props,
+    )
+    .await?;
+
+    let min_visible_group_size = if include_created_at { 2 } else { 1 };
     let mut groups: Vec<Vec<String>> = Vec::new();
     let mut created_at_map = Map::new();
     for entries in by_group.into_values() {
         if entries.len() < 2 {
             continue;
         }
-        let mut ids = Vec::with_capacity(entries.len());
-        for (id, created) in entries {
+        let visible_entries: Vec<(String, String)> = entries
+            .into_iter()
+            .filter_map(|entry| {
+                let row = readable.get(&entry.id_lower)?;
+                let created = extract_row_timestamp(row, "createdAt").unwrap_or(entry.created_at);
+                Some((entry.id_lower, created))
+            })
+            .collect();
+        if visible_entries.len() < min_visible_group_size {
+            continue;
+        }
+        let mut ids = Vec::with_capacity(visible_entries.len());
+        for (id, created) in visible_entries {
             if include_created_at {
                 created_at_map.insert(id.clone(), Value::String(created));
             }
@@ -160,13 +340,28 @@ pub(super) async fn check_unique_name(
             ));
     };
 
+    let Some(table_desc) = find_table(&table_name) else {
+        return Err(DomainError::NotFound(
+            "Names of that kind of record may repeat in a project, so there is nothing to check. Ask for a kind whose names are unique in a project, such as Monitor."
+                .to_string(),
+        ));
+    };
+
     let Some(pool) = state.store.pg_pool() else {
+        let mut caller_props = props.clone();
+        caller_props.tenant_id = Some(project_id.to_ascii_lowercase());
+        let rbac = RbacEngine::new().with_billing_enabled(state.config.billing_enabled);
+        check_table_read_permission(&rbac, table_desc, &caller_props)?;
         return Ok(no_cache_json(json!({
             "isRequired": always_required,
             "takenBy": null,
             "isTakenByUnreadable": false,
         })));
     };
+    let caller_props = enrich_props_for_project(pool, &props, &project_id).await?;
+    let service = pg_service_for_read(&state, pool);
+    check_table_read_permission(service.rbac(), table_desc, &caller_props)?;
+
     let pid = Uuid::parse_str(&project_id)
         .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
     let is_required = if always_required {
@@ -192,13 +387,6 @@ pub(super) async fn check_unique_name(
         })));
     }
 
-    let Some(table_desc) = find_table(&table_name) else {
-        return Ok(no_cache_json(json!({
-            "isRequired": is_required,
-            "takenBy": null,
-            "isTakenByUnreadable": false,
-        })));
-    };
     let has_archived = find_column(table_desc, "isArchived").is_some();
     let tbl_sql =
         quote_table_ident(&table_name).map_err(|e| DomainError::Internal(e.to_string()))?;
@@ -243,19 +431,57 @@ pub(super) async fn check_unique_name(
             .map_err(|e| DomainError::Internal(e.to_string()))?
     };
 
-    let taken_by = hit.map(|(id, name, is_archived)| {
-        json!({
-            "id": id.to_string().to_ascii_lowercase(),
-            "name": name.unwrap_or_default(),
-            "isArchived": is_archived,
-        })
-    });
+    let Some((holder_id, holder_name, is_archived)) = hit else {
+        return Ok(no_cache_json(json!({
+            "isRequired": is_required,
+            "takenBy": null,
+            "isTakenByUnreadable": false,
+        })));
+    };
 
-    Ok(no_cache_json(json!({
-        "isRequired": is_required,
-        "takenBy": taken_by,
-        "isTakenByUnreadable": false,
-    })))
+    let can_read_holder = if caller_props.is_root {
+        true
+    } else {
+        let mut q = Map::new();
+        q.insert("_id".to_string(), Value::String(holder_id.to_string()));
+        q.insert("projectId".to_string(), Value::String(project_id.clone()));
+        let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+        match service
+            .find_by(
+                table_desc,
+                q,
+                Some(&select),
+                None,
+                0,
+                1,
+                &caller_props,
+                false,
+            )
+            .await
+        {
+            Ok(found) => !found.rows.is_empty(),
+            Err(ref err) if is_read_refusal(err) => false,
+            Err(err) => return Err(err.into()),
+        }
+    };
+
+    if can_read_holder {
+        Ok(no_cache_json(json!({
+            "isRequired": is_required,
+            "takenBy": {
+                "id": holder_id.to_string().to_ascii_lowercase(),
+                "name": holder_name.unwrap_or_default(),
+                "isArchived": is_archived,
+            },
+            "isTakenByUnreadable": false,
+        })))
+    } else {
+        Ok(no_cache_json(json!({
+            "isRequired": is_required,
+            "takenBy": null,
+            "isTakenByUnreadable": is_required,
+        })))
+    }
 }
 
 /// `GET /unique-names/duplicates` (`UniqueNamesAPI.ts`, #14411).
@@ -274,6 +500,8 @@ pub(super) async fn get_unique_name_duplicates(
             "kinds": [],
         })));
     };
+    let caller_props = enrich_props_for_project(pool, &props, &project_id).await?;
+    let service = pg_service_for_read(&state, pool);
     let pid = Uuid::parse_str(&project_id)
         .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
     let require_unique_names = sqlx::query_scalar::<_, bool>(
@@ -296,6 +524,11 @@ pub(super) async fn get_unique_name_duplicates(
         {
             continue;
         }
+        match check_table_read_permission(service.rbac(), table_desc, &caller_props) {
+            Ok(()) => {}
+            Err(ref err) if is_read_refusal(err) => continue,
+            Err(err) => return Err(err.into()),
+        }
         let has_archived = find_column(table_desc, "isArchived").is_some();
         let Ok(tbl_sql) = quote_table_ident(spec.table_name) else {
             continue;
@@ -311,68 +544,124 @@ pub(super) async fn get_unique_name_duplicates(
         let sql = format!(
             r#"SELECT "_id", {col_sql}::text, "createdAt", {archived_expr}
                FROM {tbl_sql}
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC"#
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND {col_sql} IS NOT NULL
+               ORDER BY "createdAt" ASC, "_id" ASC"#
         );
         let rows: Vec<(Uuid, Option<String>, DateTime<Utc>, bool)> =
-            match sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(pid)
                 .fetch_all(pool)
                 .await
-            {
-                Ok(r) => r,
-                Err(_) => continue,
-            };
+                .map_err(|e| DomainError::Internal(e.to_string()))?;
 
-        let mut by_key: BTreeMap<String, Vec<(String, String, String, bool)>> = BTreeMap::new();
+        let mut by_key: BTreeMap<String, Vec<DuplicateRecordEntry>> = BTreeMap::new();
         for (id, raw_name, created_at, is_archived) in rows {
             let Some(name) = raw_name else { continue };
             let key = normalize_unique_name_key(&name);
             if key.is_empty() {
                 continue;
             }
-            by_key.entry(key).or_default().push((
-                id.to_string().to_ascii_lowercase(),
+            by_key.entry(key).or_default().push(DuplicateRecordEntry {
+                uuid: id,
+                id_lower: id.to_string().to_ascii_lowercase(),
                 name,
-                created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                created_at: created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
                 is_archived,
-            ));
+            });
         }
 
-        let dup_groups: Vec<Vec<(String, String, String, bool)>> =
+        let dup_groups: Vec<Vec<DuplicateRecordEntry>> =
             by_key.into_values().filter(|v| v.len() >= 2).collect();
         if dup_groups.is_empty() {
             continue;
         }
         let group_count = dup_groups.len();
-        let groups_json: Vec<Value> = dup_groups
+        let shown_groups: Vec<(usize, Vec<DuplicateRecordEntry>)> = dup_groups
             .into_iter()
             .take(MAX_DUPLICATE_GROUPS_PER_KIND)
             .map(|recs| {
                 let count = recs.len();
-                let first_name = recs
-                    .first()
-                    .map(|(_, n, _, _)| n.clone())
-                    .unwrap_or_default();
-                let records_json: Vec<Value> = recs
+                let slice = recs
                     .into_iter()
                     .take(MAX_DUPLICATE_RECORDS_PER_GROUP)
-                    .map(|(id, name, created_at, is_archived)| {
-                        json!({
-                            "id": id,
-                            "name": name,
-                            "createdAt": created_at,
-                            "isArchived": is_archived,
-                        })
-                    })
                     .collect();
-                json!({
-                    "name": first_name,
-                    "count": count,
-                    "records": records_json,
-                })
+                (count, slice)
             })
             .collect();
+        let shown_ids: Vec<Uuid> = shown_groups
+            .iter()
+            .flat_map(|(_, recs)| recs.iter().map(|entry| entry.uuid))
+            .collect();
+
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert(spec.column.to_string(), Value::Bool(true));
+        select.insert("createdAt".to_string(), Value::Bool(true));
+        if has_archived {
+            select.insert("isArchived".to_string(), Value::Bool(true));
+        }
+        let readable = match read_visible_rows_by_ids(
+            &service,
+            table_desc,
+            &project_id,
+            &shown_ids,
+            &select,
+            &caller_props,
+        )
+        .await
+        {
+            Ok(map) => map,
+            Err(ref err) if is_read_refusal(err) => continue,
+            Err(err) => return Err(err.into()),
+        };
+
+        let mut groups_json: Vec<Value> = Vec::new();
+        for (total_in_group, recs) in shown_groups {
+            let mut records_json: Vec<Value> = Vec::new();
+            let mut first_name = String::new();
+            for entry in recs {
+                let Some(row) = readable.get(&entry.id_lower) else {
+                    continue;
+                };
+                let name = {
+                    let text = extract_row_text(row, spec.column);
+                    if text.is_empty() {
+                        entry.name
+                    } else {
+                        text
+                    }
+                };
+                if first_name.is_empty() {
+                    first_name = name.clone();
+                }
+                let created_at =
+                    extract_row_timestamp(row, "createdAt").unwrap_or(entry.created_at);
+                let is_archived = if has_archived {
+                    row.get("isArchived")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(entry.is_archived)
+                } else {
+                    false
+                };
+                records_json.push(json!({
+                    "id": entry.id_lower,
+                    "name": name,
+                    "createdAt": created_at,
+                    "isArchived": is_archived,
+                }));
+            }
+            if records_json.is_empty() {
+                continue;
+            }
+            groups_json.push(json!({
+                "name": first_name,
+                "count": total_in_group,
+                "records": records_json,
+            }));
+        }
+        if groups_json.is_empty() {
+            continue;
+        }
         kinds.push(json!({
             "tableName": spec.table_name,
             "pluralName": table_desc.plural_name,
@@ -650,9 +939,26 @@ pub(super) async fn check_in_open_source_deployment(
 pub(super) struct UsedByQuerySpec {
     pub(super) relation: &'static str,
     pub(super) row_kind: &'static str,
-    pub(super) sql_rows: &'static str,
-    pub(super) sql_count: &'static str,
+    pub(super) row_table: &'static str,
+    pub(super) name_col: &'static str,
+    pub(super) sql_ids: &'static str,
     pub(super) is_one_record_only: bool,
+}
+
+fn used_by_target_table(kind: &str) -> Option<&'static PgTableDescriptor> {
+    let table_name = match kind {
+        "monitor" => "Monitor",
+        "on-call-schedule" => "OnCallDutyPolicySchedule",
+        "service" => "Service",
+        "status-page" => "StatusPage",
+        "team" => "Team",
+        "label" => "Label",
+        "on-call-policy" => "OnCallDutyPolicy",
+        "monitor-group" => "MonitorGroup",
+        "slo" => "ServiceLevelObjective",
+        _ => return None,
+    };
+    find_table(table_name)
 }
 
 pub(super) fn used_by_specs_for_kind(kind: &str) -> Option<&'static [UsedByQuerySpec]> {
@@ -660,73 +966,83 @@ pub(super) fn used_by_specs_for_kind(kind: &str) -> Option<&'static [UsedByQuery
         UsedByQuerySpec {
             relation: "MonitorStatusPages",
             row_kind: "StatusPage",
-            sql_rows: r#"SELECT DISTINCT sp."_id", COALESCE(sp."name", '') FROM "StatusPageResource" spr JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId" WHERE spr."monitorId" = ANY($1::uuid[]) AND spr."projectId" = $2 AND spr."deletedAt" IS NULL AND sp."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT spr."statusPageId") FROM "StatusPageResource" spr JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId" WHERE spr."monitorId" = ANY($1::uuid[]) AND spr."projectId" = $2 AND spr."deletedAt" IS NULL AND sp."deletedAt" IS NULL"#,
+            row_table: "StatusPage",
+            name_col: "name",
+            sql_ids: r#"SELECT DISTINCT sp."_id" FROM "StatusPageResource" spr JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId" WHERE spr."monitorId" = ANY($1::uuid[]) AND spr."projectId" = $2 AND spr."deletedAt" IS NULL AND sp."deletedAt" IS NULL"#,
             is_one_record_only: false,
         },
         UsedByQuerySpec {
             relation: "MonitorGroups",
             row_kind: "MonitorGroup",
-            sql_rows: r#"SELECT DISTINCT mg."_id", COALESCE(mg."name", '') FROM "MonitorGroupResource" mgr JOIN "MonitorGroup" mg ON mg."_id" = mgr."monitorGroupId" WHERE mgr."monitorId" = ANY($1::uuid[]) AND mgr."projectId" = $2 AND mgr."deletedAt" IS NULL AND mg."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT mgr."monitorGroupId") FROM "MonitorGroupResource" mgr JOIN "MonitorGroup" mg ON mg."_id" = mgr."monitorGroupId" WHERE mgr."monitorId" = ANY($1::uuid[]) AND mgr."projectId" = $2 AND mgr."deletedAt" IS NULL AND mg."deletedAt" IS NULL"#,
+            row_table: "MonitorGroup",
+            name_col: "name",
+            sql_ids: r#"SELECT DISTINCT mg."_id" FROM "MonitorGroupResource" mgr JOIN "MonitorGroup" mg ON mg."_id" = mgr."monitorGroupId" WHERE mgr."monitorId" = ANY($1::uuid[]) AND mgr."projectId" = $2 AND mgr."deletedAt" IS NULL AND mg."deletedAt" IS NULL"#,
             is_one_record_only: false,
         },
         UsedByQuerySpec {
             relation: "MonitorSlos",
             row_kind: "ServiceLevelObjective",
-            sql_rows: r#"SELECT DISTINCT slo."_id", COALESCE(slo."name", '') FROM "ServiceLevelObjective" slo WHERE slo."monitorId" = ANY($1::uuid[]) AND slo."projectId" = $2 AND slo."deletedAt" IS NULL AND COALESCE(slo."isArchived", false) = false ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT slo."_id") FROM "ServiceLevelObjective" slo WHERE slo."monitorId" = ANY($1::uuid[]) AND slo."projectId" = $2 AND slo."deletedAt" IS NULL AND COALESCE(slo."isArchived", false) = false"#,
+            row_table: "ServiceLevelObjective",
+            name_col: "name",
+            sql_ids: r#"SELECT DISTINCT slo."_id" FROM "ServiceLevelObjectiveMonitor" slom JOIN "ServiceLevelObjective" slo ON slo."_id" = slom."serviceLevelObjectiveId" WHERE slom."monitorId" = ANY($1::uuid[]) AND slo."projectId" = $2 AND slo."deletedAt" IS NULL AND COALESCE(slo."isArchived", false) = false"#,
             is_one_record_only: false,
         },
     ];
     static SCHEDULE_SPECS: &[UsedByQuerySpec] = &[UsedByQuerySpec {
         relation: "ScheduleOnCallPolicies",
         row_kind: "OnCallDutyPolicy",
-        sql_rows: r#"SELECT DISTINCT p."_id", COALESCE(p."name", '') FROM "OnCallDutyPolicyEscalationRuleSchedule" ers JOIN "OnCallDutyPolicy" p ON p."_id" = ers."onCallDutyPolicyId" WHERE ers."onCallDutyPolicyScheduleId" = ANY($1::uuid[]) AND ers."projectId" = $2 AND ers."deletedAt" IS NULL AND p."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-        sql_count: r#"SELECT COUNT(DISTINCT ers."onCallDutyPolicyId") FROM "OnCallDutyPolicyEscalationRuleSchedule" ers JOIN "OnCallDutyPolicy" p ON p."_id" = ers."onCallDutyPolicyId" WHERE ers."onCallDutyPolicyScheduleId" = ANY($1::uuid[]) AND ers."projectId" = $2 AND ers."deletedAt" IS NULL AND p."deletedAt" IS NULL"#,
+        row_table: "OnCallDutyPolicy",
+        name_col: "name",
+        sql_ids: r#"SELECT DISTINCT p."_id" FROM "OnCallDutyPolicyEscalationRuleSchedule" ers JOIN "OnCallDutyPolicy" p ON p."_id" = ers."onCallDutyPolicyId" WHERE ers."onCallDutyPolicyScheduleId" = ANY($1::uuid[]) AND ers."projectId" = $2 AND ers."deletedAt" IS NULL AND p."deletedAt" IS NULL"#,
         is_one_record_only: false,
     }];
     static SERVICE_SPECS: &[UsedByQuerySpec] = &[UsedByQuerySpec {
         relation: "ServiceMonitors",
         row_kind: "Monitor",
-        sql_rows: r#"SELECT DISTINCT m."_id", COALESCE(m."name", '') FROM "ServiceMonitor" sm JOIN "Monitor" m ON m."_id" = sm."monitorId" WHERE sm."serviceId" = ANY($1::uuid[]) AND sm."projectId" = $2 AND sm."deletedAt" IS NULL AND m."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-        sql_count: r#"SELECT COUNT(DISTINCT sm."monitorId") FROM "ServiceMonitor" sm JOIN "Monitor" m ON m."_id" = sm."monitorId" WHERE sm."serviceId" = ANY($1::uuid[]) AND sm."projectId" = $2 AND sm."deletedAt" IS NULL AND m."deletedAt" IS NULL"#,
+        row_table: "Monitor",
+        name_col: "name",
+        sql_ids: r#"SELECT DISTINCT m."_id" FROM "MonitorService" ms JOIN "Monitor" m ON m."_id" = ms."monitorId" WHERE ms."serviceId" = ANY($1::uuid[]) AND m."projectId" = $2 AND m."deletedAt" IS NULL"#,
         is_one_record_only: false,
     }];
     static STATUS_PAGE_SPECS: &[UsedByQuerySpec] = &[UsedByQuerySpec {
         relation: "StatusPageMaintenance",
         row_kind: "ScheduledMaintenance",
-        sql_rows: r#"SELECT DISTINCT sm."_id", COALESCE(sm."title", '') FROM "ScheduledMaintenanceStatusPage" smsp JOIN "ScheduledMaintenance" sm ON sm."_id" = smsp."scheduledMaintenanceId" WHERE smsp."statusPageId" = ANY($1::uuid[]) AND sm."projectId" = $2 AND sm."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-        sql_count: r#"SELECT COUNT(DISTINCT sm."_id") FROM "ScheduledMaintenanceStatusPage" smsp JOIN "ScheduledMaintenance" sm ON sm."_id" = smsp."scheduledMaintenanceId" WHERE smsp."statusPageId" = ANY($1::uuid[]) AND sm."projectId" = $2 AND sm."deletedAt" IS NULL"#,
+        row_table: "ScheduledMaintenance",
+        name_col: "title",
+        sql_ids: r#"SELECT DISTINCT sm."_id" FROM "ScheduledMaintenanceStatusPage" smsp JOIN "ScheduledMaintenance" sm ON sm."_id" = smsp."scheduledMaintenanceId" WHERE smsp."statusPageId" = ANY($1::uuid[]) AND sm."projectId" = $2 AND sm."deletedAt" IS NULL"#,
         is_one_record_only: false,
     }];
     static TEAM_SPECS: &[UsedByQuerySpec] = &[
         UsedByQuerySpec {
             relation: "TeamOnCallPolicies",
             row_kind: "OnCallDutyPolicy",
-            sql_rows: r#"SELECT DISTINCT p."_id", COALESCE(p."name", '') FROM "OnCallDutyPolicyEscalationRuleTeam" ert JOIN "OnCallDutyPolicy" p ON p."_id" = ert."onCallDutyPolicyId" WHERE ert."teamId" = ANY($1::uuid[]) AND ert."projectId" = $2 AND ert."deletedAt" IS NULL AND p."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT ert."onCallDutyPolicyId") FROM "OnCallDutyPolicyEscalationRuleTeam" ert JOIN "OnCallDutyPolicy" p ON p."_id" = ert."onCallDutyPolicyId" WHERE ert."teamId" = ANY($1::uuid[]) AND ert."projectId" = $2 AND ert."deletedAt" IS NULL AND p."deletedAt" IS NULL"#,
+            row_table: "OnCallDutyPolicy",
+            name_col: "name",
+            sql_ids: r#"SELECT DISTINCT p."_id" FROM "OnCallDutyPolicyEscalationRuleTeam" ert JOIN "OnCallDutyPolicy" p ON p."_id" = ert."onCallDutyPolicyId" WHERE ert."teamId" = ANY($1::uuid[]) AND ert."projectId" = $2 AND ert."deletedAt" IS NULL AND p."deletedAt" IS NULL"#,
             is_one_record_only: false,
         },
         UsedByQuerySpec {
             relation: "TeamOwnedMonitors",
             row_kind: "Monitor",
-            sql_rows: r#"SELECT DISTINCT m."_id", COALESCE(m."name", '') FROM "MonitorOwnerTeam" ot JOIN "Monitor" m ON m."_id" = ot."monitorId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND m."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT ot."monitorId") FROM "MonitorOwnerTeam" ot JOIN "Monitor" m ON m."_id" = ot."monitorId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND m."deletedAt" IS NULL"#,
+            row_table: "Monitor",
+            name_col: "name",
+            sql_ids: r#"SELECT DISTINCT m."_id" FROM "MonitorOwnerTeam" ot JOIN "Monitor" m ON m."_id" = ot."monitorId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND m."deletedAt" IS NULL"#,
             is_one_record_only: false,
         },
         UsedByQuerySpec {
             relation: "TeamOwnedStatusPages",
             row_kind: "StatusPage",
-            sql_rows: r#"SELECT DISTINCT sp."_id", COALESCE(sp."name", '') FROM "StatusPageOwnerTeam" ot JOIN "StatusPage" sp ON sp."_id" = ot."statusPageId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND sp."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT ot."statusPageId") FROM "StatusPageOwnerTeam" ot JOIN "StatusPage" sp ON sp."_id" = ot."statusPageId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND sp."deletedAt" IS NULL"#,
+            row_table: "StatusPage",
+            name_col: "name",
+            sql_ids: r#"SELECT DISTINCT sp."_id" FROM "StatusPageOwnerTeam" ot JOIN "StatusPage" sp ON sp."_id" = ot."statusPageId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND sp."deletedAt" IS NULL"#,
             is_one_record_only: false,
         },
         UsedByQuerySpec {
             relation: "TeamOwnedServices",
             row_kind: "Service",
-            sql_rows: r#"SELECT DISTINCT s."_id", COALESCE(s."name", '') FROM "ServiceOwnerTeam" ot JOIN "Service" s ON s."_id" = ot."serviceId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND s."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT ot."serviceId") FROM "ServiceOwnerTeam" ot JOIN "Service" s ON s."_id" = ot."serviceId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND s."deletedAt" IS NULL"#,
+            row_table: "Service",
+            name_col: "name",
+            sql_ids: r#"SELECT DISTINCT s."_id" FROM "ServiceOwnerTeam" ot JOIN "Service" s ON s."_id" = ot."serviceId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND s."deletedAt" IS NULL"#,
             is_one_record_only: false,
         },
     ];
@@ -734,52 +1050,59 @@ pub(super) fn used_by_specs_for_kind(kind: &str) -> Option<&'static [UsedByQuery
         UsedByQuerySpec {
             relation: "LabelMonitors",
             row_kind: "Monitor",
-            sql_rows: r#"SELECT DISTINCT m."_id", COALESCE(m."name", '') FROM "MonitorLabel" ml JOIN "Monitor" m ON m."_id" = ml."monitorId" WHERE ml."labelId" = ANY($1::uuid[]) AND m."projectId" = $2 AND m."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT m."_id") FROM "MonitorLabel" ml JOIN "Monitor" m ON m."_id" = ml."monitorId" WHERE ml."labelId" = ANY($1::uuid[]) AND m."projectId" = $2 AND m."deletedAt" IS NULL"#,
+            row_table: "Monitor",
+            name_col: "name",
+            sql_ids: r#"SELECT DISTINCT m."_id" FROM "MonitorLabel" ml JOIN "Monitor" m ON m."_id" = ml."monitorId" WHERE ml."labelId" = ANY($1::uuid[]) AND m."projectId" = $2 AND m."deletedAt" IS NULL"#,
             is_one_record_only: false,
         },
         UsedByQuerySpec {
             relation: "LabelStatusPages",
             row_kind: "StatusPage",
-            sql_rows: r#"SELECT DISTINCT sp."_id", COALESCE(sp."name", '') FROM "StatusPageLabel" spl JOIN "StatusPage" sp ON sp."_id" = spl."statusPageId" WHERE spl."labelId" = ANY($1::uuid[]) AND sp."projectId" = $2 AND sp."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT sp."_id") FROM "StatusPageLabel" spl JOIN "StatusPage" sp ON sp."_id" = spl."statusPageId" WHERE spl."labelId" = ANY($1::uuid[]) AND sp."projectId" = $2 AND sp."deletedAt" IS NULL"#,
+            row_table: "StatusPage",
+            name_col: "name",
+            sql_ids: r#"SELECT DISTINCT sp."_id" FROM "StatusPageLabel" spl JOIN "StatusPage" sp ON sp."_id" = spl."statusPageId" WHERE spl."labelId" = ANY($1::uuid[]) AND sp."projectId" = $2 AND sp."deletedAt" IS NULL"#,
             is_one_record_only: false,
         },
         UsedByQuerySpec {
             relation: "LabelIncidents",
             row_kind: "Incident",
-            sql_rows: r#"SELECT DISTINCT i."_id", COALESCE(i."title", '') FROM "IncidentLabel" il JOIN "Incident" i ON i."_id" = il."incidentId" WHERE il."labelId" = ANY($1::uuid[]) AND i."projectId" = $2 AND i."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT i."_id") FROM "IncidentLabel" il JOIN "Incident" i ON i."_id" = il."incidentId" WHERE il."labelId" = ANY($1::uuid[]) AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
+            row_table: "Incident",
+            name_col: "title",
+            sql_ids: r#"SELECT DISTINCT i."_id" FROM "IncidentLabel" il JOIN "Incident" i ON i."_id" = il."incidentId" WHERE il."labelId" = ANY($1::uuid[]) AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
             is_one_record_only: false,
         },
     ];
     static POLICY_SPECS: &[UsedByQuerySpec] = &[UsedByQuerySpec {
         relation: "OnCallPolicyRules",
         row_kind: "IncidentOnCallRule",
-        sql_rows: r#"SELECT DISTINCT r."_id", COALESCE(r."name", '') FROM "IncidentOnCallRuleOnCallDutyPolicy" j JOIN "IncidentOnCallRule" r ON r."_id" = j."incidentOnCallRuleId" WHERE j."onCallDutyPolicyId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-        sql_count: r#"SELECT COUNT(DISTINCT r."_id") FROM "IncidentOnCallRuleOnCallDutyPolicy" j JOIN "IncidentOnCallRule" r ON r."_id" = j."incidentOnCallRuleId" WHERE j."onCallDutyPolicyId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+        row_table: "IncidentOnCallRule",
+        name_col: "name",
+        sql_ids: r#"SELECT DISTINCT r."_id" FROM "IncidentOnCallRuleOnCallDutyPolicy" j JOIN "IncidentOnCallRule" r ON r."_id" = j."incidentOnCallRuleId" WHERE j."onCallDutyPolicyId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
         is_one_record_only: false,
     }];
     static MONITOR_GROUP_SPECS: &[UsedByQuerySpec] = &[UsedByQuerySpec {
         relation: "MonitorGroupStatusPages",
         row_kind: "StatusPage",
-        sql_rows: r#"SELECT DISTINCT sp."_id", COALESCE(sp."name", '') FROM "StatusPageResource" spr JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId" WHERE spr."monitorGroupId" = ANY($1::uuid[]) AND spr."projectId" = $2 AND spr."deletedAt" IS NULL AND sp."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-        sql_count: r#"SELECT COUNT(DISTINCT spr."statusPageId") FROM "StatusPageResource" spr JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId" WHERE spr."monitorGroupId" = ANY($1::uuid[]) AND spr."projectId" = $2 AND spr."deletedAt" IS NULL AND sp."deletedAt" IS NULL"#,
+        row_table: "StatusPage",
+        name_col: "name",
+        sql_ids: r#"SELECT DISTINCT sp."_id" FROM "StatusPageResource" spr JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId" WHERE spr."monitorGroupId" = ANY($1::uuid[]) AND spr."projectId" = $2 AND spr."deletedAt" IS NULL AND sp."deletedAt" IS NULL"#,
         is_one_record_only: false,
     }];
     static SLO_SPECS: &[UsedByQuerySpec] = &[
         UsedByQuerySpec {
             relation: "SloBurnRateRules",
             row_kind: "SloBurnRateRule",
-            sql_rows: r#"SELECT DISTINCT r."_id", COALESCE(r."name", '') FROM "ServiceLevelObjectiveBurnRateRule" r WHERE r."serviceLevelObjectiveId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT r."_id") FROM "ServiceLevelObjectiveBurnRateRule" r WHERE r."serviceLevelObjectiveId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+            row_table: "ServiceLevelObjectiveBurnRateRule",
+            name_col: "name",
+            sql_ids: r#"SELECT DISTINCT r."_id" FROM "ServiceLevelObjectiveBurnRateRule" r WHERE r."serviceLevelObjectiveId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
             is_one_record_only: false,
         },
         UsedByQuerySpec {
             relation: "SloErrorBudgetPolicies",
             row_kind: "SloErrorBudgetPolicyTier",
-            sql_rows: r#"SELECT DISTINCT r."_id", COALESCE(r."name", '') FROM "ServiceLevelObjectiveErrorBudgetPolicyTier" r WHERE r."serviceLevelObjectiveId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
-            sql_count: r#"SELECT COUNT(DISTINCT r."_id") FROM "ServiceLevelObjectiveErrorBudgetPolicyTier" r WHERE r."serviceLevelObjectiveId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+            row_table: "ServiceLevelObjectiveErrorBudgetPolicyTier",
+            name_col: "name",
+            sql_ids: r#"SELECT DISTINCT r."_id" FROM "ServiceLevelObjectiveErrorBudgetPolicyTier" r WHERE r."serviceLevelObjectiveId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
             is_one_record_only: false,
         },
     ];
@@ -805,6 +1128,168 @@ pub(super) fn used_by_unknown_kind_error() -> DomainError {
     )
 }
 
+async fn assert_can_read_used_by_target(
+    service: &PgService,
+    target_table: &'static PgTableDescriptor,
+    record_id: Uuid,
+    project_id: &str,
+    caller_props: &InteractionProps,
+) -> Result<(), DomainError> {
+    let mut query = Map::new();
+    query.insert("_id".to_string(), Value::String(record_id.to_string()));
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let readable = match service
+        .find_by(
+            target_table,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            caller_props,
+            false,
+        )
+        .await
+    {
+        Ok(found) => !found.rows.is_empty(),
+        Err(ref err) if is_read_refusal(err) => false,
+        Err(err) => return Err(err.into()),
+    };
+    if !readable {
+        return Err(DomainError::NotFound(
+            USED_BY_TARGET_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+async fn filter_readable_used_by_targets(
+    service: &PgService,
+    target_table: &'static PgTableDescriptor,
+    ids: &[Uuid],
+    project_id: &str,
+    caller_props: &InteractionProps,
+) -> Result<Vec<Uuid>, DomainError> {
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let readable = match read_visible_rows_by_ids(
+        service,
+        target_table,
+        project_id,
+        ids,
+        &select,
+        caller_props,
+    )
+    .await
+    {
+        Ok(map) => map,
+        Err(ref err) if is_read_refusal(err) => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    Ok(ids
+        .iter()
+        .copied()
+        .filter(|id| readable.contains_key(&id.to_string().to_ascii_lowercase()))
+        .collect())
+}
+
+struct UsedByEvalContext<'a> {
+    pool: &'a PgPool,
+    service: &'a PgService,
+    project_id: &'a str,
+    pid: Uuid,
+    caller_props: &'a InteractionProps,
+}
+
+async fn evaluate_used_by_spec(
+    ctx: &UsedByEvalContext<'_>,
+    spec: &UsedByQuerySpec,
+    target_ids: &[Uuid],
+    page: Option<(usize, usize)>,
+) -> Result<(u64, u64, Vec<Value>), DomainError> {
+    let matching_ids: Vec<Uuid> = sqlx::query_scalar(spec.sql_ids)
+        .bind(target_ids)
+        .bind(ctx.pid)
+        .fetch_all(ctx.pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    let total = matching_ids.len() as u64;
+    if total == 0 {
+        return Ok((0, 0, Vec::new()));
+    }
+    let row_table = find_table(spec.row_table).ok_or_else(|| {
+        DomainError::Internal(format!(
+            "UsedBy table '{}' missing from schema.",
+            spec.row_table
+        ))
+    })?;
+    let id_values: Vec<Value> = matching_ids
+        .iter()
+        .map(|id| Value::String(id.to_string()))
+        .collect();
+    let mut query = Map::new();
+    query.insert(
+        "projectId".to_string(),
+        Value::String(ctx.project_id.to_string()),
+    );
+    query.insert(
+        "_id".to_string(),
+        json!({ "_type": "Includes", "value": id_values }),
+    );
+    let visible = match ctx
+        .service
+        .count_by(row_table, query.clone(), None, ctx.caller_props, false)
+        .await
+    {
+        Ok(res) => res.count.min(total),
+        Err(ref err) if is_read_refusal(err) => 0,
+        Err(err) => return Err(err.into()),
+    };
+    let hidden_count = total.saturating_sub(visible);
+
+    let mut rows_json = Vec::new();
+    if let Some((skip, limit)) = page {
+        if visible > skip as u64 && limit > 0 {
+            let mut select = Map::new();
+            select.insert("_id".to_string(), Value::Bool(true));
+            select.insert(spec.name_col.to_string(), Value::Bool(true));
+            let mut sort = Map::new();
+            sort.insert(spec.name_col.to_string(), Value::String("ASC".to_string()));
+            match ctx
+                .service
+                .find_by(
+                    row_table,
+                    query,
+                    Some(&select),
+                    Some(&sort),
+                    skip as u64,
+                    u32::try_from(limit).unwrap_or(u32::MAX),
+                    ctx.caller_props,
+                    false,
+                )
+                .await
+            {
+                Ok(found) => {
+                    for row in found.rows {
+                        if let Some(id_lower) = extract_row_uuid(row.get("_id")) {
+                            rows_json.push(json!({
+                                "id": id_lower,
+                                "name": extract_row_text(&row, spec.name_col),
+                            }));
+                        }
+                    }
+                }
+                Err(ref err) if is_read_refusal(err) => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+    }
+    Ok((visible, hidden_count, rows_json))
+}
+
 /// `GET /used-by/{recordKind}/{recordId}` (`UsedByAPI.ts`, #14411).
 pub(super) async fn get_used_by_summary(
     State(state): State<Arc<CoreDomainState>>,
@@ -812,8 +1297,9 @@ pub(super) async fn get_used_by_summary(
     Query(qp): Query<HashMap<String, String>>,
     Path((record_kind, record_id)): Path<(String, String)>,
 ) -> Result<Response, DomainError> {
-    let specs =
-        used_by_specs_for_kind(record_kind.trim()).ok_or_else(used_by_unknown_kind_error)?;
+    let kind = record_kind.trim();
+    let specs = used_by_specs_for_kind(kind).ok_or_else(used_by_unknown_kind_error)?;
+    let target_table = used_by_target_table(kind).ok_or_else(used_by_unknown_kind_error)?;
     let parsed_id = Uuid::parse_str(record_id.trim()).map_err(|_| {
         DomainError::BadData(
             "The record's ID is missing or is not an ID. Open the record's page again and retry."
@@ -828,43 +1314,40 @@ pub(super) async fn get_used_by_summary(
     if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
-        let ids = vec![parsed_id];
+        let caller_props = enrich_props_for_project(pool, &props, &project_id).await?;
+        let service = pg_service_for_read(&state, pool);
+        assert_can_read_used_by_target(
+            &service,
+            target_table,
+            parsed_id,
+            &project_id,
+            &caller_props,
+        )
+        .await?;
+
+        let ctx = UsedByEvalContext {
+            pool,
+            service: &service,
+            project_id: &project_id,
+            pid,
+            caller_props: &caller_props,
+        };
+        let ids = [parsed_id];
         for spec in specs {
-            let count: i64 = sqlx::query_scalar(spec.sql_count)
-                .bind(&ids)
-                .bind(pid)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0);
-            let rows: Vec<(Uuid, String)> = if count > 0 {
-                sqlx::query_as(spec.sql_rows)
-                    .bind(&ids)
-                    .bind(pid)
-                    .bind(USED_BY_PREVIEW_ROW_COUNT as i64)
-                    .bind(0_i64)
-                    .fetch_all(pool)
-                    .await
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let rows_json: Vec<Value> = rows
-                .into_iter()
-                .map(
-                    |(id, name)| json!({ "id": id.to_string().to_ascii_lowercase(), "name": name }),
-                )
-                .collect();
+            let (count, hidden_count, rows_json) =
+                evaluate_used_by_spec(&ctx, spec, &ids, Some((0, USED_BY_PREVIEW_ROW_COUNT)))
+                    .await?;
             groups.push(json!({
                 "relation": spec.relation,
                 "rowKind": spec.row_kind,
                 "count": count,
-                "hiddenCount": 0,
+                "hiddenCount": hidden_count,
                 "rows": rows_json,
             }));
         }
     }
     Ok(no_cache_json(json!({
-        "recordKind": record_kind.trim(),
+        "recordKind": kind,
         "recordId": parsed_id.to_string().to_ascii_lowercase(),
         "groups": groups,
     })))
@@ -877,8 +1360,9 @@ pub(super) async fn get_used_by_relation_page(
     Query(qp): Query<HashMap<String, String>>,
     Path((record_kind, record_id, relation)): Path<(String, String, String)>,
 ) -> Result<Response, DomainError> {
-    let specs =
-        used_by_specs_for_kind(record_kind.trim()).ok_or_else(used_by_unknown_kind_error)?;
+    let kind = record_kind.trim();
+    let specs = used_by_specs_for_kind(kind).ok_or_else(used_by_unknown_kind_error)?;
+    let target_table = used_by_target_table(kind).ok_or_else(used_by_unknown_kind_error)?;
     let parsed_id = Uuid::parse_str(record_id.trim()).map_err(|_| {
         DomainError::BadData(
             "The record's ID is missing or is not an ID. Open the record's page again and retry."
@@ -908,38 +1392,38 @@ pub(super) async fn get_used_by_relation_page(
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
 
-    let (count, rows_json) = if let Some(pool) = state.store.pg_pool() {
+    let (count, hidden_count, rows_json) = if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
-        let ids = vec![parsed_id];
-        let count: i64 = sqlx::query_scalar(spec.sql_count)
-            .bind(&ids)
-            .bind(pid)
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-        let rows: Vec<(Uuid, String)> = sqlx::query_as(spec.sql_rows)
-            .bind(&ids)
-            .bind(pid)
-            .bind(limit as i64)
-            .bind(skip as i64)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-        let mapped: Vec<Value> = rows
-            .into_iter()
-            .map(|(id, name)| json!({ "id": id.to_string().to_ascii_lowercase(), "name": name }))
-            .collect();
-        (count, mapped)
+        let caller_props = enrich_props_for_project(pool, &props, &project_id).await?;
+        let service = pg_service_for_read(&state, pool);
+        assert_can_read_used_by_target(
+            &service,
+            target_table,
+            parsed_id,
+            &project_id,
+            &caller_props,
+        )
+        .await?;
+
+        let ctx = UsedByEvalContext {
+            pool,
+            service: &service,
+            project_id: &project_id,
+            pid,
+            caller_props: &caller_props,
+        };
+        let ids = [parsed_id];
+        evaluate_used_by_spec(&ctx, spec, &ids, Some((skip, limit))).await?
     } else {
-        (0, Vec::new())
+        (0, 0, Vec::new())
     };
 
     Ok(no_cache_json(json!({
         "relation": spec.relation,
         "rowKind": spec.row_kind,
         "count": count,
-        "hiddenCount": 0,
+        "hiddenCount": hidden_count,
         "skip": skip,
         "limit": limit,
         "rows": rows_json,
@@ -954,8 +1438,9 @@ pub(super) async fn get_used_by_bulk_summary(
     Path(record_kind): Path<String>,
     body: Bytes,
 ) -> Result<Response, DomainError> {
-    let specs =
-        used_by_specs_for_kind(record_kind.trim()).ok_or_else(used_by_unknown_kind_error)?;
+    let kind = record_kind.trim();
+    let specs = used_by_specs_for_kind(kind).ok_or_else(used_by_unknown_kind_error)?;
+    let target_table = used_by_target_table(kind).ok_or_else(used_by_unknown_kind_error)?;
     let payload = parse_json_object(&body)?;
     let raw_ids = payload
         .get("recordIds")
@@ -988,27 +1473,47 @@ pub(super) async fn get_used_by_bulk_summary(
     assert_authenticated_project_principal(&props, &project_id)?;
 
     let mut groups = Vec::new();
-    if let Some(pool) = state.store.pg_pool() {
+    let record_count = if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        let caller_props = enrich_props_for_project(pool, &props, &project_id).await?;
+        let service = pg_service_for_read(&state, pool);
+        let readable_ids = filter_readable_used_by_targets(
+            &service,
+            target_table,
+            &ids,
+            &project_id,
+            &caller_props,
+        )
+        .await?;
+        let ctx = UsedByEvalContext {
+            pool,
+            service: &service,
+            project_id: &project_id,
+            pid,
+            caller_props: &caller_props,
+        };
         for spec in specs.iter().filter(|s| !s.is_one_record_only) {
-            let count: i64 = sqlx::query_scalar(spec.sql_count)
-                .bind(&ids)
-                .bind(pid)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0);
+            let (count, hidden_count) = if readable_ids.is_empty() {
+                (0, 0)
+            } else {
+                let (c, h, _) = evaluate_used_by_spec(&ctx, spec, &readable_ids, None).await?;
+                (c, h)
+            };
             groups.push(json!({
                 "relation": spec.relation,
                 "rowKind": spec.row_kind,
                 "count": count,
-                "hiddenCount": 0,
+                "hiddenCount": hidden_count,
             }));
         }
-    }
+        readable_ids.len()
+    } else {
+        ids.len()
+    };
     Ok(no_cache_json(json!({
-        "recordKind": record_kind.trim(),
-        "recordCount": ids.len(),
+        "recordKind": kind,
+        "recordCount": record_count,
         "groups": groups,
     })))
 }

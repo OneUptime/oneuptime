@@ -11,8 +11,9 @@ use names_impact::*;
 use team_members::*;
 
 pub(super) use crate::billing_projects;
-pub(super) use crate::hooks::SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE;
+pub(super) use crate::hooks::{ProjectBillingConfig, ProjectHooks, TeamMemberHooks};
 pub(super) use crate::reauthentication;
+pub(super) use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid};
 pub(super) use crate::sign_in_clearing;
 pub(super) use crate::state::{
     CoreDomainState, MemberOnboardingState, ProjectRecord, TeamMemberRecord, UserRecord,
@@ -34,6 +35,7 @@ pub(super) use ou_auth::crypto_tokens::TokenSigningKey;
 pub(super) use ou_auth::invitation_sso_sign_in::{
     sign_expiring_invitation_token, INVITATION_SSO_SIGN_IN_EXPIRY_DAYS,
 };
+pub(super) use ou_billing::BillingSettings;
 pub(super) use ou_cache::LocalCacheBackend;
 pub(super) use ou_config::EnvSource;
 pub(super) use ou_db_pg::server_products::{
@@ -45,8 +47,9 @@ pub(super) use ou_db_pg::unique_constraints::{
     unique_when_required_spec,
 };
 pub(super) use ou_db_pg::{
-    find_column, find_table, quote_ident, quote_table_ident, InteractionProps,
-    PermissionRefresher as _, PermissionScope, PgService, PgServiceConfig, SqlxPgExecutor,
+    find_column, find_table, quote_ident, quote_table_ident, DatabaseRequestType, DbError,
+    DeleteBy, InteractionProps, PermissionRefresher as _, PermissionScope, PgHookRegistry, PgRow,
+    PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor,
 };
 pub(super) use ou_notifications::email_log::EmailAbout;
 pub(super) use ou_notifications::email_senders::{
@@ -61,6 +64,7 @@ pub(super) use ou_notifications::email_settings::{
 pub(super) use ou_notifications::email_store::PgEmailStore;
 pub(super) use ou_notifications::email_templates::EmailRenderSettings;
 pub(super) use ou_notifications::smtp_egress::EgressPolicy;
+pub(super) use ou_schema_ir::PgTableDescriptor;
 pub(super) use ou_workers::executors::sign_in_settings_cleared::{
     LocalSignInSettings, SignInSettingsClearedBy,
 };
@@ -94,6 +98,11 @@ pub const SAVED_SIGN_IN_SETTINGS_OF_PEOPLE_BAD_REQUEST_MESSAGE: &str =
 /// Exact message returned when trying to remove or leave as the last accepted member of a required team.
 pub const LAST_TEAM_MEMBER_ERROR_MESSAGE: &str =
     "This team must have at least one accepted member. Add another member before removing the last one.";
+
+/// Exact message returned when a caller whose delete permission does not reach
+/// every team of the target user in the project attempts to remove them from
+/// the project (`Errors.TeamMemberService.REMOVE_FROM_SOME_TEAMS_ONLY`).
+pub const REMOVE_FROM_SOME_TEAMS_ONLY_MESSAGE: &str = "You can remove this person from only some of their teams, so you can't remove them from the project. Remove them from those teams on their Teams page instead.";
 
 /// Exact message returned when looking up an invitation link by project + email
 /// for an address no longer invited to that project (`INVITATION_NOT_IN_PROJECT_MESSAGE`).
@@ -283,15 +292,163 @@ pub(crate) async fn enforce_team_minimum_member_invariant(
     Ok(())
 }
 
-/// Removes a user from all teams in `project_id`, enforcing SCIM Push Groups
-/// (`TeamMemberService.onBeforeDelete`) and `shouldHaveAtLeastOneMember`,
-/// and runs leave-project cleanup (`#14486` Finding 5, `#14498`) on PostgreSQL.
-pub(crate) async fn remove_user_memberships_in_project(
+/// Returns the shared `PgService` (carrying all community + Enterprise hooks) when wired,
+/// or builds a fallback `PgService` on `pool` with `ProjectHooks` registered so project
+/// deletion always enforces Slack notices, realtime `AccessChange` invalidation, and
+/// post-delete subscription cancellation.
+pub(crate) fn pg_service_for_project_delete(
+    state: &CoreDomainState,
+    pool: &PgPool,
+) -> Arc<PgService> {
+    if let Some(svc) = state.records.as_ref() {
+        return Arc::clone(svc);
+    }
+    let mut registry = PgHookRegistry::new();
+    let hooks = ProjectHooks::with_billing_config(ProjectBillingConfig {
+        billing_enabled: state.config.billing_enabled,
+        billing_settings: BillingSettings {
+            enabled: state.config.billing_enabled,
+            ..BillingSettings::default()
+        },
+        subscription_plans: state.subscription_plans.clone(),
+        billing_provider: state.billing_provider.clone(),
+        cache: state.cache.clone(),
+        pool: Some(pool.clone()),
+        saas_analytics: Arc::clone(&state.saas_analytics),
+        operator_slack: state.config.operator_slack.clone(),
+    });
+    if let Err(err) = registry.register("Project", Arc::new(hooks)) {
+        tracing::warn!(error = %err, "failed to register fallback ProjectHooks");
+    }
+    let cfg = PgServiceConfig {
+        hooks: registry,
+        rbac: RbacEngine::new().with_billing_enabled(state.config.billing_enabled),
+        encryption_secret: state.config.encryption_secret.clone(),
+        ..PgServiceConfig::default()
+    };
+    Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        cfg,
+    ))
+}
+
+/// Returns the shared `PgService` (carrying all community + Enterprise hooks) when wired,
+/// or builds a fallback `PgService` on `pool` with `TeamMemberHooks` registered so
+/// membership deletes always enforce SCIM locks, block-lifting, `shouldHaveAtLeastOneMember`,
+/// permission refresh, and leave-project cleanup.
+pub(super) fn pg_service_for_team_member(state: &CoreDomainState, pool: &PgPool) -> Arc<PgService> {
+    if let Some(svc) = state.records.as_ref() {
+        return Arc::clone(svc);
+    }
+    let mut registry = PgHookRegistry::new();
+    let hooks = TeamMemberHooks::default().with_permissions(state.permissions.clone());
+    if let Err(err) = registry.register("TeamMember", Arc::new(hooks)) {
+        tracing::warn!(error = %err, "failed to register fallback TeamMemberHooks");
+    }
+    let cfg = PgServiceConfig {
+        hooks: registry,
+        rbac: RbacEngine::new().with_billing_enabled(state.config.billing_enabled),
+        encryption_secret: state.config.encryption_secret.clone(),
+        ..PgServiceConfig::default()
+    };
+    Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        cfg,
+    ))
+}
+
+/// Ensures `caller_props` may delete EVERY `TeamMember` row of `target_user_id`
+/// in `project_id` before any membership is removed (`TeamMemberService.assertCallerMayRemoveUserFromProject`).
+async fn assert_caller_may_remove_user_from_project_pg(
+    service: &PgService,
+    tm_table: &'static PgTableDescriptor,
+    project_id: &str,
+    target_user_id: &str,
+    caller_props: &InteractionProps,
+) -> Result<(), DomainError> {
+    if caller_props.is_root || caller_props.is_master_admin {
+        return Ok(());
+    }
+    let mut query = Map::new();
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    query.insert(
+        "userId".to_string(),
+        Value::String(target_user_id.to_string()),
+    );
+
+    // Evaluate caller's delete permissions and record reach (Owned / label scopes / blocks).
+    let mut probe = DeleteBy::new(query.clone(), caller_props.clone());
+    probe.limit = 10_000;
+    let id_select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let removable = service
+        .find_rows_and_hold_delete_to_them(tm_table, &mut probe, &id_select)
+        .await?;
+
+    let mut root_no_hooks = InteractionProps::root();
+    root_no_hooks.ignore_hooks = true;
+    let total = service
+        .count_by(tm_table, query, None, &root_no_hooks, false)
+        .await?
+        .count;
+
+    if (removable.len() as u64) < total {
+        return Err(DomainError::BadData(
+            REMOVE_FROM_SOME_TEAMS_ONLY_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Removes `target_user_id` from all teams in `project_id` on behalf of `props`:
+/// - On PostgreSQL, verifies caller delete reach across every target team/member
+///   (`PermissionScope::Owned` and label scopes) and executes deletion through
+///   `PgService::delete_by` so `TeamMemberHooks` and Enterprise `TeamMemberBillingHooks`
+///   (`TeamMember:SyncSubscriptionSeats`) always run.
+/// - On in-memory stores (unit tests without PostgreSQL), enforces unscoped delete
+///   reach and `shouldHaveAtLeastOneMember` before removing memberships.
+pub(super) async fn remove_user_memberships_for_caller(
     state: &CoreDomainState,
     project_id: &str,
     target_user_id: &str,
-    is_root: bool,
+    props: &InteractionProps,
 ) -> Result<usize, DomainError> {
+    if let Some(pool) = state.store.pg_pool() {
+        let tm_table = find_table("TeamMember").ok_or_else(|| {
+            DomainError::Internal("TeamMember table missing from schema.".to_string())
+        })?;
+        let caller_props = if props.is_root {
+            props.clone()
+        } else {
+            enrich_props_for_project(pool, props, project_id).await?
+        };
+        let service = pg_service_for_team_member(state, pool);
+        assert_caller_may_remove_user_from_project_pg(
+            &service,
+            tm_table,
+            project_id,
+            target_user_id,
+            &caller_props,
+        )
+        .await?;
+
+        let mut query = Map::new();
+        query.insert(
+            "projectId".to_string(),
+            Value::String(project_id.to_string()),
+        );
+        query.insert(
+            "userId".to_string(),
+            Value::String(target_user_id.to_string()),
+        );
+        let mut delete_by = DeleteBy::new(query, caller_props);
+        delete_by.limit = 10_000;
+        let removed = service.delete_by(tm_table, delete_by).await?;
+        return Ok(usize::try_from(removed).unwrap_or(usize::MAX));
+    }
+
     let members = state.store.list_team_members_in_project(project_id).await?;
     let matching: Vec<&TeamMemberRecord> = members
         .iter()
@@ -304,36 +461,28 @@ pub(crate) async fn remove_user_memberships_in_project(
     if matching.is_empty() {
         return Ok(0);
     }
-    if !is_root {
-        if let (Some(pool), Ok(project_uuid)) =
-            (state.store.pg_pool(), Uuid::parse_str(project_id.trim()))
-        {
-            let push_groups_enabled: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS (
-                       SELECT 1 FROM "ProjectSCIM"
-                       WHERE "projectId" = $1
-                         AND "enablePushGroups" = true
-                         AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(project_uuid)
-            .fetch_one(pool)
-            .await
-            .map_err(|err| DomainError::Internal(err.to_string()))?;
-            if push_groups_enabled {
-                return Err(DomainError::BadData(
-                    SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE.to_string(),
-                ));
-            }
+    if !props.is_root && !props.is_master_admin {
+        let has_unscoped_delete = props.tenant_access(project_id).is_some_and(|tp| {
+            let blocked = tp.permissions.iter().any(|p| {
+                p.is_block_row()
+                    && !p.has_labels()
+                    && TEAM_MEMBER_DELETE_PERMISSIONS.contains(&p.permission.as_str())
+            });
+            let unscoped_allow = tp.permissions.iter().any(|p| {
+                p.is_allow_row()
+                    && p.scope != Some(PermissionScope::Owned)
+                    && !p.has_labels()
+                    && TEAM_MEMBER_DELETE_PERMISSIONS.contains(&p.permission.as_str())
+            });
+            !blocked && unscoped_allow
+        });
+        if !has_unscoped_delete {
+            return Err(DomainError::BadData(
+                REMOVE_FROM_SOME_TEAMS_ONLY_MESSAGE.to_string(),
+            ));
         }
     }
     let to_remove: Vec<String> = matching.iter().map(|m| m.id.to_ascii_lowercase()).collect();
-    let team_ids: Vec<String> = matching
-        .iter()
-        .filter(|m| !m.team_id.is_empty())
-        .map(|m| m.team_id.clone())
-        .collect();
-    let had_accepted = matching.iter().any(|m| m.has_accepted_invitation);
     let set: HashSet<String> = to_remove.iter().cloned().collect();
     enforce_team_minimum_member_invariant(state, project_id, &set).await?;
     let mut removed = 0usize;
@@ -342,21 +491,29 @@ pub(crate) async fn remove_user_memberships_in_project(
     }
     if removed > 0 {
         refresh_permissions_of_leaver(state, target_user_id, project_id).await;
-        if let Some(pool) = state.store.pg_pool() {
-            for team_id in &team_ids {
-                crate::project_defaults::end_on_call_time_logs_for_team(
-                    pool,
-                    project_id,
-                    target_user_id,
-                    team_id,
-                )
-                .await;
-            }
-            crate::project_defaults::leave_project(pool, target_user_id, project_id, had_accepted)
-                .await;
-        }
     }
     Ok(removed)
+}
+
+/// Removes a user from all teams in `project_id`, enforcing SCIM Push Groups
+/// (`TeamMemberService.onBeforeDelete`) and `shouldHaveAtLeastOneMember`,
+/// and runs leave-project cleanup (`#14486` Finding 5, `#14498`) on PostgreSQL.
+pub(crate) async fn remove_user_memberships_in_project(
+    state: &CoreDomainState,
+    project_id: &str,
+    target_user_id: &str,
+    is_root: bool,
+) -> Result<usize, DomainError> {
+    let props = if is_root {
+        InteractionProps::root()
+    } else {
+        InteractionProps {
+            is_master_admin: true,
+            tenant_id: Some(project_id.to_string()),
+            ..InteractionProps::default()
+        }
+    };
+    remove_user_memberships_for_caller(state, project_id, target_user_id, &props).await
 }
 
 /// What a member is told who would leave a team while SCIM Push Groups manages the project's

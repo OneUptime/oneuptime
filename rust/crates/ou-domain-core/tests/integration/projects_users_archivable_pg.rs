@@ -1810,3 +1810,647 @@ async fn global_config_sso_sql_paths_never_scan_files_or_clobber_users_and_upser
     assert_eq!(body, json!({ "peopleCount": 0 }));
     Ok(())
 }
+
+/// Regression test for `#16345` (`R2-T2-01`) + broken `UsedBy` SQL (`R2-T2-04`):
+/// - All 6 routes in `projects/names_impact.rs` enforce real model & label RBAC via `PgService`.
+/// - Label-scoped viewers observe accurate `hiddenCount` and `isTakenByUnreadable`, never
+///   learning unreadable Incident titles, StatusPage names, Monitor names, or SLO names.
+/// - Narrowly-scoped API keys (e.g. `ReadLabel` only) are refused on unreadable kinds (`404`/`422`)
+///   and receive `hiddenCount > 0` with empty `rows` for unreadable referring records.
+/// - `ServiceMonitors` (`"MonitorService"`) and `MonitorSlos` (`"ServiceLevelObjectiveMonitor"`)
+///   return real counts and caller-visible rows instead of silently swallowing SQL errors.
+#[tokio::test]
+async fn names_impact_routes_enforce_model_and_label_rbac_and_fix_used_by_sql() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let pid = project_id.to_string();
+    let owner_id = Uuid::new_v4();
+    let viewer_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "requireUniqueNames")
+           VALUES ($1, 1, 'RBAC Names Proj', 'rbac-names-proj', true)"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    for (uid, email, slug) in [
+        (owner_id, "owner-rbac@example.test", "owner-rbac"),
+        (viewer_id, "viewer-rbac@example.test", "viewer-rbac"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isMasterAdmin", "isEmailVerified")
+               VALUES ($1, 1, $2, $3, $3, false, true)"#,
+        )
+        .bind(uid)
+        .bind(email)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+
+    let label_public = Uuid::new_v4();
+    let label_secret = Uuid::new_v4();
+    for (lid, name, slug) in [
+        (label_public, "Public", "public"),
+        (label_secret, "Secret", "secret"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "isArchived")
+               VALUES ($1, 1, $2, $3, $4, '#112233', false)"#,
+        )
+        .bind(lid)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+
+    let ms_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "isArchived", "priority")
+           VALUES ($1, 1, $2, 'Op', 'op', '#00ff00', true, false, 1)"#,
+    )
+    .bind(ms_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let mon_pub_1 = Uuid::new_v4();
+    let mon_pub_2 = Uuid::new_v4();
+    let mon_mixed_pub = Uuid::new_v4();
+    let mon_mixed_sec = Uuid::new_v4();
+    let mon_sec_1 = Uuid::new_v4();
+    let mon_sec_2 = Uuid::new_v4();
+    for (mid, name, slug, label_id) in [
+        (mon_pub_1, "Shared Public", "shared-pub-1", label_public),
+        (
+            mon_pub_2,
+            "  shared   public ",
+            "shared-pub-2",
+            label_public,
+        ),
+        (mon_mixed_pub, "Mixed Twin", "mixed-pub", label_public),
+        (mon_mixed_sec, "mixed twin", "mixed-sec", label_secret),
+        (mon_sec_1, "Secret Twin", "sec-twin-1", label_secret),
+        (mon_sec_2, "secret twin", "sec-twin-2", label_secret),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+               VALUES ($1, 1, $2, $3, $4, 'API', $5)"#,
+        )
+        .bind(mid)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .bind(ms_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#)
+            .bind(mid)
+            .bind(label_id)
+            .execute(&pool)
+            .await?;
+    }
+
+    let sp_public = Uuid::new_v4();
+    let sp_secret = Uuid::new_v4();
+    let sp_secret_dup = Uuid::new_v4();
+    for (spid, name, slug, label_id) in [
+        (sp_public, "Public Status", "public-sp", label_public),
+        (
+            sp_secret,
+            "Confidential Status",
+            "secret-sp-1",
+            label_secret,
+        ),
+        (
+            sp_secret_dup,
+            "confidential status",
+            "secret-sp-2",
+            label_secret,
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(spid)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "StatusPageLabel" ("statusPageId", "labelId") VALUES ($1, $2)"#)
+            .bind(spid)
+            .bind(label_id)
+            .execute(&pool)
+            .await?;
+    }
+    for (spid, display) in [(sp_public, "Public Res"), (sp_secret, "Secret Res")] {
+        sqlx::query(
+            r#"INSERT INTO "StatusPageResource" ("_id", "version", "projectId", "statusPageId", "monitorId", "displayName", "order")
+               VALUES ($1, 1, $2, $3, $4, $5, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(spid)
+        .bind(mon_pub_1)
+        .bind(display)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Seed Service + MonitorService join rows (proving R2-T2-04 fix + label RBAC)
+    let svc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "isArchived")
+           VALUES ($1, 1, $2, 'Payments', 'payments', false)"#,
+    )
+    .bind(svc_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    for mid in [mon_pub_1, mon_mixed_sec] {
+        sqlx::query(r#"INSERT INTO "MonitorService" ("monitorId", "serviceId") VALUES ($1, $2)"#)
+            .bind(mid)
+            .bind(svc_id)
+            .execute(&pool)
+            .await?;
+    }
+
+    // Seed SLO + ServiceLevelObjectiveMonitor join row (proving R2-T2-04 fix)
+    let slo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjective" ("_id", "version", "projectId", "name", "slug",
+               "atRiskThresholdPercentage", "deploymentsAllowed", "isArchived", "isEnabled",
+               "multiMonitorMode", "sliType", "sloStatus", "targetPercentage", "windowDays", "windowType")
+           VALUES ($1, 1, $2, 'Checkout SLO', 'checkout-slo', 10.0, true, false, true, 'All', 'MonitorAvailability', 'Healthy', 99.9, 30, 'Rolling')"#,
+    )
+    .bind(slo_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId") VALUES ($1, $2)"#,
+    )
+    .bind(slo_id)
+    .bind(mon_pub_1)
+    .execute(&pool)
+    .await?;
+
+    // Seed Incident with confidential title under label_secret
+    let inc_state = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState")
+           VALUES ($1, 1, $2, 'Created', 'created', '#ff0000', 1, true)"#,
+    )
+    .bind(inc_state)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let inc_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let inc_secret = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+           VALUES ($1, 1, $2, 'CEO Confidential Breach', 'ceo-breach', $3, $4)"#,
+    )
+    .bind(inc_secret)
+    .bind(project_id)
+    .bind(inc_state)
+    .bind(inc_sev)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
+        .bind(inc_secret)
+        .bind(label_secret)
+        .execute(&pool)
+        .await?;
+
+    // Wire auth: Owner, Label-scoped Viewer, and ReadLabel-only API Key
+    let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: pid.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_global_permissions(
+        owner_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![pid.clone()],
+            global_permissions: vec!["CurrentUser".into(), "User".into()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        owner_id.to_string(),
+        &pid,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+
+    let pub_label_str = label_public.to_string();
+    resolver.set_user_global_permissions(
+        viewer_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![pid.clone()],
+            global_permissions: vec!["CurrentUser".into(), "User".into()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        viewer_id.to_string(),
+        &pid,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectUser"),
+                UserPermission::allow("ReadProjectLabel"),
+                UserPermission::allow("ReadService"),
+                UserPermission::allow("ReadProjectMonitor")
+                    .with_labels(vec![pub_label_str.clone()]),
+                UserPermission::allow("ReadProjectStatusPage")
+                    .with_labels(vec![pub_label_str.clone()]),
+                UserPermission::allow("ReadProjectIncident").with_labels(vec![pub_label_str]),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+
+    let api_key_uuid = Uuid::new_v4();
+    resolver.add_project_api_key(
+        api_key_uuid,
+        &pid,
+        Uuid::new_v4().to_string(),
+        "ReadLabelOnlyKey",
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ReadProjectLabel")],
+            is_sso_sign_in_awaited: false,
+        },
+        false,
+    );
+
+    let owner_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: owner_id.to_string(),
+        session_id: Some("sess-owner-rbac".into()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let viewer_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: viewer_id.to_string(),
+        session_id: Some("sess-viewer-rbac".into()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENCRYPTION_SECRET));
+    let state =
+        CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), resolver, store);
+    let app = build_router(Arc::new(state));
+
+    let send_api_key = |method: Method, uri: &str, body: Option<Value>| {
+        let app = app.clone();
+        let pid = pid.clone();
+        let key = api_key_uuid.to_string();
+        let uri = uri.to_string();
+        async move {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(&uri)
+                .header("apikey", key)
+                .header(HEADER_PROJECT_ID, pid);
+            let req = if let Some(v) = body {
+                builder = builder.header("content-type", "application/json");
+                builder.body(Body::from(serde_json::to_vec(&v)?))?
+            } else {
+                builder.body(Body::empty())?
+            };
+            let resp = app.oneshot(req).await?;
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            let val: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            Ok::<_, Box<dyn std::error::Error>>((status, val))
+        }
+    };
+
+    // 1. GET /api/used-by/monitor/{mon_pub_1}: Owner sees all (including MonitorSlos!),
+    //    label_viewer gets hiddenCount = 1 for StatusPage and hiddenCount = 1 for MonitorSlos.
+    let (st, owner_used) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/used-by/monitor/{mon_pub_1}"),
+        Some(&owner_jwt),
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{owner_used}");
+    let owner_sp = owner_used["groups"]
+        .as_array()
+        .and_then(|g| g.iter().find(|x| x["relation"] == "MonitorStatusPages"))
+        .ok_or("owner MonitorStatusPages")?;
+    assert_eq!(owner_sp["count"], 2);
+    assert_eq!(owner_sp["hiddenCount"], 0);
+    let owner_slo = owner_used["groups"]
+        .as_array()
+        .and_then(|g| g.iter().find(|x| x["relation"] == "MonitorSlos"))
+        .ok_or("owner MonitorSlos")?;
+    assert_eq!(
+        owner_slo["count"], 1,
+        "MonitorSlos SQL must join ServiceLevelObjectiveMonitor"
+    );
+    assert_eq!(owner_slo["rows"][0]["id"], slo_id.to_string());
+    assert_eq!(owner_slo["rows"][0]["name"], "Checkout SLO");
+
+    let (st, viewer_used) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/used-by/monitor/{mon_pub_1}"),
+        Some(&viewer_jwt),
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{viewer_used}");
+    let viewer_used_text = viewer_used.to_string();
+    assert!(
+        !viewer_used_text.contains("Confidential Status"),
+        "{viewer_used}"
+    );
+    assert!(!viewer_used_text.contains("Checkout SLO"), "{viewer_used}");
+    let viewer_sp = viewer_used["groups"]
+        .as_array()
+        .and_then(|g| g.iter().find(|x| x["relation"] == "MonitorStatusPages"))
+        .ok_or("viewer MonitorStatusPages")?;
+    assert_eq!(viewer_sp["count"], 1);
+    assert_eq!(viewer_sp["hiddenCount"], 1);
+    assert_eq!(viewer_sp["rows"].as_array().map(Vec::len), Some(1));
+    assert_eq!(viewer_sp["rows"][0]["id"], sp_public.to_string());
+    let viewer_slo = viewer_used["groups"]
+        .as_array()
+        .and_then(|g| g.iter().find(|x| x["relation"] == "MonitorSlos"))
+        .ok_or("viewer MonitorSlos")?;
+    assert_eq!(viewer_slo["count"], 0);
+    assert_eq!(viewer_slo["hiddenCount"], 1);
+    assert_eq!(viewer_slo["rows"].as_array().map(Vec::len), Some(0));
+
+    // Unreadable target monitor -> 404 for both label_viewer and ReadLabel-only API key
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/used-by/monitor/{mon_mixed_sec}"),
+        Some(&viewer_jwt),
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = send_api_key(
+        Method::GET,
+        &format!("/api/used-by/monitor/{mon_pub_1}"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 2. GET /api/used-by/monitor/{mon_pub_1}/MonitorStatusPages respects label RBAC
+    let (st, viewer_page) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/used-by/monitor/{mon_pub_1}/MonitorStatusPages?skip=0&limit=10"),
+        Some(&viewer_jwt),
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{viewer_page}");
+    assert_eq!(viewer_page["count"], 1);
+    assert_eq!(viewer_page["hiddenCount"], 1);
+    assert_eq!(viewer_page["rows"].as_array().map(Vec::len), Some(1));
+    assert_eq!(viewer_page["rows"][0]["id"], sp_public.to_string());
+
+    // 3. POST /api/used-by/monitor bulk summary counts only caller-readable target monitors
+    let (st, viewer_bulk) = send_json(
+        &app,
+        Method::POST,
+        "/api/used-by/monitor",
+        Some(&viewer_jwt),
+        Some(&pid),
+        Some(json!({ "recordIds": [mon_pub_1.to_string(), mon_mixed_sec.to_string()] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{viewer_bulk}");
+    assert_eq!(viewer_bulk["recordCount"], 1);
+    let bulk_sp = viewer_bulk["groups"]
+        .as_array()
+        .and_then(|g| g.iter().find(|x| x["relation"] == "MonitorStatusPages"))
+        .ok_or("bulk MonitorStatusPages")?;
+    assert_eq!(bulk_sp["count"], 1);
+    assert_eq!(bulk_sp["hiddenCount"], 1);
+
+    let (st, key_bulk) = send_api_key(
+        Method::POST,
+        "/api/used-by/monitor",
+        Some(json!({ "recordIds": [mon_pub_1.to_string()] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{key_bulk}");
+    assert_eq!(key_bulk["recordCount"], 0);
+
+    // 4. GET /api/used-by/service/{svc_id}: ServiceMonitors joins MonitorService + enforces label RBAC
+    let (st, owner_svc) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/used-by/service/{svc_id}"),
+        Some(&owner_jwt),
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{owner_svc}");
+    let owner_sm = owner_svc["groups"]
+        .as_array()
+        .and_then(|g| g.iter().find(|x| x["relation"] == "ServiceMonitors"))
+        .ok_or("owner ServiceMonitors")?;
+    assert_eq!(
+        owner_sm["count"], 2,
+        "ServiceMonitors SQL must join MonitorService"
+    );
+    assert_eq!(owner_sm["hiddenCount"], 0);
+
+    let (st, viewer_svc) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/used-by/service/{svc_id}"),
+        Some(&viewer_jwt),
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{viewer_svc}");
+    let viewer_sm = viewer_svc["groups"]
+        .as_array()
+        .and_then(|g| g.iter().find(|x| x["relation"] == "ServiceMonitors"))
+        .ok_or("viewer ServiceMonitors")?;
+    assert_eq!(viewer_sm["count"], 1);
+    assert_eq!(viewer_sm["hiddenCount"], 1);
+    assert_eq!(viewer_sm["rows"][0]["id"], mon_pub_1.to_string());
+
+    // 5. GET /api/used-by/label/{label_secret} as ReadLabel-only API key: NEVER leaks private Incident title
+    let (st, key_lbl) = send_api_key(
+        Method::GET,
+        &format!("/api/used-by/label/{label_secret}"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{key_lbl}");
+    assert!(
+        !key_lbl.to_string().contains("CEO Confidential Breach"),
+        "{key_lbl}"
+    );
+    let lbl_inc = key_lbl["groups"]
+        .as_array()
+        .and_then(|g| g.iter().find(|x| x["relation"] == "LabelIncidents"))
+        .ok_or("LabelIncidents")?;
+    assert_eq!(lbl_inc["count"], 0);
+    assert_eq!(lbl_inc["hiddenCount"], 1);
+    assert_eq!(lbl_inc["rows"].as_array().map(Vec::len), Some(0));
+
+    // 6. GET /api/unique-names/check: API key lacking ReadMonitor gets 422;
+    //    label_viewer checking unreadable monitor gets isTakenByUnreadable = true when required,
+    //    false when not required, and never sees takenBy.
+    let (st, _) = send_api_key(
+        Method::GET,
+        "/api/unique-names/check?tableName=Monitor&name=Shared%20Public",
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st, chk_unreadable_req) = send_json(
+        &app,
+        Method::GET,
+        "/api/unique-names/check?tableName=Monitor&name=Secret%20Twin",
+        Some(&viewer_jwt),
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{chk_unreadable_req}");
+    assert_eq!(chk_unreadable_req["isRequired"], json!(true));
+    assert!(chk_unreadable_req["takenBy"].is_null());
+    assert_eq!(chk_unreadable_req["isTakenByUnreadable"], json!(true));
+
+    sqlx::query(r#"UPDATE "Project" SET "requireUniqueNames" = false WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let (st, chk_unreadable_opt) = send_json(
+        &app,
+        Method::GET,
+        "/api/unique-names/check?tableName=Monitor&name=Secret%20Twin",
+        Some(&viewer_jwt),
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{chk_unreadable_opt}");
+    assert_eq!(chk_unreadable_opt["isRequired"], json!(false));
+    assert!(chk_unreadable_opt["takenBy"].is_null());
+    assert_eq!(chk_unreadable_opt["isTakenByUnreadable"], json!(false));
+    sqlx::query(r#"UPDATE "Project" SET "requireUniqueNames" = true WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+    let (st, chk_readable) = send_json(
+        &app,
+        Method::GET,
+        "/api/unique-names/check?tableName=Monitor&name=Shared%20Public",
+        Some(&viewer_jwt),
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{chk_readable}");
+    assert_eq!(chk_readable["takenBy"]["id"], json!(mon_pub_1.to_string()));
+    assert_eq!(chk_readable["isTakenByUnreadable"], json!(false));
+
+    // 7. GET /api/unique-names/duplicates: skips unreadable tables and omits unreadable records
+    let (st, key_dups) = send_api_key(Method::GET, "/api/unique-names/duplicates", None).await?;
+    assert_eq!(st, StatusCode::OK, "{key_dups}");
+    assert_eq!(key_dups["kinds"], json!([]));
+
+    let (st, viewer_dups) = send_json(
+        &app,
+        Method::GET,
+        "/api/unique-names/duplicates",
+        Some(&viewer_jwt),
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{viewer_dups}");
+    let viewer_dups_text = viewer_dups.to_string();
+    assert!(!viewer_dups_text.contains("Secret Twin"), "{viewer_dups}");
+    assert!(
+        !viewer_dups_text.contains("Confidential Status"),
+        "{viewer_dups}"
+    );
+    assert!(
+        !viewer_dups_text.contains(&mon_mixed_sec.to_string()),
+        "{viewer_dups}"
+    );
+    assert!(
+        viewer_dups_text.contains(&mon_pub_1.to_string()),
+        "{viewer_dups}"
+    );
+    assert!(
+        viewer_dups_text.contains(&mon_mixed_pub.to_string()),
+        "{viewer_dups}"
+    );
+
+    // 8. GET /api/shared-names/{kind}: refuses unreadable kind (422) and hides singleton twins
+    let (st, _) = send_api_key(Method::GET, "/api/shared-names/Monitor", None).await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    let (st, _) = send_api_key(Method::GET, "/api/shared-names/team", None).await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st, viewer_shared) = send_json(
+        &app,
+        Method::GET,
+        "/api/shared-names/Monitor",
+        Some(&viewer_jwt),
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{viewer_shared}");
+    let groups = viewer_shared["groups"].as_array().ok_or("groups array")?;
+    assert_eq!(
+        groups.len(),
+        1,
+        "only the 2-readable-record twin group should appear: {viewer_shared}"
+    );
+    let g0_text = groups[0].to_string();
+    assert!(g0_text.contains(&mon_pub_1.to_string()));
+    assert!(g0_text.contains(&mon_pub_2.to_string()));
+    assert!(!viewer_shared
+        .to_string()
+        .contains(&mon_mixed_pub.to_string()));
+    assert!(!viewer_shared.to_string().contains(&mon_sec_1.to_string()));
+
+    Ok(())
+}

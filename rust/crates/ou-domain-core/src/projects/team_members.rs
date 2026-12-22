@@ -1420,14 +1420,17 @@ pub(super) async fn remove_user_from_project(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_authenticated_user(&props)?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        TEAM_MEMBER_DELETE_PERMISSIONS,
-        "You do not have permission to remove users from this project.",
-    )?;
+    if state.store.pg_pool().is_none() {
+        assert_permitted_in_project(
+            &props,
+            &project_id,
+            TEAM_MEMBER_DELETE_PERMISSIONS,
+            "You do not have permission to remove users from this project.",
+        )?;
+    }
 
     let user_id_raw = payload
         .get("userId")
@@ -1435,7 +1438,7 @@ pub(super) async fn remove_user_from_project(
         .ok_or_else(|| DomainError::BadData("userId is required.".to_string()))?;
     let target_uid = parse_uuid(user_id_raw, "Invalid userId.")?;
     let removed =
-        remove_user_memberships_in_project(&state, &project_id, &target_uid, props.is_root).await?;
+        remove_user_memberships_for_caller(&state, &project_id, &target_uid, &props).await?;
     Ok(Json(json!({
         "projectId": project_id,
         "userId": target_uid,
@@ -1469,33 +1472,26 @@ pub(super) async fn leave_team(
             "You can only leave your own team membership.".to_string(),
         ));
     }
-    if let Some(pool) = state.store.pg_pool() {
-        assert_may_leave_team(&state, pool, &headers, qp, &props, &member).await?;
-    }
 
     let mut set = HashSet::new();
     set.insert(member.id.to_ascii_lowercase());
-    enforce_team_minimum_member_invariant(&state, &member.project_id, &set).await?;
-    let deleted = state.store.delete_team_member(&member.id).await?;
-    if deleted {
-        refresh_permissions_of_leaver(&state, &caller_id, &member.project_id).await;
-        if let Some(pool) = state.store.pg_pool() {
-            if !member.team_id.is_empty() {
-                crate::project_defaults::end_on_call_time_logs_for_team(
-                    pool,
-                    &member.project_id,
-                    &caller_id,
-                    &member.team_id,
-                )
-                .await;
-            }
-            crate::project_defaults::leave_project(
-                pool,
-                &caller_id,
-                &member.project_id,
-                member.has_accepted_invitation,
-            )
-            .await;
+    if let Some(pool) = state.store.pg_pool() {
+        assert_may_leave_team(&state, pool, &headers, qp, &props, &member).await?;
+        enforce_team_minimum_member_invariant(&state, &member.project_id, &set).await?;
+        let service = pg_service_for_team_member(&state, pool);
+        let tm_table = find_table("TeamMember").ok_or_else(|| {
+            DomainError::Internal("TeamMember table missing from schema.".to_string())
+        })?;
+        let member_uuid = Uuid::parse_str(&member.id)
+            .map_err(|_| DomainError::BadData("Invalid team member ID.".to_string()))?;
+        service
+            .delete_one_by_id(tm_table, member_uuid, false, &InteractionProps::root())
+            .await?;
+    } else {
+        enforce_team_minimum_member_invariant(&state, &member.project_id, &set).await?;
+        let deleted = state.store.delete_team_member(&member.id).await?;
+        if deleted {
+            refresh_permissions_of_leaver(&state, &caller_id, &member.project_id).await;
         }
     }
     Ok(Json(json!({

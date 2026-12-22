@@ -93,6 +93,23 @@ impl ProjectHooks {
         self
     }
 
+    pub(super) async fn announce_deleted_projects(&self, deleted_ids: &[Uuid]) {
+        for id in deleted_ids {
+            let project_id = id.to_string();
+            self.access_changes
+                .announce(AccessChange::ProjectBlockChanged {
+                    project_id: project_id.clone(),
+                })
+                .await;
+            self.access_changes
+                .announce(AccessChange::PermissionsChanged {
+                    user_id: None,
+                    project_id: Some(project_id),
+                })
+                .await;
+        }
+    }
+
     pub(super) async fn cancel_deleted_project_subscriptions(
         &self,
         on_delete: &mut OnDelete,
@@ -1116,8 +1133,9 @@ impl ModelHooks for ProjectHooks {
         }
     }
 
-    /// Cancels flat-fee and metered subscriptions for deleted projects, logging
-    /// any provider errors non-fatally so project deletion never gets stuck
+    /// Announces realtime access invalidation and cancels flat-fee and metered
+    /// subscriptions for deleted projects, logging any provider errors
+    /// non-fatally so project deletion never gets stuck
     /// (`ProjectService.onDeleteSuccess`).
     async fn on_delete_success(
         &self,
@@ -1125,6 +1143,7 @@ impl ModelHooks for ProjectHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        self.announce_deleted_projects(deleted_ids).await;
         self.cancel_deleted_project_subscriptions(on_delete, deleted_ids)
             .await;
         Ok(())
@@ -1136,6 +1155,7 @@ impl ModelHooks for ProjectHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        self.announce_deleted_projects(deleted_ids).await;
         self.cancel_deleted_project_subscriptions(on_delete, deleted_ids)
             .await;
         Ok(())
