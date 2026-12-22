@@ -11,8 +11,9 @@ use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::routing::post;
 use axum::{Json as AxumJson, Router};
 use bytes::Bytes;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use http_body_util::BodyExt;
+use ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
 use ou_base_api::{
     AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
 };
@@ -77,6 +78,7 @@ use ou_domain_core::{
 };
 use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::slack::SlackClient;
+use ou_security::ManualClock;
 use ou_testkit::or_skip;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -1772,6 +1774,9 @@ async fn projects_companion_names_impact_and_team_members_routes_work_end_to_end
     });
 
     let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let start_ms = u64::try_from(Utc::now().timestamp_millis().max(0)).unwrap_or(1_767_225_600_000);
+    let impact_clock = Arc::new(ManualClock::new(start_ms));
+    let impact_cache = Arc::new(LocalCacheBackend::new(100));
     let mut state = CoreDomainState::with_in_memory_providers(
         CoreDomainConfig {
             encryption_secret: ENC_SECRET.to_string(),
@@ -1781,6 +1786,8 @@ async fn projects_companion_names_impact_and_team_members_routes_work_end_to_end
         auth.clone(),
         store,
     );
+    state.clock = impact_clock.clone();
+    state.cache = Some(impact_cache.clone());
     state.server_products_env = "monitors,logs,traces,metrics,profiles".to_string();
     let app = build_router(Arc::new(state));
     let pid_str = project_id.to_string();
@@ -2082,7 +2089,112 @@ async fn projects_companion_names_impact_and_team_members_routes_work_end_to_end
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert!(impact.get("telemetryDelayed").is_some());
+    assert!(impact["telemetryDelayed"].is_null());
+    assert!(impact["notificationsDelayed"].is_null());
+    assert!(impact["monitorsCheckedLate"].is_null());
+
+    // Seed real open InstanceHealthFindingPeriod rows + live ClickHouse insert backpressure
+    // in cache; verify 5-second TTL caching, real degraded timestamps, and recovery.
+    let now_dt = DateTime::from_timestamp_millis(i64::try_from(start_ms).unwrap_or(0))
+        .ok_or("valid start_ms")?;
+    let notif_opened = now_dt - ChronoDuration::minutes(7);
+    let mon_opened = now_dt - ChronoDuration::minutes(3);
+    let seen_at = now_dt - ChronoDuration::minutes(1);
+    for (finding_key, finding_id, opened_at) in [
+        (
+            "queue-backlog-WorkerCritical",
+            "queue-backlog",
+            notif_opened,
+        ),
+        ("queue-backlog-MonitorIngest", "queue-backlog", mon_opened),
+    ] {
+        let finding = json!({ "id": finding_key, "level": "fix" });
+        sqlx::query(
+            r#"INSERT INTO "InstanceHealthFindingPeriod"
+               ("_id", "version", "findingKey", "findingId", "level", "lastLevel",
+                "openedAt", "lastSeenAt", "checkCount", "worstFinding", "lastFinding")
+               VALUES ($1, 1, $2, $3, 'fix', 'fix', $4, $5, 2, $6, $6)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(finding_key)
+        .bind(finding_id)
+        .bind(opened_at)
+        .bind(seen_at)
+        .bind(&finding)
+        .execute(pool)
+        .await?;
+    }
+    impact_cache
+        .set(
+            INSERT_BACKPRESSURE_KEY,
+            "1".to_string(),
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+    // Before 5s TTL expires, cached healthy result is served.
+    impact_clock.advance_ms(2_000);
+    let (st, cached_impact) = req_json(
+        &app,
+        Method::GET,
+        "/project-server-impact",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(cached_impact["telemetryDelayed"].is_null());
+    assert!(cached_impact["notificationsDelayed"].is_null());
+    assert!(cached_impact["monitorsCheckedLate"].is_null());
+
+    // After 5s TTL expires, all three degraded areas report exact ISO-8601 `since` timestamps.
+    impact_clock.advance_ms(4_000);
+    let after_ttl_dt =
+        DateTime::from_timestamp_millis(i64::try_from(start_ms.saturating_add(6_000)).unwrap_or(0))
+            .ok_or("valid after_ttl")?;
+    let fmt_iso = |dt: DateTime<Utc>| dt.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let (st, degraded_impact) = req_json(
+        &app,
+        Method::GET,
+        "/project-server-impact",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "degraded impact: {degraded_impact}");
+    assert_eq!(
+        degraded_impact["telemetryDelayed"]["since"],
+        fmt_iso(after_ttl_dt)
+    );
+    assert_eq!(
+        degraded_impact["notificationsDelayed"]["since"],
+        fmt_iso(notif_opened)
+    );
+    assert_eq!(
+        degraded_impact["monitorsCheckedLate"]["since"],
+        fmt_iso(mon_opened)
+    );
+
+    // Clear backpressure + close periods + expire TTL -> returns all null again.
+    impact_cache.delete(INSERT_BACKPRESSURE_KEY).await?;
+    sqlx::query(r#"UPDATE "InstanceHealthFindingPeriod" SET "closedAt" = NOW()"#)
+        .execute(pool)
+        .await?;
+    impact_clock.advance_ms(6_000);
+    let (st, cleared_impact) = req_json(
+        &app,
+        Method::GET,
+        "/project-server-impact",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "cleared impact: {cleared_impact}");
+    assert!(cleared_impact["telemetryDelayed"].is_null());
+    assert!(cleared_impact["notificationsDelayed"].is_null());
+    assert!(cleared_impact["monitorsCheckedLate"].is_null());
 
     // team-member/search-members (PG) & invite-suggestions (PG + server accounts)
     let (st, search) = req_json(
@@ -3425,6 +3537,416 @@ async fn users_pg_channels_push_custom_channels_admin_and_billing_delete_cover_d
     Ok(())
 }
 
+struct UsedBySeedIds {
+    project_id: Uuid,
+    mon_status_id: Uuid,
+    mon_id: Uuid,
+    sp_id: Uuid,
+    team_id: Uuid,
+    label_id: Uuid,
+    svc_id: Uuid,
+    pol_id: Uuid,
+    sched_id: Uuid,
+    grp_id: Uuid,
+    slo_id: Uuid,
+}
+
+async fn seed_extended_used_by_graph(
+    pool: &PgPool,
+    ids: &UsedBySeedIds,
+) -> TestResult<(Uuid, Uuid)> {
+    // Enable status page incident + maintenance display flags on primary status page.
+    sqlx::query(
+        r#"UPDATE "StatusPage"
+           SET "showIncidentsOnStatusPage" = true,
+               "showScheduledMaintenanceEventsOnStatusPage" = true
+           WHERE "_id" = $1"#,
+    )
+    .bind(ids.sp_id)
+    .execute(pool)
+    .await?;
+
+    // Second status page linked ONLY via MonitorGroup (proving transitive MonitorStatusPages)
+    // and WITHOUT `label_id` (proving label-scoped hiddenCount == 1).
+    let sp2_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "isArchived",
+               "isOwnerNotifiedOfResourceCreation", "requireSsoForLogin",
+               "showAnnouncementHistoryInDays", "showIncidentHistoryInDays", "showScheduledEventHistoryInDays")
+           VALUES ($1, 1, $2, 'Private Group SP', 'private-group-sp', false, false, false, 14, 14, 14)"#,
+    )
+    .bind(sp2_id)
+    .bind(ids.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroupResource" ("_id", "version", "projectId", "monitorGroupId", "monitorId")
+           VALUES ($1, 1, $2, $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(ids.project_id)
+    .bind(ids.grp_id)
+    .bind(ids.mon_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" ("_id", "version", "projectId", "statusPageId", "monitorGroupId", "displayName", "order")
+           VALUES ($1, 1, $2, $3, $4, 'Group Resource', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(ids.project_id)
+    .bind(sp2_id)
+    .bind(ids.grp_id)
+    .execute(pool)
+    .await?;
+
+    // Dependent monitor whose monitorSteps also references `pol_id` (proving MonitorDependents + OnCallPolicyMonitors).
+    let dep_mon_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+               "monitorSteps", "disableActiveMonitoring", "disableActiveMonitoringBecauseOfManualIncident",
+               "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", "isArchived",
+               "isOwnerNotifiedOfResourceCreation", "keepMonitoringDuringIncidents", "keepResponseContent")
+           VALUES ($1, 1, $2, 'Downstream Mon', 'downstream-mon', 'Website', $3, $4, true, false, false, false, false, true, false)"#,
+    )
+    .bind(dep_mon_id)
+    .bind(ids.project_id)
+    .bind(ids.mon_status_id)
+    .bind(json!({ "onCallPolicies": [ids.pol_id.to_string()] }))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorDependency" ("monitorId", "dependsOnMonitorId") VALUES ($1, $2)"#,
+    )
+    .bind(dep_mon_id)
+    .bind(ids.mon_id)
+    .execute(pool)
+    .await?;
+
+    // Scheduled maintenance: one upcoming (counted) and one ended (must NOT be counted).
+    let sm_sched_state = Uuid::new_v4();
+    let sm_ended_state = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isScheduledState", "isEndedState")
+           VALUES ($1, 1, $3, 'Scheduled', 'sm-sched', '#0000ff', 1, true, false),
+                  ($2, 1, $3, 'Ended', 'sm-ended', '#00ff00', 3, false, true)"#,
+    )
+    .bind(sm_sched_state)
+    .bind(sm_ended_state)
+    .bind(ids.project_id)
+    .execute(pool)
+    .await?;
+    let sm_upcoming = Uuid::new_v4();
+    let sm_ended = Uuid::new_v4();
+    let starts = Utc::now() + ChronoDuration::hours(2);
+    let ends = Utc::now() + ChronoDuration::hours(3);
+    for (sm_id, title, slug, state_id) in [
+        (sm_upcoming, "DB Upgrade", "db-upgrade", sm_sched_state),
+        (sm_ended, "Old Maint", "old-maint", sm_ended_state),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance" ("_id", "version", "projectId", "title", "slug",
+                   "currentScheduledMaintenanceStateId", "startsAt", "endsAt", "isVisibleOnStatusPage")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, true)"#,
+        )
+        .bind(sm_id)
+        .bind(ids.project_id)
+        .bind(title)
+        .bind(slug)
+        .bind(state_id)
+        .bind(starts)
+        .bind(ends)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceMonitor" ("scheduledMaintenanceId", "monitorId") VALUES ($1, $2)"#,
+        )
+        .bind(sm_id)
+        .bind(ids.mon_id)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceStatusPage" ("scheduledMaintenanceId", "statusPageId") VALUES ($1, $2)"#,
+        )
+        .bind(sm_id)
+        .bind(ids.sp_id)
+        .execute(pool)
+        .await?;
+    }
+
+    // Open vs resolved incident on `mon_id` (proving StatusPageOpenIncidents + bulk isOneRecordOnly).
+    let inc_open_state = Uuid::new_v4();
+    let inc_res_state = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $3, 'Investigating', 'inv', '#ff0000', 1, true, false),
+                  ($2, 1, $3, 'Resolved', 'res', '#00ff00', 3, false, true)"#,
+    )
+    .bind(inc_open_state)
+    .bind(inc_res_state)
+    .bind(ids.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(ids.project_id)
+    .execute(pool)
+    .await?;
+    for (title, slug, state_id) in [
+        ("API Outage", "api-outage", inc_open_state),
+        ("Old Outage", "old-outage", inc_res_state),
+    ] {
+        let inc_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+                   "currentIncidentStateId", "incidentSeverityId", "isVisibleOnStatusPage", "isPrivate")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, true, false)"#,
+        )
+        .bind(inc_id)
+        .bind(ids.project_id)
+        .bind(title)
+        .bind(slug)
+        .bind(state_id)
+        .bind(inc_sev)
+        .execute(pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+            .bind(inc_id)
+            .bind(ids.mon_id)
+            .execute(pool)
+            .await?;
+    }
+
+    // MonitorRules family (3 distinct rule tables, including off rule + dynamic triggerEntityType).
+    let grp_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentGroupingRule" ("_id", "version", "projectId", "name", "isEnabled")
+           VALUES ($1, 1, $2, 'Group API', false)"#,
+    )
+    .bind(grp_rule_id)
+    .bind(ids.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentGroupingRuleMonitor" ("incidentGroupingRuleId", "monitorId") VALUES ($1, $2)"#,
+    )
+    .bind(grp_rule_id)
+    .bind(ids.mon_id)
+    .execute(pool)
+    .await?;
+    let ai_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationRule" ("_id", "version", "projectId", "name", "triggerEntityType", "isEnabled")
+           VALUES ($1, 1, $2, 'Restart API', 'Alert', true)"#,
+    )
+    .bind(ai_rule_id)
+    .bind(ids.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationRuleMonitor" ("autoRemediationRuleId", "monitorId") VALUES ($1, $2)"#,
+    )
+    .bind(ai_rule_id)
+    .bind(ids.mon_id)
+    .execute(pool)
+    .await?;
+    let rb_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "RunbookRule" ("_id", "version", "projectId", "name", "triggerEntityType", "isEnabled")
+           VALUES ($1, 1, $2, 'Drain Nodes', 'ScheduledMaintenance', true)"#,
+    )
+    .bind(rb_rule_id)
+    .bind(ids.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "RunbookRuleMonitor" ("runbookRuleId", "monitorId") VALUES ($1, $2)"#,
+    )
+    .bind(rb_rule_id)
+    .bind(ids.mon_id)
+    .execute(pool)
+    .await?;
+
+    // MonitorTemplates + OnCallPolicyOther (IncidentTemplate) + OnCallPolicyRules (IncidentOnCallRule).
+    let tpl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentTemplate" ("_id", "version", "projectId", "title", "templateName", "templateDescription", "slug")
+           VALUES ($1, 1, $2, 'Failover Title', 'DB Failover', 'Steps', 'db-failover')"#,
+    )
+    .bind(tpl_id)
+    .bind(ids.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentTemplateMonitor" ("incidentTemplateId", "monitorId") VALUES ($1, $2)"#,
+    )
+    .bind(tpl_id)
+    .bind(ids.mon_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentTemplateOnCallDutyPolicy" ("incidentTemplateId", "onCallDutyPolicyId") VALUES ($1, $2)"#,
+    )
+    .bind(tpl_id)
+    .bind(ids.pol_id)
+    .execute(pool)
+    .await?;
+    let oc_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentOnCallRule" ("_id", "version", "projectId", "name", "isEnabled")
+           VALUES ($1, 1, $2, 'Page Primary', true)"#,
+    )
+    .bind(oc_rule_id)
+    .bind(ids.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentOnCallRuleOnCallDutyPolicy" ("incidentOnCallRuleId", "onCallDutyPolicyId") VALUES ($1, $2)"#,
+    )
+    .bind(oc_rule_id)
+    .bind(ids.pol_id)
+    .execute(pool)
+    .await?;
+
+    // Workflow & Dashboard JSON references (monitor, schedule, on-call policy, SLO).
+    let wf_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "graph")
+           VALUES ($1, 1, $2, 'Alert Flow', 'alert-flow', $3)"#,
+    )
+    .bind(wf_id)
+    .bind(ids.project_id)
+    .bind(json!({ "monitor": ids.mon_id, "schedule": ids.sched_id, "policy": ids.pol_id }))
+    .execute(pool)
+    .await?;
+    let dash_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Dashboard" ("_id", "version", "projectId", "name", "slug", "dashboardViewConfig")
+           VALUES ($1, 1, $2, 'Ops Board', 'ops-board', $3)"#,
+    )
+    .bind(dash_id)
+    .bind(ids.project_id)
+    .bind(json!({ "monitorId": ids.mon_id, "sloId": ids.slo_id }))
+    .execute(pool)
+    .await?;
+
+    // Escalation rule linking Schedule + Team to OnCallDutyPolicy (verifies `detail` column).
+    let esc_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "version", "projectId", "onCallDutyPolicyId", "name", "order")
+           VALUES ($1, 1, $2, $3, 'Primary Page', 1)"#,
+    )
+    .bind(esc_rule_id)
+    .bind(ids.project_id)
+    .bind(ids.pol_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRuleSchedule" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId")
+           VALUES ($1, 1, $2, $3, $4, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(ids.project_id)
+    .bind(ids.pol_id)
+    .bind(esc_rule_id)
+    .bind(ids.sched_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRuleTeam" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "teamId")
+           VALUES ($1, 1, $2, $3, $4, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(ids.project_id)
+    .bind(ids.pol_id)
+    .bind(esc_rule_id)
+    .bind(ids.team_id)
+    .execute(pool)
+    .await?;
+
+    // Team ownership across primary + TeamOwnedOther family tables.
+    for (tbl, col, rec_id) in [
+        ("MonitorOwnerTeam", "monitorId", ids.mon_id),
+        ("StatusPageOwnerTeam", "statusPageId", ids.sp_id),
+        ("ServiceOwnerTeam", "serviceId", ids.svc_id),
+        (
+            "OnCallDutyPolicyOwnerTeam",
+            "onCallDutyPolicyId",
+            ids.pol_id,
+        ),
+        (
+            "OnCallDutyPolicyScheduleOwnerTeam",
+            "onCallDutyPolicyScheduleId",
+            ids.sched_id,
+        ),
+        (
+            "ServiceLevelObjectiveOwnerTeam",
+            "serviceLevelObjectiveId",
+            ids.slo_id,
+        ),
+        ("DashboardOwnerTeam", "dashboardId", dash_id),
+    ] {
+        let sql = format!(
+            r#"INSERT INTO "{tbl}" ("_id", "version", "projectId", "teamId", "{col}") VALUES ($1, 1, $2, $3, $4)"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(Uuid::new_v4())
+            .bind(ids.project_id)
+            .bind(ids.team_id)
+            .bind(rec_id)
+            .execute(pool)
+            .await?;
+    }
+
+    // Labels on Monitor, primary StatusPage (NOT sp2_id!), Service, OnCallPolicy, SLO.
+    for (tbl, col, rec_id) in [
+        ("MonitorLabel", "monitorId", ids.mon_id),
+        ("StatusPageLabel", "statusPageId", ids.sp_id),
+        ("ServiceLabel", "serviceId", ids.svc_id),
+        ("OnCallDutyPolicyLabel", "onCallDutyPolicyId", ids.pol_id),
+        (
+            "ServiceLevelObjectiveLabel",
+            "serviceLevelObjectiveId",
+            ids.slo_id,
+        ),
+    ] {
+        let sql = format!(r#"INSERT INTO "{tbl}" ("{col}", "labelId") VALUES ($1, $2)"#);
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(rec_id)
+            .bind(ids.label_id)
+            .execute(pool)
+            .await?;
+    }
+
+    // SLO burn-rate rule (switched off, linkId -> slo_id) + error budget policy tier.
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveBurnRateRule" ("_id", "version", "projectId", "serviceLevelObjectiveId",
+               "name", "burnRateThreshold", "longWindowInMinutes", "shortWindowInMinutes", "isEnabled")
+           VALUES ($1, 1, $2, $3, 'Fast Burn', 14.4, 60, 5, false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(ids.project_id)
+    .bind(ids.slo_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveErrorBudgetPolicyTier" ("_id", "version", "projectId", "serviceLevelObjectiveId",
+               "name", "thresholdPercentage", "whatWeDo")
+           VALUES ($1, 1, $2, $3, 'Freeze Deploys', 20.0, 'Block releases')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(ids.project_id)
+    .bind(ids.slo_id)
+    .execute(pool)
+    .await?;
+
+    Ok((sp2_id, dep_mon_id))
+}
+
 #[tokio::test]
 async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg() -> TestResult {
     let (_db, pool) = or_skip!(fresh_pool().await?);
@@ -3570,6 +4092,24 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
         .execute(&pool)
         .await?;
 
+    let (sp2_id, dep_mon_id) = seed_extended_used_by_graph(
+        &pool,
+        &UsedBySeedIds {
+            project_id,
+            mon_status_id,
+            mon_id,
+            sp_id,
+            team_id,
+            label_id,
+            svc_id,
+            pol_id,
+            sched_id,
+            grp_id,
+            slo_id,
+        },
+    )
+    .await?;
+
     let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
     resolver.add_project(ProjectAuthState {
         project_id: pid_str.clone(),
@@ -3594,6 +4134,35 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
         },
         Vec::new(),
     );
+    // Label-restricted viewer: can read Monitor + StatusPage ONLY for `label_id`
+    // (sees `sp_id`, must NOT see `sp2_id` -> `hiddenCount == 1`).
+    let viewer_id = Uuid::new_v4();
+    resolver.set_user_global_permissions(
+        viewer_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![pid_str.clone()],
+            global_permissions: vec!["CurrentUser".into(), "User".into()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        viewer_id.to_string(),
+        &pid_str,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ReadProjectMonitor").with_labels(vec![label_id.to_string()]),
+                UserPermission::allow("ReadProjectStatusPage")
+                    .with_labels(vec![label_id.to_string()]),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let viewer_tok = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: viewer_id.to_string(),
+        session_id: Some("sess-usedby-viewer".into()),
+        is_master_admin: false,
+        exp: None,
+    })?;
     let tok = resolver.sign_user_jwt(&UserSessionClaims {
         user_id: user_id.to_string(),
         session_id: Some("sess-usedby".into()),
@@ -3605,17 +4174,26 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
         CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), resolver, store);
     let app = build_router(Arc::new(state));
 
-    // 1. GET /used-by/{recordKind}/{recordId} across all 9 kinds + invalid kind/uuid
-    for (kind, id) in [
-        ("monitor", mon_id),
-        ("on-call-schedule", sched_id),
-        ("service", svc_id),
-        ("status-page", sp_id),
-        ("team", team_id),
-        ("label", label_id),
-        ("on-call-policy", pol_id),
-        ("monitor-group", grp_id),
-        ("slo", slo_id),
+    let find_group = |body: &Value, relation: &str| -> Result<Value, Box<dyn std::error::Error>> {
+        body["groups"]
+            .as_array()
+            .and_then(|g| g.iter().find(|x| x["relation"] == relation))
+            .cloned()
+            .ok_or_else(|| format!("missing relation {relation} in {body}").into())
+    };
+
+    // 1. GET /used-by/{recordKind}/{recordId} across all 9 kinds (all 42 Node-parity relations)
+    let mut total_relations = 0usize;
+    for (kind, id, expected_rel_count) in [
+        ("monitor", mon_id, 9usize),
+        ("on-call-schedule", sched_id, 1),
+        ("service", svc_id, 2),
+        ("status-page", sp_id, 2),
+        ("team", team_id, 7),
+        ("label", label_id, 12),
+        ("on-call-policy", pol_id, 4),
+        ("monitor-group", grp_id, 2),
+        ("slo", slo_id, 3),
     ] {
         let (st, body) = req_json(
             &app,
@@ -3627,26 +4205,139 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
         )
         .await?;
         assert_eq!(st, StatusCode::OK, "{kind}: {body}");
-        if kind == "monitor" {
-            let sp_grp = body["groups"]
-                .as_array()
-                .and_then(|g| g.iter().find(|x| x["relation"] == "MonitorStatusPages"))
-                .ok_or("MonitorStatusPages group")?;
-            assert_eq!(sp_grp["count"], 1);
-            let slo_grp = body["groups"]
-                .as_array()
-                .and_then(|g| g.iter().find(|x| x["relation"] == "MonitorSlos"))
-                .ok_or("MonitorSlos group")?;
-            assert_eq!(slo_grp["count"], 1);
-        }
-        if kind == "service" {
-            let sm_grp = body["groups"]
-                .as_array()
-                .and_then(|g| g.iter().find(|x| x["relation"] == "ServiceMonitors"))
-                .ok_or("ServiceMonitors group")?;
-            assert_eq!(sm_grp["count"], 1);
+        let rel_count = body["groups"].as_array().map(Vec::len).unwrap_or(0);
+        assert_eq!(rel_count, expected_rel_count, "{kind} groups: {body}");
+        total_relations += rel_count;
+
+        match kind {
+            "monitor" => {
+                // Direct SP + transitive MonitorGroup SP = 2.
+                assert_eq!(find_group(&body, "MonitorStatusPages")?["count"], 2);
+                assert_eq!(find_group(&body, "MonitorGroups")?["count"], 1);
+                assert_eq!(find_group(&body, "MonitorSlos")?["count"], 1);
+                // Only upcoming maintenance counted, not ended.
+                assert_eq!(
+                    find_group(&body, "MonitorScheduledMaintenance")?["count"],
+                    1
+                );
+                let dep = find_group(&body, "MonitorDependents")?;
+                assert_eq!(dep["count"], 1);
+                assert_eq!(dep["rows"][0]["id"], dep_mon_id.to_string());
+                assert_eq!(dep["rows"][0]["name"], "Downstream Mon");
+                assert!(dep["rows"][0]["isOff"].is_null());
+                let rules = find_group(&body, "MonitorRules")?;
+                assert_eq!(rules["count"], 3, "MonitorRules: {rules}");
+                assert_eq!(rules["parts"].as_array().map(Vec::len), Some(3));
+                let rule_rows = rules["rows"].as_array().ok_or("rule rows")?;
+                assert!(rule_rows
+                    .iter()
+                    .any(|r| r["rowKind"] == "IncidentGroupingRule" && r["isOff"] == true));
+                assert!(rule_rows.iter().any(|r| r["rowKind"] == "AlertAiRule"));
+                assert!(rule_rows
+                    .iter()
+                    .any(|r| r["rowKind"] == "MaintenanceRunbookRule"));
+                let tpls = find_group(&body, "MonitorTemplates")?;
+                assert_eq!(tpls["count"], 1);
+                assert_eq!(tpls["rows"][0]["name"], "DB Failover");
+                assert_eq!(find_group(&body, "MonitorWorkflows")?["count"], 1);
+                assert_eq!(find_group(&body, "MonitorDashboards")?["count"], 1);
+            }
+            "on-call-schedule" => {
+                let pols = find_group(&body, "ScheduleOnCallPolicies")?;
+                assert_eq!(pols["count"], 1);
+                assert_eq!(pols["rows"][0]["detail"], "Primary Page");
+            }
+            "service" => {
+                assert_eq!(find_group(&body, "ServiceMonitors")?["count"], 1);
+                assert_eq!(find_group(&body, "ServiceSlos")?["count"], 1);
+            }
+            "status-page" => {
+                let open = find_group(&body, "StatusPageOpenIncidents")?;
+                assert_eq!(open["count"], 1, "open incidents: {open}");
+                assert_eq!(open["rows"][0]["name"], "API Outage");
+                assert_eq!(find_group(&body, "StatusPageMaintenance")?["count"], 1);
+            }
+            "team" => {
+                let pols = find_group(&body, "TeamOnCallPolicies")?;
+                assert_eq!(pols["count"], 1);
+                assert_eq!(pols["rows"][0]["detail"], "Primary Page");
+                assert_eq!(find_group(&body, "TeamOwnedMonitors")?["count"], 1);
+                assert_eq!(find_group(&body, "TeamOwnedStatusPages")?["count"], 1);
+                assert_eq!(find_group(&body, "TeamOwnedServices")?["count"], 1);
+                assert_eq!(find_group(&body, "TeamOwnedOnCallPolicies")?["count"], 1);
+                assert_eq!(find_group(&body, "TeamOwnedSchedules")?["count"], 1);
+                let other = find_group(&body, "TeamOwnedOther")?;
+                assert_eq!(other["count"], 2, "TeamOwnedOther: {other}");
+                assert_eq!(other["parts"].as_array().map(Vec::len), Some(2));
+            }
+            "label" => {
+                assert_eq!(find_group(&body, "LabelMonitors")?["count"], 1);
+                assert_eq!(find_group(&body, "LabelStatusPages")?["count"], 1);
+                assert_eq!(find_group(&body, "LabelServices")?["count"], 1);
+                assert_eq!(find_group(&body, "LabelOnCallPolicies")?["count"], 1);
+                assert_eq!(find_group(&body, "LabelSlos")?["count"], 1);
+            }
+            "on-call-policy" => {
+                assert_eq!(find_group(&body, "OnCallPolicyRules")?["count"], 1);
+                let pmon = find_group(&body, "OnCallPolicyMonitors")?;
+                assert_eq!(pmon["count"], 1);
+                assert_eq!(pmon["rows"][0]["isOff"], true);
+                assert_eq!(find_group(&body, "OnCallPolicyOther")?["count"], 1);
+                assert_eq!(find_group(&body, "OnCallPolicyWorkflows")?["count"], 1);
+            }
+            "monitor-group" => {
+                assert_eq!(find_group(&body, "MonitorGroupStatusPages")?["count"], 1);
+                assert_eq!(find_group(&body, "MonitorGroupSlos")?["count"], 1);
+            }
+            "slo" => {
+                let burn = find_group(&body, "SloBurnRateRules")?;
+                assert_eq!(burn["count"], 1);
+                assert_eq!(burn["rows"][0]["linkId"], slo_id.to_string());
+                assert_eq!(burn["rows"][0]["isOff"], true);
+                assert_eq!(find_group(&body, "SloErrorBudgetPolicies")?["count"], 1);
+                assert_eq!(find_group(&body, "SloDashboards")?["count"], 1);
+            }
+            _ => {}
         }
     }
+    assert_eq!(total_relations, 42);
+
+    // Label-restricted viewer sees sp_id (count == 1) and never sees sp2_id (hiddenCount == 1).
+    let (st, viewer_body) = req_json(
+        &app,
+        Method::GET,
+        &format!("/used-by/monitor/{mon_id}"),
+        &viewer_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "viewer summary: {viewer_body}");
+    let viewer_sp = find_group(&viewer_body, "MonitorStatusPages")?;
+    assert_eq!(viewer_sp["count"], 1);
+    assert_eq!(viewer_sp["hiddenCount"], 1);
+    assert_eq!(viewer_sp["rows"][0]["id"], sp_id.to_string());
+    assert!(!viewer_sp.to_string().contains(&sp2_id.to_string()));
+
+    // Bulk POST /used-by/status-page omits isOneRecordOnly (`StatusPageOpenIncidents`).
+    let (st, sp_bulk) = req_json(
+        &app,
+        Method::POST,
+        "/used-by/status-page",
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "recordIds": [sp_id.to_string()] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "status-page bulk: {sp_bulk}");
+    assert!(
+        !sp_bulk["groups"]
+            .as_array()
+            .is_some_and(|g| g.iter().any(|x| x["relation"] == "StatusPageOpenIncidents")),
+        "StatusPageOpenIncidents must be omitted from bulk summary: {sp_bulk}"
+    );
+    assert_eq!(find_group(&sp_bulk, "StatusPageMaintenance")?["count"], 1);
+
     let (st, _) = req_json(
         &app,
         Method::GET,
@@ -3679,7 +4370,7 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{page}");
-    assert_eq!(page["count"], 1);
+    assert_eq!(page["count"], 2);
     let (st, _) = req_json(
         &app,
         Method::GET,

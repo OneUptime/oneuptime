@@ -447,3 +447,41 @@ impl ModelHooks for ApiKeyHooks {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn api_key_helpers_and_cache_invalidation_paths_work() {
+        let cache = Arc::new(LocalCacheBackend::new(1_000));
+        let hooks = ApiKeyHooks::new(Some(cache));
+        assert!(format!("{hooks:?}").contains("ApiKeyHooks"));
+        let id = Uuid::new_v4();
+        hooks
+            .invalidate_keys(&[(id.to_string(), Some("a".repeat(64)))], &[id])
+            .await;
+
+        assert_eq!(hint_from_raw("ab"), "ab");
+        assert_eq!(hint_from_raw("1234ABCD"), "abcd");
+        assert!(is_valid_hint("0a9f"));
+        assert!(!is_valid_hint("zzzz"));
+        assert!(is_sha256_hex(&"a".repeat(64)));
+        assert!(!is_sha256_hex("short"));
+        assert_eq!(
+            extract_api_key_input(&json!({ "value": "  abc  ", "isHashed": true })),
+            Some(("abc".to_string(), true))
+        );
+        assert_eq!(extract_api_key_input(&json!(42)), None);
+        let row = Map::from_iter([
+            ("_id".to_string(), json!(id.to_string())),
+            ("apiKey".to_string(), json!("hash-1")),
+        ]);
+        assert_eq!(
+            collect_row_ids_and_hashes(&[row]),
+            vec![(id.to_string(), Some("hash-1".to_string()))]
+        );
+    }
+}

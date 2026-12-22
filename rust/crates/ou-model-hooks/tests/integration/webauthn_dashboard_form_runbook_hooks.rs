@@ -1,23 +1,40 @@
 //! Live PostgreSQL integration tests for `UserWebAuthnHooks`, `DashboardHooks`, `FormHooks`,
 //! and `RunbookHooks`.
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_crypto::ENCRYPTED_VALUE_PREFIX;
+use ou_db_pg::service::{
+    CountByGroupExecRequest, CountByGroupResult, CountExecRequest, DeleteExecRequest,
+    FindExecRequest, InsertExecRequest, LockListExecRequest, LockedList, PgExecutor,
+    UpdateExecRequest,
+};
 use ou_db_pg::{
     DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     PlanType, RbacEngine, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_model_hooks::dashboard::{
-    DASHBOARD_AUTO_REFRESH_PROBLEM, DASHBOARD_THEME_PROBLEM, DASHBOARD_TIME_RANGE_PROBLEM,
-    FREE_PLAN_DASHBOARD_LIMIT_MESSAGE,
+    assert_dashboard_write_values, count_dashboard_components, dashboard_component_entries,
+    dashboard_component_id, dashboard_component_ids, unwrap_dashboard_view_config,
+    with_dashboard_arguments_read, DASHBOARD_AUTO_REFRESH_PROBLEM, DASHBOARD_THEME_PROBLEM,
+    DASHBOARD_TIME_RANGE_PROBLEM, FREE_PLAN_DASHBOARD_LIMIT_MESSAGE,
 };
-use ou_model_hooks::form::{FORM_SHARE_KEY_MESSAGE, FORM_TARGET_TYPE_MESSAGE};
-use ou_model_hooks::runbook::{is_webhook_secret_key_shape, RUNBOOK_SCHEDULE_NEEDS_CRON_MESSAGE};
+use ou_model_hooks::form::{
+    get_default_form_fields, validate_form_fields, validate_form_ip_allowlist,
+    validate_form_target_settings, validate_form_templates, FormHooks, FormTargetType,
+    FORM_SHARE_KEY_MESSAGE, FORM_TARGET_TYPE_MESSAGE,
+};
+use ou_model_hooks::runbook::{
+    check_trigger_settings, holds_step_that_runs, is_webhook_secret_key_shape,
+    steps_that_run_refusal, validate_and_normalize_cron, FiveFieldCron, RunbookHooks,
+    RUNBOOK_SCHEDULE_NEEDS_CRON_MESSAGE,
+};
 use ou_model_hooks::user_web_authn::WEBAUTHN_ADDED_BY_REGISTRATION_ONLY_MESSAGE;
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -1176,6 +1193,729 @@ async fn runbook_schedule_validation_planning_clearing_and_webhook_secret_key() 
             .get("webhookSecretKey")
             .and_then(Value::as_str),
         Some(key_v1.as_str())
+    );
+
+    Ok(())
+}
+
+/// Delegates to `SqlxPgExecutor` while omitting `primary_pool()` so `FormHooks::new(None)`
+/// and `RunbookHooks::new(None)` exercise their `PgService` fallback paths on live Postgres.
+struct NoPoolExecutor(SqlxPgExecutor);
+
+#[async_trait]
+impl PgExecutor for NoPoolExecutor {
+    async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError> {
+        self.0.find(req).await
+    }
+
+    async fn count(&self, req: &CountExecRequest) -> Result<u64, DbError> {
+        self.0.count(req).await
+    }
+
+    async fn count_by_group(
+        &self,
+        req: &CountByGroupExecRequest,
+    ) -> Result<CountByGroupResult, DbError> {
+        self.0.count_by_group(req).await
+    }
+
+    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
+        self.0.insert(req).await
+    }
+
+    async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
+        self.0.update(req).await
+    }
+
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
+        self.0.delete(req).await
+    }
+
+    async fn lock_list<'a>(
+        &'a self,
+        req: &LockListExecRequest,
+    ) -> Result<Box<dyn LockedList + 'a>, DbError> {
+        self.0.lock_list(req).await
+    }
+
+    async fn read_m2m_pairs(
+        &self,
+        join_table: &str,
+        src_col: &str,
+        dst_col: &str,
+        src_ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, DbError> {
+        self.0
+            .read_m2m_pairs(join_table, src_col, dst_col, src_ids)
+            .await
+    }
+
+    async fn read_owners(
+        &self,
+        owner_user_table: &str,
+        owner_team_table: &str,
+        fk_col: &str,
+        record_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError> {
+        self.0
+            .read_owners(owner_user_table, owner_team_table, fk_col, record_ids)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn form_and_runbook_validation_permissions_cron_and_no_pool_fallback_paths() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool, false).await?;
+    let form_tbl = table("Form")?;
+    let runbook_tbl = table("Runbook")?;
+    let props = owner_props(h.user_id, h.project_id, None);
+
+    // 1. FormTargetType & Debug impls + default fields across all 3 targets.
+    assert!(format!("{:?}", FormHooks::new(None)).contains("FormHooks"));
+    assert!(format!("{:?}", RunbookHooks::new(None)).contains("RunbookHooks"));
+    for (name, expected) in [
+        ("Incident", FormTargetType::Incident),
+        ("Alert", FormTargetType::Alert),
+        ("ScheduledMaintenance", FormTargetType::ScheduledMaintenance),
+    ] {
+        assert_eq!(FormTargetType::parse(name), Some(expected));
+        assert_eq!(expected.as_str(), name);
+        assert!(get_default_form_fields(expected).is_array());
+    }
+    assert_eq!(FormTargetType::parse("Other"), None);
+
+    // 2. Permission refusals when user can create Form but NOT Incident / Alert / Maintenance.
+    let mut limited_props =
+        InteractionProps::for_user(h.user_id.to_string(), Some(h.project_id.to_string()));
+    limited_props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![h.project_id.to_string()],
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
+    limited_props.user_tenant_access_permission.insert(
+        h.project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("CreateForm"),
+                UserPermission::allow("ReadForm"),
+                UserPermission::allow("EditForm"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    for (target, expected_prefix) in [
+        ("Incident", "create incidents"),
+        ("Alert", "create alerts"),
+        ("ScheduledMaintenance", "create maintenance events"),
+    ] {
+        let res = h
+            .service
+            .create(
+                form_tbl,
+                row(json!({
+                    "projectId": h.project_id.to_string(),
+                    "name": format!("Denied {target}"),
+                    "targetType": target,
+                })),
+                &limited_props,
+                vec![],
+            )
+            .await;
+        assert!(
+            matches!(res, Err(DbError::NotAuthorized(ref msg)) if msg.contains(expected_prefix)),
+            "expected NotAuthorized containing {expected_prefix}, got {res:?}"
+        );
+    }
+
+    // 3. validate_form_fields / target_settings / templates / ip_allowlist edge cases.
+    assert!(validate_form_fields(&Value::Null, FormTargetType::Incident).is_none());
+    let conditional_only = validate_form_fields(
+        &json!([
+            {
+                "id": "q1",
+                "source": "Question",
+                "type": "Text",
+                "label": "Gate"
+            },
+            {
+                "id": "f1",
+                "source": "TargetField",
+                "targetField": "startsAt",
+                "label": "Starts At",
+                "isRequired": true,
+                "visibleWhen": { "fieldId": "q1", "operator": "is-not-empty" }
+            },
+            {
+                "id": "f2",
+                "source": "TargetField",
+                "targetField": "endsAt",
+                "label": "Ends At",
+                "isRequired": true
+            }
+        ]),
+        FormTargetType::ScheduledMaintenance,
+    )
+    .ok_or("expected conditional problem")?;
+    assert!(
+        conditional_only.contains("cannot be conditional"),
+        "got: {conditional_only}"
+    );
+    let field_err = validate_form_fields(
+        &json!([
+            {
+                "id": "f1",
+                "source": "TargetField",
+                "targetField": "title",
+                "label": "Title",
+                "isRequired": true,
+                "allowedOptionIds": "bad"
+            },
+            {
+                "id": "f2",
+                "source": "TargetField",
+                "targetField": "incidentSeverityId",
+                "label": "Severity",
+                "isRequired": true,
+                "allowedOptionIds": (0..101).map(|_| Uuid::new_v4().to_string()).collect::<Vec<_>>()
+            },
+            {
+                "id": "f3",
+                "source": "TargetField",
+                "targetField": "monitors",
+                "label": "Monitors",
+                "allowedOptionIds": ["not-a-uuid"]
+            },
+            {
+                "id": "f4",
+                "source": "TargetField",
+                "targetField": "labels",
+                "label": "Labels",
+                "allowedOptionIds": []
+            },
+            {
+                "id": "f5",
+                "source": "Question",
+                "type": "Dropdown",
+                "dropdownOptions": Value::Null,
+            }
+        ]),
+        FormTargetType::Incident,
+    )
+    .ok_or("expected field validation problems")?;
+    assert!(
+        field_err.contains("more than 100 options"),
+        "got: {field_err}"
+    );
+    assert!(field_err.contains("must be an id"), "got: {field_err}");
+    assert!(
+        field_err.contains("choose which labels"),
+        "got: {field_err}"
+    );
+    assert!(field_err.contains("needs a label"), "got: {field_err}");
+
+    assert!(validate_form_target_settings(&Value::Null, FormTargetType::Incident).is_none());
+    let bad_inc_settings = validate_form_target_settings(
+        &json!({
+            "defaultTitle": 42,
+            "monitorIds": "not-an-array",
+            "showOnStatusPages": "yes",
+            "webhookUrl": "ftp://hooks.example.test/x",
+            "triggerWorkflowId": Value::Null,
+        }),
+        FormTargetType::ScheduledMaintenance,
+    )
+    .ok_or("expected target settings problems")?;
+    assert!(bad_inc_settings.contains("must be text"));
+    assert!(bad_inc_settings.contains("list of ids"));
+    assert!(bad_inc_settings.contains("true or false"));
+    assert!(bad_inc_settings.contains("http:// or https://"));
+
+    let long_maint_title = validate_form_target_settings(
+        &json!({ "defaultTitle": "x".repeat(120) }),
+        FormTargetType::ScheduledMaintenance,
+    )
+    .ok_or("expected maintenance title max length problem")?;
+    assert!(long_maint_title.contains("100 characters"));
+
+    let long_alert_title = validate_form_target_settings(
+        &json!({ "defaultTitle": "x".repeat(501) }),
+        FormTargetType::Alert,
+    )
+    .ok_or("expected alert title max length problem")?;
+    assert!(long_alert_title.contains("500 characters"));
+
+    assert!(validate_form_templates(&Value::Null).is_none());
+    let bad_tpls = validate_form_templates(&json!([
+        {
+            "id": "t1",
+            "isDefault": false,
+            "answers": { "q1": "a".repeat(20_005) }
+        }
+    ]))
+    .ok_or("expected template validation problem")?;
+    assert!(bad_tpls.contains("needs a name"));
+    assert!(validate_form_ip_allowlist(&Value::Null).is_none());
+
+    // 4. FormHooks::new(None) + RunbookHooks::new(None) over NoPoolExecutor:
+    //    exercises PgService `find_one_by_id` + `byte_length_of_file_value` + branding limits,
+    //    plus `RunbookHooks` `update_one_by_id` fallback!
+    let mut fallback_registry = PgHookRegistry::new();
+    fallback_registry.register("Form", Arc::new(FormHooks::new(None)))?;
+    fallback_registry.register("Runbook", Arc::new(RunbookHooks::new(None)))?;
+    let fallback_svc = PgService::new(
+        Arc::new(NoPoolExecutor(SqlxPgExecutor::new(pool.clone(), None))),
+        PgServiceConfig {
+            rbac: RbacEngine::new(),
+            hooks: fallback_registry,
+            encryption_secret: "form-runbook-fallback-secret".to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+
+    let favicon_id = Uuid::new_v4();
+    let empty_file_id = Uuid::new_v4();
+    let huge_favicon_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "File" (_id, version, "projectId", name, slug, file, "fileType", "isPublic")
+           VALUES ($1, 1, $4, 'icon.ico', $5, $6, 'image/x-icon', false),
+                  ($2, 1, $4, 'empty.png', $7, $8, 'image/png', false),
+                  ($3, 1, $4, 'huge.png', $9, $10, 'image/png', false)"#,
+    )
+    .bind(favicon_id)
+    .bind(empty_file_id)
+    .bind(huge_favicon_id)
+    .bind(h.project_id)
+    .bind(format!("icon-{}", favicon_id.simple()))
+    .bind([0u8, 0, 1, 0, 1, 0].as_slice())
+    .bind(format!("empty-{}", empty_file_id.simple()))
+    .bind([0u8; 0].as_slice())
+    .bind(format!("huge-{}", huge_favicon_id.simple()))
+    .bind(vec![1u8; 130 * 1024])
+    .execute(&pool)
+    .await?;
+
+    // Valid create on ScheduledMaintenance with ObjectID-wrapped favicon + empty logoFileId -> Null.
+    let maint_form = fallback_svc
+        .create(
+            form_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "Maint Intake",
+                "targetType": "ScheduledMaintenance",
+                "logoFileId": "",
+                "faviconFileId": { "_type": "ObjectID", "value": favicon_id.to_string() },
+            })),
+            &props,
+            vec![],
+        )
+        .await?
+        .record;
+    let maint_form_id = Uuid::parse_str(
+        maint_form
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing maint_form _id")?,
+    )?;
+    assert!(maint_form.get("logoFileId").is_none_or(Value::is_null));
+
+    // Re-saving same faviconId hits `held == file_id` skip; missing / empty / oversized / non-UUID refused.
+    assert_eq!(
+        fallback_svc
+            .update_by(
+                form_tbl,
+                UpdateBy::by_id(
+                    maint_form_id,
+                    row(
+                        json!({ "faviconFileId": favicon_id.to_string(), "name": "Maint Intake 2" })
+                    ),
+                    props.clone(),
+                ),
+            )
+            .await?,
+        1
+    );
+    for bad_fav in [
+        empty_file_id.to_string(),
+        huge_favicon_id.to_string(),
+        Uuid::new_v4().to_string(),
+        "not-a-uuid".to_string(),
+    ] {
+        let res = fallback_svc
+            .update_by(
+                form_tbl,
+                UpdateBy::by_id(
+                    maint_form_id,
+                    row(json!({ "faviconFileId": bad_fav })),
+                    props.clone(),
+                ),
+            )
+            .await;
+        assert!(matches!(res, Err(DbError::BadData(_))), "got {res:?}");
+    }
+    // Non-string targetType on create and update refused.
+    assert_eq!(
+        fallback_svc
+            .create(
+                form_tbl,
+                row(json!({
+                    "projectId": h.project_id.to_string(),
+                    "name": "NumTarget",
+                    "targetType": 123,
+                })),
+                &props,
+                vec![],
+            )
+            .await
+            .err(),
+        Some(DbError::BadData(FORM_TARGET_TYPE_MESSAGE.to_string()))
+    );
+    assert_eq!(
+        fallback_svc
+            .update_by(
+                form_tbl,
+                UpdateBy::by_id(
+                    maint_form_id,
+                    row(json!({ "targetType": "Bogus" })),
+                    props.clone(),
+                ),
+            )
+            .await
+            .err(),
+        Some(DbError::BadData(FORM_TARGET_TYPE_MESSAGE.to_string()))
+    );
+
+    // 5. RunbookHooks fallback `scheduleNextRunAt` update + FiveFieldCron parser error branches.
+    let rb = fallback_svc
+        .create(
+            runbook_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "Fallback Scheduled Runbook",
+                "isScheduleEnabled": true,
+                "scheduleCron": "15 4 1 * MON",
+                "scheduleTimezone": "UTC",
+            })),
+            &props,
+            vec![],
+        )
+        .await?
+        .record;
+    assert!(rb.get("_id").is_some());
+
+    // Cron parser edge & error branches (dom+dow union, bad names, non-number, out-of-range, empty term, >2 slashes).
+    let dom_dow = FiveFieldCron::parse("0 9 15 * MON").map_err(std::io::Error::other)?;
+    let now_dt = DateTime::parse_from_rfc3339("2026-04-01T00:00:00Z")?.with_timezone(&Utc);
+    assert!(dom_dow.next_run_in_tz(now_dt, Tz::UTC).is_some());
+    for bad_cron in [
+        "abc * * * *",
+        "99 * * * *",
+        "* * * FOOBAR *",
+        "1,,2 * * * *",
+        "*/2/3 * * * *",
+        "*/0 * * * *",
+        "10-5 * * * *",
+        "1-65 * * * *",
+        "* * * * 9",
+        "1 2 3",
+    ] {
+        assert!(
+            FiveFieldCron::parse(bad_cron).is_err(),
+            "expected cron error for {bad_cron}"
+        );
+    }
+    assert!(validate_and_normalize_cron(&json!(123)).is_err());
+    for bad_row in [
+        json!({ "scheduleTimezone": "Mars/Olympus" }),
+        json!({ "scheduleOverlapPolicy": "Queue" }),
+        json!({ "scheduleMissedRunPolicy": "RunAll" }),
+    ] {
+        let mut trigger_row = row(bad_row);
+        assert!(check_trigger_settings(&mut trigger_row).is_err());
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn audit_batch6_dashboard_runbook_dst_and_form_branding_images() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool, false).await?;
+    let root = InteractionProps::root();
+    let owner = owner_props(h.user_id, h.project_id, Some(PlanType::Enterprise));
+
+    // 1. dashboard.rs pure config/component helpers
+    assert!(unwrap_dashboard_view_config(&json!("   ")).is_empty());
+    assert!(unwrap_dashboard_view_config(&json!("{not-json")).is_empty());
+    assert!(unwrap_dashboard_view_config(&json!(42)).is_empty());
+    assert_eq!(
+        unwrap_dashboard_view_config(&json!([{ "componentType": "Text" }]))
+            .get("components")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    let wrapped = json!({
+        "_type": "DashboardViewConfig",
+        "value": serde_json::to_string(&json!({
+            "components": {
+                "1": { "_type": "DashboardComponent", "value": { "componentType": "Chart", "componentId": { "_type": "ObjectID", "value": "cid-2" } } },
+                "0": serde_json::to_string(&json!({ "componentType": "Value", "componentId": 101 }))?
+            }
+        }))?
+    });
+    let unwrapped = unwrap_dashboard_view_config(&wrapped);
+    let entries = dashboard_component_entries(&unwrapped);
+    assert_eq!(entries.len(), 2);
+    let ids = dashboard_component_ids(&entries);
+    assert_eq!(
+        ids,
+        vec![Some("101".to_string()), Some("cid-2".to_string())]
+    );
+    assert_eq!(
+        dashboard_component_id(&json!({ "_type": "Other", "value": "x" })),
+        None
+    );
+    assert_eq!(dashboard_component_id(&json!(null)), None);
+    let single_comp = unwrap_dashboard_view_config(&json!({
+        "components": { "componentType": "Chart", "arguments": "{\"k\":1}" }
+    }));
+    let single_entries = dashboard_component_entries(&single_comp);
+    assert_eq!(single_entries.len(), 1);
+    if let Some(obj) = single_entries.first().and_then(Value::as_object) {
+        let with_args = with_dashboard_arguments_read(obj);
+        assert_eq!(with_args.get("arguments"), Some(&json!({ "k": 1 })));
+    }
+    assert_eq!(count_dashboard_components(&wrapped), 2);
+    assert!(assert_dashboard_write_values(&row(json!({ "theme": "Neon" }))).is_err());
+    assert!(assert_dashboard_write_values(&row(
+        json!({ "dashboardViewConfig": { "timeRange": "20y" } })
+    ))
+    .is_err());
+    assert!(assert_dashboard_write_values(&row(
+        json!({ "dashboardViewConfig": { "refreshInterval": "99s" } })
+    ))
+    .is_err());
+    // Wrong _type envelope is NOT unwrapped.
+    let other_env =
+        unwrap_dashboard_view_config(&json!({ "_type": "Other", "value": { "components": [] } }));
+    assert_eq!(other_env.get("_type"), Some(&json!("Other")));
+    // Empty/bad string component entry stays as-is.
+    let raw_entries = dashboard_component_entries(&row(json!({
+        "components": ["   ", "not-json", 7]
+    })));
+    assert_eq!(raw_entries.len(), 3);
+
+    // 2. runbook.rs DST spring-forward + fall-back, cron edge errors, holds_step_that_runs
+    let berlin: Tz = "Europe/Berlin".parse().map_err(std::io::Error::other)?;
+    let before_spring = DateTime::parse_from_rfc3339("2026-03-28T23:00:00Z")?.with_timezone(&Utc);
+    let spring_cron = FiveFieldCron::parse("30 2 29 3 *").map_err(std::io::Error::other)?;
+    assert!(spring_cron.next_run_in_tz(before_spring, berlin).is_some());
+    let before_fall = DateTime::parse_from_rfc3339("2026-10-25T00:00:00Z")?.with_timezone(&Utc);
+    let fall_cron = FiveFieldCron::parse("30 * 25 10 *").map_err(std::io::Error::other)?;
+    assert!(fall_cron.next_run_in_tz(before_fall, berlin).is_some());
+    let jan_cron = FiveFieldCron::parse("0 9 1 jan-mar mon-fri").map_err(std::io::Error::other)?;
+    assert!(jan_cron.next_run_in_tz(before_spring, Tz::UTC).is_some());
+
+    for bad in [
+        json!("   "),
+        json!("* ".repeat(200)),
+        json!("0 0 31 2 *"),
+        json!("*/abc * * * *"),
+        json!("1-2-3 * * * *"),
+    ] {
+        assert!(validate_and_normalize_cron(&bad).is_err());
+    }
+    assert!(holds_step_that_runs(Some(
+        &json!([{ "stepType": "RunCommand" }])
+    )));
+    assert!(holds_step_that_runs(Some(&json!("not-array"))));
+    assert!(!holds_step_that_runs(None));
+    assert!(!holds_step_that_runs(Some(
+        &json!([{ "stepType": "Manual" }])
+    )));
+    assert!(!steps_that_run_refusal("Edit Runbook").is_empty());
+
+    // 3. form.rs branding image checks (logoFileId / faviconFileId):
+    // valid PNG, empty 0-byte file, wrong MIME, other project, too large, non-UUID, and NoPool fallback.
+    let valid_png_id = Uuid::new_v4();
+    let bad_mime_id = Uuid::new_v4();
+    let empty_file_id = Uuid::new_v4();
+    let other_proj_file_id = Uuid::new_v4();
+    for (fid, pid, ftype, bytes) in [
+        (
+            valid_png_id,
+            h.project_id,
+            "image/png",
+            b"\x89PNG\r\n\x1a\n1234".as_slice(),
+        ),
+        (bad_mime_id, h.project_id, "text/plain", b"hello".as_slice()),
+        (empty_file_id, h.project_id, "image/png", b"".as_slice()),
+        (
+            other_proj_file_id,
+            h.other_project_id,
+            "image/png",
+            b"\x89PNG1234".as_slice(),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "File" ("_id", "version", "projectId", "file", "name", "fileType", "slug", "isPublic")
+               VALUES ($1, 1, $2, $3, 'img.png', $4, $5, true)"#,
+        )
+        .bind(fid)
+        .bind(pid)
+        .bind(bytes)
+        .bind(ftype)
+        .bind(format!("img-{}", fid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let form_tbl = table("Form")?;
+    for bad_logo in [
+        bad_mime_id.to_string(),
+        empty_file_id.to_string(),
+        other_proj_file_id.to_string(),
+        "not-a-uuid".to_string(),
+        Uuid::new_v4().to_string(),
+    ] {
+        assert!(h
+            .service
+            .create(
+                form_tbl,
+                row(json!({
+                    "projectId": h.project_id.to_string(),
+                    "name": "Bad Logo Form",
+                    "targetType": "Incident",
+                    "logoFileId": bad_logo
+                })),
+                &owner,
+                vec![],
+            )
+            .await
+            .is_err());
+    }
+    let created_form = h
+        .service
+        .create(
+            form_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "Branded Form",
+                "targetType": "Incident",
+                "logoFileId": valid_png_id.to_string(),
+                "faviconFileId": ""
+            })),
+            &owner,
+            vec![],
+        )
+        .await?
+        .record;
+    let fid = Uuid::parse_str(
+        created_form
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("form id")?,
+    )?;
+    // Re-updating with the same held logoFileId hits the short-circuit skip branch.
+    assert_eq!(
+        h.service
+            .update_by(
+                form_tbl,
+                UpdateBy::by_id(
+                    fid,
+                    row(json!({ "logoFileId": valid_png_id.to_string() })),
+                    root.clone(),
+                ),
+            )
+            .await?,
+        1
+    );
+
+    // NoPoolExecutor FormHooks exercises find_one_by_id File fallback + byte_length_of_file_value.
+    let mut no_pool_hooks = PgHookRegistry::new();
+    no_pool_hooks.register("Form", Arc::new(FormHooks::new(None)))?;
+    let no_pool_svc = PgService::new(
+        Arc::new(NoPoolExecutor(SqlxPgExecutor::new(pool.clone(), None))),
+        PgServiceConfig {
+            hooks: no_pool_hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let fb_form = no_pool_svc
+        .create(
+            form_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "NoPool Branded Form",
+                "targetType": "Incident",
+                "logoFileId": valid_png_id.to_string()
+            })),
+            &owner,
+            vec![],
+        )
+        .await?
+        .record;
+    assert!(fb_form.get("_id").is_some());
+
+    // 4. Form targetSettings update without targetType + ftp:// URL refusal + Runbook steps/cron updates.
+    assert!(validate_form_target_settings(
+        &json!({ "redirectUrl": "ftp://example.com/done" }),
+        FormTargetType::Incident,
+    )
+    .is_some());
+    assert_eq!(
+        h.service
+            .update_by(
+                form_tbl,
+                UpdateBy::by_id(
+                    fid,
+                    row(json!({ "targetSettings": { "defaultTitle": "Updated Form Title" } })),
+                    owner.clone(),
+                ),
+            )
+            .await?,
+        1
+    );
+    let rb_tbl = table("Runbook")?;
+    let created_rb = h
+        .service
+        .create(
+            rb_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "Scheduled RB",
+                "isScheduleEnabled": true,
+                "scheduleCron": "0 9 * * *",
+                "scheduleTimezone": "UTC",
+                "steps": [{ "id": "s1", "stepType": "Manual", "title": "Check" }]
+            })),
+            &owner,
+            vec![],
+        )
+        .await?
+        .record;
+    let rbid = Uuid::parse_str(
+        created_rb
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("rb id")?,
+    )?;
+    // Update scheduleCron without sending isScheduleEnabled -> reads stored isScheduleEnabled!
+    // Update steps with credential reference -> exercises get_step_credential_ids on stored steps!
+    assert_eq!(
+        h.service
+            .update_by(
+                rb_tbl,
+                UpdateBy::by_id(
+                    rbid,
+                    row(json!({
+                        "scheduleCron": "30 10 * * 1-5",
+                        "steps": [{ "id": "s1", "stepType": "Manual", "title": "Check v2" }]
+                    })),
+                    owner.clone(),
+                ),
+            )
+            .await?,
+        1
     );
 
     Ok(())

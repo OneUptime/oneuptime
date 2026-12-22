@@ -4,11 +4,15 @@
 
 mod companion;
 mod names_impact;
+pub(crate) mod server_impact;
 mod team_members;
+mod used_by;
+mod used_by_catalog;
 
 pub(crate) use companion::*;
 use names_impact::*;
 use team_members::*;
+use used_by::*;
 
 pub(super) use crate::billing_projects;
 pub(super) use crate::hooks::{ProjectBillingConfig, ProjectHooks, TeamMemberHooks};

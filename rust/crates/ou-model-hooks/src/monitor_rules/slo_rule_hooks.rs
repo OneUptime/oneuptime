@@ -512,3 +512,44 @@ impl ModelHooks for SloMonitorRuleHooks {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(v: Value) -> PgRow {
+        v.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn slo_rule_hook_helpers_cover_validation_labels_and_formatting() {
+        // Invalid monitor type on legacy column and via criteria.
+        assert!(check(&row(json!({ "monitorType": "NotARealType" }))).is_err());
+        assert!(check(&row(json!({
+            "criteria": {
+                "schemaVersion": 1,
+                "filterCondition": "All",
+                "filters": [{ "field": "monitorType", "operator": "Equals", "value": "NotARealType" }]
+            }
+        })))
+        .is_err());
+
+        // Blank rule name falls back to "an unnamed rule".
+        assert_eq!(
+            rule_name(&row(json!({ "name": "   " }))).as_str(),
+            "**an unnamed rule**"
+        );
+        assert_eq!(
+            rule_name(&row(json!({ "name": "Prod" }))).as_str(),
+            "**Prod**"
+        );
+        assert_eq!(on_or_off(&row(json!({ "isEnabled": true }))), "Enabled");
+        assert_eq!(on_or_off(&row(json!({ "isEnabled": false }))), "Disabled");
+        assert_eq!(bullets(&[]), None);
+        assert!(bullets(&[detail("Status:", "Enabled")]).is_some());
+        assert_eq!(TURNED_ON.event_type, CHANGED);
+        assert_eq!(TURNED_OFF.event_type, CHANGED);
+        assert_eq!(ADDED_OFF.event_type, ADDED);
+    }
+}

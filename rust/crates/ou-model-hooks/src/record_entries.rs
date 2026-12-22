@@ -667,5 +667,18 @@ mod tests {
         assert_eq!(by_ana.api_key, FeedApiKeyActor::default());
         let by_bob = by_ana.made_by(Some("bob"), &props);
         assert_eq!(by_bob.user_id.as_deref(), Some("bob"));
+
+        let rich = RecordEntry::new("IncidentUpdated", "body")
+            .shown_on_card_as(vec!["Severity: Sev1".to_string()])
+            .except_in(None)
+            .said_in_channels_as(
+                "channel body".to_string(),
+                vec![(
+                    ou_db_pg::workspace_messaging::WorkspaceType::Slack,
+                    "slack".to_string(),
+                )],
+            )
+            .with_blocks(Vec::new());
+        assert!(rich.post.is_some());
     }
 }

@@ -1323,4 +1323,102 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn playbook_step_validation_errors_and_optional_fields_cover_remaining_branches() -> TestResult
+    {
+        // Missing/invalid required config fields across actions
+        for (action, cfg, expected_substr) in [
+            ("Add Case Note", json!({ "note": "   " }), "write the note"),
+            (
+                "Add Case Labels",
+                json!({ "labelIds": [] }),
+                "at least one label",
+            ),
+            (
+                "Add Case Tasks",
+                json!({ "tasks": [] }),
+                "at least one task",
+            ),
+            (
+                "Add Case Tasks",
+                json!({ "tasks": ["x".repeat(TASK_MAX_LENGTH + 1)] }),
+                "Keep each to a line",
+            ),
+            (
+                "Post to Slack",
+                json!({ "channelName": "   " }),
+                "name the channel",
+            ),
+            (
+                "Post Status Page Announcement",
+                json!({ "statusPageIds": [], "announcementTitle": "t", "announcementDescription": "d" }),
+                "choose the status pages",
+            ),
+            (
+                "Post Status Page Announcement",
+                json!({ "statusPageIds": [ID], "announcementTitle": "  ", "announcementDescription": "d" }),
+                "announcement's title",
+            ),
+            (
+                "Post Status Page Announcement",
+                json!({ "statusPageIds": [ID], "announcementTitle": "t", "announcementDescription": "  " }),
+                "what the announcement says",
+            ),
+            (
+                "Stop Run",
+                json!({ "reason": "r".repeat(STOP_REASON_MAX_LENGTH + 1) }),
+                "say why it stops",
+            ),
+            (
+                "Send Webhook",
+                json!({ "url": "https://hooks.example.com", "caCertificate": 123 }),
+                "caCertificate",
+            ),
+        ] {
+            let err = saved(one(action, cfg))
+                .err()
+                .ok_or_else(|| format!("expected error for {action}"))?;
+            assert!(
+                err.contains(expected_substr),
+                "{action}: expected '{expected_substr}', got '{err}'"
+            );
+        }
+        // Optional fields retained: assigneeUserId, raisePriorityToId, message on Slack/Teams/Email/DataStore
+        let opt_steps = saved(json!([
+            {
+                "id": "s1",
+                "action": "Add Case Tasks",
+                "config": { "tasks": ["Review"], "assigneeUserId": ID }
+            },
+            {
+                "id": "s2",
+                "action": "Check Threat Intel",
+                "config": { "raisePriorityToId": ID }
+            },
+            {
+                "id": "s3",
+                "action": "Post to Slack",
+                "config": { "channelName": "#sec", "message": "Heads up" }
+            },
+            {
+                "id": "s4",
+                "action": "Post to Microsoft Teams",
+                "config": { "channelName": "Sec", "microsoftTeamsTeamId": "t1", "message": "Heads up" }
+            },
+            {
+                "id": "s5",
+                "action": "Email People",
+                "config": { "userIds": [ID], "message": "Check case" }
+            },
+            {
+                "id": "s6",
+                "action": "Notify Data Store Owners",
+                "config": { "message": "Inspect store" }
+            }
+        ]))?;
+        assert_eq!(opt_steps.as_array().map(Vec::len), Some(6));
+        assert!(read_ids(Some(&json!(42))).is_empty());
+        Ok(())
+    }
 }

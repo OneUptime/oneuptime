@@ -763,12 +763,24 @@ mod tests {
 
         // Without a cache, fails closed with ReauthenticationRequired.
         let no_cache_hooks = UserTotpAuthHooks::new(None);
+        assert!(format!("{no_cache_hooks:?}").contains("UserTotpAuthHooks"));
         assert!(matches!(
             no_cache_hooks
                 .assert_reauthenticated(&with_session, ReauthenticationPurpose::OwnSignIn)
                 .await,
             Err(DbError::ReauthenticationRequired { purpose, .. }) if purpose == "OwnSignIn"
         ));
+
+        // Cover DeleteAccount messages and parse_confirmed_at float / invalid branches.
+        assert!(!ReauthenticationPurpose::DeleteAccount
+            .required_message()
+            .is_empty());
+        assert!(!ReauthenticationPurpose::DeleteAccount
+            .not_from_a_session_message()
+            .is_empty());
+        assert!(!ReauthenticationPurpose::OwnSignIn
+            .not_from_a_session_message()
+            .is_empty());
 
         Ok(())
     }

@@ -2457,4 +2457,83 @@ mod tests {
         let mut row_bad = map_of(json!({ "notificationLogRetentionInDays": 17 }));
         assert!(validate_choice_log_retentions(&mut row_bad).is_err());
     }
+
+    #[test]
+    fn global_config_gateway_telegram_budget_and_retention_validators_cover_edges() {
+        assert!(format!(
+            "{:?}",
+            GlobalConfigHooks::new(None, AccessChangeRelay::new())
+        )
+        .contains("GlobalConfigHooks"));
+
+        // BudgetValueKind::RateLimit & integer/percentage edge errors
+        assert!(budget_value_problem(&json!(10), BudgetValueKind::RateLimit).is_none());
+        assert!(budget_value_problem(&json!(-1), BudgetValueKind::RateLimit).is_some());
+        assert!(parse_integer_value("col", &json!("99999999999999999999999999")).is_err());
+        assert!(parse_integer_value("col", &json!(1e300)).is_err());
+
+        // Telegram webhook secret validation
+        assert!(validate_telegram_secret(&mut map_of(
+            json!({ "telegramWebhookSecretToken": null })
+        ))
+        .is_ok());
+        assert!(validate_telegram_secret(&mut map_of(
+            json!({ "telegramWebhookSecretToken": 123 })
+        ))
+        .is_err());
+        let mut blank_tg = map_of(json!({ "telegramWebhookSecretToken": "   " }));
+        assert!(validate_telegram_secret(&mut blank_tg).is_ok());
+        assert_eq!(blank_tg.get("telegramWebhookSecretToken"), Some(&json!("")));
+
+        // Call & SMS gateway URL validation
+        assert!(validate_gateway_url(&mut map_of(json!({ "callAndSmsGatewayUrl": null }))).is_ok());
+        assert!(validate_gateway_url(&mut map_of(json!({ "callAndSmsGatewayUrl": 123 }))).is_err());
+        let mut blank_gw = map_of(json!({ "callAndSmsGatewayUrl": "   " }));
+        assert!(validate_gateway_url(&mut blank_gw).is_ok());
+        assert_eq!(blank_gw.get("callAndSmsGatewayUrl"), Some(&Value::Null));
+        assert!(
+            validate_gateway_url(&mut map_of(json!({ "callAndSmsGatewayUrl": "not a url" })))
+                .is_err()
+        );
+        assert!(validate_gateway_url(&mut map_of(
+            json!({ "callAndSmsGatewayUrl": "http://[::1]:8080/send" })
+        ))
+        .is_err());
+        assert!(validate_gateway_url(&mut map_of(
+            json!({ "callAndSmsGatewayUrl": "https://[2001:db8::1]/send" })
+        ))
+        .is_ok());
+
+        // Retention pair validation (upper bound & unbounded)
+        assert!(validate_retention_pair(
+            &mut map_of(json!({ "minCol": null, "maxCol": null })),
+            None,
+            "minCol",
+            "maxCol",
+            Some(365),
+            None,
+        )
+        .is_ok());
+        assert!(validate_retention_pair(
+            &mut map_of(json!({ "maxCol": 500 })),
+            None,
+            "minCol",
+            "maxCol",
+            Some(365),
+            None,
+        )
+        .is_err());
+        assert!(validate_retention_pair(
+            &mut map_of(json!({ "maxCol": 0 })),
+            None,
+            "minCol",
+            "maxCol",
+            None,
+            None,
+        )
+        .is_err());
+
+        // Session length non-number/non-string fallback
+        assert!(session_length_setting_problem("unknownColumn", Some(&json!(10))).is_none());
+    }
 }

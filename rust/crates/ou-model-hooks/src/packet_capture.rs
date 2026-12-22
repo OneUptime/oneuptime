@@ -1124,5 +1124,79 @@ mod tests {
             packet_capture_file_name(None, "ens192.20", started_at),
             "packet-capture-ens192-20-2026-10-09T08-30-00Z.pcap"
         );
+        // Long probe name triggers stem truncation to FILE_NAME_MAX_LENGTH.
+        let long_name =
+            packet_capture_file_name(Some(&"probe-node-".repeat(20)), "eth0", started_at);
+        assert!(long_name.len() <= FILE_NAME_MAX_LENGTH);
+        assert!(long_name.ends_with(".pcap"));
+    }
+
+    #[test]
+    fn packet_capture_filters_pcap_edge_cases_and_helpers_cover_all_branches() {
+        assert!(unreadable_probe_report("capture", "bad header").contains("bad header"));
+
+        // Sanitize capability with loopback bool & interface limit branches
+        let with_loopback = sanitize_capability(Some(&json!({
+            "isEnabled": true,
+            "isToolAvailable": true,
+            "interfaces": [{
+                "name": "lo",
+                "addresses": ["127.0.0.1/8", "127.0.0.1/abc", "10.0.0.1/0/1", "10.0.0.1/33", "::1/129", "not-cidr"],
+                "isLoopback": true,
+                "isUp": true
+            }]
+        })));
+        assert!(with_loopback.is_some());
+        assert_eq!(
+            with_loopback.map(|c| c.to_json_value()["interfaces"][0]["isLoopback"].clone()),
+            Some(json!(true))
+        );
+
+        // BPF filter validation error cases
+        assert!(validate_filter(None).is_none());
+        assert!(validate_filter(Some(&Value::Null)).is_none());
+        for bad in [
+            json!(123),
+            json!("tcp\nport 80"),
+            json!("a".repeat(PACKET_CAPTURE_MAX_FILTER_LENGTH + 1)),
+            json!("-w /tmp/x"),
+            json!(") port 80"),
+            json!("( )"),
+            json!("(port 80"),
+            json!("and port 80"),
+            json!("port 80 and"),
+            json!("tcp[0:1] = 1 ]"),
+            json!("tcp[0:1"),
+        ] {
+            assert!(
+                validate_filter(Some(&bad)).is_some(),
+                "expected error for {bad}"
+            );
+        }
+        assert!(validate_filter(Some(&json!("(tcp and port 443) or udp[0] == 1"))).is_none());
+
+        // Truncated/corrupted PCAP inspection edges
+        assert!(!inspect_pcap(&[0u8; 4]).is_pcap);
+        // Header with snaplen == 0 or giant incl_len triggers break
+        let mut zero_cap = Vec::new();
+        zero_cap.extend_from_slice(&0xa1b2_c3d4_u32.to_le_bytes());
+        zero_cap.extend_from_slice(&[2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0]);
+        zero_cap.extend_from_slice(&1_u32.to_le_bytes());
+        // Record with huge incl_len exceeding remaining buffer
+        zero_cap.extend_from_slice(&[0u8; 8]);
+        zero_cap.extend_from_slice(&9999_u32.to_le_bytes());
+        zero_cap.extend_from_slice(&9999_u32.to_le_bytes());
+        let ins_trunc = inspect_pcap(&zero_cap);
+        assert!(ins_trunc.is_pcap);
+        assert_eq!(ins_trunc.packet_count, 0);
+
+        // Truncate helper for long failure messages
+        assert_eq!(cut_status_message(Some("   ")), None);
+        let long_msg = "x".repeat(LONG_TEXT_LENGTH + 50);
+        let cut = cut_status_message(Some(&long_msg));
+        assert!(cut.as_deref().is_some_and(|s| s.ends_with('…')));
+
+        let db_err: PacketCaptureDbError = sqlx::Error::RowNotFound.into();
+        assert!(matches!(db_err, PacketCaptureDbError::Database(_)));
     }
 }

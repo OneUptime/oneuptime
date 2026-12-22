@@ -1686,4 +1686,42 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn interval_names_signed_ints_date_coercion_and_hour_steps_cover_edge_paths() {
+        for (kind, name) in [
+            (IntervalType::Hour, "Hour"),
+            (IntervalType::Day, "Day"),
+            (IntervalType::Week, "Week"),
+            (IntervalType::Month, "Month"),
+            (IntervalType::Year, "Year"),
+        ] {
+            assert_eq!(kind.as_str(), name);
+        }
+        assert_eq!(parse_int("+42"), Some(42.0));
+        assert_eq!(parse_int("-7"), Some(-7.0));
+        assert_eq!(parse_int("not-a-num"), None);
+        assert_eq!(
+            to_date(Some(&json!(1_700_000_000_000_i64))),
+            DateTime::from_timestamp_millis(1_700_000_000_000)
+        );
+        assert!(to_date(Some(&json!({
+            "_type": "DateTime",
+            "value": "2026-04-01T12:00:00.000Z"
+        })))
+        .is_some());
+        assert!(to_date(Some(&json!("2026-04-01"))).is_some());
+        assert!(to_date(Some(&json!("2026-04-01 12:30:00"))).is_some());
+        assert!(to_date(Some(&json!(false))).is_none());
+        let start = at("2026-04-01T00:00:00.000Z");
+        let hourly = every("Hour", 2.0);
+        assert!(occurrence(start, &hourly, 3, Tz::UTC) > start);
+        let from_str_count = json!({
+            "_type": "Recurring",
+            "value": { "intervalType": "Day", "intervalCount": "3" }
+        });
+        assert!(next_send_after_due(start, Some(&from_str_count), None, None, start).is_some());
+        // Invalid intervalType falls back cleanly.
+        assert!(next_send_after_due(start, Some(&json!(123)), None, None, start).is_none());
+    }
 }

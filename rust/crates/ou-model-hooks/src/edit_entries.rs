@@ -918,4 +918,62 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn custom_fields_monitor_status_values_and_postmortem_note_formatting_cover_edges() {
+        assert_eq!(texts("Desc").len(), 4);
+
+        let mut said = Said::default();
+        monitor_status_changes(
+            &row(json!({ "changeMonitorStatusTo": { "_id": "s1", "name": "Operational" } })),
+            &row(json!({ "changeMonitorStatusTo": { "_id": "s2", "name": "Degraded" } })),
+            &mut said,
+        );
+        assert!(said.sections.contains("Monitor Status Changed"));
+
+        assert_eq!(value_text(&Value::Null), "");
+        assert_eq!(value_text(&json!(["a", "", "b"])), "a, b");
+        assert_eq!(
+            value_text(&json!({ "fileId": "f1", "name": "report.pdf" })),
+            "report.pdf"
+        );
+        assert_eq!(value_text(&json!({ "fileId": "f2", "name": "  " })), "f2");
+        assert_eq!(value_text(&json!(42)), "42");
+
+        assert_eq!(readable(Some("Boolean"), &json!(true)), "Yes");
+        assert_eq!(readable(Some("Boolean"), &json!("true")), "Yes");
+        assert_eq!(readable(Some("Boolean"), &json!(false)), "No");
+        assert_eq!(readable(Some("Date"), &json!("not-a-date")), "not-a-date");
+        assert!(readable(Some("DateTime"), &json!("2026-04-20T12:30:00Z")).contains("UTC"));
+        assert_eq!(readable(Some("DateTime"), &json!("bad-dt")), "bad-dt");
+        let long_text = "z".repeat(MAX_CUSTOM_FIELD_LENGTH + 20);
+        assert!(readable(None, &json!(long_text)).ends_with('…'));
+
+        assert!(is_same(None, &json!("x"), &json!("x")));
+
+        let fields: Vec<CustomField> = (0..8)
+            .map(|i| (format!("f{i}"), "Text".to_string()))
+            .collect();
+        let mut no_diff = Said::default();
+        let same_row = row(json!({ "customFields": { "f0": "a" } }));
+        custom_field_changes(&fields, &same_row, &same_row, &mut no_diff);
+        assert!(no_diff.sections.is_empty());
+
+        let mut after_map = Map::new();
+        for i in 0..(MAX_CUSTOM_FIELDS + 3) {
+            after_map.insert(format!("f{i}"), json!(format!("v{i}")));
+        }
+        let mut many_diff = Said::default();
+        custom_field_changes(
+            &fields,
+            &row(json!({ "customFields": {} })),
+            &row(json!({ "customFields": Value::Object(after_map) })),
+            &mut many_diff,
+        );
+        assert!(many_diff.sections.contains("more"));
+
+        let rec = RecordName::new("Incident", "#7", "https://ou.test/i");
+        assert!(postmortem_note(&rec, true).contains("updated"));
+        assert!(postmortem_note(&rec, false).contains("cleared"));
+    }
 }

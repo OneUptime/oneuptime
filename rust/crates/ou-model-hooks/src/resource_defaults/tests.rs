@@ -1,4 +1,11 @@
 use super::*;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+
+fn only_kv(key: &str, value: Value) -> PgRow {
+    let mut map = Map::new();
+    map.insert(key.to_string(), value);
+    map
+}
 
 #[test]
 fn test_domain_detection_matches_rfc_reserved_names() {
@@ -1044,5 +1051,612 @@ async fn live_pg_hook_state_keys_are_written_by_the_hooks_never_the_request(
     .fetch_one(&pool)
     .await?;
     assert_eq!((sp_name.as_str(), sp_next), ("Status", None));
+    Ok(())
+}
+
+#[test]
+fn resource_defaults_unit_helpers_cover_validation_dates_origins_passwords_and_webhooks() {
+    let only = only_kv;
+    // 1. lists_fields_domains helpers
+    assert!(order_is_unset(&only("order", json!(0))));
+    assert!(order_is_unset(&only("order", json!(-5))));
+    assert!(!order_is_unset(&only("order", json!(3))));
+    assert!(order_is_unset(&only("order", json!(""))));
+    let long_key = make_custom_field_variable_key(&"a".repeat(90));
+    assert!(long_key.len() <= 64);
+    let mut existing = HashSet::new();
+    existing.insert(long_key.clone());
+    assert!(make_unique_variable_key(&long_key, &existing).ends_with("_2"));
+
+    assert_eq!(
+        CustomDomainTableKind::StatusPage.example_subdomain(),
+        "status"
+    );
+    assert_eq!(
+        CustomDomainTableKind::Dashboard.example_subdomain(),
+        "dashboard"
+    );
+    assert_eq!(CustomDomainTableKind::Form.example_subdomain(), "report");
+    assert_eq!(CustomDomainTableKind::StatusPage.conflict_tables().len(), 2);
+    assert_eq!(CustomDomainTableKind::Dashboard.conflict_tables().len(), 2);
+    assert_eq!(CustomDomainTableKind::Form.conflict_tables().len(), 3);
+    assert!(!is_valid_dns_subdomain(""));
+    assert!(!is_valid_dns_subdomain(&"a".repeat(254)));
+    assert!(!is_test_domain(""));
+
+    let _default_sp_hooks = StatusPageHooks::default();
+    assert!(
+        assert_may_set_up_security_rules(&InteractionProps::root(), "SecurityIncident",).is_ok()
+    );
+    assert!(assert_may_set_up_security_rules(
+        &InteractionProps::master_admin(None::<String>),
+        "SecurityIncident",
+    )
+    .is_ok());
+
+    for bad_sp in [
+        only("theme", json!(123)),
+        only("theme", json!("NeonGlow")),
+        only("visualTheme", json!(123)),
+        only("visualTheme", json!("NoSuchTheme")),
+        only("allowedSubscriberEmailDomains", json!(123)),
+        only("allowedSubscriberEmailDomains", json!("not a domain!!")),
+    ] {
+        let mut row = bad_sp;
+        assert!(validate_status_page_write(&mut row).is_err());
+    }
+
+    assert_eq!(days_in_month_for_report(2024, 2), 29);
+    assert_eq!(days_in_month_for_report(2025, 2), 28);
+    assert_eq!(days_in_month_for_report(2025, 12), 31);
+    let ny_tz: Tz = "America/New_York".parse().unwrap_or(Tz::UTC);
+    let jan_31 = DateTime::parse_from_rfc3339("2026-01-31T02:30:00Z")
+        .map(|dt| dt.with_timezone(&ny_tz))
+        .unwrap_or_else(|_| Utc::now().with_timezone(&ny_tz));
+    let feb_clamped = add_months_tz_for_report(jan_31, 1);
+    assert_eq!(feb_clamped.month(), 2);
+    let _prev_day = add_calendar_days_tz(jan_31, -2);
+    let dst_eve = DateTime::parse_from_rfc3339("2026-03-07T07:30:00Z")
+        .map(|dt| dt.with_timezone(&ny_tz))
+        .unwrap_or_else(|_| Utc::now().with_timezone(&ny_tz));
+    let _dst_jumped = add_calendar_days_tz(dst_eve, 1);
+    let now_utc = DateTime::parse_from_rfc3339("2026-04-01T10:00:00Z")
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now());
+    let start_utc = now_utc - ChronoDuration::hours(3);
+    for interval in ["Hour", "Day", "Week", "Month", "Year", "CustomFallback"] {
+        let spec = json!({ "intervalType": interval, "intervalCount": 1 });
+        let next = compute_status_page_send_next_report_by(
+            Some(start_utc),
+            Some(&spec),
+            Some("UTC"),
+            now_utc,
+        );
+        assert!(next > now_utc);
+    }
+    assert!(read_report_interval_field(&only(
+        "reportRecurringTime",
+        json!({ "intervalType": "Day", "intervalCount": 1 })
+    ))
+    .is_some());
+    assert_eq!(stored_bool_value(Some(&json!(true))), Some(true));
+    assert_eq!(stored_bool_value(Some(&json!(1))), Some(true));
+    assert_eq!(stored_bool_value(Some(&json!(0))), Some(false));
+    assert_eq!(stored_bool_value(Some(&json!("yes"))), Some(true));
+    assert_eq!(stored_bool_value(Some(&json!("off"))), Some(false));
+    assert_eq!(stored_bool_value(Some(&json!("maybe"))), None);
+    assert_eq!(stored_bool_value(Some(&Value::Null)), None);
+
+    // 2. slo_secrets_keys helpers
+    assert_eq!(normalize_slo_numeric_input(&json!("   ")), None);
+    assert_eq!(normalize_slo_numeric_input(&json!(true)), None);
+    assert!(validate_slo_at_risk_threshold(&json!("abc")).is_err());
+    assert!(validate_slo_latency_threshold(&json!("abc")).is_err());
+    let sev_rows = vec![
+        PgRow::from_iter([("_id".into(), json!("a")), ("order".into(), Value::Null)]),
+        PgRow::from_iter([("_id".into(), json!("b")), ("order".into(), json!(1))]),
+        PgRow::from_iter([("_id".into(), json!("c")), ("order".into(), Value::Null)]),
+    ];
+    let (most, least) = pick_recommended_alert_severities(&sev_rows);
+    assert_eq!(most.as_deref(), Some("b"));
+    assert_eq!(least.as_deref(), Some("b"));
+    assert_eq!(
+        dedupe_reference_ids(Some(&json!(["id-1", "ID-1", "  ", "id-2"]))).len(),
+        2
+    );
+    assert_eq!(
+        read_monitor_access(&json!("Specific Monitors")).ok(),
+        Some("Specific Monitors")
+    );
+    assert_eq!(
+        unused_lists_for_monitor_access("Monitors With Labels"),
+        &["monitors"]
+    );
+    assert!(unused_lists_for_monitor_access("Unknown").is_empty());
+
+    let long_app_id = "a".repeat(260);
+    for bad_app in [
+        "",
+        long_app_id.as_str(),
+        "com.example app",
+        "com..example",
+        "com.bad$char",
+        "com.-leading",
+    ] {
+        assert!(
+            validate_mobile_app_identifier(bad_app).is_err(),
+            "{bad_app}"
+        );
+    }
+    for bad_origin in [
+        "",
+        "https://bad space.example",
+        "app://com.example/path",
+        "app://com.example?q=1",
+        "app://com.example#frag",
+        "app://user@com.example",
+        "app://com.example:8080",
+        "https://",
+        "https://example.com?q=1",
+        "https://example.com#frag",
+        "https://user@example.com",
+        "https://example.com:abc",
+        "https://example.com:",
+        "https://:443",
+        "https://*.",
+        "https://a..b.com",
+        "https://bad$host.com",
+        "https://-bad.example.com",
+    ] {
+        assert!(validate_origin_pattern(bad_origin).is_err(), "{bad_origin}");
+    }
+    assert!(validate_allowed_origins(Some(&Value::Null)).is_ok());
+    assert!(validate_allowed_origins(Some(&json!("not-array"))).is_err());
+    assert!(validate_allowed_origins(Some(&json!([123]))).is_err());
+    assert!(validate_pinned_service_name(None).is_ok());
+    assert!(validate_pinned_service_name(Some(&Value::Null)).is_ok());
+    assert!(validate_pinned_service_name(Some(&json!(123))).is_err());
+    assert!(validate_requests_per_minute_limit(None).is_ok());
+    assert!(validate_requests_per_minute_limit(Some(&Value::Null)).is_ok());
+    assert!(validate_requests_per_minute_limit(Some(&json!("  "))).is_err());
+    assert!(validate_requests_per_minute_limit(Some(&json!(true))).is_err());
+    assert!(validate_requests_per_minute_limit(Some(&json!(
+        TELEMETRY_KEY_MAX_REQUESTS_PER_MINUTE_LIMIT + 1
+    )))
+    .is_err());
+    assert!(validate_expires_at(None).is_ok());
+    assert!(format!("{:?}", TelemetryIngestionKeyHooks::new(None))
+        .contains("TelemetryIngestionKeyHooks"));
+
+    // 3. status_page_users helpers
+    let mut mismatch = PgRow::from_iter([
+        (
+            "monitorId".into(),
+            json!("11111111-1111-4111-8111-111111111111"),
+        ),
+        (
+            "monitor".into(),
+            json!("22222222-2222-4222-8222-222222222222"),
+        ),
+    ]);
+    assert!(
+        read_consistent_relation_into(&mut mismatch, "monitorId", "monitor", "Monitor").is_err()
+    );
+    assert!(duplicate_status_page_resource_error(false)
+        .to_string()
+        .contains("monitor group"));
+    assert!(validate_status_page_group_aggregation(&PgRow::from_iter([
+        ("statusAggregation".into(), json!("Threshold")),
+        ("offlineThresholdPercent".into(), json!("50")),
+    ]))
+    .is_ok());
+    assert!(validate_status_page_group_aggregation(&PgRow::from_iter([
+        ("statusAggregation".into(), json!("Threshold")),
+        ("offlineThresholdPercent".into(), json!("bad")),
+    ]))
+    .is_err());
+    // Cycle + multi-level child descent in validate_group_parent_chain
+    let parents = vec![
+        ("a".to_string(), Some("b".to_string())),
+        ("b".to_string(), Some("a".to_string())),
+        ("c".to_string(), Some("root".to_string())),
+        ("d".to_string(), Some("c".to_string())),
+    ];
+    assert!(validate_group_parent_chain(Some("root"), "a", &parents).is_ok());
+
+    assert!(!is_valid_email_str(""));
+    assert!(!is_valid_email_str(&format!("{}@b.com", "a".repeat(250))));
+    assert!(!is_valid_email_str("bad space@example.com"));
+    assert_eq!(
+        normalize_private_user_email(&mut only("email", Value::Null)).ok(),
+        Some(None)
+    );
+    assert!(normalize_private_user_email(&mut only("email", json!(123))).is_err());
+    assert!(is_already_hashed_password(
+        &json!({ "value": "scrypt$abc" })
+    ));
+    assert!(!is_already_hashed_password(&json!(123)));
+    assert!(is_predictable_password("   "));
+    assert!(is_predictable_password("!!!"));
+    assert!(is_predictable_password("password1234"));
+    assert!(validate_new_password(Some(&json!({ "value": "" }))).is_ok());
+    assert!(validate_new_password(Some(&json!({ "value": 42 }))).is_err());
+    assert!(validate_new_password(Some(&json!(42))).is_err());
+    assert!(validate_new_password(Some(&json!("x".repeat(300)))).is_err());
+    for kind in [
+        PrivateUserTableKind::StatusPage,
+        PrivateUserTableKind::Dashboard,
+        PrivateUserTableKind::Form,
+    ] {
+        assert!(!kind.session_table().is_empty());
+        assert!(!kind.session_user_fk().is_empty());
+        assert!(!kind.parent_table().is_empty());
+        assert!(!kind.already_invited_message().is_empty());
+    }
+
+    // 4. subscriber_notifications + subscribers_roles helpers
+    assert_eq!(normalize_postmortem_note(None), "");
+    assert_eq!(normalize_postmortem_note(Some(&json!(42))), "");
+    assert_eq!(read_recorded_status_page_ids(None), None);
+    assert_eq!(
+        read_recorded_status_page_ids(Some(&json!("not-array"))),
+        None
+    );
+    assert_eq!(
+        read_recorded_status_page_ids(Some(&json!(["  ABC ", "", "def"]))),
+        Some(vec!["abc".to_string(), "def".to_string()])
+    );
+    assert_eq!(normalize_subscriber_hook_language(None).ok(), Some(None));
+    assert_eq!(
+        normalize_subscriber_hook_language(Some(&Value::Null)).ok(),
+        Some(None)
+    );
+    assert!(normalize_subscriber_hook_language(Some(&json!(42))).is_err());
+    assert!(!is_valid_subscriber_teams_webhook("mailto:ops@example.com"));
+    assert!(validate_subscriber_generic_webhook("mailto:ops@example.com").is_err());
+    assert!(validate_subscriber_generic_webhook("http://127.0.0.1/hook").is_err());
+    assert_eq!(name_workflows(&[], 0), "0 workflows");
+}
+
+#[tokio::test]
+async fn resource_defaults_pg_hooks_cover_slo_groups_notifications_and_subscriber_guards(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let only = only_kv;
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let mut registry = PgHookRegistry::new();
+    registry.register(
+        "ServiceLevelObjective",
+        Arc::new(ServiceLevelObjectiveHooks),
+    )?;
+    registry.register("StatusPage", Arc::new(StatusPageHooks::new(false)))?;
+    registry.register("StatusPageGroup", Arc::new(StatusPageGroupHooks))?;
+    registry.register(
+        "StatusPageSubscriber",
+        Arc::new(StatusPageSubscriberHooks::new(false, Some(pool.clone()))),
+    )?;
+    register_subscriber_notification_hooks(&mut registry)?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'RD Cov', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("rd-cov-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // 1. SLO create (Request Latency) + update numeric fields
+    let slo_tbl = find_table("ServiceLevelObjective").ok_or("SLO table")?;
+    let mut slo_data = only("projectId", json!(project_id.to_string()));
+    slo_data.insert("name".to_string(), json!("Latency SLO"));
+    slo_data.insert("sliType".to_string(), json!("Request Latency"));
+    slo_data.insert("targetPercentage".to_string(), json!(99.5));
+    slo_data.insert("windowDays".to_string(), json!(30));
+    slo_data.insert("atRiskThresholdPercentage".to_string(), json!(20));
+    slo_data.insert("latencyThresholdInMilliseconds".to_string(), json!(250));
+    let slo_rec = svc
+        .create(slo_tbl, slo_data, &root_props(), vec![])
+        .await?
+        .record;
+    let slo_id = Uuid::parse_str(
+        slo_rec
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing slo _id")?,
+    )?;
+    assert_eq!(
+        svc.update_by(
+            slo_tbl,
+            UpdateBy::by_id(
+                slo_id,
+                PgRow::from_iter([
+                    ("targetPercentage".into(), json!(99.9)),
+                    ("windowDays".into(), json!(14)),
+                    ("atRiskThresholdPercentage".into(), json!(15)),
+                    ("latencyThresholdInMilliseconds".into(), json!(300)),
+                ]),
+                root_props(),
+            ),
+        )
+        .await?,
+        1
+    );
+
+    // 2. StatusPageGroup self-parent, missing parent, cross-page parent, non-root delete without _id
+    let sp_tbl = find_table("StatusPage").ok_or("StatusPage table")?;
+    let sp1_id = Uuid::parse_str(
+        svc.create(
+            sp_tbl,
+            PgRow::from_iter([
+                ("projectId".into(), json!(project_id.to_string())),
+                ("name".into(), json!("SP One")),
+            ]),
+            &root_props(),
+            vec![],
+        )
+        .await?
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("sp1 _id")?,
+    )?;
+    let sp2_id = Uuid::parse_str(
+        svc.create(
+            sp_tbl,
+            PgRow::from_iter([
+                ("projectId".into(), json!(project_id.to_string())),
+                ("name".into(), json!("SP Two")),
+            ]),
+            &root_props(),
+            vec![],
+        )
+        .await?
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("sp2 _id")?,
+    )?;
+    let grp_tbl = find_table("StatusPageGroup").ok_or("StatusPageGroup table")?;
+    let g1_id = Uuid::parse_str(
+        svc.create(
+            grp_tbl,
+            PgRow::from_iter([
+                ("projectId".into(), json!(project_id.to_string())),
+                ("statusPageId".into(), json!(sp1_id.to_string())),
+                ("name".into(), json!("G1")),
+            ]),
+            &root_props(),
+            vec![],
+        )
+        .await?
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("g1 _id")?,
+    )?;
+    let g2_id = Uuid::parse_str(
+        svc.create(
+            grp_tbl,
+            PgRow::from_iter([
+                ("projectId".into(), json!(project_id.to_string())),
+                ("statusPageId".into(), json!(sp2_id.to_string())),
+                ("name".into(), json!("G2")),
+            ]),
+            &root_props(),
+            vec![],
+        )
+        .await?
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("g2 _id")?,
+    )?;
+    for bad_parent in [g1_id, Uuid::new_v4(), g2_id] {
+        assert!(svc
+            .update_by(
+                grp_tbl,
+                UpdateBy::by_id(
+                    g1_id,
+                    only("parentStatusPageGroupId", json!(bad_parent.to_string())),
+                    root_props(),
+                ),
+            )
+            .await
+            .is_err());
+    }
+    let mut non_root =
+        InteractionProps::for_user(Uuid::new_v4().to_string(), Some(project_id.to_string()));
+    non_root.ignore_hooks = false;
+    assert!(svc
+        .delete_by(
+            grp_tbl,
+            DeleteBy::new(only("statusPageId", json!(sp1_id.to_string())), non_root),
+        )
+        .await
+        .is_err());
+
+    // 3. Incident subscriber notification resend & postmortem visibility transitions
+    let mut owner_props =
+        InteractionProps::for_user(Uuid::new_v4().to_string(), Some(project_id.to_string()));
+    owner_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        ou_db_pg::UserTenantAccessPermission {
+            permissions: vec![ou_db_pg::UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let inc_state_id = Uuid::new_v4();
+    let inc_sev_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState")
+           VALUES ($1, 1, $2, 'Investigating', 'inv', '#ff0000', 1, true)"#,
+    )
+    .bind(inc_state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let inc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+               "currentIncidentStateId", "incidentSeverityId",
+               "isVisibleOnStatusPage", "isPrivate",
+               "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
+               "subscriberNotificationStatusOnIncidentCreated", "statusPagesNotifiedOnCreation",
+               "showPostmortemOnStatusPage", "postmortemNote",
+               "subscriberNotificationStatusOnPostmortemPublished",
+               "subscriberNotificationStatusMessageOnPostmortemPublished")
+           VALUES ($1, 1, $2, 'Outage', 'outage', $3, $4, false, false, true,
+                   'Success', $5, true, 'Root cause fixed', 'Skipped', $6)"#,
+    )
+    .bind(inc_id)
+    .bind(project_id)
+    .bind(inc_state_id)
+    .bind(inc_sev_id)
+    .bind(json!([sp1_id.to_string()]))
+    .bind(POSTMORTEM_HIDDEN_INCIDENT_MESSAGE)
+    .execute(&pool)
+    .await?;
+    let inc_tbl = find_table("Incident").ok_or("Incident table")?;
+    // Showing hidden incident queues both created renotify AND postmortem shown notification!
+    let mut show_upd = UpdateBy::by_id(
+        inc_id,
+        only("isVisibleOnStatusPage", json!(true)),
+        owner_props.clone(),
+    );
+    show_upd
+        .misc_data_props
+        .insert(INCIDENT_RENOTIFY_ON_PUBLISH_KEY.to_string(), json!(true));
+    assert_eq!(svc.update_by(inc_tbl, show_upd).await?, 1);
+    // Direct non-root resend from Success clears statusPagesNotifiedOnCreation.
+    sqlx::query(
+        r#"UPDATE "Incident" SET "subscriberNotificationStatusOnIncidentCreated" = 'Success',
+               "statusPagesNotifiedOnCreation" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(inc_id)
+    .bind(json!([sp1_id.to_string()]))
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        svc.update_by(
+            inc_tbl,
+            UpdateBy::by_id(
+                inc_id,
+                only(
+                    "subscriberNotificationStatusOnIncidentCreated",
+                    json!("Pending")
+                ),
+                owner_props.clone(),
+            ),
+        )
+        .await?,
+        1
+    );
+    // Direct non-root resend & visibility toggle while InProgress are both refused.
+    sqlx::query(
+        r#"UPDATE "Incident" SET "subscriberNotificationStatusOnIncidentCreated" = 'InProgress' WHERE "_id" = $1"#,
+    )
+    .bind(inc_id)
+    .execute(&pool)
+    .await?;
+    assert!(svc
+        .update_by(
+            inc_tbl,
+            UpdateBy::by_id(
+                inc_id,
+                only(
+                    "subscriberNotificationStatusOnIncidentCreated",
+                    json!("Pending")
+                ),
+                owner_props.clone(),
+            ),
+        )
+        .await
+        .is_err());
+    let mut renotify_in_flight =
+        UpdateBy::by_id(inc_id, only("isPrivate", json!(false)), owner_props.clone());
+    renotify_in_flight
+        .misc_data_props
+        .insert(INCIDENT_RENOTIFY_ON_PUBLISH_KEY.to_string(), json!(true));
+    assert!(svc.update_by(inc_tbl, renotify_in_flight).await.is_err());
+    // Resend-all misc flag on a Skipped incident is refused.
+    sqlx::query(
+        r#"UPDATE "Incident" SET "subscriberNotificationStatusOnIncidentCreated" = 'Skipped' WHERE "_id" = $1"#,
+    )
+    .bind(inc_id)
+    .execute(&pool)
+    .await?;
+    let mut resend_all = UpdateBy::by_id(inc_id, only("title", json!("Outage 2")), owner_props);
+    resend_all
+        .misc_data_props
+        .insert(INCIDENT_RESEND_TO_ALL_PAGES_KEY.to_string(), json!(true));
+    assert!(svc.update_by(inc_tbl, resend_all).await.is_err());
+
+    // 4. StatusPageSubscriber guards: archived page, blocked project, invalid email, replaced unsubscribed
+    let sub_tbl = find_table("StatusPageSubscriber").ok_or("StatusPageSubscriber table")?;
+    assert!(svc
+        .create(
+            sub_tbl,
+            PgRow::from_iter([
+                ("projectId".into(), json!(project_id.to_string())),
+                ("statusPageId".into(), json!(sp1_id.to_string())),
+                ("subscriberEmail".into(), json!("not-an-email")),
+            ]),
+            &root_props(),
+            vec![],
+        )
+        .await
+        .is_err());
+    sqlx::query(r#"UPDATE "StatusPage" SET "isArchived" = true WHERE "_id" = $1"#)
+        .bind(sp2_id)
+        .execute(&pool)
+        .await?;
+    assert!(svc
+        .create(
+            sub_tbl,
+            PgRow::from_iter([
+                ("projectId".into(), json!(project_id.to_string())),
+                ("statusPageId".into(), json!(sp2_id.to_string())),
+                ("subscriberEmail".into(), json!("ok@example.com")),
+            ]),
+            &root_props(),
+            vec![],
+        )
+        .await
+        .is_err());
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    assert!(svc
+        .create(
+            sub_tbl,
+            PgRow::from_iter([
+                ("projectId".into(), json!(project_id.to_string())),
+                ("statusPageId".into(), json!(sp1_id.to_string())),
+                ("subscriberEmail".into(), json!("ok@example.com")),
+            ]),
+            &root_props(),
+            vec![],
+        )
+        .await
+        .is_err());
+
     Ok(())
 }

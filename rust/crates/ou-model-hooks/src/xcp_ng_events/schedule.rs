@@ -403,3 +403,85 @@ pub fn get_ha_verdict(
         plan_exists_for: plan,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+
+    #[test]
+    fn cron_parsing_schedule_runs_intervals_and_overdue_cover_edge_branches() {
+        // Bad cron expressions
+        for bad in [
+            "1 2 3",
+            "*/0 * * * *",
+            "*/abc * * * *",
+            "*/ * * * *",
+            "1-2-3 * * * *",
+            "60 * * * *",
+            "10-5 * * * *",
+            "* * * * 9",
+            "a * * * *",
+        ] {
+            assert!(parse_xcp_ng_cron(bad).is_none(), "expected None for {bad}");
+        }
+        // Valid cron with dom+dow union, dom-only, step, range-with-step
+        let from = DateTime::parse_from_rfc3339("2026-04-01T00:00:00Z")
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let to = from + ChronoDuration::days(15);
+        for expr in [
+            "0 2 15 * 1",
+            "0 2 15 * *",
+            "*/30 1-3 * * *",
+            "5-25/10 0 * * 0",
+        ] {
+            assert!(
+                parse_xcp_ng_cron(expr).is_some(),
+                "expected Some for {expr}"
+            );
+            let runs = list_xcp_ng_schedule_runs(
+                expr,
+                Some("UTC"),
+                from.timestamp_millis(),
+                Some((to - from).num_milliseconds()),
+                Some(10),
+            );
+            assert!(
+                runs.as_ref().is_some_and(|(r, _)| !r.is_empty()),
+                "expected runs for {expr}"
+            );
+        }
+        // Multi-schedule interval calculation with disabled, bad-cron, and multiple active schedules
+        let schedules = vec![
+            XcpNgBackupSchedule {
+                schedule_id: "off".to_string(),
+                cron: "0 * * * *".to_string(),
+                timezone: Some("UTC".to_string()),
+                enabled: false,
+            },
+            XcpNgBackupSchedule {
+                schedule_id: "bad".to_string(),
+                cron: "bad cron".to_string(),
+                timezone: Some("UTC".to_string()),
+                enabled: true,
+            },
+            XcpNgBackupSchedule {
+                schedule_id: "s1".to_string(),
+                cron: "0 */6 * * *".to_string(),
+                timezone: Some("UTC".to_string()),
+                enabled: true,
+            },
+            XcpNgBackupSchedule {
+                schedule_id: "s2".to_string(),
+                cron: "0 */12 * * *".to_string(),
+                timezone: Some("UTC".to_string()),
+                enabled: true,
+            },
+        ];
+        assert!(get_backup_job_interval_seconds(&schedules, from).is_some());
+        assert_eq!(get_backup_job_interval_seconds(&schedules[..2], from), None);
+        assert!(!is_vm_backup_overdue(Some(0), Some(from), None, from));
+        assert!(!is_vm_backup_overdue(Some(3600), None, None, from));
+    }
+}
