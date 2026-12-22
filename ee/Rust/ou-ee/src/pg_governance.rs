@@ -311,11 +311,12 @@ pub fn build_redacted_audit_changes_including(
             return (false, None);
         }
         let col = table.and_then(|t| t.find_column(name));
-        if col.is_some_and(|c| c.volatile || is_unreadable_column(c)) {
+        let explicitly_included = include_columns.contains(&name);
+        if col.is_some_and(|c| c.volatile || (!explicitly_included && is_unreadable_column(c))) {
             return (false, col);
         }
         if root_fk != Some(name)
-            && !include_columns.contains(&name)
+            && !explicitly_included
             && is_audit_reported_column(table_name, name)
         {
             return (false, col);
@@ -1639,5 +1640,42 @@ mod governance_unit_tests {
             Some(&tl_empty),
         );
         assert_eq!(rid_empty, "tl-2");
+    }
+
+    #[test]
+    fn explicit_include_columns_records_unreadable_secret_rotation_redacted() {
+        for (table_name, col_name) in [("Workflow", "webhookSigningSecret"), ("ApiKey", "apiKey")] {
+            let table = find_table(table_name);
+            let mut before = Map::new();
+            before.insert(col_name.to_string(), json!("old-secret-value"));
+            let mut after = Map::new();
+            after.insert(col_name.to_string(), json!("new-secret-value"));
+
+            // Default audit diff skips unreadable columns (empty read permissions).
+            let default_changes =
+                build_redacted_audit_changes("Update", table, Some(&before), Some(&after));
+            assert!(
+                default_changes.is_empty(),
+                "{table_name}.{col_name}: {default_changes:?}"
+            );
+
+            // Explicit include_columns includes the unreadable column, still redacted.
+            let included = build_redacted_audit_changes_including(
+                "Update",
+                table,
+                Some(&before),
+                Some(&after),
+                &[col_name],
+            );
+            assert_eq!(
+                included,
+                vec![json!({
+                    "field": col_name,
+                    "oldValue": "[REDACTED]",
+                    "newValue": "[REDACTED]",
+                })],
+                "{table_name}.{col_name}"
+            );
+        }
     }
 }

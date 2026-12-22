@@ -18,7 +18,6 @@ pub(crate) use forms_and_cases::{
 
 use crate::bridge_18x::ensure_index_online;
 use crate::schema_migrations::MigrationAttemptError;
-use crate::PgError;
 use serde::Deserialize;
 use sqlx::{Executor, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
@@ -422,6 +421,9 @@ pub(crate) async fn dedupe_telemetry_exception_fingerprint(
     let duplicate_keys: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
         r#"SELECT "projectId", "serviceId", "fingerprint"
              FROM "TelemetryException"
+            WHERE "projectId" IS NOT NULL
+              AND "serviceId" IS NOT NULL
+              AND "fingerprint" IS NOT NULL
          GROUP BY "projectId", "serviceId", "fingerprint"
            HAVING COUNT(*) > 1"#,
     )
@@ -834,11 +836,7 @@ pub(crate) async fn make_escalation_rule_responders_unique(
             {
                 Ok(()) => break,
                 Err(err) => {
-                    let is_unique = matches!(
-                        &err.error,
-                        PgError::MigrationStatement { reason, .. } if reason.contains("23505")
-                    );
-                    if is_unique && attempt < MAX_DUPLICATE_MERGE_ATTEMPTS {
+                    if err.is_unique_violation && attempt < MAX_DUPLICATE_MERGE_ATTEMPTS {
                         tracing::warn!(
                             table = spec.table,
                             attempt = attempt + 1,

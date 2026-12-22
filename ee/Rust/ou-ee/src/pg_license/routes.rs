@@ -26,6 +26,7 @@ use ou_app::licensing::{
 };
 use ou_base_api::session_token::is_valid_email;
 use ou_config::EnvSource;
+use ou_http_kit::trusting_process_roots;
 use ou_runtime::app_metrics::access::{count_license_sync, LicenseSyncOutcome};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -166,6 +167,20 @@ fn parse_optional_rfc3339(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, Re
         })
 }
 
+fn build_license_http_client() -> Result<reqwest::Client, reqwest::Error> {
+    trusting_process_roots(reqwest::Client::builder())
+        .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
+fn license_validation_transport_error(err: reqwest::Error) -> Response {
+    thrown(
+        StatusCode::BAD_REQUEST,
+        &format!("Failed to validate license key: {err}"),
+    )
+}
+
 async fn validate_online_license_key(
     state: &PgLicenseApiState,
     license_key: &str,
@@ -187,11 +202,7 @@ async fn validate_online_license_key(
         let cfg = state.store.env_cfg.read();
         (cfg.host.clone(), cfg.app_version.clone())
     };
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_default();
+    let client = build_license_http_client().map_err(license_validation_transport_error)?;
     let resp = client
         .post(&url)
         .header(header::CONTENT_TYPE, "application/json")
@@ -203,12 +214,7 @@ async fn validate_online_license_key(
         }))
         .send()
         .await
-        .map_err(|e| {
-            thrown(
-                StatusCode::BAD_REQUEST,
-                &format!("Failed to validate license key: {e}"),
-            )
-        })?;
+        .map_err(license_validation_transport_error)?;
     let status = resp.status();
     let payload: serde_json::Value = resp.json().await.unwrap_or_default();
     if !status.is_success() {
@@ -1478,11 +1484,7 @@ pub async fn run_report_user_count(
         });
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_default();
+    let client = build_license_http_client().map_err(lic_err_str)?;
     let payload = serde_json::json!({
         "licenseKey": license_key,
         "userCount": local_user_count,

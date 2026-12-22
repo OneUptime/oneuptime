@@ -195,9 +195,12 @@ fn rewrite_legacy_secret_placeholders(
     out
 }
 
-async fn filter_non_k8s_agent_runners(pool: &PgPool, runner_ids: &[Uuid]) -> Vec<Uuid> {
+async fn filter_non_k8s_agent_runners(
+    pool: &PgPool,
+    runner_ids: &[Uuid],
+) -> Result<Vec<Uuid>, String> {
     if runner_ids.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let rows = sqlx::query(
         r#"SELECT "_id", "name", "hostInfo"
@@ -207,7 +210,9 @@ async fn filter_non_k8s_agent_runners(pool: &PgPool, runner_ids: &[Uuid]) -> Vec
     .bind(runner_ids)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    .map_err(|err| {
+        format!("failed reading Runner rows while filtering k8s agent runners: {err}")
+    })?;
 
     let mut allowed = Vec::new();
     for row in rows {
@@ -220,7 +225,7 @@ async fn filter_non_k8s_agent_runners(pool: &PgPool, runner_ids: &[Uuid]) -> Vec
             allowed.push(id);
         }
     }
-    allowed
+    Ok(allowed)
 }
 
 struct NewRunbookVariable<'a> {
@@ -238,6 +243,9 @@ async fn insert_runbook_variable(
     var: &NewRunbookVariable<'_>,
     encryption_secret: &str,
 ) -> Result<(), String> {
+    // Resolve runner scope BEFORE inserting RunbookVariable so a Runner query error
+    // never leaves behind an unscoped variable row.
+    let filtered_runners = filter_non_k8s_agent_runners(pool, var.runner_ids).await?;
     let var_id = Uuid::new_v4();
     let encrypted = encrypt(var.secret_plaintext, encryption_secret);
     let desc = var.description.map(|d| truncate_chars(d, 500));
@@ -259,16 +267,16 @@ async fn insert_runbook_variable(
     .await
     .map_err(|err| err.to_string())?;
 
-    let filtered_runners = filter_non_k8s_agent_runners(pool, var.runner_ids).await;
     for runner_id in filtered_runners {
-        let _ = sqlx::query(
+        sqlx::query(
             r#"INSERT INTO "RunbookVariableRunner" ("runbookVariableId", "runnerId")
                VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
         )
         .bind(var_id)
         .bind(runner_id)
         .execute(pool)
-        .await;
+        .await
+        .map_err(|err| err.to_string())?;
     }
     Ok(())
 }
@@ -304,7 +312,7 @@ async fn move_project_secrets(
     encryption_secret: &str,
     previous_encryption_secret: Option<&str>,
     names: &mut VariableNameAllocator,
-) -> HashMap<String, String> {
+) -> Result<HashMap<String, String>, String> {
     let mut secret_name_map: HashMap<String, String> = HashMap::new();
     for sec in proj_secrets {
         let fallback = format!("secret-{}", &sec.id.to_string()[..8]);
@@ -327,7 +335,7 @@ async fn move_project_secrets(
             .get(&sec.id)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        if let Err(err) = insert_runbook_variable(
+        insert_runbook_variable(
             pool,
             &NewRunbookVariable {
                 project_id: sec.project_id,
@@ -340,16 +348,12 @@ async fn move_project_secrets(
             },
             encryption_secret,
         )
-        .await
-        {
-            tracing::error!(secret_id = %sec.id, error = %err, "MoveRunbookSecrets: failed inserting variable");
-            continue;
-        }
+        .await?;
         if let Some(orig) = sec.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             secret_name_map.insert(orig.to_string(), allocated);
         }
     }
-    secret_name_map
+    Ok(secret_name_map)
 }
 
 fn collect_needed_credential_ids(rbs: &[(Uuid, Value)]) -> HashSet<Uuid> {
@@ -390,14 +394,17 @@ async fn move_project_credentials(
     encryption_secret: &str,
     previous_encryption_secret: Option<&str>,
     names: &mut VariableNameAllocator,
-) -> (
-    HashMap<Uuid, MovedSshCredential>,
-    HashMap<Uuid, MovedK8sCredential>,
-) {
+) -> Result<
+    (
+        HashMap<Uuid, MovedSshCredential>,
+        HashMap<Uuid, MovedK8sCredential>,
+    ),
+    String,
+> {
     let mut ssh_creds: HashMap<Uuid, MovedSshCredential> = HashMap::new();
     let mut k8s_creds: HashMap<Uuid, MovedK8sCredential> = HashMap::new();
 
-    let cred_rows = match sqlx::query(
+    let cred_rows = sqlx::query(
         r#"SELECT "_id", "name", "credentialType", "sshHostname", "sshPort",
                   "sshUsername", "sshPrivateKey", "sshPassword", "sshPassphrase",
                   "kubernetesApiServerUrl", "kubernetesServiceAccountToken",
@@ -409,17 +416,7 @@ async fn move_project_credentials(
     .bind(cid_vec)
     .fetch_all(pool)
     .await
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            tracing::error!(
-                %project_id,
-                error = %err,
-                "MoveRunbookSecretsAndCredentials: failed loading RunbookCredential rows"
-            );
-            Vec::new()
-        }
-    };
+    .map_err(|err| format!("failed loading RunbookCredential rows for {project_id}: {err}"))?;
 
     let mut cred_runners: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     if has_cred_runner_table {
@@ -431,7 +428,9 @@ async fn move_project_credentials(
         .bind(cid_vec)
         .fetch_all(pool)
         .await
-        .unwrap_or_default();
+        .map_err(|err| {
+            format!("failed loading RunbookCredentialRunner rows for {project_id}: {err}")
+        })?;
         for (cid, rid) in links {
             cred_runners.entry(cid).or_default().push(rid);
         }
@@ -498,7 +497,7 @@ async fn move_project_credentials(
         }
     }
 
-    (ssh_creds, k8s_creds)
+    Ok((ssh_creds, k8s_creds))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -934,7 +933,7 @@ pub(super) async fn move_runbook_secrets_and_credentials_to_variables(
             )
             .fetch_all(pool)
             .await
-            .unwrap_or_default();
+            .map_err(|err| format!("failed reading RunbookSecretRunner rows: {err}"))?;
             for (sid, rid) in links {
                 secret_runners.entry(sid).or_default().push(rid);
             }
@@ -989,7 +988,9 @@ pub(super) async fn move_runbook_secrets_and_credentials_to_variables(
         .bind(project_id)
         .fetch_all(pool)
         .await
-        .unwrap_or_default()
+        .map_err(|err| {
+            format!("failed reading existing RunbookVariable names for {project_id}: {err}")
+        })?
         .into_iter()
         .flatten()
         .collect();
@@ -1004,7 +1005,7 @@ pub(super) async fn move_runbook_secrets_and_credentials_to_variables(
                 previous_encryption_secret,
                 &mut names,
             )
-            .await
+            .await?
         } else {
             HashMap::new()
         };
@@ -1025,7 +1026,7 @@ pub(super) async fn move_runbook_secrets_and_credentials_to_variables(
                 previous_encryption_secret,
                 &mut names,
             )
-            .await
+            .await?
         } else {
             (HashMap::new(), HashMap::new())
         };
@@ -1057,16 +1058,14 @@ pub(super) async fn remove_runbook_credentials(
     previous_encryption_secret: Option<&str>,
 ) -> Result<(), String> {
     // Step 1: move any remaining credential-referencing steps without touching RunbookSecret.
-    if let Err(err) = move_runbook_secrets_and_credentials_to_variables(
+    // Propagate any failure before destructive credential table deletion so legacy rows stay intact.
+    move_runbook_secrets_and_credentials_to_variables(
         pool,
         encryption_secret,
         previous_encryption_secret,
         false,
     )
-    .await
-    {
-        tracing::error!(error = %err, "RemoveRunbookCredentials: move step failed");
-    }
+    .await?;
 
     // Step 2: clear KubernetesCluster.aiAccessRunnerId for non-k8s-agent runners.
     match sqlx::query(

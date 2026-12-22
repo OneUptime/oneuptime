@@ -2893,5 +2893,52 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     // Installed +90d token was preserved (not downgraded to short_tok)!
     let (_, _, stored_tok) = store.read_client_license().await?;
     assert_eq!(stored_tok.as_deref(), Some(long_tok.as_str()));
+
+    // Redirect responses are never followed by the license HTTP client (Policy::none() stays active).
+    let redir_srv = Router::new().route(
+        "/redirect",
+        post(|| async { (StatusCode::FOUND, [("location", "/final")], "") }),
+    );
+    let r_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let r_addr = r_listener.local_addr()?;
+    let r_handle = tokio::spawn(async move {
+        let _ = axum::serve(r_listener, redir_srv).await;
+    });
+    let redir_env = EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+            format!("http://{r_addr}/redirect"),
+        ),
+        ("ENVIRONMENT", "test".to_string()),
+    ]);
+    let redir_res = run_report_user_count(&store, &provider, &redir_env, now).await;
+    assert!(
+        redir_res.is_err_and(|e| e.contains("302")),
+        "expected HTTP 302 refusal without following redirects"
+    );
+    r_handle.abort();
+
+    // Guard: license & Stripe HTTP clients always wrap Client::builder() in trusting_process_roots
+    // and never silently fall back to unguarded Client::default().
+    for (label, src) in [
+        (
+            "pg_license/routes.rs",
+            include_str!("../src/pg_license/routes.rs"),
+        ),
+        ("billing.rs", include_str!("../src/billing.rs")),
+    ] {
+        assert!(
+            src.contains("trusting_process_roots(reqwest::Client::builder())"),
+            "{label} must wrap Client::builder() in trusting_process_roots"
+        );
+        assert!(
+            !src.contains("reqwest::Client::builder()\n"),
+            "{label} must not construct an unwrapped reqwest::Client::builder()"
+        );
+        assert!(
+            !src.contains(".build()\n        .unwrap_or_default()"),
+            "{label} must not fall back to unguarded Client::default()"
+        );
+    }
     Ok(())
 }

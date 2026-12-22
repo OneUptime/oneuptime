@@ -543,6 +543,7 @@ impl DuplicateMergeCatalog {
                         ),
                     },
                     is_lock_contention: false,
+                    is_unique_violation: false,
                 });
             }
             indexes.push(ReferrerUniqueIndex {
@@ -1522,11 +1523,7 @@ pub(crate) async fn merge_duplicate_hosts_and_add_unique_host_identifier(
             {
                 Ok(()) => break,
                 Err(err) => {
-                    let is_unique = matches!(
-                        &err.error,
-                        PgError::MigrationStatement { reason, .. } if reason.contains("23505")
-                    );
-                    if is_unique && attempt < MAX_DUPLICATE_MERGE_ATTEMPTS {
+                    if err.is_unique_violation && attempt < MAX_DUPLICATE_MERGE_ATTEMPTS {
                         tracing::warn!(
                             table = spec.table,
                             attempt = attempt + 1,

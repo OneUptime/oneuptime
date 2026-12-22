@@ -257,7 +257,7 @@ async fn insert_workflow_for_huntress_connection(
     encryption_secret: &str,
     previous_encryption_secret: Option<&str>,
 ) -> InsertHuntressOutcome {
-    let on_call_policy_ids: Vec<Uuid> = sqlx::query_scalar(
+    let on_call_policy_ids: Vec<Uuid> = match sqlx::query_scalar(
         r#"SELECT "onCallDutyPolicyId"
            FROM "HuntressConnectionOnCallDutyPolicy"
            WHERE "huntressConnectionId" = $1
@@ -266,9 +266,19 @@ async fn insert_workflow_for_huntress_connection(
     .bind(id)
     .fetch_all(&deps.pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::error!(
+                %id,
+                error = %err,
+                "MoveHuntressConnections: failed reading HuntressConnectionOnCallDutyPolicy; skipping connection"
+            );
+            return InsertHuntressOutcome::Failed;
+        }
+    };
 
-    let label_ids: Vec<Uuid> = sqlx::query_scalar(
+    let label_ids: Vec<Uuid> = match sqlx::query_scalar(
         r#"SELECT "labelId"
            FROM "HuntressConnectionLabel"
            WHERE "huntressConnectionId" = $1
@@ -277,19 +287,40 @@ async fn insert_workflow_for_huntress_connection(
     .bind(id)
     .fetch_all(&deps.pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::error!(
+                %id,
+                error = %err,
+                "MoveHuntressConnections: failed reading HuntressConnectionLabel; skipping connection"
+            );
+            return InsertHuntressOutcome::Failed;
+        }
+    };
 
-    let taken_names: HashSet<String> = sqlx::query_scalar::<_, Option<String>>(
+    let taken_names: HashSet<String> = match sqlx::query_scalar::<_, Option<String>>(
         r#"SELECT "name" FROM "Workflow" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .fetch_all(&deps.pool)
     .await
-    .unwrap_or_default()
-    .into_iter()
-    .flatten()
-    .map(|n| n.trim().to_ascii_lowercase())
-    .collect();
+    {
+        Ok(rows) => rows
+            .into_iter()
+            .flatten()
+            .map(|n| n.trim().to_ascii_lowercase())
+            .collect(),
+        Err(err) => {
+            tracing::error!(
+                %id,
+                %project_id,
+                error = %err,
+                "MoveHuntressConnections: failed reading existing Workflow names; skipping connection"
+            );
+            return InsertHuntressOutcome::Failed;
+        }
+    };
 
     let base_name: String = row
         .try_get::<Option<String>, _>("name")
@@ -405,7 +436,7 @@ async fn insert_workflow_for_huntress_connection(
 }
 
 async fn backfill_huntress_incident_reports(deps: &ExecutorDeps, id: Uuid, project_id: Uuid) {
-    let reports = sqlx::query(
+    let reports = match sqlx::query(
         r#"SELECT "huntressIncidentReportId", "incidentId", "appliedMessageIds", "updatedAt"
            FROM "HuntressIncidentReport"
            WHERE "huntressConnectionId" = $1 AND "deletedAt" IS NULL"#,
@@ -413,7 +444,17 @@ async fn backfill_huntress_incident_reports(deps: &ExecutorDeps, id: Uuid, proje
     .bind(id)
     .fetch_all(&deps.pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(
+                %id,
+                error = %err,
+                "MoveHuntressConnections: failed reading HuntressIncidentReport rows"
+            );
+            return;
+        }
+    };
 
     let cutoff_7d = Utc::now() - ChronoDuration::days(7);
     for rep in reports {
@@ -491,7 +532,7 @@ async fn notify_free_plan_owners_of_huntress_move(
         .ok()
         .flatten()
         .unwrap_or_else(|| "your project".to_string());
-    let owner_emails: Vec<String> = sqlx::query_scalar(
+    let owner_emails: Vec<String> = match sqlx::query_scalar(
         r#"SELECT DISTINCT u."email"
            FROM "TeamPermission" tp
            JOIN "TeamMember" tm ON tm."teamId" = tp."teamId"
@@ -508,7 +549,17 @@ async fn notify_free_plan_owners_of_huntress_move(
     .bind(project_id)
     .fetch_all(&deps.pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(emails) => emails,
+        Err(err) => {
+            tracing::error!(
+                %project_id,
+                error = %err,
+                "MoveHuntressConnections: failed reading project owner emails"
+            );
+            return;
+        }
+    };
 
     let mail = deps.effective_mail_service();
     let subject = format!("Huntress reports stopped opening incidents in {project_name}");
