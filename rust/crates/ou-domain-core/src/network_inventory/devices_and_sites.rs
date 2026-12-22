@@ -63,13 +63,14 @@ pub(super) async fn network_device_refresh(
         &NETWORK_DEVICE.names(DatabaseRequestType::Update),
         "Refreshing a network device needs permission to edit network devices.",
     )?;
-    assert_can_see(
+    rbac::assert_caller_may_update_row(
         &state,
         "NetworkDevice",
         &did,
         &project_id,
         &props,
         "This network device does not exist.",
+        "Refreshing a network device needs permission to edit network devices.",
     )
     .await?;
 
@@ -225,7 +226,8 @@ pub(super) async fn network_device_untied_monitors(
         "This network device does not exist.",
     )
     .await?;
-    assert_can_read("Monitor", &props)?;
+    let visible_monitors =
+        rbac::visible_ids_for_caller(&state, "Monitor", &project_id, &props, None, 20_000).await?;
     let _device = state
         .store
         .get_network_device(&project_id, &did)
@@ -234,7 +236,12 @@ pub(super) async fn network_device_untied_monitors(
     let monitors = state.store.list_monitors_in_project(&project_id).await?;
     let untied: Vec<Value> = monitors
         .into_iter()
-        .filter(|m| m.network_device_id.is_none())
+        .filter(|m| {
+            m.network_device_id.is_none()
+                && visible_monitors.as_ref().is_none_or(|allowed| {
+                    Uuid::parse_str(&m.id).is_ok_and(|u| allowed.contains(&u))
+                })
+        })
         .map(|m| json!({ "id": m.id, "name": m.name }))
         .collect();
     Ok(Json(json!({ "monitors": untied })))
@@ -258,7 +265,8 @@ pub(super) async fn network_device_watching_monitors(
         "This network device does not exist.",
     )
     .await?;
-    assert_can_read("Monitor", &props)?;
+    let visible_monitors =
+        rbac::visible_ids_for_caller(&state, "Monitor", &project_id, &props, None, 20_000).await?;
     let _device = state
         .store
         .get_network_device(&project_id, &did)
@@ -271,6 +279,9 @@ pub(super) async fn network_device_watching_monitors(
             m.network_device_id
                 .as_deref()
                 .is_some_and(|nd| nd.eq_ignore_ascii_case(&did))
+                && visible_monitors.as_ref().is_none_or(|allowed| {
+                    Uuid::parse_str(&m.id).is_ok_and(|u| allowed.contains(&u))
+                })
         })
         .map(|m| json!({ "id": m.id, "name": m.name }))
         .collect();
@@ -284,12 +295,21 @@ pub(super) async fn network_device_topology(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkDevice", &props)?;
-    let devices = state.store.list_network_devices(&project_id).await?;
+    let visible_devices =
+        rbac::visible_ids_for_caller(&state, "NetworkDevice", &project_id, &props, None, 20_000)
+            .await?;
+    let mut devices = state.store.list_network_devices(&project_id).await?;
+    if let Some(ref allowed) = visible_devices {
+        devices.retain(|d| Uuid::parse_str(&d.id).is_ok_and(|u| allowed.contains(&u)));
+    }
+    let visible_id_strs: HashSet<String> =
+        devices.iter().map(|d| d.id.to_ascii_lowercase()).collect();
     let mut edges = Vec::new();
     for d in &devices {
         for n in &d.neighbor_device_ids {
-            edges.push(json!({ "source": d.id, "target": n }));
+            if visible_devices.is_none() || visible_id_strs.contains(&n.to_ascii_lowercase()) {
+                edges.push(json!({ "source": d.id, "target": n }));
+            }
         }
     }
     let nodes: Vec<Value> = devices
@@ -306,8 +326,76 @@ pub(super) async fn network_device_latency_matrix(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkDevice", &props)?;
-    let matrix = state.store.get_network_latency_matrix(&project_id).await?;
+    let visible_devices =
+        rbac::visible_ids_for_caller(&state, "NetworkDevice", &project_id, &props, None, 20_000)
+            .await?;
+    let mut matrix = state.store.get_network_latency_matrix(&project_id).await?;
+    if let (Some(pool), Ok(pid), Some(allowed_devs)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(&project_id),
+        visible_devices,
+    ) {
+        let visible_monitors =
+            rbac::visible_ids_if_permitted(&state, "Monitor", &project_id, &props, None, 20_000)
+                .await?
+                .unwrap_or_default();
+        let allowed_dev_vec: Vec<Uuid> = allowed_devs.into_iter().collect();
+        let allowed_mon_vec: Vec<Uuid> = visible_monitors.into_iter().collect();
+        let permitted_monitor_ids: HashSet<String> =
+            if allowed_dev_vec.is_empty() || allowed_mon_vec.is_empty() {
+                HashSet::new()
+            } else {
+                sqlx::query_scalar::<_, Uuid>(
+                    r#"SELECT "_id" FROM "Monitor"
+                       WHERE "projectId" = $1
+                         AND "_id" = ANY($2)
+                         AND "networkDeviceId" = ANY($3)
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(pid)
+                .bind(&allowed_mon_vec)
+                .bind(&allowed_dev_vec)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| {
+                    DomainError::Internal(format!("Failed filtering latency matrix monitors: {e}"))
+                })?
+                .into_iter()
+                .map(|u| u.to_string())
+                .collect()
+            };
+        if let Some(obj) = matrix.as_object_mut() {
+            if let Some(arr) = obj.get_mut("monitors").and_then(Value::as_array_mut) {
+                arr.retain(|m| {
+                    m.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| permitted_monitor_ids.contains(id))
+                });
+            }
+            let mut active_probes: HashSet<String> = HashSet::new();
+            if let Some(arr) = obj.get_mut("cells").and_then(Value::as_array_mut) {
+                arr.retain(|c| {
+                    let keep = c
+                        .get("monitorId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| permitted_monitor_ids.contains(id));
+                    if keep {
+                        if let Some(pr) = c.get("probeId").and_then(Value::as_str) {
+                            active_probes.insert(pr.to_string());
+                        }
+                    }
+                    keep
+                });
+            }
+            if let Some(arr) = obj.get_mut("probes").and_then(Value::as_array_mut) {
+                arr.retain(|p| {
+                    p.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| active_probes.contains(id))
+                });
+            }
+        }
+    }
     Ok(Json(matrix))
 }
 
@@ -318,8 +406,13 @@ pub(super) async fn network_device_summary(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkDevice", &props)?;
-    let devices = state.store.list_network_devices(&project_id).await?;
+    let visible_devices =
+        rbac::visible_ids_for_caller(&state, "NetworkDevice", &project_id, &props, None, 20_000)
+            .await?;
+    let mut devices = state.store.list_network_devices(&project_id).await?;
+    if let Some(ref allowed) = visible_devices {
+        devices.retain(|d| Uuid::parse_str(&d.id).is_ok_and(|u| allowed.contains(&u)));
+    }
     let devices_up = devices.iter().filter(|d| d.status == "Up").count();
     let devices_down = devices.iter().filter(|d| d.status == "Down").count();
     let devices_pending = devices.len().saturating_sub(devices_up + devices_down);
@@ -327,18 +420,28 @@ pub(super) async fn network_device_summary(
     let interfaces_down: i64 = if let (Some(pool), Ok(pid)) =
         (state.store.pg_pool(), uuid::Uuid::parse_str(&project_id))
     {
-        sqlx::query_scalar::<_, i64>(
-            r#"SELECT COUNT(*)
-               FROM "NetworkInterface"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "isMonitored" = TRUE
-                 AND "isOperationallyUp" = FALSE"#,
-        )
-        .bind(pid)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed counting down interfaces: {e}")))?
+        let allowed_dev_vec: Vec<Uuid> = visible_devices
+            .as_ref()
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default();
+        if allowed_dev_vec.is_empty() {
+            0
+        } else {
+            sqlx::query_scalar::<_, i64>(
+                r#"SELECT COUNT(*)
+                   FROM "NetworkInterface"
+                   WHERE "projectId" = $1
+                     AND "networkDeviceId" = ANY($2)
+                     AND "deletedAt" IS NULL
+                     AND "isMonitored" = TRUE
+                     AND "isOperationallyUp" = FALSE"#,
+            )
+            .bind(pid)
+            .bind(&allowed_dev_vec)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| DomainError::Internal(format!("Failed counting down interfaces: {e}")))?
+        }
     } else {
         0
     };
@@ -362,30 +465,65 @@ pub(super) async fn network_device_overview(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkDevice", &props)?;
+    let visible_devices =
+        rbac::visible_ids_for_caller(&state, "NetworkDevice", &project_id, &props, None, 20_000)
+            .await?;
 
     if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let device_rows = sqlx::query(
-            r#"SELECT nd."_id", nd."name", nd."lastSeenAt",
-                      COALESCE(nd."interfacesDown", 0) AS "interfacesDown",
-                      nd."isReachable", nd."isSnmpReachable",
-                      COALESCE(nd."monitoringMethod", 'Probe') AS "monitoringMethod",
-                      nd."vendor",
-                      ms."isOperationalState"
-               FROM "NetworkDevice" nd
-               LEFT JOIN "MonitorStatus" ms
-                 ON ms."_id" = nd."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-               WHERE nd."projectId" = $1
-                 AND nd."deletedAt" IS NULL
-                 AND COALESCE(nd."isArchived", FALSE) = FALSE
-               ORDER BY nd."name" ASC"#,
+        let allowed_dev_vec: Vec<Uuid> = visible_devices
+            .as_ref()
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default();
+        let visible_sites = rbac::visible_ids_if_permitted(
+            &state,
+            "NetworkSite",
+            &project_id,
+            &props,
+            None,
+            20_000,
         )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| {
-            DomainError::Internal(format!("Failed loading network overview devices: {e}"))
-        })?;
+        .await?
+        .unwrap_or_default();
+        let allowed_site_vec: Vec<Uuid> = visible_sites.into_iter().collect();
+        let visible_endpoints = rbac::visible_ids_if_permitted(
+            &state,
+            "NetworkEndpoint",
+            &project_id,
+            &props,
+            None,
+            20_000,
+        )
+        .await?
+        .unwrap_or_default();
+        let endpoint_count = i64::try_from(visible_endpoints.len()).unwrap_or(0);
+
+        let device_rows = if allowed_dev_vec.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                r#"SELECT nd."_id", nd."name", nd."lastSeenAt",
+                          COALESCE(nd."interfacesDown", 0) AS "interfacesDown",
+                          nd."isReachable", nd."isSnmpReachable",
+                          COALESCE(nd."monitoringMethod", 'Probe') AS "monitoringMethod",
+                          nd."vendor",
+                          ms."isOperationalState"
+                   FROM "NetworkDevice" nd
+                   LEFT JOIN "MonitorStatus" ms
+                     ON ms."_id" = nd."currentMonitorStatusId" AND ms."deletedAt" IS NULL
+                   WHERE nd."projectId" = $1
+                     AND nd."_id" = ANY($2)
+                     AND nd."deletedAt" IS NULL
+                     AND COALESCE(nd."isArchived", FALSE) = FALSE
+                   ORDER BY nd."name" ASC"#,
+            )
+            .bind(pid)
+            .bind(&allowed_dev_vec)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::Internal(format!("Failed loading network overview devices: {e}"))
+            })?
+        };
 
         let mut total = 0usize;
         let mut up = 0usize;
@@ -442,43 +580,47 @@ pub(super) async fn network_device_overview(
             }
         }
 
-        let interfaces_down: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint
-               FROM "NetworkInterface"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "isMonitored" = TRUE
-                 AND "isOperationallyUp" = FALSE"#,
-        )
-        .bind(pid)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed counting down interfaces: {e}")))?;
+        let interfaces_down: i64 = if allowed_dev_vec.is_empty() {
+            0
+        } else {
+            sqlx::query_scalar(
+                r#"SELECT COUNT(*)::bigint
+                   FROM "NetworkInterface"
+                   WHERE "projectId" = $1
+                     AND "networkDeviceId" = ANY($2)
+                     AND "deletedAt" IS NULL
+                     AND "isMonitored" = TRUE
+                     AND "isOperationallyUp" = FALSE"#,
+            )
+            .bind(pid)
+            .bind(&allowed_dev_vec)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| DomainError::Internal(format!("Failed counting down interfaces: {e}")))?
+        };
 
-        let endpoint_count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint FROM "NetworkEndpoint"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed counting endpoints: {e}")))?;
-
-        let site_rows = sqlx::query(
-            r#"SELECT ns."_id", ns."name", ns."siteType",
-                      ms."name" AS "statusName",
-                      ms."color" AS "statusColor",
-                      ms."isOperationalState"
-               FROM "NetworkSite" ns
-               LEFT JOIN "MonitorStatus" ms
-                 ON ms."_id" = ns."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-               WHERE ns."projectId" = $1 AND ns."deletedAt" IS NULL
-               ORDER BY ns."name" ASC"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed loading overview sites: {e}")))?;
+        let site_rows = if allowed_site_vec.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                r#"SELECT ns."_id", ns."name", ns."siteType",
+                          ms."name" AS "statusName",
+                          ms."color" AS "statusColor",
+                          ms."isOperationalState"
+                   FROM "NetworkSite" ns
+                   LEFT JOIN "MonitorStatus" ms
+                     ON ms."_id" = ns."currentMonitorStatusId" AND ms."deletedAt" IS NULL
+                   WHERE ns."projectId" = $1
+                     AND ns."_id" = ANY($2)
+                     AND ns."deletedAt" IS NULL
+                   ORDER BY ns."name" ASC"#,
+            )
+            .bind(pid)
+            .bind(&allowed_site_vec)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| DomainError::Internal(format!("Failed loading overview sites: {e}")))?
+        };
 
         let site_count = site_rows.len();
         let mut unhealthy_site_count = 0usize;
@@ -564,6 +706,257 @@ pub(super) async fn network_device_overview(
     })))
 }
 
+async fn network_site_children_pg(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    project_id: &str,
+    pid: Uuid,
+    props: &InteractionProps,
+    visible_sites: Option<&HashSet<Uuid>>,
+    parent_uuid: Option<Uuid>,
+) -> Result<Json<Value>, DomainError> {
+    let allowed_site_vec: Vec<Uuid> = visible_sites
+        .map(|s| s.iter().copied().collect())
+        .unwrap_or_default();
+    if let Some(p_uuid) = parent_uuid {
+        if !visible_sites.is_none_or(|s| s.contains(&p_uuid)) {
+            return Err(DomainError::NotFound("Network site not found.".to_string()));
+        }
+    }
+    let visible_devices =
+        rbac::visible_ids_if_permitted(state, "NetworkDevice", project_id, props, None, 20_000)
+            .await?
+            .unwrap_or_default();
+    let allowed_dev_vec: Vec<Uuid> = visible_devices.into_iter().collect();
+
+    let site_rows = if allowed_site_vec.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query(
+            r#"SELECT ns."_id", ns."name", ns."siteType", ns."networkSiteTypeId",
+                      ns."parentSiteId", ns."materializedPath", COALESCE(ns."depth", 0) AS "depth",
+                      ns."currentMonitorStatusId",
+                      ms."name" AS "statusName", ms."color" AS "statusColor",
+                      ms."isOperationalState",
+                      COALESCE(nst."isUnitLevel", FALSE) AS "isUnitLevel"
+               FROM "NetworkSite" ns
+               LEFT JOIN "MonitorStatus" ms
+                 ON ms."_id" = ns."currentMonitorStatusId" AND ms."deletedAt" IS NULL
+               LEFT JOIN "NetworkSiteType" nst
+                 ON nst."_id" = ns."networkSiteTypeId" AND nst."deletedAt" IS NULL
+               WHERE ns."projectId" = $1
+                 AND ns."_id" = ANY($2)
+                 AND ns."deletedAt" IS NULL
+               ORDER BY ns."name" ASC"#,
+        )
+        .bind(pid)
+        .bind(&allowed_site_vec)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(format!("Failed reading network sites: {e}")))?
+    };
+
+    struct SiteRowInfo {
+        id: Uuid,
+        name: String,
+        site_type: Option<String>,
+        network_site_type_id: Option<Uuid>,
+        parent_site_id: Option<Uuid>,
+        depth: i32,
+        is_unit_level: bool,
+        status_json: Value,
+    }
+
+    let mut by_id: HashMap<Uuid, SiteRowInfo> = HashMap::new();
+    let mut children_of: HashMap<Option<Uuid>, Vec<Uuid>> = HashMap::new();
+    for sr in site_rows {
+        let Ok(id) = sr.try_get::<Uuid, _>("_id") else {
+            continue;
+        };
+        let parent: Option<Uuid> = sr.try_get("parentSiteId").ok().flatten();
+        let st_id: Option<Uuid> = sr.try_get("currentMonitorStatusId").ok().flatten();
+        let status_json = match st_id {
+            Some(sid) => json!({
+                "id": sid.to_string(),
+                "name": sr.try_get::<Option<String>, _>("statusName").ok().flatten().unwrap_or_default(),
+                "color": sr.try_get::<Option<String>, _>("statusColor").ok().flatten().unwrap_or_else(|| "#6b7280".to_string()),
+                "isOperationalState": sr.try_get::<Option<bool>, _>("isOperationalState").ok().flatten().unwrap_or(false),
+            }),
+            None => Value::Null,
+        };
+        children_of.entry(parent).or_default().push(id);
+        by_id.insert(
+            id,
+            SiteRowInfo {
+                id,
+                name: sr.try_get("name").unwrap_or_default(),
+                site_type: sr.try_get("siteType").ok().flatten(),
+                network_site_type_id: sr.try_get("networkSiteTypeId").ok().flatten(),
+                parent_site_id: parent,
+                depth: sr.try_get("depth").unwrap_or(0),
+                is_unit_level: sr.try_get("isUnitLevel").unwrap_or(false),
+                status_json,
+            },
+        );
+    }
+
+    let dev_rows = if allowed_dev_vec.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query(
+            r#"SELECT nd."siteId",
+                      ms."isOperationalState",
+                      nd."isReachable"
+               FROM "NetworkDevice" nd
+               LEFT JOIN "MonitorStatus" ms
+                 ON ms."_id" = nd."currentMonitorStatusId" AND ms."deletedAt" IS NULL
+               WHERE nd."projectId" = $1
+                 AND nd."_id" = ANY($2)
+                 AND nd."deletedAt" IS NULL
+                 AND COALESCE(nd."isArchived", FALSE) = FALSE"#,
+        )
+        .bind(pid)
+        .bind(&allowed_dev_vec)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(format!("Failed reading site device stats: {e}")))?
+    };
+
+    let mut own_counts: HashMap<Option<Uuid>, (usize, usize, usize, usize)> = HashMap::new();
+    for dr in dev_rows {
+        let sid: Option<Uuid> = dr.try_get("siteId").ok().flatten();
+        let is_op: Option<bool> = dr.try_get("isOperationalState").ok().flatten();
+        let is_reach: Option<bool> = dr.try_get("isReachable").ok().flatten();
+        let entry = own_counts.entry(sid).or_insert((0, 0, 0, 0));
+        entry.0 += 1;
+        if is_op == Some(false) || is_reach == Some(false) {
+            entry.2 += 1;
+        } else if is_op == Some(true) || is_reach == Some(true) {
+            entry.1 += 1;
+        } else {
+            entry.3 += 1;
+        }
+    }
+
+    let mut breadcrumb: Vec<Value> = Vec::new();
+    let mut walk = parent_uuid;
+    let mut seen = HashSet::new();
+    while let Some(cur_id) = walk {
+        if !seen.insert(cur_id) {
+            break;
+        }
+        let Some(info) = by_id.get(&cur_id) else {
+            break;
+        };
+        breadcrumb.push(json!({
+            "id": info.id.to_string(),
+            "name": info.name,
+            "siteType": info.site_type,
+            "isUnitLevel": info.is_unit_level,
+        }));
+        walk = info.parent_site_id;
+    }
+    breadcrumb.reverse();
+
+    let subtree_totals = |root: Uuid| -> (usize, usize) {
+        let mut total_d = 0usize;
+        let mut down_d = 0usize;
+        let mut stack = vec![root];
+        let mut visited = HashSet::new();
+        while let Some(s) = stack.pop() {
+            if !visited.insert(s) {
+                continue;
+            }
+            if let Some(&(t, _, d, _)) = own_counts.get(&Some(s)) {
+                total_d += t;
+                down_d += d;
+            }
+            if let Some(kids) = children_of.get(&Some(s)) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+        (total_d, down_d)
+    };
+
+    let child_ids = children_of.get(&parent_uuid).cloned().unwrap_or_default();
+    let child_set: HashSet<Uuid> = child_ids.iter().copied().collect();
+    let children: Vec<Value> = child_ids
+        .iter()
+        .filter_map(|cid| {
+            let info = by_id.get(cid)?;
+            let own = own_counts.get(&Some(*cid)).copied().unwrap_or((0, 0, 0, 0));
+            let (sub_total, sub_down) = subtree_totals(*cid);
+            let direct_kids = children_of.get(&Some(*cid)).map_or(0, Vec::len);
+            Some(json!({
+                "id": info.id.to_string(),
+                "name": info.name,
+                "siteType": info.site_type,
+                "networkSiteTypeId": info.network_site_type_id.map(|u| u.to_string()),
+                "isUnitLevel": info.is_unit_level,
+                "depth": info.depth,
+                "currentMonitorStatus": info.status_json,
+                "childCount": direct_kids,
+                "deviceCount": sub_total,
+                "ownDeviceCount": own.0,
+                "unhealthyDeviceCount": sub_down,
+            }))
+        })
+        .collect();
+
+    let link_rows = if child_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query(
+            r#"SELECT "_id", "name", "fromSiteId", "toSiteId", "monitorId"
+               FROM "NetworkSiteLink"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND "fromSiteId" = ANY($2) AND "toSiteId" = ANY($2)"#,
+        )
+        .bind(pid)
+        .bind(&child_ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(format!("Failed reading site links: {e}")))?
+    };
+    let links: Vec<Value> = link_rows
+        .into_iter()
+        .filter_map(|lr| {
+            let from_id: Uuid = lr.try_get("fromSiteId").ok()?;
+            let to_id: Uuid = lr.try_get("toSiteId").ok()?;
+            if !child_set.contains(&from_id) || !child_set.contains(&to_id) {
+                return None;
+            }
+            Some(json!({
+                "id": lr.try_get::<Uuid, _>("_id").ok()?.to_string(),
+                "name": lr.try_get::<Option<String>, _>("name").ok().flatten(),
+                "fromSiteId": from_id.to_string(),
+                "toSiteId": to_id.to_string(),
+                "monitorId": lr.try_get::<Option<Uuid>, _>("monitorId").ok().flatten().map(|u| u.to_string()),
+            }))
+        })
+        .collect();
+
+    let (own_t, own_u, own_d, own_p) = own_counts
+        .get(&parent_uuid)
+        .copied()
+        .unwrap_or((0, 0, 0, 0));
+
+    Ok(Json(json!({
+        "breadcrumb": breadcrumb,
+        "children": children,
+        "links": links,
+        "ownDeviceStats": {
+            "total": own_t,
+            "up": own_u,
+            "down": own_d,
+            "pending": own_p,
+        },
+        "deviceScope": if parent_uuid.is_some() { "site" } else { "unassigned" },
+        "childrenTruncated": false,
+        "descendantCountsTruncated": false,
+    })))
+}
+
 pub(super) async fn network_site_children(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -572,7 +965,9 @@ pub(super) async fn network_site_children(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkSite", &props)?;
+    let visible_sites =
+        rbac::visible_ids_for_caller(&state, "NetworkSite", &project_id, &props, None, 20_000)
+            .await?;
     let parent_id_raw = payload
         .get("siteId")
         .or_else(|| payload.get("parentSiteId"))
@@ -589,225 +984,16 @@ pub(super) async fn network_site_children(
                 })
             })
             .transpose()?;
-
-        // Load all project sites to build breadcrumb, descendant device counts, and child views cleanly.
-        let site_rows = sqlx::query(
-            r#"SELECT ns."_id", ns."name", ns."siteType", ns."networkSiteTypeId",
-                      ns."parentSiteId", ns."materializedPath", COALESCE(ns."depth", 0) AS "depth",
-                      ns."currentMonitorStatusId",
-                      ms."name" AS "statusName", ms."color" AS "statusColor",
-                      ms."isOperationalState",
-                      COALESCE(nst."isUnitLevel", FALSE) AS "isUnitLevel"
-               FROM "NetworkSite" ns
-               LEFT JOIN "MonitorStatus" ms
-                 ON ms."_id" = ns."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-               LEFT JOIN "NetworkSiteType" nst
-                 ON nst."_id" = ns."networkSiteTypeId" AND nst."deletedAt" IS NULL
-               WHERE ns."projectId" = $1 AND ns."deletedAt" IS NULL
-               ORDER BY ns."name" ASC"#,
+        return network_site_children_pg(
+            &state,
+            pool,
+            &project_id,
+            pid,
+            &props,
+            visible_sites.as_ref(),
+            parent_uuid,
         )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading network sites: {e}")))?;
-
-        struct SiteRowInfo {
-            id: Uuid,
-            name: String,
-            site_type: Option<String>,
-            network_site_type_id: Option<Uuid>,
-            parent_site_id: Option<Uuid>,
-            depth: i32,
-            is_unit_level: bool,
-            status_json: Value,
-        }
-
-        let mut by_id: HashMap<Uuid, SiteRowInfo> = HashMap::new();
-        let mut children_of: HashMap<Option<Uuid>, Vec<Uuid>> = HashMap::new();
-        for sr in site_rows {
-            let Ok(id) = sr.try_get::<Uuid, _>("_id") else {
-                continue;
-            };
-            let parent: Option<Uuid> = sr.try_get("parentSiteId").ok().flatten();
-            let st_id: Option<Uuid> = sr.try_get("currentMonitorStatusId").ok().flatten();
-            let status_json = match st_id {
-                Some(sid) => json!({
-                    "id": sid.to_string(),
-                    "name": sr.try_get::<Option<String>, _>("statusName").ok().flatten().unwrap_or_default(),
-                    "color": sr.try_get::<Option<String>, _>("statusColor").ok().flatten().unwrap_or_else(|| "#6b7280".to_string()),
-                    "isOperationalState": sr.try_get::<Option<bool>, _>("isOperationalState").ok().flatten().unwrap_or(false),
-                }),
-                None => Value::Null,
-            };
-            children_of.entry(parent).or_default().push(id);
-            by_id.insert(
-                id,
-                SiteRowInfo {
-                    id,
-                    name: sr.try_get("name").unwrap_or_default(),
-                    site_type: sr.try_get("siteType").ok().flatten(),
-                    network_site_type_id: sr.try_get("networkSiteTypeId").ok().flatten(),
-                    parent_site_id: parent,
-                    depth: sr.try_get("depth").unwrap_or(0),
-                    is_unit_level: sr.try_get("isUnitLevel").unwrap_or(false),
-                    status_json,
-                },
-            );
-        }
-
-        // Direct device counts & status stats by siteId.
-        let dev_rows = sqlx::query(
-            r#"SELECT nd."siteId",
-                      ms."isOperationalState",
-                      nd."isReachable"
-               FROM "NetworkDevice" nd
-               LEFT JOIN "MonitorStatus" ms
-                 ON ms."_id" = nd."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-               WHERE nd."projectId" = $1
-                 AND nd."deletedAt" IS NULL
-                 AND COALESCE(nd."isArchived", FALSE) = FALSE"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading site device stats: {e}")))?;
-
-        let mut own_counts: HashMap<Option<Uuid>, (usize, usize, usize, usize)> = HashMap::new();
-        for dr in dev_rows {
-            let sid: Option<Uuid> = dr.try_get("siteId").ok().flatten();
-            let is_op: Option<bool> = dr.try_get("isOperationalState").ok().flatten();
-            let is_reach: Option<bool> = dr.try_get("isReachable").ok().flatten();
-            let entry = own_counts.entry(sid).or_insert((0, 0, 0, 0));
-            entry.0 += 1;
-            if is_op == Some(false) || is_reach == Some(false) {
-                entry.2 += 1;
-            } else if is_op == Some(true) || is_reach == Some(true) {
-                entry.1 += 1;
-            } else {
-                entry.3 += 1;
-            }
-        }
-
-        // Build breadcrumb from parent_uuid upward.
-        let mut breadcrumb: Vec<Value> = Vec::new();
-        let mut walk = parent_uuid;
-        let mut seen = HashSet::new();
-        while let Some(cur_id) = walk {
-            if !seen.insert(cur_id) {
-                break;
-            }
-            let Some(info) = by_id.get(&cur_id) else {
-                break;
-            };
-            breadcrumb.push(json!({
-                "id": info.id.to_string(),
-                "name": info.name,
-                "siteType": info.site_type,
-                "isUnitLevel": info.is_unit_level,
-            }));
-            walk = info.parent_site_id;
-        }
-        breadcrumb.reverse();
-
-        // Helper to compute recursive (deviceCount, unhealthyCount) for a site subtree.
-        let subtree_totals = |root: Uuid| -> (usize, usize) {
-            let mut total_d = 0usize;
-            let mut down_d = 0usize;
-            let mut stack = vec![root];
-            let mut visited = HashSet::new();
-            while let Some(s) = stack.pop() {
-                if !visited.insert(s) {
-                    continue;
-                }
-                if let Some(&(t, _, d, _)) = own_counts.get(&Some(s)) {
-                    total_d += t;
-                    down_d += d;
-                }
-                if let Some(kids) = children_of.get(&Some(s)) {
-                    stack.extend(kids.iter().copied());
-                }
-            }
-            (total_d, down_d)
-        };
-
-        let child_ids = children_of.get(&parent_uuid).cloned().unwrap_or_default();
-        let child_set: HashSet<Uuid> = child_ids.iter().copied().collect();
-        let children: Vec<Value> = child_ids
-            .iter()
-            .filter_map(|cid| {
-                let info = by_id.get(cid)?;
-                let own = own_counts.get(&Some(*cid)).copied().unwrap_or((0, 0, 0, 0));
-                let (sub_total, sub_down) = subtree_totals(*cid);
-                let direct_kids = children_of.get(&Some(*cid)).map_or(0, Vec::len);
-                Some(json!({
-                    "id": info.id.to_string(),
-                    "name": info.name,
-                    "siteType": info.site_type,
-                    "networkSiteTypeId": info.network_site_type_id.map(|u| u.to_string()),
-                    "isUnitLevel": info.is_unit_level,
-                    "depth": info.depth,
-                    "currentMonitorStatus": info.status_json,
-                    "childCount": direct_kids,
-                    "deviceCount": sub_total,
-                    "ownDeviceCount": own.0,
-                    "unhealthyDeviceCount": sub_down,
-                }))
-            })
-            .collect();
-
-        // Links between sibling children.
-        let link_rows = if child_ids.is_empty() {
-            Vec::new()
-        } else {
-            sqlx::query(
-                r#"SELECT "_id", "name", "fromSiteId", "toSiteId", "monitorId"
-                   FROM "NetworkSiteLink"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                     AND "fromSiteId" = ANY($2) AND "toSiteId" = ANY($2)"#,
-            )
-            .bind(pid)
-            .bind(&child_ids)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| DomainError::Internal(format!("Failed reading site links: {e}")))?
-        };
-        let links: Vec<Value> = link_rows
-            .into_iter()
-            .filter_map(|lr| {
-                let from_id: Uuid = lr.try_get("fromSiteId").ok()?;
-                let to_id: Uuid = lr.try_get("toSiteId").ok()?;
-                if !child_set.contains(&from_id) || !child_set.contains(&to_id) {
-                    return None;
-                }
-                Some(json!({
-                    "id": lr.try_get::<Uuid, _>("_id").ok()?.to_string(),
-                    "name": lr.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "fromSiteId": from_id.to_string(),
-                    "toSiteId": to_id.to_string(),
-                    "monitorId": lr.try_get::<Option<Uuid>, _>("monitorId").ok().flatten().map(|u| u.to_string()),
-                }))
-            })
-            .collect();
-
-        let (own_t, own_u, own_d, own_p) = own_counts
-            .get(&parent_uuid)
-            .copied()
-            .unwrap_or((0, 0, 0, 0));
-
-        return Ok(Json(json!({
-            "breadcrumb": breadcrumb,
-            "children": children,
-            "links": links,
-            "ownDeviceStats": {
-                "total": own_t,
-                "up": own_u,
-                "down": own_d,
-                "pending": own_p,
-            },
-            "deviceScope": if parent_uuid.is_some() { "site" } else { "unassigned" },
-            "childrenTruncated": false,
-            "descendantCountsTruncated": false,
-        })));
+        .await;
     }
 
     let sites = state.store.list_network_sites(&project_id).await?;
@@ -865,34 +1051,60 @@ pub(super) async fn network_site_map(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkSite", &props)?;
+    let visible_sites =
+        rbac::visible_ids_for_caller(&state, "NetworkSite", &project_id, &props, None, 20_000)
+            .await?;
     let mode = payload
         .get("mode")
         .and_then(Value::as_str)
         .unwrap_or("sites");
 
     if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let rows = sqlx::query(
-            r#"SELECT ns."_id", ns."name", ns."siteType",
-                      ns."latitude"::double precision AS "latitude",
-                      ns."longitude"::double precision AS "longitude",
-                      ns."currentMonitorStatusId",
-                      ms."name" AS "statusName", ms."color" AS "statusColor",
-                      ms."isOperationalState",
-                      (SELECT COUNT(*)::bigint FROM "NetworkDevice" nd
-                       WHERE nd."siteId" = ns."_id" AND nd."deletedAt" IS NULL
-                         AND COALESCE(nd."isArchived", FALSE) = FALSE) AS "deviceCount"
-               FROM "NetworkSite" ns
-               LEFT JOIN "MonitorStatus" ms
-                 ON ms."_id" = ns."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-               WHERE ns."projectId" = $1 AND ns."deletedAt" IS NULL
-               ORDER BY ns."name" ASC
-               LIMIT 1000"#,
+        let allowed_site_vec: Vec<Uuid> = visible_sites
+            .as_ref()
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default();
+        let visible_devices = rbac::visible_ids_if_permitted(
+            &state,
+            "NetworkDevice",
+            &project_id,
+            &props,
+            None,
+            20_000,
         )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading network site map: {e}")))?;
+        .await?
+        .unwrap_or_default();
+        let allowed_dev_vec: Vec<Uuid> = visible_devices.into_iter().collect();
+        let rows = if allowed_site_vec.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                r#"SELECT ns."_id", ns."name", ns."siteType",
+                          ns."latitude"::double precision AS "latitude",
+                          ns."longitude"::double precision AS "longitude",
+                          ns."currentMonitorStatusId",
+                          ms."name" AS "statusName", ms."color" AS "statusColor",
+                          ms."isOperationalState",
+                          (SELECT COUNT(*)::bigint FROM "NetworkDevice" nd
+                           WHERE nd."siteId" = ns."_id" AND nd."_id" = ANY($3)
+                             AND nd."deletedAt" IS NULL
+                             AND COALESCE(nd."isArchived", FALSE) = FALSE) AS "deviceCount"
+                   FROM "NetworkSite" ns
+                   LEFT JOIN "MonitorStatus" ms
+                     ON ms."_id" = ns."currentMonitorStatusId" AND ms."deletedAt" IS NULL
+                   WHERE ns."projectId" = $1
+                     AND ns."_id" = ANY($2)
+                     AND ns."deletedAt" IS NULL
+                   ORDER BY ns."name" ASC
+                   LIMIT 1000"#,
+            )
+            .bind(pid)
+            .bind(&allowed_site_vec)
+            .bind(&allowed_dev_vec)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| DomainError::Internal(format!("Failed reading network site map: {e}")))?
+        };
 
         let mut placed = Vec::new();
         let mut unplaced = Vec::new();
@@ -1016,7 +1228,9 @@ pub(super) async fn network_site_search(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkSite", &props)?;
+    let visible_sites =
+        rbac::visible_ids_for_caller(&state, "NetworkSite", &project_id, &props, None, 20_000)
+            .await?;
     let q = payload
         .get("query")
         .and_then(Value::as_str)
@@ -1031,24 +1245,35 @@ pub(super) async fn network_site_search(
     }
 
     if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let rows = sqlx::query(
-            r#"SELECT ns."_id", ns."name", ns."siteType", ns."parentSiteId",
-                      ns."currentMonitorStatusId",
-                      ms."name" AS "statusName", ms."color" AS "statusColor",
-                      ms."isOperationalState",
-                      COALESCE(nst."isUnitLevel", FALSE) AS "isUnitLevel"
-               FROM "NetworkSite" ns
-               LEFT JOIN "MonitorStatus" ms
-                 ON ms."_id" = ns."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-               LEFT JOIN "NetworkSiteType" nst
-                 ON nst."_id" = ns."networkSiteTypeId" AND nst."deletedAt" IS NULL
-               WHERE ns."projectId" = $1 AND ns."deletedAt" IS NULL
-               ORDER BY ns."name" ASC"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed searching network sites: {e}")))?;
+        let allowed_site_vec: Vec<Uuid> = visible_sites
+            .as_ref()
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default();
+        let rows = if allowed_site_vec.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                r#"SELECT ns."_id", ns."name", ns."siteType", ns."parentSiteId",
+                          ns."currentMonitorStatusId",
+                          ms."name" AS "statusName", ms."color" AS "statusColor",
+                          ms."isOperationalState",
+                          COALESCE(nst."isUnitLevel", FALSE) AS "isUnitLevel"
+                   FROM "NetworkSite" ns
+                   LEFT JOIN "MonitorStatus" ms
+                     ON ms."_id" = ns."currentMonitorStatusId" AND ms."deletedAt" IS NULL
+                   LEFT JOIN "NetworkSiteType" nst
+                     ON nst."_id" = ns."networkSiteTypeId" AND nst."deletedAt" IS NULL
+                   WHERE ns."projectId" = $1
+                     AND ns."_id" = ANY($2)
+                     AND ns."deletedAt" IS NULL
+                   ORDER BY ns."name" ASC"#,
+            )
+            .bind(pid)
+            .bind(&allowed_site_vec)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| DomainError::Internal(format!("Failed searching network sites: {e}")))?
+        };
 
         let mut name_parent: HashMap<Uuid, (String, Option<Uuid>)> = HashMap::new();
         for r in &rows {
@@ -1152,8 +1377,13 @@ pub(super) async fn network_site_maintenance_windows(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkSite", &props)?;
-    let sites = state.store.list_network_sites(&project_id).await?;
+    let visible_sites =
+        rbac::visible_ids_for_caller(&state, "NetworkSite", &project_id, &props, None, 20_000)
+            .await?;
+    let mut sites = state.store.list_network_sites(&project_id).await?;
+    if let Some(ref allowed) = visible_sites {
+        sites.retain(|s| Uuid::parse_str(&s.id).is_ok_and(|u| allowed.contains(&u)));
+    }
     let active: Vec<Value> = sites
         .into_iter()
         .filter(|s| s.active_maintenance_windows > 0)
@@ -1169,20 +1399,47 @@ pub(super) async fn network_site_summary(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkSite", &props)?;
+    let visible_sites =
+        rbac::visible_ids_for_caller(&state, "NetworkSite", &project_id, &props, None, 20_000)
+            .await?;
 
     if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let rows = sqlx::query(
-            r#"SELECT ns."currentMonitorStatusId", ms."isOperationalState"
-               FROM "NetworkSite" ns
-               LEFT JOIN "MonitorStatus" ms
-                 ON ms."_id" = ns."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-               WHERE ns."projectId" = $1 AND ns."deletedAt" IS NULL"#,
+        let allowed_site_vec: Vec<Uuid> = visible_sites
+            .as_ref()
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default();
+        let visible_devices = rbac::visible_ids_if_permitted(
+            &state,
+            "NetworkDevice",
+            &project_id,
+            &props,
+            None,
+            20_000,
         )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading network site summary: {e}")))?;
+        .await?
+        .unwrap_or_default();
+        let allowed_dev_vec: Vec<Uuid> = visible_devices.into_iter().collect();
+
+        let rows = if allowed_site_vec.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                r#"SELECT ns."currentMonitorStatusId", ms."isOperationalState"
+                   FROM "NetworkSite" ns
+                   LEFT JOIN "MonitorStatus" ms
+                     ON ms."_id" = ns."currentMonitorStatusId" AND ms."deletedAt" IS NULL
+                   WHERE ns."projectId" = $1
+                     AND ns."_id" = ANY($2)
+                     AND ns."deletedAt" IS NULL"#,
+            )
+            .bind(pid)
+            .bind(&allowed_site_vec)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::Internal(format!("Failed reading network site summary: {e}"))
+            })?
+        };
 
         let total_sites = rows.len();
         let mut unhealthy_sites = 0usize;
@@ -1201,17 +1458,25 @@ pub(super) async fn network_site_summary(
             }
         }
 
-        let devices_without_site: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint FROM "NetworkDevice"
-               WHERE "projectId" = $1
-                 AND "siteId" IS NULL
-                 AND "deletedAt" IS NULL
-                 AND COALESCE("isArchived", FALSE) = FALSE"#,
-        )
-        .bind(pid)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed counting unassigned devices: {e}")))?;
+        let devices_without_site: i64 = if allowed_dev_vec.is_empty() {
+            0
+        } else {
+            sqlx::query_scalar(
+                r#"SELECT COUNT(*)::bigint FROM "NetworkDevice"
+                   WHERE "projectId" = $1
+                     AND "_id" = ANY($2)
+                     AND "siteId" IS NULL
+                     AND "deletedAt" IS NULL
+                     AND COALESCE("isArchived", FALSE) = FALSE"#,
+            )
+            .bind(pid)
+            .bind(&allowed_dev_vec)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| {
+                DomainError::Internal(format!("Failed counting unassigned devices: {e}"))
+            })?
+        };
 
         return Ok(Json(json!({
             "totalSites": total_sites,
@@ -1241,23 +1506,47 @@ pub(super) async fn network_site_device_counts(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkSite", &props)?;
+    let visible_sites =
+        rbac::visible_ids_for_caller(&state, "NetworkSite", &project_id, &props, None, 20_000)
+            .await?;
 
     if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let rows: Vec<(Uuid, i64)> = sqlx::query_as(
-            r#"SELECT "siteId", COUNT(*)::bigint
-               FROM "NetworkDevice"
-               WHERE "projectId" = $1
-                 AND "siteId" IS NOT NULL
-                 AND "deletedAt" IS NULL
-                 AND COALESCE("isArchived", FALSE) = FALSE
-               GROUP BY "siteId"
-               ORDER BY "siteId" ASC"#,
+        let allowed_site_vec: Vec<Uuid> = visible_sites
+            .as_ref()
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default();
+        let visible_devices = rbac::visible_ids_if_permitted(
+            &state,
+            "NetworkDevice",
+            &project_id,
+            &props,
+            None,
+            20_000,
         )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading site device counts: {e}")))?;
+        .await?
+        .unwrap_or_default();
+        let allowed_dev_vec: Vec<Uuid> = visible_devices.into_iter().collect();
+        let rows: Vec<(Uuid, i64)> = if allowed_site_vec.is_empty() || allowed_dev_vec.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                r#"SELECT "siteId", COUNT(*)::bigint
+                   FROM "NetworkDevice"
+                   WHERE "projectId" = $1
+                     AND "_id" = ANY($2)
+                     AND "siteId" = ANY($3)
+                     AND "deletedAt" IS NULL
+                     AND COALESCE("isArchived", FALSE) = FALSE
+                   GROUP BY "siteId"
+                   ORDER BY "siteId" ASC"#,
+            )
+            .bind(pid)
+            .bind(&allowed_dev_vec)
+            .bind(&allowed_site_vec)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| DomainError::Internal(format!("Failed reading site device counts: {e}")))?
+        };
 
         let counts: Vec<Value> = rows
             .into_iter()
@@ -1287,12 +1576,19 @@ pub(super) async fn network_site_empty_sites(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkSite", &props)?;
+    let visible_sites =
+        rbac::visible_ids_for_caller(&state, "NetworkSite", &project_id, &props, None, 20_000)
+            .await?;
     let empty: Vec<Value> = state
         .store
         .list_empty_network_sites(&project_id)
         .await?
         .into_iter()
+        .filter(|(id, _)| {
+            visible_sites
+                .as_ref()
+                .is_none_or(|allowed| Uuid::parse_str(id).is_ok_and(|u| allowed.contains(&u)))
+        })
         .map(|(id, name)| json!({ "id": id, "name": name }))
         .collect();
     Ok(Json(json!({ "sites": empty })))
@@ -1314,10 +1610,20 @@ pub(super) async fn network_site_delete_empty_sites(
     )?;
     let site_ids = parse_delete_empty_site_ids(&payload)?;
     let asked = site_ids.len();
-    let deleted = state
-        .store
-        .delete_empty_network_sites(&project_id, &site_ids)
-        .await?;
+    let mut deletable_ids = Vec::with_capacity(site_ids.len());
+    for sid in site_ids {
+        if rbac::caller_can_delete_row(&state, "NetworkSite", &sid, &project_id, &props).await? {
+            deletable_ids.push(sid);
+        }
+    }
+    let deleted = if deletable_ids.is_empty() {
+        0
+    } else {
+        state
+            .store
+            .delete_empty_network_sites(&project_id, &deletable_ids)
+            .await?
+    };
     Ok(Json(json!({
         "deletedCount": deleted,
         "keptCount": asked.saturating_sub(deleted),

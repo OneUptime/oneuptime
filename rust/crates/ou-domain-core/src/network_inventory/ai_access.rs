@@ -1,0 +1,1639 @@
+//! `KubernetesClusterAiAccessAPI` and `ResourceAiAccessAPI` handlers for `/status`, `/test`,
+//! and `/reset-agent` (`#16545`, `#16548`).
+
+use super::ai_access_status::{
+    build_k8s_ai_access_status_mem, build_k8s_ai_access_status_pg,
+    build_resource_ai_access_status_mem, build_resource_ai_access_status_pg,
+    invalidate_k8s_agent_auth_cache, invalidate_resource_agent_auth_cache, iso_ms,
+    notify_runner_job_pending, K8sResolvedTarget,
+};
+use super::ai_access_types::{
+    cloud_write_path_message, parse_cloud_write_path_output, parse_resource_ai_target,
+    split_command_argv, AiResourceKind, AI_ACCESS_ADMIN_PERMISSIONS,
+};
+use super::rbac::{
+    assert_caller_may_read_row, assert_caller_may_update_row, holds_unblocked_admin_permission,
+    pg_service_for,
+};
+use super::{auth_person_request, check_dynamic_model_permission};
+use crate::state::{CoreDomainState, ResourceAiAgentRecord};
+use crate::{parse_uuid, DomainError};
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::HeaderMap;
+use axum::Json;
+use chrono::{DateTime, Duration, Utc};
+use ou_cache::LockLease;
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration as StdDuration;
+use uuid::Uuid;
+
+const K8S_TEST_STEP_PREFIX: &str = "ai-access-test-";
+const RESOURCE_TEST_STEP_PREFIX: &str = "resource-ai-access-test-";
+const K8S_TEST_COMMANDS: &[&str] = &["kubectl version", "kubectl auth can-i --list"];
+const MAX_TESTS_PER_TARGET_PER_MINUTE: i64 = 3;
+const MAX_TESTS_PER_TARGET_PER_HOUR: i64 = 30;
+const MAX_TESTS_PER_USER_PER_MINUTE: i64 = 6;
+const ACCESS_TEST_MAX_DURATION_SECS: u64 = 240;
+const ACCESS_TEST_CLAIM_TIMEOUT_MS: i64 = 60_000;
+const ACCESS_TEST_CMD_TIMEOUT_MS: i32 = 30_000;
+const ACCESS_TEST_USER_LOCK_TTL_SECS: u64 = 30;
+const ACCESS_TEST_POLL_INITIAL_MS: u64 = 40;
+const ACCESS_TEST_POLL_MAX_MS: u64 = 300;
+const MAX_TEST_OUTPUT_CHARS: usize = 40_000;
+
+enum TargetReservation {
+    Atomic { key: String, token: String },
+    Lock(LockLease),
+}
+
+async fn acquire_target_reservation(
+    state: &CoreDomainState,
+    key: &str,
+    already_running_msg: &str,
+) -> Result<TargetReservation, DomainError> {
+    let ttl = StdDuration::from_secs(ACCESS_TEST_MAX_DURATION_SECS);
+    if let Some(ac) = state.atomic_cache.as_deref() {
+        let token = Uuid::new_v4().to_string();
+        let reserved = ac
+            .set_if_absent(key, token.clone(), ttl)
+            .await
+            .map_err(|err| {
+                tracing::error!(key, error = %err, "failed reserving AI access test slot");
+                DomainError::ServiceUnavailable(
+                    "The AI access test could not start right now. Try again in a moment."
+                        .to_string(),
+                )
+            })?;
+        if !reserved {
+            return Err(DomainError::TooManyRequests(
+                already_running_msg.to_string(),
+            ));
+        }
+        return Ok(TargetReservation::Atomic {
+            key: key.to_string(),
+            token,
+        });
+    }
+    let lease = state
+        .monitor_locks
+        .acquire(key, ttl)
+        .await
+        .map_err(|err| {
+            tracing::error!(key, error = %err, "failed acquiring AI access test lock");
+            DomainError::ServiceUnavailable(
+                "The AI access test could not start right now. Try again in a moment.".to_string(),
+            )
+        })?
+        .ok_or_else(|| DomainError::TooManyRequests(already_running_msg.to_string()))?;
+    Ok(TargetReservation::Lock(lease))
+}
+
+async fn release_target_reservation(state: &CoreDomainState, reservation: TargetReservation) {
+    match reservation {
+        TargetReservation::Atomic { key, token } => {
+            if let Some(ac) = state.atomic_cache.as_deref() {
+                if let Err(err) = ac.delete_if_value(&key, &token).await {
+                    tracing::warn!(key, error = %err, "failed releasing AI access test reservation");
+                }
+            }
+        }
+        TargetReservation::Lock(lease) => {
+            if let Err(err) = state.monitor_locks.release(&lease).await {
+                tracing::warn!(key = %lease.key, error = %err, "failed releasing AI access test lock");
+            }
+        }
+    }
+}
+
+async fn acquire_user_test_lock(
+    state: &CoreDomainState,
+    namespace: &str,
+    user_id: &str,
+) -> Result<LockLease, DomainError> {
+    let key = format!("{namespace}:{user_id}");
+    let ttl = StdDuration::from_secs(ACCESS_TEST_USER_LOCK_TTL_SECS);
+    for attempt in 0..30 {
+        match state.monitor_locks.acquire(&key, ttl).await {
+            Ok(Some(lease)) => return Ok(lease),
+            Ok(None) => {
+                if attempt == 29 {
+                    return Err(DomainError::TooManyRequests(
+                        "Another AI access test of yours is starting right now. Try again in a moment."
+                            .to_string(),
+                    ));
+                }
+                tokio::time::sleep(StdDuration::from_millis(50)).await;
+            }
+            Err(err) => {
+                tracing::error!(key, error = %err, "failed taking user AI access test lock");
+                return Err(DomainError::TooManyRequests(
+                    "Another AI access test of yours is starting right now. Try again in a moment."
+                        .to_string(),
+                ));
+            }
+        }
+    }
+    Err(DomainError::TooManyRequests(
+        "Another AI access test of yours is starting right now. Try again in a moment.".to_string(),
+    ))
+}
+
+fn truncate_output(raw: &str) -> String {
+    if raw.chars().count() <= MAX_TEST_OUTPUT_CHARS {
+        return raw.to_string();
+    }
+    raw.chars().take(MAX_TEST_OUTPUT_CHARS).collect()
+}
+
+struct TestCommandOutcome {
+    command: String,
+    succeeded: bool,
+    exit_code: Option<i32>,
+    output: String,
+    error_message: Option<String>,
+    access_error: Option<String>,
+}
+
+enum EnqueueTarget {
+    K8sAiAgent {
+        cluster_id: Uuid,
+        agent_id: Uuid,
+    },
+    K8sLegacyRunner {
+        cluster_id: Uuid,
+        runner_id: Uuid,
+    },
+    ResourceAiAgent {
+        kind: AiResourceKind,
+        resource_id: Uuid,
+        resource_identifier: String,
+        agent_id: Uuid,
+    },
+}
+
+/// Enqueues a real `RunnerJob` row, wakes the target agent, polls until terminal completion (or
+/// claim/execution timeout), and returns the structured command outcome.
+async fn enqueue_and_wait_test_job(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    project_id: Uuid,
+    target: &EnqueueTarget,
+    command: &str,
+    step_id: &str,
+) -> Result<TestCommandOutcome, DomainError> {
+    let job_id = Uuid::new_v4();
+    let now = Utc::now();
+    let claim_deadline = now + Duration::milliseconds(ACCESS_TEST_CLAIM_TIMEOUT_MS);
+
+    let (
+        step_type,
+        payload,
+        k8s_cluster_id,
+        target_agent_id,
+        target_k8s_agent_id,
+        target_resource_agent_id,
+        res_type_str,
+        res_id,
+        wake_scope,
+    ) = match target {
+        EnqueueTarget::K8sAiAgent {
+            cluster_id,
+            agent_id,
+        } => (
+            "Kubectl",
+            json!({
+                "command": command,
+                "displayCommand": command,
+                "tier": "Read",
+            }),
+            Some(*cluster_id),
+            None,
+            Some(*agent_id),
+            None,
+            None,
+            None,
+            format!("k8s-agent:{agent_id}"),
+        ),
+        EnqueueTarget::K8sLegacyRunner {
+            cluster_id,
+            runner_id,
+        } => (
+            "Kubectl",
+            json!({
+                "command": command,
+                "displayCommand": command,
+                "tier": "Read",
+            }),
+            Some(*cluster_id),
+            Some(*runner_id),
+            None,
+            None,
+            None,
+            None,
+            format!("runner:{runner_id}"),
+        ),
+        EnqueueTarget::ResourceAiAgent {
+            kind,
+            resource_id,
+            resource_identifier,
+            agent_id,
+        } => {
+            let (program, args) = split_command_argv(command);
+            (
+                "ResourceCommand",
+                json!({
+                    "resourceType": kind.as_str(),
+                    "resourceId": resource_id.to_string(),
+                    "resourceIdentifier": resource_identifier,
+                    "program": program,
+                    "args": args,
+                    "displayCommand": command,
+                    "tier": "Read",
+                }),
+                None,
+                None,
+                None,
+                Some(*agent_id),
+                Some(kind.as_str()),
+                Some(*resource_id),
+                format!("resource-agent:{agent_id}"),
+            )
+        }
+    };
+
+    sqlx::query(
+        r#"INSERT INTO "RunnerJob" (
+               "_id", "version", "projectId", "origin", "stepId", "stepType",
+               "script", "payload", "status", "timeoutInMs", "claimDeadlineAt",
+               "runsOnGlobalRunner", "kubernetesClusterId", "targetAgentId",
+               "targetKubernetesAiAgentId", "targetResourceAiAgentId",
+               "resourceType", "resourceId"
+           )
+           VALUES (
+               $1, 1, $2, 'AiInvestigation', $3, $4,
+               '', $5, 'Pending', $6, $7,
+               FALSE, $8, $9,
+               $10, $11,
+               $12, $13
+           )"#,
+    )
+    .bind(job_id)
+    .bind(project_id)
+    .bind(step_id)
+    .bind(step_type)
+    .bind(payload)
+    .bind(ACCESS_TEST_CMD_TIMEOUT_MS)
+    .bind(claim_deadline)
+    .bind(k8s_cluster_id)
+    .bind(target_agent_id)
+    .bind(target_k8s_agent_id)
+    .bind(target_resource_agent_id)
+    .bind(res_type_str)
+    .bind(res_id)
+    .execute(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Failed enqueuing AI access test job: {e}")))?;
+
+    notify_runner_job_pending(state, &wake_scope).await;
+
+    let hard_deadline = Utc::now()
+        + Duration::milliseconds(
+            ACCESS_TEST_CLAIM_TIMEOUT_MS + i64::from(ACCESS_TEST_CMD_TIMEOUT_MS),
+        );
+    let mut poll_ms = ACCESS_TEST_POLL_INITIAL_MS;
+
+    loop {
+        let row = sqlx::query(
+            r#"SELECT "status", "exitCode", "output", "errorMessage", "claimedAt"
+               FROM "RunnerJob"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(job_id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        let Some(row) = row else {
+            return Ok(TestCommandOutcome {
+                command: command.to_string(),
+                succeeded: false,
+                exit_code: None,
+                output: String::new(),
+                error_message: Some("The test job was removed before it finished.".to_string()),
+                access_error: Some("The test job was removed before it finished.".to_string()),
+            });
+        };
+
+        let status: String = row.try_get("status").unwrap_or_default();
+        let exit_code: Option<i32> = row.try_get("exitCode").ok().flatten();
+        let output: String = row
+            .try_get::<Option<String>, _>("output")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let error_message: Option<String> = row
+            .try_get::<Option<String>, _>("errorMessage")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty());
+        let claimed_at: Option<DateTime<Utc>> = row.try_get("claimedAt").ok().flatten();
+
+        match status.as_str() {
+            "Completed" | "Succeeded" => {
+                return Ok(TestCommandOutcome {
+                    command: command.to_string(),
+                    succeeded: true,
+                    exit_code: exit_code.or(Some(0)),
+                    output: truncate_output(&output),
+                    error_message: None,
+                    access_error: None,
+                });
+            }
+            "Failed" | "TimedOut" | "Cancelled" => {
+                let err_text = error_message.clone().unwrap_or_else(|| {
+                    if status == "TimedOut" {
+                        "The AI agent did not complete the command in time.".to_string()
+                    } else if let Some(code) = exit_code {
+                        format!("Command exited with status {code}.")
+                    } else {
+                        "The AI agent reported that the command failed.".to_string()
+                    }
+                });
+                return Ok(TestCommandOutcome {
+                    command: command.to_string(),
+                    succeeded: false,
+                    exit_code,
+                    output: truncate_output(&output),
+                    error_message: Some(err_text.clone()),
+                    access_error: Some(err_text),
+                });
+            }
+            _ => {}
+        }
+
+        let now = Utc::now();
+        if status == "Pending" && now >= claim_deadline {
+            let msg = "The AI agent did not pick up the test command in time. Nothing was run."
+                .to_string();
+            let _ = sqlx::query(
+                r#"UPDATE "RunnerJob"
+                   SET "status" = 'TimedOut', "errorMessage" = $2, "completedAt" = now(), "updatedAt" = now()
+                   WHERE "_id" = $1 AND "status" = 'Pending'"#,
+            )
+            .bind(job_id)
+            .bind(&msg)
+            .execute(pool)
+            .await;
+            return Ok(TestCommandOutcome {
+                command: command.to_string(),
+                succeeded: false,
+                exit_code: None,
+                output: String::new(),
+                error_message: Some(msg.clone()),
+                access_error: Some(msg),
+            });
+        }
+        if now >= hard_deadline {
+            let msg = if claimed_at.is_some() {
+                "The AI agent claimed the test command but did not report a result in time; what the command did is unknown."
+                    .to_string()
+            } else {
+                "The AI agent did not complete the test command in time.".to_string()
+            };
+            let _ = sqlx::query(
+                r#"UPDATE "RunnerJob"
+                   SET "status" = 'TimedOut', "errorMessage" = $2, "completedAt" = now(), "updatedAt" = now()
+                   WHERE "_id" = $1 AND "status" NOT IN ('Completed', 'Succeeded', 'Failed', 'TimedOut', 'Cancelled')"#,
+            )
+            .bind(job_id)
+            .bind(&msg)
+            .execute(pool)
+            .await;
+            return Ok(TestCommandOutcome {
+                command: command.to_string(),
+                succeeded: false,
+                exit_code: None,
+                output: String::new(),
+                error_message: Some(msg.clone()),
+                access_error: Some(msg),
+            });
+        }
+
+        tokio::time::sleep(StdDuration::from_millis(poll_ms)).await;
+        poll_ms = (poll_ms * 2).min(ACCESS_TEST_POLL_MAX_MS);
+    }
+}
+
+async fn check_k8s_test_rate_limits(
+    pool: &PgPool,
+    project_id: Uuid,
+    cluster_id: Uuid,
+) -> Result<(), DomainError> {
+    let in_flight: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint
+           FROM "RunnerJob"
+           WHERE "projectId" = $1
+             AND "kubernetesClusterId" = $2
+             AND "stepId" LIKE 'ai-access-test-%'
+             AND "status" IN ('Pending', 'Claimed', 'Running')
+             AND "createdAt" > NOW() - INTERVAL '4 minutes'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(cluster_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    if in_flight > 0 {
+        return Err(DomainError::TooManyRequests(
+            "An AI access test is already running for this cluster. Wait for it to finish, then run it again."
+                .to_string(),
+        ));
+    }
+
+    let per_min: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint
+           FROM "RunnerJob"
+           WHERE "projectId" = $1
+             AND "kubernetesClusterId" = $2
+             AND "stepId" LIKE 'ai-access-test-1-%'
+             AND "createdAt" > NOW() - INTERVAL '1 minute'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(cluster_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    if per_min >= MAX_TESTS_PER_TARGET_PER_MINUTE {
+        return Err(DomainError::TooManyRequests(format!(
+            "This cluster's AI access was tested {per_min} times in the last minute, which is its limit ({MAX_TESTS_PER_TARGET_PER_MINUTE}). Try again in a minute."
+        )));
+    }
+
+    let per_hour: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint
+           FROM "RunnerJob"
+           WHERE "projectId" = $1
+             AND "kubernetesClusterId" = $2
+             AND "stepId" LIKE 'ai-access-test-1-%'
+             AND "createdAt" > NOW() - INTERVAL '1 hour'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(cluster_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    if per_hour >= MAX_TESTS_PER_TARGET_PER_HOUR {
+        return Err(DomainError::TooManyRequests(format!(
+            "This cluster's AI access was tested {per_hour} times in the last hour, which is its limit ({MAX_TESTS_PER_TARGET_PER_HOUR}). Try again later."
+        )));
+    }
+    Ok(())
+}
+
+async fn check_resource_test_rate_limits(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: AiResourceKind,
+    resource_id: Uuid,
+) -> Result<(), DomainError> {
+    let in_flight: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint
+           FROM "RunnerJob"
+           WHERE "projectId" = $1
+             AND "resourceType" = $2
+             AND "resourceId" = $3
+             AND "stepId" LIKE 'resource-ai-access-test-%'
+             AND "status" IN ('Pending', 'Claimed', 'Running')
+             AND "createdAt" > NOW() - INTERVAL '4 minutes'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(kind.as_str())
+    .bind(resource_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    if in_flight > 0 {
+        return Err(DomainError::TooManyRequests(format!(
+            "An AI access test is already running for this {}. Wait for it to finish, then run it again.",
+            kind.sentence_name()
+        )));
+    }
+
+    let per_min: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint
+           FROM "RunnerJob"
+           WHERE "projectId" = $1
+             AND "resourceType" = $2
+             AND "resourceId" = $3
+             AND "stepId" LIKE 'resource-ai-access-test-1-%'
+             AND "createdAt" > NOW() - INTERVAL '1 minute'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(kind.as_str())
+    .bind(resource_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    if per_min >= MAX_TESTS_PER_TARGET_PER_MINUTE {
+        return Err(DomainError::TooManyRequests(format!(
+            "This {}'s AI access was tested {per_min} times in the last minute, which is its limit ({MAX_TESTS_PER_TARGET_PER_MINUTE}). Try again in a minute.",
+            kind.sentence_name()
+        )));
+    }
+
+    let per_hour: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint
+           FROM "RunnerJob"
+           WHERE "projectId" = $1
+             AND "resourceType" = $2
+             AND "resourceId" = $3
+             AND "stepId" LIKE 'resource-ai-access-test-1-%'
+             AND "createdAt" > NOW() - INTERVAL '1 hour'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(kind.as_str())
+    .bind(resource_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    if per_hour >= MAX_TESTS_PER_TARGET_PER_HOUR {
+        return Err(DomainError::TooManyRequests(format!(
+            "This {}'s AI access was tested {per_hour} times in the last hour, which is its limit ({MAX_TESTS_PER_TARGET_PER_HOUR}). Try again later.",
+            kind.sentence_name()
+        )));
+    }
+    Ok(())
+}
+
+async fn check_user_test_rate_limit(
+    pool: &PgPool,
+    project_id: Uuid,
+    step_prefix: &str,
+    user_id: &str,
+) -> Result<(), DomainError> {
+    let pattern = format!("{step_prefix}1-{user_id}%");
+    let count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint
+           FROM "RunnerJob"
+           WHERE "projectId" = $1
+             AND "stepId" LIKE $2
+             AND "createdAt" > NOW() - INTERVAL '1 minute'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(pattern)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    if count >= MAX_TESTS_PER_USER_PER_MINUTE {
+        return Err(DomainError::TooManyRequests(format!(
+            "You ran {count} AI access tests in the last minute, which is the limit ({MAX_TESTS_PER_USER_PER_MINUTE}). Try again in a minute."
+        )));
+    }
+    Ok(())
+}
+
+fn sql_mark_verified(table: &str) -> Option<&'static str> {
+    match table {
+        "KubernetesCluster" => Some(
+            r#"UPDATE "KubernetesCluster" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "DockerHost" => Some(
+            r#"UPDATE "DockerHost" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "PodmanHost" => Some(
+            r#"UPDATE "PodmanHost" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "DockerSwarmCluster" => Some(
+            r#"UPDATE "DockerSwarmCluster" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "ProxmoxCluster" => Some(
+            r#"UPDATE "ProxmoxCluster" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "VMwareVCenter" => Some(
+            r#"UPDATE "VMwareVCenter" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "CephCluster" => Some(
+            r#"UPDATE "CephCluster" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "DatabaseServer" => Some(
+            r#"UPDATE "DatabaseServer" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "Host" => Some(
+            r#"UPDATE "Host" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "CloudAccount" => Some(
+            r#"UPDATE "CloudAccount" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "OpenStackCloud" => Some(
+            r#"UPDATE "OpenStackCloud" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "XcpNgPool" => Some(
+            r#"UPDATE "XcpNgPool" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        _ => None,
+    }
+}
+
+fn sql_mark_access_error(table: &str) -> Option<&'static str> {
+    match table {
+        "KubernetesCluster" => Some(
+            r#"UPDATE "KubernetesCluster" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "DockerHost" => Some(
+            r#"UPDATE "DockerHost" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "PodmanHost" => Some(
+            r#"UPDATE "PodmanHost" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "DockerSwarmCluster" => Some(
+            r#"UPDATE "DockerSwarmCluster" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "ProxmoxCluster" => Some(
+            r#"UPDATE "ProxmoxCluster" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "VMwareVCenter" => Some(
+            r#"UPDATE "VMwareVCenter" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "CephCluster" => Some(
+            r#"UPDATE "CephCluster" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "DatabaseServer" => Some(
+            r#"UPDATE "DatabaseServer" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "Host" => Some(
+            r#"UPDATE "Host" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "CloudAccount" => Some(
+            r#"UPDATE "CloudAccount" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "OpenStackCloud" => Some(
+            r#"UPDATE "OpenStackCloud" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "XcpNgPool" => Some(
+            r#"UPDATE "XcpNgPool" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        _ => None,
+    }
+}
+
+fn sql_stamp_reset_at(table: &str) -> Option<&'static str> {
+    match table {
+        "DockerHost" => Some(
+            r#"UPDATE "DockerHost" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "PodmanHost" => Some(
+            r#"UPDATE "PodmanHost" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "DockerSwarmCluster" => Some(
+            r#"UPDATE "DockerSwarmCluster" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "ProxmoxCluster" => Some(
+            r#"UPDATE "ProxmoxCluster" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "VMwareVCenter" => Some(
+            r#"UPDATE "VMwareVCenter" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "CephCluster" => Some(
+            r#"UPDATE "CephCluster" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "DatabaseServer" => Some(
+            r#"UPDATE "DatabaseServer" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "Host" => Some(
+            r#"UPDATE "Host" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "OpenStackCloud" => Some(
+            r#"UPDATE "OpenStackCloud" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        "XcpNgPool" => Some(
+            r#"UPDATE "XcpNgPool" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        ),
+        _ => None,
+    }
+}
+
+async fn record_access_verification(
+    pool: &PgPool,
+    table: &str,
+    project_id: Uuid,
+    record_id: Uuid,
+    succeeded: bool,
+    access_error: Option<&str>,
+) {
+    if succeeded {
+        if let Some(sql) = sql_mark_verified(table) {
+            let _ = sqlx::query(sql)
+                .bind(record_id)
+                .bind(project_id)
+                .execute(pool)
+                .await;
+        }
+    } else if let Some(err) = access_error {
+        if let Some(sql) = sql_mark_access_error(table) {
+            let clipped: String = err.chars().take(500).collect();
+            let _ = sqlx::query(sql)
+                .bind(record_id)
+                .bind(project_id)
+                .bind(clipped)
+                .execute(pool)
+                .await;
+        }
+    }
+}
+
+pub(super) async fn emit_audit_update(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    table_name: &str,
+    record_id: Uuid,
+    project_id: Uuid,
+    props: &InteractionProps,
+) {
+    let Some(table) = find_table(table_name) else {
+        return;
+    };
+    let service = pg_service_for(state, pool);
+    service
+        .record_update_in_audit_log(table, record_id, project_id, props)
+        .await;
+}
+
+/// `POST /kubernetes-cluster/ai-access/status`
+pub(super) async fn k8s_ai_access_status(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, false).await?;
+    let cluster_id = parse_uuid(
+        payload
+            .get("clusterId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
+        "clusterId is required.",
+    )?;
+    assert_caller_may_read_row(
+        &state,
+        "KubernetesCluster",
+        &cluster_id,
+        &project_id,
+        &props,
+        "Kubernetes cluster not found (or you do not have access to it).",
+    )
+    .await?;
+
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+        let cid = Uuid::parse_str(&cluster_id)
+            .map_err(|_| DomainError::BadData("Invalid clusterId.".to_string()))?;
+        let status = build_k8s_ai_access_status_pg(pool, pid, cid, state.config.billing_enabled)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Kubernetes cluster not found.".to_string()))?;
+        return Ok(Json(status.json));
+    }
+
+    Ok(Json(
+        build_k8s_ai_access_status_mem(&state, &project_id, &cluster_id).await?,
+    ))
+}
+
+/// `POST /kubernetes-cluster/ai-access/test`
+pub(super) async fn k8s_ai_access_test(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, true).await?;
+    let cluster_id = parse_uuid(
+        payload
+            .get("clusterId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
+        "clusterId is required.",
+    )?;
+    assert_caller_may_update_row(
+        &state,
+        "KubernetesCluster",
+        &cluster_id,
+        &project_id,
+        &props,
+        "Kubernetes cluster not found (or you do not have access to it).",
+        "You need permission to edit this Kubernetes cluster to run its AI access test.",
+    )
+    .await?;
+
+    let Some(pool) = state.store.pg_pool() else {
+        let status = build_k8s_ai_access_status_mem(&state, &project_id, &cluster_id).await?;
+        let raw_results = state
+            .cloud_client
+            .run_ai_access_test(&project_id, "kubernetes-cluster", &cluster_id)
+            .await?;
+        let results: Vec<Value> = raw_results
+            .into_iter()
+            .map(|r| {
+                let succeeded = r.get("succeeded").and_then(Value::as_bool).unwrap_or(
+                    r.get("reachable").and_then(Value::as_bool).unwrap_or(true),
+                );
+                json!({
+                    "command": r.get("command").and_then(Value::as_str).unwrap_or("kubectl version"),
+                    "succeeded": succeeded,
+                    "exitCode": if succeeded { json!(0) } else { Value::Null },
+                    "output": r.get("output").and_then(Value::as_str).unwrap_or(""),
+                    "errorMessage": r.get("errorMessage").cloned().unwrap_or(Value::Null),
+                })
+            })
+            .collect();
+        let ok = !results.is_empty()
+            && results
+                .iter()
+                .all(|r| r.get("succeeded").and_then(Value::as_bool) == Some(true));
+        return Ok(Json(json!({
+            "ok": ok,
+            "message": if ok {
+                format!("OneUptime AI can run kubectl on \"{cluster_id}\" through the Kubernetes AI agent.")
+            } else {
+                "kubectl could not run successfully — see the command output below.".to_string()
+            },
+            "results": results,
+            "status": status,
+        })));
+    };
+
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+    let cid = Uuid::parse_str(&cluster_id)
+        .map_err(|_| DomainError::BadData("Invalid clusterId.".to_string()))?;
+    let user_id = props.user_id.as_deref().unwrap_or("unknown");
+
+    let reservation_key = format!("kubernetes-ai-access-test:{cid}");
+    let reservation = acquire_target_reservation(
+        &state,
+        &reservation_key,
+        "An AI access test is already running for this cluster. Wait for it to finish, then run it again.",
+    )
+    .await?;
+
+    let outcome = run_k8s_access_test_reserved(&state, pool, pid, cid, user_id).await;
+    release_target_reservation(&state, reservation).await;
+    Ok(Json(outcome?))
+}
+
+async fn run_k8s_access_test_reserved(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    project_id: Uuid,
+    cluster_id: Uuid,
+    user_id: &str,
+) -> Result<Value, DomainError> {
+    check_k8s_test_rate_limits(pool, project_id, cluster_id).await?;
+    let status =
+        build_k8s_ai_access_status_pg(pool, project_id, cluster_id, state.config.billing_enabled)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Kubernetes cluster not found.".to_string()))?;
+
+    let (enqueue_target, target_label) = match (&status.transport_gap, &status.target) {
+        (Some((title, next)), _) => {
+            return Ok(json!({
+                "ok": false,
+                "message": format!("{title}. {next}"),
+                "results": [],
+                "status": status.json,
+            }));
+        }
+        (
+            None,
+            K8sResolvedTarget::AiAgent {
+                id,
+                is_online: true,
+            },
+        ) => (
+            EnqueueTarget::K8sAiAgent {
+                cluster_id,
+                agent_id: *id,
+            },
+            "the Kubernetes AI agent".to_string(),
+        ),
+        (
+            None,
+            K8sResolvedTarget::LegacyRunner {
+                id,
+                name,
+                is_online: true,
+            },
+        ) => (
+            EnqueueTarget::K8sLegacyRunner {
+                cluster_id,
+                runner_id: *id,
+            },
+            format!("Runner \"{name}\""),
+        ),
+        _ => {
+            return Ok(json!({
+                "ok": false,
+                "message": "Nothing can reach this cluster yet: install the Kubernetes AI agent.",
+                "results": [],
+                "status": status.json,
+            }));
+        }
+    };
+
+    let mut results = Vec::with_capacity(K8S_TEST_COMMANDS.len());
+    let mut all_succeeded = true;
+    let mut last_access_error: Option<String> = None;
+
+    for (idx, cmd) in K8S_TEST_COMMANDS.iter().enumerate() {
+        let step_id = format!("{K8S_TEST_STEP_PREFIX}{}-{user_id}", idx + 1);
+        let cmd_outcome = if idx == 0 {
+            let lease =
+                acquire_user_test_lock(state, "kubernetes-ai-access-test-user", user_id).await?;
+            let res =
+                match check_user_test_rate_limit(pool, project_id, K8S_TEST_STEP_PREFIX, user_id)
+                    .await
+                {
+                    Ok(()) => {
+                        enqueue_and_wait_test_job(
+                            state,
+                            pool,
+                            project_id,
+                            &enqueue_target,
+                            cmd,
+                            &step_id,
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                };
+            let _ = state.monitor_locks.release(&lease).await;
+            res?
+        } else {
+            enqueue_and_wait_test_job(state, pool, project_id, &enqueue_target, cmd, &step_id)
+                .await?
+        };
+
+        all_succeeded = all_succeeded && cmd_outcome.succeeded;
+        if cmd_outcome.access_error.is_some() {
+            last_access_error = cmd_outcome.access_error.clone();
+        }
+        results.push(json!({
+            "command": cmd_outcome.command,
+            "succeeded": cmd_outcome.succeeded,
+            "exitCode": cmd_outcome.exit_code,
+            "output": cmd_outcome.output,
+            "errorMessage": cmd_outcome.error_message,
+        }));
+        if !cmd_outcome.succeeded {
+            break;
+        }
+    }
+
+    record_access_verification(
+        pool,
+        "KubernetesCluster",
+        project_id,
+        cluster_id,
+        all_succeeded,
+        last_access_error.as_deref(),
+    )
+    .await;
+
+    let refreshed =
+        build_k8s_ai_access_status_pg(pool, project_id, cluster_id, state.config.billing_enabled)
+            .await?
+            .map(|s| s.json)
+            .unwrap_or(status.json);
+
+    let message = if all_succeeded {
+        format!(
+            "OneUptime AI can run kubectl on \"{}\" through {target_label}.",
+            status.cluster_name
+        )
+    } else {
+        "kubectl could not run successfully — see the command output below.".to_string()
+    };
+
+    Ok(json!({
+        "ok": all_succeeded,
+        "message": message,
+        "results": results,
+        "status": refreshed,
+    }))
+}
+
+/// `POST /kubernetes-cluster/ai-access/reset-agent`
+pub(super) async fn k8s_ai_access_reset_agent(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, true).await?;
+    let cluster_id = parse_uuid(
+        payload
+            .get("clusterId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
+        "clusterId is required.",
+    )?;
+    if !holds_unblocked_admin_permission(&props, &project_id, AI_ACCESS_ADMIN_PERMISSIONS) {
+        return Err(DomainError::NotAuthorized(
+            "Only Project Owners, Project Admins, or roles with Edit Auto Remediation Rule can reset the Kubernetes AI agent."
+                .to_string(),
+        ));
+    }
+    assert_caller_may_update_row(
+        &state,
+        "KubernetesCluster",
+        &cluster_id,
+        &project_id,
+        &props,
+        "Kubernetes cluster not found (or you do not have access to it).",
+        "You need permission to edit this Kubernetes cluster to reset its Kubernetes AI agent.",
+    )
+    .await?;
+
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+        let cid = Uuid::parse_str(&cluster_id)
+            .map_err(|_| DomainError::BadData("Invalid clusterId.".to_string()))?;
+        let agent_id: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id"
+               FROM "KubernetesAiAgent"
+               WHERE "projectId" = $1 AND "kubernetesClusterId" = $2 AND "deletedAt" IS NULL
+               ORDER BY "lastAliveAt" DESC NULLS LAST, "updatedAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(pid)
+        .bind(cid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        let Some(agent_id) = agent_id else {
+            return Err(DomainError::BadData(
+                "This cluster has no Kubernetes AI agent to reset.".to_string(),
+            ));
+        };
+
+        sqlx::query(
+            r#"UPDATE "KubernetesAiAgent"
+               SET "keyHash" = NULL,
+                   "connectionStatus" = 'disconnected',
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(agent_id)
+        .bind(pid)
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        invalidate_k8s_agent_auth_cache(&state, &agent_id.to_string()).await;
+
+        sqlx::query(
+            r#"UPDATE "KubernetesCluster"
+               SET "aiAgentResetAt" = now(), "updatedAt" = now()
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(cid)
+        .bind(pid)
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        emit_audit_update(&state, pool, "KubernetesCluster", cid, pid, &props).await;
+
+        let status = build_k8s_ai_access_status_pg(pool, pid, cid, state.config.billing_enabled)
+            .await?
+            .map(|s| s.json);
+        let mut resp = Map::new();
+        resp.insert("ok".to_string(), json!(true));
+        resp.insert(
+            "message".to_string(),
+            json!(
+                "The Kubernetes AI agent was reset. It reconnects on its own within a few minutes."
+            ),
+        );
+        if let Some(st) = status {
+            resp.insert("status".to_string(), st);
+        }
+        return Ok(Json(Value::Object(resp)));
+    }
+
+    let mut agent = state
+        .store
+        .get_resource_ai_agent(&project_id, "kubernetes-cluster", &cluster_id)
+        .await?
+        .ok_or_else(|| {
+            DomainError::BadData("This cluster has no Kubernetes AI agent to reset.".to_string())
+        })?;
+    agent.connected = false;
+    agent.agent_key_hash = None;
+    agent.agent_key_hint = None;
+    agent.reset_count = agent.reset_count.saturating_add(1);
+    state.store.upsert_resource_ai_agent(agent).await?;
+    invalidate_k8s_agent_auth_cache(&state, &cluster_id).await;
+    let status = build_k8s_ai_access_status_mem(&state, &project_id, &cluster_id).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "message": "The Kubernetes AI agent was reset. It reconnects on its own within a few minutes.",
+        "status": status,
+    })))
+}
+
+/// `POST /resource-ai-access/status`
+pub(super) async fn resource_ai_status(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, false).await?;
+    let (kind, resource_id) = parse_resource_ai_target(&payload)?;
+    assert_caller_may_read_row(
+        &state,
+        kind.table_name(),
+        &resource_id,
+        &project_id,
+        &props,
+        &format!(
+            "{} not found (or you do not have access to it).",
+            kind.display_name()
+        ),
+    )
+    .await?;
+
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+        let rid = Uuid::parse_str(&resource_id)
+            .map_err(|_| DomainError::BadData("Invalid resourceId.".to_string()))?;
+        let status =
+            build_resource_ai_access_status_pg(pool, kind, pid, rid, state.config.billing_enabled)
+                .await?
+                .ok_or_else(|| {
+                    DomainError::NotFound(format!(
+                        "{} not found (or you do not have access to it).",
+                        kind.display_name()
+                    ))
+                })?;
+        return Ok(Json(status.json));
+    }
+
+    Ok(Json(
+        build_resource_ai_access_status_mem(&state, kind, &project_id, &resource_id).await?,
+    ))
+}
+
+/// `POST /resource-ai-access/test`
+pub(super) async fn resource_ai_test(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, true).await?;
+    let (kind, resource_id) = parse_resource_ai_target(&payload)?;
+    assert_caller_may_update_row(
+        &state,
+        kind.table_name(),
+        &resource_id,
+        &project_id,
+        &props,
+        &format!(
+            "{} not found (or you do not have access to it).",
+            kind.display_name()
+        ),
+        &format!(
+            "You need permission to edit this {} to run its AI access test.",
+            kind.sentence_name()
+        ),
+    )
+    .await?;
+
+    let Some(pool) = state.store.pg_pool() else {
+        check_dynamic_model_permission(kind.table_name(), &props, DatabaseRequestType::Update)?;
+        let status =
+            build_resource_ai_access_status_mem(&state, kind, &project_id, &resource_id).await?;
+        let raw_results = state
+            .cloud_client
+            .run_ai_access_test(&project_id, kind.as_str(), &resource_id)
+            .await?;
+        let default_cmd = kind.test_commands().first().copied().unwrap_or("check");
+        let results: Vec<Value> = raw_results
+            .into_iter()
+            .map(|r| {
+                let succeeded = r
+                    .get("succeeded")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(r.get("reachable").and_then(Value::as_bool).unwrap_or(true));
+                json!({
+                    "command": r.get("command").and_then(Value::as_str).unwrap_or(default_cmd),
+                    "succeeded": succeeded,
+                    "exitCode": if succeeded { json!(0) } else { Value::Null },
+                    "output": r.get("output").and_then(Value::as_str).unwrap_or(""),
+                    "errorMessage": r.get("errorMessage").cloned().unwrap_or(Value::Null),
+                })
+            })
+            .collect();
+        let ok = !results.is_empty()
+            && results
+                .iter()
+                .all(|r| r.get("succeeded").and_then(Value::as_bool) == Some(true));
+        return Ok(Json(json!({
+            "ok": ok,
+            "message": if ok {
+                format!("OneUptime AI can run commands on \"{resource_id}\" through the {}.", kind.agent_display_name())
+            } else {
+                format!("The {} could not run the test commands successfully — see the command output below.", kind.agent_display_name())
+            },
+            "results": results,
+            "status": status,
+        })));
+    };
+
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+    let rid = Uuid::parse_str(&resource_id)
+        .map_err(|_| DomainError::BadData("Invalid resourceId.".to_string()))?;
+    let user_id = props.user_id.as_deref().unwrap_or("unknown");
+
+    let reservation_key = format!("resource-ai-access-test:{}:{rid}", kind.as_str());
+    let reservation = acquire_target_reservation(
+        &state,
+        &reservation_key,
+        &format!(
+            "An AI access test is already running for this {}. Wait for it to finish, then run it again.",
+            kind.sentence_name()
+        ),
+    )
+    .await?;
+
+    let outcome = run_resource_access_test_reserved(&state, pool, pid, kind, rid, user_id).await;
+    release_target_reservation(&state, reservation).await;
+    Ok(Json(outcome?))
+}
+
+async fn run_resource_access_test_reserved(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: AiResourceKind,
+    resource_id: Uuid,
+    user_id: &str,
+) -> Result<Value, DomainError> {
+    check_resource_test_rate_limits(pool, project_id, kind, resource_id).await?;
+    let status = build_resource_ai_access_status_pg(
+        pool,
+        kind,
+        project_id,
+        resource_id,
+        state.config.billing_enabled,
+    )
+    .await?
+    .ok_or_else(|| {
+        DomainError::NotFound(format!(
+            "{} not found (or you do not have access to it).",
+            kind.display_name()
+        ))
+    })?;
+
+    let agent_name = kind.agent_display_name();
+    let Some(agent_id) = status.online_agent_id else {
+        let msg = match &status.transport_gap {
+            Some((title, next)) => format!("{title}. {next}"),
+            None => format!(
+                "Nothing can reach this {} yet: install the {agent_name}.",
+                kind.sentence_name()
+            ),
+        };
+        return Ok(json!({
+            "ok": false,
+            "message": msg,
+            "results": [],
+            "status": status.json,
+        }));
+    };
+    if let Some((title, next)) = &status.transport_gap {
+        return Ok(json!({
+            "ok": false,
+            "message": format!("{title}. {next}"),
+            "results": [],
+            "status": status.json,
+        }));
+    }
+
+    let enqueue_target = EnqueueTarget::ResourceAiAgent {
+        kind,
+        resource_id,
+        resource_identifier: status.resource_identifier.clone(),
+        agent_id,
+    };
+
+    let commands = kind.test_commands();
+    let is_cloud = kind.is_cloud_account();
+    let mut results = Vec::with_capacity(commands.len());
+    let mut all_succeeded = true;
+    let mut last_access_error: Option<String> = None;
+    let mut write_path_problem: Option<String> = None;
+
+    for (idx, cmd) in commands.iter().enumerate() {
+        let step_id = format!("{RESOURCE_TEST_STEP_PREFIX}{}-{user_id}", idx + 1);
+        let cmd_outcome = if idx == 0 {
+            let lease =
+                acquire_user_test_lock(state, "resource-ai-access-test-user", user_id).await?;
+            let res = match check_user_test_rate_limit(
+                pool,
+                project_id,
+                RESOURCE_TEST_STEP_PREFIX,
+                user_id,
+            )
+            .await
+            {
+                Ok(()) => {
+                    enqueue_and_wait_test_job(
+                        state,
+                        pool,
+                        project_id,
+                        &enqueue_target,
+                        cmd,
+                        &step_id,
+                    )
+                    .await
+                }
+                Err(e) => Err(e),
+            };
+            let _ = state.monitor_locks.release(&lease).await;
+            res?
+        } else {
+            enqueue_and_wait_test_job(state, pool, project_id, &enqueue_target, cmd, &step_id)
+                .await?
+        };
+
+        all_succeeded = all_succeeded && cmd_outcome.succeeded;
+        if cmd_outcome.access_error.is_some() {
+            last_access_error = cmd_outcome.access_error.clone();
+        }
+
+        let cleaned_output = if is_cloud {
+            let (problem, stripped) = parse_cloud_write_path_output(&cmd_outcome.output);
+            if write_path_problem.is_none() {
+                write_path_problem = problem;
+            }
+            stripped
+        } else {
+            cmd_outcome.output
+        };
+
+        results.push(json!({
+            "command": cmd_outcome.command,
+            "succeeded": cmd_outcome.succeeded,
+            "exitCode": cmd_outcome.exit_code,
+            "output": cleaned_output,
+            "errorMessage": cmd_outcome.error_message,
+        }));
+        if !cmd_outcome.succeeded {
+            break;
+        }
+    }
+
+    record_access_verification(
+        pool,
+        kind.table_name(),
+        project_id,
+        resource_id,
+        all_succeeded,
+        last_access_error.as_deref(),
+    )
+    .await;
+
+    let refreshed = build_resource_ai_access_status_pg(
+        pool,
+        kind,
+        project_id,
+        resource_id,
+        state.config.billing_enabled,
+    )
+    .await?
+    .map(|s| s.json)
+    .unwrap_or(status.json);
+
+    let active_wp_problem = if all_succeeded {
+        write_path_problem
+    } else {
+        None
+    };
+
+    let message = if let Some(problem) = active_wp_problem.as_deref() {
+        cloud_write_path_message(kind, problem, agent_name)
+    } else if all_succeeded {
+        format!(
+            "OneUptime AI can run commands on \"{}\" through the {agent_name}.",
+            status.resource_name
+        )
+    } else {
+        format!("The {agent_name} could not run the test commands successfully — see the command output below.")
+    };
+
+    let mut out = Map::new();
+    out.insert("ok".to_string(), json!(all_succeeded));
+    out.insert("message".to_string(), json!(message));
+    out.insert("results".to_string(), Value::Array(results));
+    out.insert("status".to_string(), refreshed);
+    if let Some(problem) = active_wp_problem {
+        out.insert("writePathProblem".to_string(), json!(problem));
+    }
+    Ok(Value::Object(out))
+}
+
+/// `POST /resource-ai-access/reset-agent`
+pub(super) async fn resource_ai_reset_agent(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, true).await?;
+    let (kind, resource_id) = parse_resource_ai_target(&payload)?;
+    if !holds_unblocked_admin_permission(&props, &project_id, AI_ACCESS_ADMIN_PERMISSIONS) {
+        return Err(DomainError::NotAuthorized(format!(
+            "Only Project Owners, Project Admins, or roles with Edit Auto Remediation Rule can reset the {}.",
+            kind.agent_display_name()
+        )));
+    }
+    assert_caller_may_update_row(
+        &state,
+        kind.table_name(),
+        &resource_id,
+        &project_id,
+        &props,
+        &format!(
+            "{} not found (or you do not have access to it).",
+            kind.display_name()
+        ),
+        &format!(
+            "You need permission to edit this {} to reset its {}.",
+            kind.sentence_name(),
+            kind.agent_display_name()
+        ),
+    )
+    .await?;
+
+    let reset_message = if kind.is_cloud_account() {
+        format!(
+            "The {} was reset, and its key no longer works. Run its setup command again to connect it: Change on this page shows it, with a new key.",
+            kind.agent_display_name()
+        )
+    } else {
+        format!(
+            "The {} was reset. It reconnects on its own within a few minutes.",
+            kind.agent_display_name()
+        )
+    };
+
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+        let rid = Uuid::parse_str(&resource_id)
+            .map_err(|_| DomainError::BadData("Invalid resourceId.".to_string()))?;
+        let norm_type = kind.as_str().to_ascii_lowercase();
+
+        let agent_id: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id"
+               FROM "ResourceAiAgent"
+               WHERE "projectId" = $1
+                 AND "resourceId" = $2
+                 AND LOWER(REPLACE(REPLACE("resourceType", '-', ''), '_', '')) = $3
+                 AND "deletedAt" IS NULL
+               ORDER BY "lastAliveAt" DESC NULLS LAST, "updatedAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(pid)
+        .bind(rid)
+        .bind(&norm_type)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        let Some(agent_id) = agent_id else {
+            return Err(DomainError::BadData(format!(
+                "This {} has no {} to reset.",
+                kind.sentence_name(),
+                kind.agent_display_name()
+            )));
+        };
+
+        sqlx::query(
+            r#"UPDATE "ResourceAiAgent"
+               SET "keyHash" = NULL,
+                   "connectionStatus" = 'disconnected',
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(agent_id)
+        .bind(pid)
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        invalidate_resource_agent_auth_cache(&state, &agent_id.to_string()).await;
+
+        let table = kind.table_name();
+        if kind.is_cloud_account() {
+            let revoked = json!({
+                "current": Value::Null,
+                "pending": [],
+                "isOwnKeyRequired": true,
+                "revokedAt": iso_ms(Utc::now()),
+            });
+            sqlx::query(
+                r#"UPDATE "CloudAccount"
+                   SET "aiAgentKeys" = $3,
+                       "aiAgentResetAt" = now(),
+                       "version" = "version" + 1,
+                       "updatedAt" = now()
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(rid)
+            .bind(pid)
+            .bind(revoked)
+            .execute(pool)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        } else if let Some(sql) = sql_stamp_reset_at(table) {
+            sqlx::query(sql)
+                .bind(rid)
+                .bind(pid)
+                .execute(pool)
+                .await
+                .map_err(|e| DomainError::Internal(e.to_string()))?;
+        }
+
+        emit_audit_update(&state, pool, table, rid, pid, &props).await;
+
+        let status =
+            build_resource_ai_access_status_pg(pool, kind, pid, rid, state.config.billing_enabled)
+                .await?
+                .map(|s| s.json);
+        let mut resp = Map::new();
+        resp.insert("ok".to_string(), json!(true));
+        resp.insert("message".to_string(), json!(reset_message));
+        if let Some(st) = status {
+            resp.insert("status".to_string(), st);
+        }
+        return Ok(Json(Value::Object(resp)));
+    }
+
+    let mut agent = state
+        .store
+        .get_resource_ai_agent(&project_id, kind.as_str(), &resource_id)
+        .await?
+        .unwrap_or(ResourceAiAgentRecord {
+            project_id: project_id.clone(),
+            resource_type: kind.as_str().to_string(),
+            resource_id: resource_id.clone(),
+            connected: false,
+            agent_key_hash: None,
+            agent_key_hint: None,
+            reset_count: 0,
+        });
+    agent.connected = false;
+    agent.agent_key_hash = None;
+    agent.agent_key_hint = None;
+    agent.reset_count = agent.reset_count.saturating_add(1);
+    state.store.upsert_resource_ai_agent(agent).await?;
+    invalidate_resource_agent_auth_cache(&state, &resource_id).await;
+    let status =
+        build_resource_ai_access_status_mem(&state, kind, &project_id, &resource_id).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "message": reset_message,
+        "status": status,
+    })))
+}

@@ -829,7 +829,7 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
     );
     let app = build_router(Arc::new(state));
 
-    // 1. Before any agent registers, K8s AI test-connection honestly reports reachable: false.
+    // 1. Before any agent registers, K8s AI test-connection honestly reports ok: false and an ai_agent_not_connected gap.
     let (st, before_test) = send_json(
         &app,
         Method::POST,
@@ -840,13 +840,36 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "before_test={before_test}");
-    assert_eq!(before_test["results"][0]["reachable"], false);
-    assert_eq!(before_test["results"][0]["status"], "fail");
+    assert_eq!(before_test["ok"], false);
+    assert_eq!(before_test["results"], json!([]));
+    assert!(before_test["status"]["aiAgent"].is_null());
+    assert!(before_test["status"]["gaps"].as_array().is_some_and(|g| g
+        .iter()
+        .any(|item| item["code"] == "ai_agent_not_connected")));
 
-    // 2. Register live KubernetesAiAgent + AIRun + RunnerJob + AutoRemediationSuggestion.
+    // 2. Register live KubernetesAiAgent + LLM provider + cluster AI switches + AIRun + RunnerJob + AutoRemediationSuggestion.
+    sqlx::query(
+        r#"UPDATE "KubernetesCluster"
+           SET "isAiInvestigationEnabled" = TRUE,
+               "aiRemediationMode" = 'RequireApproval'
+           WHERE "_id" = $1"#,
+    )
+    .bind(cluster_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "modelName", "isDefault", "isGlobalLlm")
+           VALUES ($1, 1, $2, 'Test LLM', 'test-llm', 'OpenAI', 'gpt-4o', true, false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
     sqlx::query(
         r#"INSERT INTO "KubernetesAiAgent" ("_id", "projectId", "kubernetesClusterId", "agentVersion", "connectionStatus", "lastAliveAt", "lastRegisteredAt", "posture", "version")
-           VALUES ($1, $2, $3, '18.7.0', 'connected', now(), now(), '{"mode":"read-write"}'::jsonb, 1)"#,
+           VALUES ($1, $2, $3, '18.7.0', 'connected', now(), now(), '{"clusterIdentifier":"prod-eks","inCluster":true,"allowWrites":true}'::jsonb, 1)"#,
     )
     .bind(k8s_agent_id)
     .bind(project_id)
@@ -865,7 +888,7 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
 
     sqlx::query(
         r#"INSERT INTO "RunnerJob" ("_id", "projectId", "kubernetesClusterId", "aiRunId", "status", "origin", "script", "output", "exitCode", "claimDeadlineAt", "runsOnGlobalRunner", "stepId", "stepType", "timeoutInMs", "version")
-           VALUES ($1, $2, $3, $4, 'Completed', 'investigation', 'kubectl describe pod web-1', 'OOMKilled', 0, now() + interval '5 minutes', false, 'step-1', 'script', 30000, 1)"#,
+           VALUES ($1, $2, $3, $4, 'Completed', 'AiInvestigation', 'kubectl describe pod web-1', 'OOMKilled', 0, now() + interval '5 minutes', false, 'step-1', 'Kubectl', 30000, 1)"#,
     )
     .bind(runner_job_id)
     .bind(project_id)
@@ -876,7 +899,7 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
 
     sqlx::query(
         r#"INSERT INTO "AutoRemediationSuggestion" ("_id", "projectId", "kubernetesClusterId", "aiRunId", "status", "suggestionType", "rationaleMarkdown", "ruleNameSnapshot", "autoResolveOnRecovery", "executionMode", "version")
-           VALUES ($1, $2, $3, $4, 'Pending', 'MemoryIncrease', 'Increase container memory limit to 512Mi', 'OOM rule', false, 'Manual', 1)"#,
+           VALUES ($1, $2, $3, $4, 'Suggested', 'MemoryIncrease', 'Increase container memory limit to 512Mi', 'OOM rule', false, 'RequireApproval', 1)"#,
     )
     .bind(suggestion_id)
     .bind(project_id)
@@ -895,11 +918,52 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "status={status_json}");
-    assert_eq!(status_json["connected"], true);
-    assert_eq!(status_json["status"], "connected");
-    assert_eq!(status_json["agentVersion"], "18.7.0");
-    assert_eq!(status_json["posture"]["mode"], "read-write");
+    assert_eq!(status_json["aiAgent"]["isOnline"], true);
+    assert_eq!(status_json["aiAgent"]["connectionStatus"], "connected");
+    assert_eq!(status_json["aiAgent"]["agentVersion"], "18.7.0");
+    assert_eq!(status_json["runner"]["kind"], "ai_agent");
+    assert_eq!(status_json["runner"]["isOnline"], true);
+    assert_eq!(status_json["accessMethod"], "in_cluster");
+    assert_eq!(status_json["isInvestigationReady"], true);
+    assert_eq!(status_json["isRemediationReady"], true);
     assert_eq!(status_json["gaps"], json!([]));
+
+    // Spawn a lightweight background agent completing both enqueued RunnerJob test commands.
+    let agent_pool = pool.clone();
+    let agent_task = tokio::spawn(async move {
+        let mut completed = 0usize;
+        for _ in 0..200 {
+            let rows: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id" FROM "RunnerJob"
+                   WHERE "projectId" = $1
+                     AND "targetKubernetesAiAgentId" = $2
+                     AND "status" = 'Pending'
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .bind(k8s_agent_id)
+            .fetch_all(&agent_pool)
+            .await
+            .unwrap_or_default();
+            for jid in rows {
+                let _ = sqlx::query(
+                    r#"UPDATE "RunnerJob"
+                       SET "status" = 'Completed', "exitCode" = 0,
+                           "output" = 'Client Version: v1.31.0',
+                           "claimedAt" = now(), "completedAt" = now(), "updatedAt" = now()
+                       WHERE "_id" = $1"#,
+                )
+                .bind(jid)
+                .execute(&agent_pool)
+                .await;
+                completed += 1;
+            }
+            if completed >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+    });
 
     let (st, after_test) = send_json(
         &app,
@@ -910,10 +974,14 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
         Some(json!({ "clusterId": cluster_id.to_string() })),
     )
     .await?;
+    let _ = agent_task.await;
     assert_eq!(st, StatusCode::OK, "after_test={after_test}");
-    assert_eq!(after_test["results"][0]["reachable"], true);
-    assert_eq!(after_test["results"][0]["status"], "pass");
-    assert_eq!(after_test["results"][0]["agentVersion"], "18.7.0");
+    assert_eq!(after_test["ok"], true);
+    assert_eq!(after_test["results"].as_array().map(Vec::len), Some(2));
+    assert_eq!(after_test["results"][0]["command"], "kubectl version");
+    assert_eq!(after_test["results"][0]["succeeded"], true);
+    assert_eq!(after_test["results"][0]["exitCode"], 0);
+    assert!(after_test["status"]["lastVerifiedAt"].is_string());
 
     let (st, logs_json) = send_json(
         &app,
@@ -930,14 +998,12 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
         Some(1)
     );
     let investigation = &logs_json["investigations"][0];
-    assert_eq!(investigation["_id"], runner_job_id.to_string());
     assert_eq!(investigation["aiRunId"], ai_run_id.to_string());
-    assert_eq!(investigation["runType"], "Investigation");
     assert_eq!(investigation["status"], "Completed");
-    assert_eq!(investigation["exitCode"], 0);
-    // Statuses and dates only, as Node's AI Logs: never the command, its output, the run's
-    // title or its TL;DR.
-    for key in ["script", "output", "errorMessage", "title", "analysisTldr"] {
+    assert_eq!(logs_json["fixes"].as_array().map(Vec::len), Some(1));
+    assert_eq!(logs_json["fixes"][0]["id"], suggestion_id.to_string());
+    assert_eq!(logs_json["commandCounts"]["investigation"], 1);
+    for key in ["script", "output", "errorMessage", "title"] {
         assert!(investigation.get(key).is_none(), "{key} in {investigation}");
     }
     assert!(
@@ -955,14 +1021,18 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "insights={insights_json}");
-    assert_eq!(insights_json["insights"].as_array().map(Vec::len), Some(1));
-    let fix = &insights_json["insights"][0];
-    assert_eq!(fix["_id"], suggestion_id.to_string());
-    assert_eq!(fix["title"], "OOM rule");
-    assert_eq!(fix["status"], "Pending");
-    assert_eq!(fix["insightType"], "MemoryIncrease");
-    // A fix's status and dates, never its rationale (Node's AiActivityInsightsReader.readFixes).
-    assert!(fix.get("summary").is_none(), "fix={fix}");
+    assert_eq!(insights_json["windowInDays"], 30);
+    assert_eq!(insights_json["totals"]["investigations"], 1);
+    assert_eq!(insights_json["totals"]["fixes"], 1);
+    assert_eq!(insights_json["totals"]["commands"], 1);
+    assert_eq!(insights_json["fixOutcomes"]["total"], 1);
+    assert_eq!(insights_json["fixOutcomes"]["awaitingApproval"], 1);
+    assert_eq!(insights_json["trend"].as_array().map(Vec::len), Some(30));
+    assert_eq!(
+        insights_json["insights"][0]["kind"],
+        "FixesAwaitingApproval"
+    );
+    // Insights must never leak rationaleMarkdown (Node's AiActivityInsightsReader.readFixes).
     assert!(
         !insights_json.to_string().contains("512Mi"),
         "insights={insights_json}"
@@ -987,6 +1057,7 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "resource insights={resource_insights}");
+    assert_eq!(resource_insights["windowInDays"], 30);
     assert_eq!(resource_insights["insights"], json!([]));
 
     // 3. Mint & persist `ouca_<account>_<64hex>` key into CloudAccount.aiAgentKeys.
@@ -1001,6 +1072,7 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK, "agent-key={key_json}");
     let minted_key = key_json["agentKey"].as_str().ok_or("missing agentKey")?;
+    assert!(key_json["worksUntilConnectedBy"].is_string());
     assert!(
         minted_key.starts_with(&format!("ouca_{}_", cloud_acct_id)),
         "unexpected key format: {minted_key}"

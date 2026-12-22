@@ -411,17 +411,23 @@ pub(super) async fn openstack_cloud_reach_of_instance(
     .flatten();
 
     let mut hosts: Vec<Value> = Vec::new();
-    if check_dynamic_model_permission("Host", props, DatabaseRequestType::Read).is_ok() {
+    let visible_hosts =
+        rbac::visible_ids_if_permitted(ctx.state, "Host", ctx.project_id, props, None, 20_000)
+            .await?
+            .unwrap_or_default();
+    if !visible_hosts.is_empty() {
+        let allowed_hosts: Vec<Uuid> = visible_hosts.into_iter().collect();
         if let Some(ref name) = inst_name {
             let hrows: Vec<(Uuid, String, String)> = sqlx::query_as(
                 r#"SELECT "_id", "name", "hostIdentifier" FROM "Host"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                   WHERE "projectId" = $1 AND "_id" = ANY($4) AND "deletedAt" IS NULL
                      AND (LOWER("name") = LOWER($2) OR LOWER("hostIdentifier") = LOWER($2) OR LOWER("hostIdentifier") = LOWER($3))
                    LIMIT 20"#,
             )
             .bind(pid)
             .bind(name)
             .bind(instance_id)
+            .bind(&allowed_hosts)
             .fetch_all(pool)
             .await
             .unwrap_or_default();
@@ -452,15 +458,21 @@ pub(super) async fn openstack_cloud_host_of_machine(
     let payload = ctx.payload;
     let machine = body_opt_str(payload, "machineName")
         .ok_or_else(|| DomainError::BadData("machineName is required.".to_string()))?;
-    let host = if check_dynamic_model_permission("Host", props, DatabaseRequestType::Read).is_ok() {
+    let visible_hosts =
+        rbac::visible_ids_if_permitted(ctx.state, "Host", ctx.project_id, props, None, 20_000)
+            .await?
+            .unwrap_or_default();
+    let host = if !visible_hosts.is_empty() {
+        let allowed_hosts: Vec<Uuid> = visible_hosts.into_iter().collect();
         sqlx::query_as::<_, (Uuid, String, String)>(
             r#"SELECT "_id", "name", "hostIdentifier" FROM "Host"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               WHERE "projectId" = $1 AND "_id" = ANY($3) AND "deletedAt" IS NULL
                  AND (LOWER("name") = LOWER($2) OR LOWER("hostIdentifier") = LOWER($2))
                LIMIT 1"#,
         )
         .bind(pid)
         .bind(machine)
+        .bind(&allowed_hosts)
         .fetch_optional(pool)
         .await
         .ok()
@@ -495,36 +507,45 @@ pub(super) async fn openstack_cloud_kubernetes_cluster_of_magnum_cluster(
     .ok()
     .flatten()
     .flatten();
-    let link =
-        if check_dynamic_model_permission("KubernetesCluster", props, DatabaseRequestType::Read)
-            .is_ok()
-        {
-            if let Some(ref mname) = magnum_name {
-                sqlx::query_as::<_, (Uuid, String, String)>(
-                    r#"SELECT "_id", "name", "clusterIdentifier" FROM "KubernetesCluster"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
+    let visible_clusters = rbac::visible_ids_if_permitted(
+        ctx.state,
+        "KubernetesCluster",
+        ctx.project_id,
+        props,
+        None,
+        20_000,
+    )
+    .await?
+    .unwrap_or_default();
+    let link = if !visible_clusters.is_empty() {
+        let allowed_clusters: Vec<Uuid> = visible_clusters.into_iter().collect();
+        if let Some(ref mname) = magnum_name {
+            sqlx::query_as::<_, (Uuid, String, String)>(
+                r#"SELECT "_id", "name", "clusterIdentifier" FROM "KubernetesCluster"
+                   WHERE "projectId" = $1 AND "_id" = ANY($3) AND "deletedAt" IS NULL
                      AND (LOWER("name") = LOWER($2) OR LOWER("clusterIdentifier") = LOWER($2))
                    LIMIT 1"#,
-                )
-                .bind(pid)
-                .bind(mname)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()
-                .map(|(id, name, ident)| {
-                    json!({
-                        "kubernetesClusterId": id.to_string(),
-                        "name": name,
-                        "clusterIdentifier": ident,
-                    })
+            )
+            .bind(pid)
+            .bind(mname)
+            .bind(&allowed_clusters)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .map(|(id, name, ident)| {
+                json!({
+                    "kubernetesClusterId": id.to_string(),
+                    "name": name,
+                    "clusterIdentifier": ident,
                 })
-            } else {
-                None
-            }
+            })
         } else {
             None
-        };
+        }
+    } else {
+        None
+    };
     Ok(Json(json!({ "link": link })))
 }
 
@@ -556,16 +577,26 @@ pub(super) async fn openstack_cloud_storage_pool_ceph(
         .unwrap_or(None)
         .unwrap_or_else(|| json!({}));
 
-    let can_read_ceph =
-        check_dynamic_model_permission("CephCluster", props, DatabaseRequestType::Read).is_ok();
-    let ceph_clusters: Vec<(Uuid, String, Option<i32>, Option<f64>)> = if can_read_ceph {
+    let visible_ceph = rbac::visible_ids_if_permitted(
+        ctx.state,
+        "CephCluster",
+        ctx.project_id,
+        props,
+        None,
+        5_000,
+    )
+    .await?
+    .unwrap_or_default();
+    let ceph_clusters: Vec<(Uuid, String, Option<i32>, Option<f64>)> = if !visible_ceph.is_empty() {
+        let allowed_ceph: Vec<Uuid> = visible_ceph.into_iter().collect();
         sqlx::query_as(
             r#"SELECT "_id", "name", "healthStatus", "capacityUsedPercent"::double precision
                FROM "CephCluster"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
                ORDER BY "name" ASC"#,
         )
         .bind(pid)
+        .bind(&allowed_ceph)
         .fetch_all(pool)
         .await
         .unwrap_or_default()
@@ -645,6 +676,15 @@ pub(super) async fn openstack_cloud_storage_pool_ceph_confirm(
     } else if let Some(ceph_raw) = body_opt_str(payload, "cephClusterId") {
         let ceph_id = Uuid::parse_str(ceph_raw)
             .map_err(|_| DomainError::BadData("Invalid cephClusterId.".to_string()))?;
+        rbac::assert_caller_may_read_row(
+            ctx.state,
+            "CephCluster",
+            &ceph_id.to_string(),
+            ctx.project_id,
+            ctx.props,
+            "Ceph cluster not found.",
+        )
+        .await?;
         let exists: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT "_id" FROM "CephCluster"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -707,9 +747,19 @@ pub(super) async fn handle_openstack_resource_action(
     let rid = Uuid::parse_str(&rid_str)
         .map_err(|_| DomainError::BadData("Invalid resourceId.".to_string()))?;
 
+    let visible_clouds =
+        rbac::visible_ids_if_permitted(&state, "OpenStackCloud", &project_id, &props, None, 5_000)
+            .await?
+            .unwrap_or_default();
+    let allowed_clouds: Vec<Uuid> = visible_clouds.into_iter().collect();
+
     match action {
         "placement-of-host" => {
-            check_dynamic_model_permission("Host", &props, DatabaseRequestType::Read)?;
+            if !rbac::caller_can_read_row(&state, "Host", &rid_str, &project_id, &props).await?
+                || allowed_clouds.is_empty()
+            {
+                return Ok(Json(json!({ "placement": null })));
+            }
             let host: Option<(String, String)> = sqlx::query_as(
                 r#"SELECT "name", "hostIdentifier" FROM "Host"
                    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -726,7 +776,8 @@ pub(super) async fn handle_openstack_resource_action(
                               r."hypervisorName", r."openStackProjectId"
                        FROM "OpenStackResource" r
                        INNER JOIN "OpenStackCloud" c ON c."_id" = r."openStackCloudId"
-                       WHERE r."projectId" = $1 AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
+                       WHERE r."projectId" = $1 AND r."openStackCloudId" = ANY($4)
+                         AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
                          AND r."kind" IN ('Instance', 'Hypervisor')
                          AND (LOWER(COALESCE(r."name", '')) IN (LOWER($2), LOWER($3))
                               OR LOWER(r."externalId") = LOWER($3))
@@ -735,6 +786,7 @@ pub(super) async fn handle_openstack_resource_action(
                 .bind(pid)
                 .bind(&hname)
                 .bind(&hident)
+                .bind(&allowed_clouds)
                 .fetch_optional(pool)
                 .await
                 .ok()
@@ -758,7 +810,11 @@ pub(super) async fn handle_openstack_resource_action(
             Ok(Json(json!({ "placement": placement })))
         }
         "placement-of-service" => {
-            check_dynamic_model_permission("Service", &props, DatabaseRequestType::Read)?;
+            if !rbac::caller_can_read_row(&state, "Service", &rid_str, &project_id, &props).await?
+                || allowed_clouds.is_empty()
+            {
+                return Ok(Json(json!({ "placements": [] })));
+            }
             let svc_exists: Option<String> = sqlx::query_scalar(
                 r#"SELECT "name" FROM "Service"
                    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -774,13 +830,15 @@ pub(super) async fn handle_openstack_resource_action(
                               r."name", r."regionName", r."availabilityZone", r."hypervisorName"
                        FROM "OpenStackResource" r
                        INNER JOIN "OpenStackCloud" c ON c."_id" = r."openStackCloudId"
-                       WHERE r."projectId" = $1 AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
+                       WHERE r."projectId" = $1 AND r."openStackCloudId" = ANY($3)
+                         AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
                          AND r."kind" = 'Instance'
                          AND LOWER(COALESCE(r."name", '')) LIKE LOWER($2)
                        LIMIT 50"#,
                 )
                 .bind(pid)
                 .bind(format!("%{sname}%"))
+                .bind(&allowed_clouds)
                 .fetch_all(pool)
                 .await
                 .unwrap_or_default()
@@ -803,22 +861,37 @@ pub(super) async fn handle_openstack_resource_action(
             Ok(Json(json!({ "placements": placements })))
         }
         "placement-of-kubernetes-node" => {
-            check_dynamic_model_permission("KubernetesCluster", &props, DatabaseRequestType::Read)?;
+            if !rbac::caller_can_read_row(
+                &state,
+                "KubernetesCluster",
+                &rid_str,
+                &project_id,
+                &props,
+            )
+            .await?
+            {
+                return Ok(Json(json!({ "placement": null })));
+            }
             let node_name = body_opt_str(&payload, "nodeName")
                 .ok_or_else(|| DomainError::BadData("nodeName is required.".to_string()))?;
+            if allowed_clouds.is_empty() {
+                return Ok(Json(json!({ "placement": null })));
+            }
             let placement = sqlx::query(
                 r#"SELECT r."openStackCloudId", c."name" AS "cloudName", r."externalId",
                           r."name", r."regionName", r."availabilityZone", r."hypervisorName",
                           r."openStackProjectId"
                    FROM "OpenStackResource" r
                    INNER JOIN "OpenStackCloud" c ON c."_id" = r."openStackCloudId"
-                   WHERE r."projectId" = $1 AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
+                   WHERE r."projectId" = $1 AND r."openStackCloudId" = ANY($3)
+                     AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
                      AND r."kind" = 'Instance'
                      AND (LOWER(COALESCE(r."name", '')) = LOWER($2) OR LOWER(r."externalId") = LOWER($2))
                    LIMIT 1"#,
             )
             .bind(pid)
             .bind(node_name)
+            .bind(&allowed_clouds)
             .fetch_optional(pool)
             .await
             .ok()
@@ -838,7 +911,18 @@ pub(super) async fn handle_openstack_resource_action(
             Ok(Json(json!({ "placement": placement })))
         }
         "magnum-cluster-of-kubernetes-cluster" => {
-            check_dynamic_model_permission("KubernetesCluster", &props, DatabaseRequestType::Read)?;
+            if !rbac::caller_can_read_row(
+                &state,
+                "KubernetesCluster",
+                &rid_str,
+                &project_id,
+                &props,
+            )
+            .await?
+                || allowed_clouds.is_empty()
+            {
+                return Ok(Json(json!({ "link": null })));
+            }
             let k8s: Option<(String, String)> = sqlx::query_as(
                 r#"SELECT "name", "clusterIdentifier" FROM "KubernetesCluster"
                    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -853,7 +937,8 @@ pub(super) async fn handle_openstack_resource_action(
                     r#"SELECT r."openStackCloudId", c."name" AS "cloudName", r."externalId", r."name"
                        FROM "OpenStackResource" r
                        INNER JOIN "OpenStackCloud" c ON c."_id" = r."openStackCloudId"
-                       WHERE r."projectId" = $1 AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
+                       WHERE r."projectId" = $1 AND r."openStackCloudId" = ANY($4)
+                         AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
                          AND r."kind" = 'ContainerCluster'
                          AND LOWER(COALESCE(r."name", '')) IN (LOWER($2), LOWER($3))
                        LIMIT 1"#,
@@ -861,6 +946,7 @@ pub(super) async fn handle_openstack_resource_action(
                 .bind(pid)
                 .bind(&kname)
                 .bind(&kident)
+                .bind(&allowed_clouds)
                 .fetch_optional(pool)
                 .await
                 .ok()

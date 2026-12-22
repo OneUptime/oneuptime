@@ -41,6 +41,8 @@ pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
 }
 
 pub(super) struct OpenStackCloudActionCtx<'a> {
+    pub(super) state: &'a CoreDomainState,
+    pub(super) project_id: &'a str,
     pub(super) pool: &'a PgPool,
     pub(super) pid: Uuid,
     pub(super) cid: Uuid,
@@ -90,23 +92,6 @@ pub(super) fn check_dynamic_model_permission(
         check_model_permissions(&perms, props, op)?;
     }
     Ok(())
-}
-
-pub(super) async fn verify_openstack_cloud_in_project(
-    pool: &PgPool,
-    project_id: Uuid,
-    cloud_id: Uuid,
-) -> Result<String, DomainError> {
-    let name: Option<String> = sqlx::query_scalar(
-        r#"SELECT "name" FROM "OpenStackCloud"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(cloud_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DomainError::ServiceUnavailable(format!("Could not read OpenStack cloud: {e}")))?;
-    name.ok_or_else(|| DomainError::NotFound("OpenStack Cloud not found.".to_string()))
 }
 
 pub(super) fn openstack_resource_row_json(row: &sqlx::postgres::PgRow) -> Value {
@@ -372,11 +357,26 @@ pub(super) async fn handle_openstack_cloud_action(
         .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
     let cid = Uuid::parse_str(&cid_str)
         .map_err(|_| DomainError::BadData("Invalid cloudId.".to_string()))?;
-    verify_openstack_cloud_in_project(pool, pid, cid).await?;
+    rbac::verify_openstack_cloud_for_caller(
+        &state,
+        pool,
+        &project_id,
+        pid,
+        cid,
+        &props,
+        if is_write {
+            DatabaseRequestType::Update
+        } else {
+            DatabaseRequestType::Read
+        },
+    )
+    .await?;
 
     let region_filter = body_opt_str(&payload, "regionName").map(str::to_string);
 
     let ctx = OpenStackCloudActionCtx {
+        state: &state,
+        project_id: &project_id,
         pool,
         pid,
         cid,

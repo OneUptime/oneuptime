@@ -131,9 +131,19 @@ pub(super) async fn network_discovery_scan_run(
 ) -> Result<Json<Value>, DomainError> {
     let sid = parse_uuid(&scan_id, "Invalid scanId.")?;
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
-    // Running a scan edits it, as the CRUD API asks.
+    // Running a scan edits it, enforced per-record via PgService (#16547).
     let update = DatabaseRequestType::Update;
     check_model_permissions(&NETWORK_DEVICE_DISCOVERY_SCAN, &props, update)?;
+    rbac::assert_caller_may_update_row(
+        &state,
+        "NetworkDeviceDiscoveryScan",
+        &sid,
+        &project_id,
+        &props,
+        "Discovery scan not found.",
+        "You do not have permission to run this discovery scan.",
+    )
+    .await?;
 
     if let (Some(pool), Ok(pid), Ok(scan_uuid)) = (
         state.store.pg_pool(),
@@ -612,6 +622,24 @@ pub(super) async fn controller_connection_test(
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
     assert_can_operate_controllers(&props, &project_id)?;
+    if let Some(cid_raw) = payload
+        .get("connectionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let cid = parse_uuid(cid_raw, "Invalid connectionId.")?;
+        rbac::assert_caller_may_update_row(
+            &state,
+            "NetworkControllerConnection",
+            &cid,
+            &project_id,
+            &props,
+            "Network controller connection not found.",
+            OPERATE_CONTROLLERS_REFUSED_MESSAGE,
+        )
+        .await?;
+    }
     let ctx = ConnectionTestContext {
         project_id: Some(project_id),
         encryption_secret: Some(state.config.encryption_secret.clone()),
@@ -648,6 +676,24 @@ pub(super) async fn device_management_connection_test(
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
     assert_can_operate_device_management(&props, &project_id)?;
+    if let Some(cid_raw) = payload
+        .get("connectionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let cid = parse_uuid(cid_raw, "Invalid connectionId.")?;
+        rbac::assert_caller_may_update_row(
+            &state,
+            "DeviceManagementConnection",
+            &cid,
+            &project_id,
+            &props,
+            "Device management connection not found.",
+            OPERATE_DEVICE_MANAGEMENT_REFUSED_MESSAGE,
+        )
+        .await?;
+    }
     let block_private_addresses =
         state.config.billing_enabled || state.config.data_source_block_private_addresses;
     let transport: Arc<dyn crate::device_management::transport::Transport> = state
@@ -680,6 +726,16 @@ pub(super) async fn device_management_connection_read_now(
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
     assert_can_operate_device_management(&props, &project_id)?;
+    rbac::assert_caller_may_update_row(
+        &state,
+        "DeviceManagementConnection",
+        &cid,
+        &project_id,
+        &props,
+        "Device management connection not found.",
+        OPERATE_DEVICE_MANAGEMENT_REFUSED_MESSAGE,
+    )
+    .await?;
     let Some(pool) = state.store.pg_pool() else {
         return Err(DomainError::NotFound(
             "Device management connection not found.".to_string(),
@@ -699,6 +755,16 @@ pub(super) async fn controller_connection_read_now(
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
     assert_can_operate_controllers(&props, &project_id)?;
+    rbac::assert_caller_may_update_row(
+        &state,
+        "NetworkControllerConnection",
+        &cid,
+        &project_id,
+        &props,
+        "Network controller connection not found.",
+        OPERATE_CONTROLLERS_REFUSED_MESSAGE,
+    )
+    .await?;
     let res = state.controller_prober.read_now(&project_id, &cid).await?;
     Ok(Json(res))
 }
@@ -748,7 +814,7 @@ pub(super) async fn controller_connection_add_devices(
         Uuid::parse_str(&cid)
             .map_err(|_| DomainError::BadData("Invalid connectionId.".to_string()))?,
     );
-    // `assertResourceBelongsToProject`: a connection of another project, or none, is refused.
+    // `assertResourceBelongsToProject` + per-record Update RBAC (#16547).
     let belongs: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (SELECT 1 FROM "NetworkControllerConnection"
              WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL)"#,
@@ -763,6 +829,16 @@ pub(super) async fn controller_connection_add_devices(
             "You are not authorized to access this project's data.".to_string(),
         ));
     }
+    rbac::assert_caller_may_update_row(
+        &state,
+        "NetworkControllerConnection",
+        &cid,
+        &project_id,
+        &props,
+        "Network controller connection not found.",
+        OPERATE_CONTROLLERS_REFUSED_MESSAGE,
+    )
+    .await?;
     if let Some(probe) = request.probe_id.as_deref() {
         let attachable = is_probe_attachable(pool, probe, pid)
             .await
@@ -800,8 +876,18 @@ pub(super) async fn traffic_usage_appliances(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("NetworkDevice", &props)?;
-    assert_can_read("NetworkControllerConnection", &props)?;
+    let visible_devices =
+        rbac::visible_ids_for_caller(&state, "NetworkDevice", &project_id, &props, None, 20_000)
+            .await?;
+    let visible_connections = rbac::visible_ids_for_caller(
+        &state,
+        "NetworkControllerConnection",
+        &project_id,
+        &props,
+        None,
+        5_000,
+    )
+    .await?;
     let target_device_id = payload
         .get("networkDeviceId")
         .and_then(Value::as_str)
@@ -811,6 +897,9 @@ pub(super) async fn traffic_usage_appliances(
     let search = payload.get("search").and_then(Value::as_str);
 
     let mut devices = state.store.list_network_devices(&project_id).await?;
+    if let Some(ref allowed) = visible_devices {
+        devices.retain(|d| Uuid::parse_str(&d.id).is_ok_and(|u| allowed.contains(&u)));
+    }
     // Backfill serial_number from linked_appliances map for in-memory fixtures.
     let linked_raw = state.store.list_linked_appliances(&project_id).await?;
     for entry in &linked_raw {
@@ -840,6 +929,13 @@ pub(super) async fn traffic_usage_appliances(
             .await?;
         let mut ch_rows =
             query_usage_appliances_from_clickhouse(ch, &project_id, state.now_ms()).await?;
+        if let Some(ref allowed_conns) = visible_connections {
+            ch_rows.retain(|r| {
+                r.connection_id.as_deref().is_none_or(|cid| {
+                    Uuid::parse_str(cid).is_ok_and(|u| allowed_conns.contains(&u))
+                })
+            });
+        }
         for row in &mut ch_rows {
             if let Some(cid) = &row.connection_id {
                 if let Some(cname) = conn_names.get(&cid.to_ascii_lowercase()) {
@@ -905,13 +1001,14 @@ pub(super) async fn traffic_link_appliance(
     let serial = validate_appliance_serial(raw_serial)?;
 
     check_model_permissions(&NETWORK_DEVICE, &props, DatabaseRequestType::Update)?;
-    assert_can_see(
+    rbac::assert_caller_may_update_row(
         &state,
         "NetworkDevice",
         &device_id,
         &project_id,
         &props,
         "Network device not found",
+        "You do not have permission to edit this network device.",
     )
     .await?;
     let mut device = state
@@ -949,10 +1046,11 @@ pub(super) async fn traffic_link_appliance(
                 }))
     });
     if let Some(conflict) = conflicting_device {
-        let can_read_devices =
-            check_table_level_permissions(&NETWORK_DEVICE, &props, DatabaseRequestType::Read)
-                .is_ok();
-        let msg = if can_read_devices && !conflict.name.is_empty() {
+        let can_read_conflict =
+            rbac::caller_can_read_row(&state, "NetworkDevice", &conflict.id, &project_id, &props)
+                .await
+                .unwrap_or(false);
+        let msg = if can_read_conflict && !conflict.name.is_empty() {
             format!(
                 "Appliance {serial} is already linked to network device \"{}\". Unlink it there first.",
                 conflict.name
@@ -1010,13 +1108,14 @@ pub(super) async fn traffic_unlink_appliance(
         "Invalid networkDeviceId.",
     )?;
     check_model_permissions(&NETWORK_DEVICE, &props, DatabaseRequestType::Update)?;
-    assert_can_see(
+    rbac::assert_caller_may_update_row(
         &state,
         "NetworkDevice",
         &device_id,
         &project_id,
         &props,
         "Network device not found",
+        "You do not have permission to edit this network device.",
     )
     .await?;
     let mut device = state
@@ -1105,162 +1204,35 @@ pub(super) async fn run_site_assignment_rule(
         "site assignment rules",
         false,
     )?;
-    let overwrite_existing = read_boolean_flag(&payload, "overwriteExisting")?;
+    // Validate boolean flag up front (supports Dashboard's `reassignDevicesAlreadyInASite` and
+    // legacy `overwriteExisting` fallback).
+    let _reassign = rule_runners::read_reassign_existing_flag(&payload)?;
 
     if let (Some(pool), Ok(pid), Ok(rule_uuid)) = (
         state.store.pg_pool(),
         Uuid::parse_str(&project_id),
         Uuid::parse_str(&rid),
     ) {
-        let rule_row = sqlx::query(
-            r#"SELECT "_id", "siteId", "subnetCidr", "hostnamePattern", "priority"
-               FROM "NetworkSiteAssignmentRule"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        rbac::assert_caller_may_read_row(
+            &state,
+            "NetworkSiteAssignmentRule",
+            &rid,
+            &project_id,
+            &props,
+            "Site assignment rule not found.",
         )
-        .bind(rule_uuid)
-        .bind(pid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading site assignment rule: {e}")))?
-        .ok_or_else(|| DomainError::NotFound("Site assignment rule not found.".to_string()))?;
-
-        let target_site_id: Uuid = rule_row
-            .try_get("siteId")
-            .map_err(|e| DomainError::Internal(format!("Invalid rule siteId: {e}")))?;
-        let subnet_cidr: Option<String> = rule_row.try_get("subnetCidr").ok().flatten();
-        let hostname_pat: Option<String> = rule_row.try_get("hostnamePattern").ok().flatten();
-        let priority: i32 = rule_row.try_get("priority").unwrap_or(0);
-
-        let higher_rules = sqlx::query(
-            r#"SELECT "subnetCidr", "hostnamePattern"
-               FROM "NetworkSiteAssignmentRule"
-               WHERE "projectId" = $1
-                 AND "_id" <> $2
-                 AND "deletedAt" IS NULL
-                 AND "priority" < $3"#,
+        .await?;
+        let out = rule_runners::execute_site_assignment_rule_pg(
+            &state,
+            pool,
+            &project_id,
+            pid,
+            rule_uuid,
+            &props,
+            &payload,
         )
-        .bind(pid)
-        .bind(rule_uuid)
-        .bind(priority)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading higher priority rules: {e}")))?;
-
-        let device_rows = sqlx::query(
-            r#"SELECT "_id", "name", "hostname", "siteId"
-               FROM "NetworkDevice"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND COALESCE("isArchived", FALSE) = FALSE
-               ORDER BY "_id" ASC
-               LIMIT 10000"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading devices for rule run: {e}")))?;
-
-        let matches_site_rule =
-            |cidr: Option<&str>, hpat: Option<&str>, name: &str, host: &str| -> bool {
-                let cidr_ok = match cidr.map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(c) => ip_matches_cidr(host, c),
-                    None => true,
-                };
-                let host_ok = match hpat.map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(p) => matches_network_pattern(name, p) || matches_network_pattern(host, p),
-                    None => true,
-                };
-                cidr_ok && host_ok
-            };
-
-        let mut devices_evaluated = 0usize;
-        let mut devices_matched = 0usize;
-        let mut devices_assigned = 0usize;
-        let mut already_in_rule_site = 0usize;
-        let mut skipped_another_site = 0usize;
-        let mut claimed_higher = 0usize;
-        let mut devices_failed = 0usize;
-        let mut touched_sites: HashSet<Uuid> = HashSet::new();
-
-        for dr in device_rows {
-            devices_evaluated += 1;
-            let Ok(did) = dr.try_get::<Uuid, _>("_id") else {
-                continue;
-            };
-            let name: String = dr.try_get("name").unwrap_or_default();
-            let host: String = dr.try_get("hostname").unwrap_or_default();
-            let current_site: Option<Uuid> = dr.try_get("siteId").ok().flatten();
-
-            if !matches_site_rule(
-                subnet_cidr.as_deref(),
-                hostname_pat.as_deref(),
-                &name,
-                &host,
-            ) {
-                continue;
-            }
-            devices_matched += 1;
-
-            let higher_claims = higher_rules.iter().any(|hr| {
-                let hc: Option<String> = hr.try_get("subnetCidr").ok().flatten();
-                let hp: Option<String> = hr.try_get("hostnamePattern").ok().flatten();
-                matches_site_rule(hc.as_deref(), hp.as_deref(), &name, &host)
-            });
-            if higher_claims {
-                claimed_higher += 1;
-                continue;
-            }
-
-            if current_site == Some(target_site_id) {
-                already_in_rule_site += 1;
-                continue;
-            }
-            if current_site.is_some() && !overwrite_existing {
-                skipped_another_site += 1;
-                continue;
-            }
-
-            match sqlx::query(
-                r#"UPDATE "NetworkDevice"
-                   SET "siteId" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
-            )
-            .bind(did)
-            .bind(target_site_id)
-            .bind(pid)
-            .execute(pool)
-            .await
-            {
-                Ok(_) => {
-                    devices_assigned += 1;
-                    touched_sites.insert(target_site_id);
-                    if let Some(prev) = current_site {
-                        touched_sites.insert(prev);
-                    }
-                }
-                Err(_) => {
-                    devices_failed += 1;
-                }
-            }
-        }
-
-        // The devices' alert policies converge at the next five-minute sweep, as Node's bulk
-        // device writes leave them to (`MAX_INLINE_RECONCILE_DEVICES`).
-        if devices_assigned > 0 {
-            let touched: Vec<Uuid> = touched_sites.into_iter().collect();
-            request_network_site_rollups(pool, pid, &touched).await;
-        }
-
-        return Ok(Json(json!({
-            "devicesEvaluated": devices_evaluated,
-            "devicesMatched": devices_matched,
-            "devicesAssigned": devices_assigned,
-            "devicesAlreadyInRuleSite": already_in_rule_site,
-            "devicesSkippedAlreadyInAnotherSite": skipped_another_site,
-            "devicesClaimedByHigherPriorityRule": claimed_higher,
-            "devicesFailed": devices_failed,
-            "isTruncated": false,
-        })));
+        .await?;
+        return Ok(out);
     }
 
     let devices = state.store.list_network_devices(&project_id).await?;
@@ -1297,117 +1269,19 @@ pub(super) async fn run_label_rule(
         Uuid::parse_str(&project_id),
         Uuid::parse_str(&rid),
     ) {
-        let rule_row = sqlx::query(
-            r#"SELECT "_id", "networkDeviceNamePattern", "networkDeviceDescriptionPattern"
-               FROM "NetworkDeviceLabelRule"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        rbac::assert_caller_may_read_row(
+            &state,
+            "NetworkDeviceLabelRule",
+            &rid,
+            &project_id,
+            &props,
+            "Network device label rule not found.",
         )
-        .bind(rule_uuid)
-        .bind(pid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading label rule: {e}")))?
-        .ok_or_else(|| DomainError::NotFound("Network device label rule not found.".to_string()))?;
-
-        let name_pat: Option<String> = rule_row.try_get("networkDeviceNamePattern").ok().flatten();
-        let desc_pat: Option<String> = rule_row
-            .try_get("networkDeviceDescriptionPattern")
-            .ok()
-            .flatten();
-
-        let labels_to_add: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT "labelId" FROM "NetworkDeviceLabelRuleLabelToAdd"
-               WHERE "networkDeviceLabelRuleId" = $1"#,
-        )
-        .bind(rule_uuid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading labels to add: {e}")))?;
-
-        let device_rows = sqlx::query(
-            r#"SELECT "_id", "name", COALESCE("description", '') AS "description"
-               FROM "NetworkDevice"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND COALESCE("isArchived", FALSE) = FALSE
-               ORDER BY "_id" ASC
-               LIMIT 10000"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| {
-            DomainError::Internal(format!("Failed reading devices for label rule: {e}"))
-        })?;
-
-        let mut devices_evaluated = 0usize;
-        let mut devices_matched = 0usize;
-        let mut devices_labeled = 0usize;
-        let mut labels_attached = 0usize;
-        let mut labels_failed = 0usize;
-
-        for dr in device_rows {
-            devices_evaluated += 1;
-            let Ok(did) = dr.try_get::<Uuid, _>("_id") else {
-                continue;
-            };
-            let name: String = dr.try_get("name").unwrap_or_default();
-            let desc: String = dr.try_get("description").unwrap_or_default();
-
-            let name_ok = name_pat
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_none_or(|p| matches_network_pattern(&name, p));
-            let desc_ok = desc_pat
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_none_or(|p| matches_network_pattern(&desc, p));
-            if !name_ok || !desc_ok {
-                continue;
-            }
-            devices_matched += 1;
-
-            let mut attached_on_dev = 0usize;
-            for &lid in &labels_to_add {
-                match sqlx::query(
-                    r#"INSERT INTO "NetworkDeviceLabel" ("networkDeviceId", "labelId")
-                       VALUES ($1, $2)
-                       ON CONFLICT DO NOTHING"#,
-                )
-                .bind(did)
-                .bind(lid)
-                .execute(pool)
-                .await
-                {
-                    Ok(res) => {
-                        if res.rows_affected() > 0 {
-                            attached_on_dev += 1;
-                            labels_attached += 1;
-                        }
-                    }
-                    Err(_) => {
-                        labels_failed += 1;
-                    }
-                }
-            }
-            if attached_on_dev > 0 {
-                devices_labeled += 1;
-            }
-        }
-
-        // The devices' alert policies converge at the next five-minute sweep, as Node's bulk
-        // label writes leave them to (`MAX_INLINE_RECONCILE_DEVICES`).
-
-        return Ok(Json(json!({
-            "devicesEvaluated": devices_evaluated,
-            "devicesMatched": devices_matched,
-            "devicesLabeled": devices_labeled,
-            "labelsAttached": labels_attached,
-            "labelsFailed": labels_failed,
-            "isTruncated": false,
-        })));
+        .await?;
+        let out =
+            rule_runners::execute_label_rule_pg(&state, pool, &project_id, pid, rule_uuid, &props)
+                .await?;
+        return Ok(out);
     }
 
     let devices = state.store.list_network_devices(&project_id).await?;
