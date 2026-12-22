@@ -840,15 +840,26 @@ mod tests {
         };
         let _ = reader_no_ch.run(cid, now()).await?;
 
-        let ch = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        let ch_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let ch_addr = ch_listener.local_addr()?;
+        let ch_app = axum::Router::new().fallback(axum::routing::any(|| async {
+            (axum::http::StatusCode::OK, String::new())
+        }));
+        let ch_srv = tokio::spawn(async move {
+            let _ = axum::serve(ch_listener, ch_app).await;
+        });
+        let ch =
+            ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(format!("http://{ch_addr}")))?;
         let reader_with_ch = ControllerReader {
             pool: &pool,
             clickhouse: Some(&ch),
             env: &env_ok,
             meraki: Some(MerakiEndpoint::fixed(&format!("http://{addr}"))),
         };
-        let _ = reader_with_ch.run(cid, now()).await?;
+        let out = reader_with_ch.run(cid, now()).await?;
+        assert!(matches!(out, ReadOutcome::Ran(_)));
 
+        ch_srv.abort();
         srv.abort();
         Ok(())
     }

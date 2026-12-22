@@ -1518,6 +1518,72 @@ mod tests {
             .await?;
             assert!(none_found.is_empty());
         }
+
+        // 3. find_last_reported row parsing (number & string lastAtMs) via local mock ClickHouse + Azure streamed key metric check
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let body = format!(
+            "{}\n{}\n{}\n",
+            json!({"name": "cpu_util", "lastAtMs": 1_766_052_000_000i64}),
+            json!({"name": "mem_util", "lastAtMs": "1766052060000"}),
+            json!({"name": "disk_util", "lastAtMs": "1766052120000.5"})
+        );
+        let mock_ch = axum::Router::new().fallback(axum::routing::any(move || {
+            let body = body.clone();
+            async move { (axum::http::StatusCode::OK, body) }
+        }));
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_ch).await;
+        });
+        let ch_local =
+            ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(format!("http://{addr}")))?;
+        let found = find_last_reported(
+            &ch_local,
+            Uuid::new_v4(),
+            &BTreeMap::new(),
+            &["cpu_util".into(), "mem_util".into(), "disk_util".into()],
+            now - Duration::days(1),
+            now,
+        )
+        .await?;
+        assert_eq!(found.len(), 3);
+        srv.abort();
+
+        let az_target = UnreportedTarget {
+            provider: "azure".into(),
+            account_id: "sub-1".into(),
+            region: "eastus".into(),
+            resource_type: "Microsoft.Compute/virtualMachines".into(),
+            created_at: None,
+            provider_resource_id: Some("/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1".into()),
+            telemetry_attributes: None,
+            connection: Some(UnreportedConnection {
+                provider: "azure".into(),
+                is_enabled: true,
+                last_pull_result: None,
+                pull_state: None,
+                stream_key_created_at: None,
+                stream_summary: Some(json!({
+                    "lastReceivedAt": now.to_rfc3339(),
+                    "receivedCount": 5,
+                    "readingSources": ["sub-1|eastus|microsoft.compute/virtualmachines"]
+                })),
+            }),
+        };
+        let az_metric = CloudResourceKeyMetric {
+            key: "percentage cpu".into(),
+            name: "Percentage CPU".into(),
+            namespace: None,
+            group: "compute".into(),
+            rank: 0,
+            only_when: None,
+            interval_seconds: None,
+            read_every_seconds: None,
+            cadence: None,
+            reported_by: None,
+            stored_names: vec!["azure_vm_cpu_percentage".into()],
+        };
+        let _ = is_left_to_stream(&az_target, &az_metric, now);
         Ok(())
     }
 }

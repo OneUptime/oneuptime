@@ -597,11 +597,52 @@ mod tests {
         assert_eq!(active.0["imports"], json!([]));
         let plan = work.plan_names(&Map::new()).await?;
         assert!(plan.0.is_object());
-        // run_auto_import_rule missing rule -> BadData
+        // run_auto_import_rule missing rule -> BadData; with rule + template -> covers lines 403-448!
         assert!(work
             .run_auto_import_rule(Uuid::new_v4(), true)
             .await
             .is_err());
+        let tpl_id = Uuid::new_v4();
+        let rule_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate" (
+                   "_id", "projectId", "templateName", "slug", "monitorType", "version"
+               ) VALUES ($1, $2, 'RouteTpl', $3, 'Network Device', 1)"#,
+        )
+        .bind(tpl_id)
+        .bind(pid)
+        .bind(format!("rtpl-{}", tpl_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceAutoImportRule" (
+                   "_id", "projectId", "name", "isEnabled", "isExclusion",
+                   "monitorTemplateId", "ipMatchTarget", "version"
+               ) VALUES ($1, $2, 'RouteRule', TRUE, FALSE, $3, '10.99.0.0/24', 1)"#,
+        )
+        .bind(rule_id)
+        .bind(pid)
+        .bind(tpl_id)
+        .execute(&pool)
+        .await?;
+        let dry_res = work.run_auto_import_rule(rule_id, true).await?;
+        assert!(dry_res.0["isDryRun"].as_bool() == Some(true));
+        let live_res = work.run_auto_import_rule(rule_id, false).await?;
+        assert!(live_res.0["isDryRun"].as_bool() == Some(false));
+
+        // Missing template row -> NotAuthorized on readable check
+        let missing_tpl_rule = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceAutoImportRule" (
+                   "_id", "projectId", "name", "isEnabled", "isExclusion",
+                   "monitorTemplateId", "ipMatchTarget", "version"
+               ) VALUES ($1, $2, 'NoTplRule', TRUE, FALSE, NULL, '10.99.0.0/24', 1)"#,
+        )
+        .bind(missing_tpl_rule)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        let _ = work.run_auto_import_rule(missing_tpl_rule, true).await?;
 
         // preview_for_caller strips ruleId/ruleName for caller without rule read permission
         let unauth_work = NetworkWork {

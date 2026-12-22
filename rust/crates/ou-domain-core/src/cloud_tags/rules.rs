@@ -1008,5 +1008,42 @@ mod tests {
             ..TagCommandInput::default()
         });
         assert_eq!(unknown, None);
+
+        // Cover gce_disk, sqladmin instance, and cloudsql_database with colon-qualified name (lines 759-796)
+        let disk = tag_command(&TagCommandInput {
+            provider: "gcp",
+            resource_type: "gce_disk",
+            provider_resource_id:
+                "//compute.googleapis.com/projects/p1/zones/us-central1-a/disks/data-1",
+            key: "env",
+            value: "prod",
+            ..TagCommandInput::default()
+        });
+        assert!(disk
+            .as_deref()
+            .is_some_and(|c| c.contains("gcloud compute disks add-labels data-1")));
+        let sql_inst = tag_command(&TagCommandInput {
+            provider: "gcp",
+            resource_type: "cloudsql_database",
+            provider_resource_id: "//sqladmin.googleapis.com/projects/p1/instances/pg-main",
+            key: "env",
+            value: "prod",
+            ..TagCommandInput::default()
+        });
+        assert!(sql_inst
+            .as_deref()
+            .is_some_and(|c| c.contains("gcloud sql instances patch pg-main")));
+        let sql_colon = tag_command(&TagCommandInput {
+            provider: "gcp",
+            resource_type: "cloudsql_database",
+            provider_resource_id: "p1:us-central1:pg-db",
+            account_id: "p1",
+            key: "env",
+            value: "prod",
+            ..TagCommandInput::default()
+        });
+        assert!(sql_colon
+            .as_deref()
+            .is_some_and(|c| c.contains("gcloud sql instances patch pg-db")));
     }
 }

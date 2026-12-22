@@ -1005,5 +1005,47 @@ mod tests {
             RuleCriteriaOperator::HasAnyOf,
             |_, _| true
         ));
+
+        // auto_import_filter_matches across all 4 fields + unknown + legacy sys_name/sys_descr/sys_object_id mismatches
+        let host = DiscoveredHostFacts {
+            ip_address: Some("10.20.0.5".into()),
+            sys_name: Some("core-sw-1".into()),
+            sys_descr: Some("Cisco IOS XE".into()),
+            sys_object_id: Some("1.3.6.1.4.1.9.1.1".into()),
+            ..DiscoveredHostFacts::default()
+        };
+        for (field, val, expected) in [
+            ("ipMatchTarget", "10.20.0.0/24", true),
+            ("sysNamePattern", "core-*", true),
+            ("sysDescrPattern", "*Cisco*", true),
+            ("sysObjectIdPattern", "1.3.6.1.4.1.9.*", true),
+            ("unknownField", "x", false),
+        ] {
+            let filter = RuleCriteriaFilter {
+                field: field.into(),
+                operator: RuleCriteriaOperator::MatchesPattern,
+                value: json!(val),
+            };
+            assert_eq!(
+                auto_import_filter_matches(&filter, &host),
+                expected,
+                "{field}"
+            );
+        }
+        let legacy_bad_name = AutoImportRuleCandidate {
+            sys_name_pattern: Some("edge-*".into()),
+            ..AutoImportRuleCandidate::default()
+        };
+        assert!(!auto_import_rule_matches_host(&legacy_bad_name, &host));
+        let legacy_bad_descr = AutoImportRuleCandidate {
+            sys_descr_pattern: Some("*Juniper*".into()),
+            ..AutoImportRuleCandidate::default()
+        };
+        assert!(!auto_import_rule_matches_host(&legacy_bad_descr, &host));
+        let legacy_bad_oid = AutoImportRuleCandidate {
+            sys_object_id_pattern: Some("1.3.6.1.4.1.2636.*".into()),
+            ..AutoImportRuleCandidate::default()
+        };
+        assert!(!auto_import_rule_matches_host(&legacy_bad_oid, &host));
     }
 }

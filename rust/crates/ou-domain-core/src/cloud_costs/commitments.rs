@@ -958,6 +958,14 @@ mod tests {
             Value::Object(summary(CostState::Reading, None, "USD", true, &kinds, now)),
             *read
         );
+        // describe_gcp_commitment_failure covers lines 793-799
+        let (st, msg) = describe_gcp_commitment_failure(
+            &ReadError::Cloud(CloudError::from_status("denied", 403, String::new())),
+            "proj.ds.tbl",
+            "proj",
+        );
+        assert_eq!(st, CostState::NotAllowed);
+        assert!(!msg.is_empty());
         Ok(())
     }
 }

@@ -1587,6 +1587,7 @@ mod tests {
 
         let env = ou_config::EnvSource::from_pairs([
             ("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true"),
+            ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
             ("ENCRYPTION_SECRET", ""),
         ]);
         let mut deps = ExecutorDeps::new(

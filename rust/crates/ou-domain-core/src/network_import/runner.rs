@@ -1210,6 +1210,44 @@ mod coverage_push_tests {
         let sw = sweep(&pool, now).await?;
         assert!(sw.resumed >= 1 && sw.failed >= 2 && sw.projects.contains(&pid));
 
+        // 9. import_host unexpected error recovery (device Pending -> Failed + monitor Skipped, and device Created + monitor Pending -> Failed)
+        let closed_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed_pool.close().await;
+        let closed_service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(closed_pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let closed_runner = ImportRunner {
+            service: &closed_service,
+            pool: &closed_pool,
+            plans: &plans,
+            person: &person,
+            timing: RunnerTiming::default(),
+        };
+        fake_run.hosts = vec![hosts_vec[0].clone(), hosts_vec[0].clone()];
+        fake_run.results = vec![
+            HostResult {
+                ip_address: "10.0.0.1".into(),
+                device: DeviceOutcome::Pending,
+                monitor: MonitorOutcome::Pending,
+                ..HostResult::default()
+            },
+            HostResult {
+                ip_address: "10.0.0.1".into(),
+                device: DeviceOutcome::Created,
+                device_id: Some(Uuid::new_v4().to_string()),
+                monitor: MonitorOutcome::Pending,
+                ..HostResult::default()
+            },
+        ];
+        closed_runner.import_host(&mut fake_run, 0).await;
+        assert_eq!(fake_run.results[0].device, DeviceOutcome::Failed);
+        assert_eq!(fake_run.results[0].monitor, MonitorOutcome::Skipped);
+        closed_runner.import_host(&mut fake_run, 1).await;
+        assert_eq!(fake_run.results[1].monitor, MonitorOutcome::Failed);
+
         Ok(())
     }
 }

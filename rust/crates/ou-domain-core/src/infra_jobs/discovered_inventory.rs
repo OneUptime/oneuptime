@@ -868,6 +868,48 @@ mod tests {
             run(&pool, None, &clock, std::time::Duration::from_secs(0)).await?;
         assert!(cut_sum.is_cut_short || cut_cur.is_some() || cut_sum.projects == 0);
 
+        // Resume from cursor (normal completion + 0-budget cut-short + closed-pool error logging)
+        let (resumed_sum, resumed_cur) = run(
+            &pool,
+            Some(InventorySyncCursor {
+                project_id: pid,
+                after_device_id: None,
+            }),
+            &clock,
+            std::time::Duration::from_secs(30),
+        )
+        .await?;
+        assert_eq!(resumed_sum.projects, 1);
+        assert!(resumed_cur.is_none());
+
+        let (resumed_cut, _) = run(
+            &pool,
+            Some(InventorySyncCursor {
+                project_id: pid,
+                after_device_id: Some(Uuid::nil()),
+            }),
+            &clock,
+            std::time::Duration::from_secs(0),
+        )
+        .await?;
+        assert_eq!(resumed_cut.projects, 1);
+
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let err_run = run(
+            &closed,
+            Some(InventorySyncCursor {
+                project_id: pid,
+                after_device_id: None,
+            }),
+            &clock,
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+        assert!(err_run.is_err());
+
         let service = Arc::new(ou_db_pg::PgService::new(
             Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
             ou_db_pg::PgServiceConfig::default(),

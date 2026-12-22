@@ -1940,6 +1940,41 @@ mod coverage_push_tests {
             "warn"
         );
 
+        // 2b. Unreachable AWS/Azure probe URLs exercise transport error branches (lines 540-550 & 711-717)
+        let aws_key_cfg = Map::from_iter([
+            ("authMethod".into(), json!("aws-access-key")),
+            ("regions".into(), json!("us-east-1")),
+        ]);
+        let aws_key_sec = Map::from_iter([
+            ("accessKeyId".into(), json!("AKIA1234567890123456")),
+            ("secretAccessKey".into(), json!("secret-dead")),
+        ]);
+        let dead_aws = test_aws_connection(
+            &http,
+            &aws_key_cfg,
+            &aws_key_sec,
+            None,
+            Some("http://127.0.0.1:1"),
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(dead_aws["status"], "fail");
+
+        // AWS IAM role without server creds (and no probe override) -> settings failure (lines 401-406)
+        if std::env::var("CLOUD_CONNECT_AWS_ACCESS_KEY_ID").is_err() {
+            let role_cfg = Map::from_iter([
+                ("authMethod".into(), json!("aws-iam-role")),
+                (
+                    "roleArn".into(),
+                    json!("arn:aws:iam::111122223333:role/ReadOnly"),
+                ),
+            ]);
+            let no_creds =
+                test_aws_connection(&http, &role_cfg, &Map::new(), None, None, Instant::now())
+                    .await;
+            assert_eq!(no_creds["failureKind"], "settings");
+        }
+
         // 3. LiveCloudConnectionClient DB-error & validation arms using closed pool
         let closed = PgPoolOptions::new()
             .max_connections(1)

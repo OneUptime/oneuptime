@@ -2490,6 +2490,46 @@ mod coverage_push_tests {
             .await;
         assert!(bad_res.is_err());
 
+        // 11. site_id_of: NotAuthorized refusal for unprivileged person + duplicate site fallback lookup (lines 1592-1601)
+        let mut unpriv = InteractionProps::default();
+        unpriv.user_id = Some(Uuid::new_v4().to_string());
+        unpriv.tenant_id = Some(pid.to_string());
+        let mut sites_unpriv = AskSites {
+            site_name_by_serial: HashMap::from([(dev.serial.clone(), "New Branch".into())]),
+            id_by_key: HashMap::new(),
+            to_create: HashMap::from([(
+                to_name_key("New Branch"),
+                PlannedSite {
+                    name: "New Branch".into(),
+                    address: String::new(),
+                },
+            )]),
+            unavailable_keys: HashSet::new(),
+            added_devices_by_site_id: Vec::new(),
+        };
+        let refused_site = runner
+            .site_id_of(&mut sites_unpriv, &dev, pid, &unpriv, &mut cleanup_state)
+            .await;
+        assert!(matches!(refused_site, Err(Stop::Refusal(_))));
+
+        // Pre-existing site name collision causes service.create to fail and fallback find_sites_by_name to succeed
+        let mut sites_dup = AskSites {
+            site_name_by_serial: HashMap::from([(dev.serial.clone(), "HQ".into())]),
+            id_by_key: HashMap::new(),
+            to_create: HashMap::from([(
+                to_name_key("HQ"),
+                PlannedSite {
+                    name: "HQ".into(),
+                    address: String::new(),
+                },
+            )]),
+            unavailable_keys: HashSet::new(),
+            added_devices_by_site_id: Vec::new(),
+        };
+        let _ = runner
+            .site_id_of(&mut sites_dup, &dev, pid, &root_props, &mut cleanup_state)
+            .await;
+
         Ok(())
     }
 }

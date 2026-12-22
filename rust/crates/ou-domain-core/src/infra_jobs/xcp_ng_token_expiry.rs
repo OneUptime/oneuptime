@@ -1632,6 +1632,30 @@ mod coverage_push_tests {
         // Second run skips already-warned connection
         assert_eq!(run_warn_expiring_xcp_ng_tokens(&deps, now).await?, 0);
 
+        // Closed pool covers plan/tell error logging paths + empty give_up_telling
+        give_up_telling(&pool, &[], now).await?;
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let fallback = plan(&closed, pid, conn_due, 777, &[uid], true, now).await;
+        assert_eq!(fallback.to_tell, vec![(None, uid)]);
+        let closed_deps =
+            ExecutorDeps::new(closed, Arc::clone(&deps.service), Arc::clone(&deps.cache));
+        let dummy_facts = NoticeFacts {
+            project_id: pid,
+            project_name: "XO".into(),
+            connection_id: conn_due,
+            connection_name: "XO 1".into(),
+            expires_at: now + ChronoDuration::days(1),
+            step: TokenExpiryStage::LastDay,
+            now,
+            pool_names: vec!["Pool 1".into()],
+            edit_connection_link: "https://oneuptime.test/setup".into(),
+        };
+        assert_eq!(tell(&closed_deps, &planned, &dummy_facts).await, 0);
+        assert_eq!(tell(&closed_deps, &fallback, &dummy_facts).await, 0);
+
         Ok(())
     }
 }

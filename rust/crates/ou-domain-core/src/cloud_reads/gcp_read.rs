@@ -1662,7 +1662,7 @@ mod tests {
         let added = vec![CloudAddedMetric {
             key: "k-gcp-split".into(),
             provider: "gcp".into(),
-            scope: "resourceType".into(),
+            scope: "type".into(),
             resource_type: "gce_instance".into(),
             cloud_resource_id: None,
             azure_resource_id: None,

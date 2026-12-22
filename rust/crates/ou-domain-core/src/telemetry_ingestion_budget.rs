@@ -1863,4 +1863,26 @@ mod tests {
         names.sort_by(|first, second| locale_order(first, second));
         assert_eq!(names, vec!["alpha", "Alpha", "beta", "Gamma"]);
     }
+
+    #[tokio::test]
+    async fn read_project_budget_status_pg_coverage_push() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'IngBud', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("ib-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        let status = read_project_budget_status(&pool, None, pid, Utc::now().timestamp_millis())
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(status.is_object());
+        Ok(())
+    }
 }

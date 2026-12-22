@@ -833,6 +833,31 @@ mod tests {
         assert!(!res_denied.complete);
         assert_eq!(res_denied.accounts[0].state, CostState::NotAllowed);
 
+        // Cover every describe_resource_type branch
+        for raw in [
+            "Ec2Instance",
+            "Ec2AutoScalingGroup",
+            "EbsVolume",
+            "LambdaFunction",
+            "EcsService",
+            "RdsDbInstance",
+            "RdsDbInstanceStorage",
+            "AuroraDbClusterStorage",
+            "DynamoDbReservedCapacity",
+            "Ec2InstanceSavingsPlans",
+            "ComputeSavingsPlans",
+            "SageMakerSavingsPlans",
+            "Ec2ReservedInstances",
+            "RdsReservedInstances",
+            "OpenSearchReservedInstances",
+            "RedshiftReservedInstances",
+            "ElastiCacheReservedInstances",
+            "MemoryDbReservedInstances",
+            "CustomResource",
+        ] {
+            assert!(!describe_resource_type(raw).is_empty());
+        }
+
         srv2.abort();
         Ok(())
     }

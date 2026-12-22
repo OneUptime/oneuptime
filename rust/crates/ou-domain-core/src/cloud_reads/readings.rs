@@ -1027,6 +1027,39 @@ mod tests {
         assert_eq!(wr.written, 1);
         let wr2 = write_from_payloads(&pool, pid, cid, &[sqs_payload], now).await;
         assert_eq!(wr2.written, 0);
+
+        // RDS resource has property_paths = ["AllocatedStorage"] -> covers lines 537-548!
+        let rds_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" (
+                   "_id", "projectId", "cloudConnectionId", "name", "slug", "resourceIdentifier",
+                   "cloudProvider", "cloudResourceType", "cloudResourceKind", "cloudProperties",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES (
+                   $1, $2, $3, 'db-1', $4, 'rds-res-1', 'aws', 'AWS::RDS::DBInstance', 'resource',
+                   '{"AllocatedStorage": 100}'::jsonb, NOW(), NOW(), 1
+               )"#,
+        )
+        .bind(rds_id)
+        .bind(pid)
+        .bind(cid)
+        .bind(format!("rds-{}", rds_id.simple()))
+        .execute(&pool)
+        .await?;
+        let mut rds_map = HashMap::new();
+        rds_map.insert(
+            "rds-res-1".to_string(),
+            Collected {
+                provider: "aws".into(),
+                resource_type: "AWS::RDS::DBInstance".into(),
+                readings: Readings::from([(
+                    "aws/rds/cpuutilization".to_string(),
+                    reading_at(40.0, now.timestamp_millis(), None),
+                )]),
+            },
+        );
+        let wr_rds = write(&pool, pid, cid, &rds_map, now).await;
+        assert_eq!(wr_rds.written, 1);
         Ok(())
     }
 }

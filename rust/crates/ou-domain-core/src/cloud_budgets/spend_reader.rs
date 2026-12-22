@@ -423,6 +423,55 @@ mod tests {
             .read_days(&reader, start, today)
             .await?
             .is_empty());
+
+        // 5. Exceeding CLOUD_COST_MAX_DAYS_BY_DAY returns Internal error cleanly
+        let way_back = start - chrono::Duration::days(CLOUD_COST_MAX_DAYS_BY_DAY + 20);
+        assert!(filter_scope
+            .read_days(&reader, way_back, today)
+            .await
+            .is_err());
+
+        // 6. Real CloudCostView + CloudCostGroup exercises BudgetScope::CostGroup in parts() & read_days_by_service!
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'SpendProj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("sp-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        let view_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudCostView" ("_id", "projectId", "name", "grouping", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'SpendView', 'Manual', NOW(), NOW(), 1)"#,
+        )
+        .bind(view_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudCostGroup" (
+                   "_id", "projectId", "cloudCostViewId", "name", "order",
+                   "isShared", "sharedSplit", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, 'Platform', 1, FALSE, 'Proportional', NOW(), NOW(), 1)"#,
+        )
+        .bind(group_id)
+        .bind(pid)
+        .bind(view_id)
+        .execute(&pool)
+        .await?;
+        let grp_scope = ScopeRead {
+            scope: BudgetScope::CostGroup,
+            cloud_cost_group_id: Some(group_id),
+            ..filter_scope
+        };
+        let grp_days = grp_scope.read_days(&reader, start, today).await?;
+        assert!(grp_days.is_empty());
+        let grp_svc = grp_scope
+            .read_days_by_service(&reader, start, today)
+            .await?;
+        assert!(grp_svc.is_empty());
         Ok(())
     }
 }

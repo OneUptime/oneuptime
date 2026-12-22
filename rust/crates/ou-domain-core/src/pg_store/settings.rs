@@ -897,6 +897,7 @@ impl SettingsStore for PgCoreStore {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::Arc;
 
     #[test]
     fn an_id_a_value_holds_is_nodes_hyphenated_uuid() {
@@ -965,5 +966,50 @@ mod tests {
         ] {
             assert_eq!(uninstalled_installation(event, &payload), None, "{payload}");
         }
+    }
+
+    #[tokio::test]
+    async fn pg_store_settings_github_connect_state_cache_and_atomic_paths_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let rec = GitHubConnectStateRecord {
+            project_id: Uuid::new_v4().to_string(),
+            user_id: Uuid::new_v4().to_string(),
+            expires_at_ms: Utc::now().timestamp_millis() + 60_000,
+        };
+        // 1. Plain cache (non-atomic)
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(32));
+        let store_cached = PgCoreStore::new(pool.clone()).with_cache(cache);
+        store_cached
+            .save_github_connect_state("h-cache", rec.clone())
+            .await?;
+        let taken = store_cached.take_github_connect_state("h-cache").await?;
+        assert!(taken.is_some());
+        assert!(store_cached
+            .take_github_connect_state("h-cache")
+            .await?
+            .is_none());
+
+        // 2. Atomic cache
+        let atomic = Arc::new(ou_cache::LocalCacheBackend::new(32));
+        let store_atomic = PgCoreStore::new(pool.clone())
+            .with_cache(Arc::clone(&atomic) as Arc<dyn ou_cache::CacheBackend>)
+            .with_atomic_cache(atomic);
+        store_atomic
+            .save_github_connect_state("h-atomic", rec.clone())
+            .await?;
+        let taken_a = store_atomic.take_github_connect_state("h-atomic").await?;
+        assert!(taken_a.is_some());
+
+        // 3. In-memory fallback without cache
+        let store_mem = PgCoreStore::new(pool);
+        store_mem.save_github_connect_state("h-mem", rec).await?;
+        assert!(store_mem
+            .take_github_connect_state("h-mem")
+            .await?
+            .is_some());
+        Ok(())
     }
 }

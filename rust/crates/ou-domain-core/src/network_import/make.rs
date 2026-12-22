@@ -250,5 +250,69 @@ mod tests {
         assert_eq!(reason_of(" The name\n is  taken. "), "The name is taken.");
         assert_eq!(reason_of(" \n "), "Something went wrong.");
         assert_eq!(reason_of(&"x".repeat(900)).len(), MAX_REASON_LENGTH);
+        assert!(is_refusal(&DbError::NotAuthorized("no".into())));
+        assert!(is_refusal(&DbError::PaymentRequired("pay".into())));
+        assert!(!is_refusal(&DbError::BadData("bad".into())));
+    }
+
+    #[tokio::test]
+    async fn network_import_make_person_checks_and_debug_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let plans = MonitorPlanCheck::off();
+        let pid = Uuid::new_v4();
+        let maker = Maker {
+            service: &service,
+            pool: &pool,
+            plans: &plans,
+            project_id: pid,
+        };
+        assert!(format!("{maker:?}").contains("Maker"));
+        assert!(database(sqlx::Error::RowNotFound)
+            .to_string()
+            .contains("no rows"));
+
+        let mut unauth = InteractionProps::default();
+        unauth.user_id = Some(Uuid::new_v4().to_string());
+        unauth.tenant_id = Some(pid.to_string());
+        let mut data = PgRow::new();
+        data.insert("projectId".into(), json!(pid.to_string()));
+        data.insert("name".into(), json!("sw1"));
+        assert!(maker
+            .check_monitor(&data, &Actor::Person(unauth))
+            .await
+            .is_err());
+
+        let mut owner = InteractionProps::default();
+        owner.user_id = Some(Uuid::new_v4().to_string());
+        owner.tenant_id = Some(pid.to_string());
+        owner.user_tenant_access_permission.insert(
+            pid.to_string(),
+            ou_db_pg::UserTenantAccessPermission {
+                permissions: vec![ou_db_pg::UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        assert!(maker
+            .check_monitor(&data, &Actor::Person(owner))
+            .await
+            .is_ok());
+
+        let zero_plans = MonitorPlanCheck::new(true, ou_billing::SubscriptionPlans::default(), 0);
+        let limited_maker = Maker {
+            plans: &zero_plans,
+            ..maker
+        };
+        assert!(limited_maker
+            .create_monitor(data, None, &Actor::Rules(None))
+            .await
+            .is_err());
+        Ok(())
     }
 }

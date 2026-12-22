@@ -1997,7 +1997,7 @@ mod tests {
                             let body_s = String::from_utf8_lossy(&body);
                             let n = calls_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             // First multi-day request overflows COST_MAX_PAGES -> forces halve_query_days
-                            if body_s.contains("2026-11-10") && body_s.contains("2026-11-16") && n < 25 {
+                            if body_s.contains("2026-11-10") && body_s.contains("2026-11-15") && n < 25 {
                                 return (
                                     StatusCode::OK,
                                     ok_headers,
