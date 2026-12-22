@@ -53,6 +53,17 @@ pub struct StripeInvoiceEmailDetails {
     pub customer_id: Option<String>,
 }
 
+/// Outcome of creating and finalizing a standalone prepaid Stripe invoice.
+pub(crate) struct FinalizedPrepaidInvoice {
+    /// Stripe invoice ID (`in_...`).
+    pub(crate) id: String,
+    /// `true` when Stripe already marked the finalized invoice `paid` (for
+    /// example, because the customer's credit balance covered the full amount
+    /// during finalization), so no separate `/invoices/{id}/pay` call should be
+    /// made.
+    pub(crate) is_paid: bool,
+}
+
 /// The payment method types a customer's methods are listed by, in Node's
 /// order (`PAYMENT_METHOD_TYPES`).
 pub const PAYMENT_METHOD_TYPES: [&str; 4] = ["card", "sepa_debit", "us_bank_account", "bacs_debit"];
@@ -973,10 +984,12 @@ impl StripeApi<'_> {
     /// inherited customer-level coupons cleared (`discounts=""`), adds a
     /// non-discountable line item (`discountable="false"`), finalizes it, and
     /// refuses (voiding if unpaid) if any discount was still applied (#11862).
+    /// Returns both the invoice ID and whether finalization already settled the
+    /// invoice (`status == "paid"`, e.g. from a customer credit balance).
     pub(crate) async fn create_and_finalize_prepaid_invoice(
         &self,
         charge: InvoiceCharge<'_>,
-    ) -> Result<String, BillingError> {
+    ) -> Result<FinalizedPrepaidInvoice, BillingError> {
         let created = self
             .post(
                 "/invoices",
@@ -1013,7 +1026,10 @@ impl StripeApi<'_> {
             }
             return Err(BillingError::Api(UNEXPECTED_INVOICE_DISCOUNT.to_string()));
         }
-        Ok(invoice_id.to_string())
+        Ok(FinalizedPrepaidInvoice {
+            id: invoice_id.to_string(),
+            is_paid: finalized["status"].as_str() == Some("paid"),
+        })
     }
 
     // ------------------------------------------------------------------

@@ -26,7 +26,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use stripe::{list, pairs, raw, refusal, reply, MockStripe, Reply};
+use stripe::{list, pairs, raw, refusal, reply, Call, MockStripe, Reply};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2068,5 +2068,305 @@ async fn prepaid_invoice_clears_discounts_and_voids_on_discount_or_payment_failu
         routes.last().map(|c| c.path.as_str()),
         Some("/invoices/in_pay_fail/void")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn prepaid_invoice_paid_by_customer_credit_balance_skips_pay_and_void() -> TestResult {
+    let mock = MockStripe::default();
+    let stripe = provider(&mock).await?;
+
+    mock.on(
+        "POST /invoices",
+        vec![
+            reply(200, json!({"id": "in_credit_full"})),
+            reply(200, json!({"id": "in_credit_full_trait"})),
+            reply(200, json!({"id": "in_credit_partial_ok"})),
+            reply(200, json!({"id": "in_credit_partial_fail"})),
+            reply(200, json!({"id": "in_credit_discounted"})),
+            reply(200, json!({"id": "in_uncollectible"})),
+        ],
+    );
+    mock.on(
+        "POST /invoiceitems",
+        vec![
+            reply(200, json!({"id": "ii_1"})),
+            reply(200, json!({"id": "ii_2"})),
+            reply(200, json!({"id": "ii_3"})),
+            reply(200, json!({"id": "ii_4"})),
+            reply(200, json!({"id": "ii_5"})),
+            reply(200, json!({"id": "ii_6"})),
+        ],
+    );
+
+    // 1 & 2. Customer credit balance covers the entire $20 recharge during finalization:
+    //        Stripe applies -$20 from customer balance, sets amount_due=0 and status="paid".
+    //        Queue Stripe's real non-open-invoice refusals on /pay and /void as tripwires.
+    for id in ["in_credit_full", "in_credit_full_trait"] {
+        mock.on(
+            &format!("POST /invoices/{id}/finalize"),
+            vec![reply(
+                200,
+                json!({
+                    "id": id,
+                    "status": "paid",
+                    "paid": true,
+                    "subtotal": 2000,
+                    "total": 2000,
+                    "starting_balance": -42991,
+                    "ending_balance": -40991,
+                    "amount_due": 0,
+                    "amount_paid": 0,
+                    "amount_remaining": 0,
+                    "total_discount_amounts": []
+                }),
+            )],
+        );
+        mock.on(
+            &format!("POST /invoices/{id}/pay"),
+            vec![refusal(
+                400,
+                "invalid_request_error",
+                None,
+                "Invoice is already paid",
+            )],
+        );
+        mock.on(
+            &format!("POST /invoices/{id}/void"),
+            vec![refusal(
+                400,
+                "invalid_request_error",
+                None,
+                "You can only pass in open invoices. This invoice isn't open.",
+            )],
+        );
+    }
+
+    // 3. Partial customer credit balance ($5 credit on a $20 recharge) leaves status="open"
+    //    with amount_remaining=1500, so /pay must still be called to charge the remainder.
+    mock.on(
+        "POST /invoices/in_credit_partial_ok/finalize",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_credit_partial_ok",
+                "status": "open",
+                "subtotal": 2000,
+                "total": 2000,
+                "starting_balance": -500,
+                "ending_balance": 0,
+                "amount_due": 1500,
+                "amount_remaining": 1500,
+                "total_discount_amounts": []
+            }),
+        )],
+    );
+    mock.on(
+        "POST /invoices/in_credit_partial_ok/pay",
+        vec![reply(
+            200,
+            json!({"id": "in_credit_partial_ok", "status": "paid"}),
+        )],
+    );
+
+    // 4. Partial customer credit balance whose remaining card charge declines must void
+    //    the open invoice (which restores the applied customer credit balance in Stripe).
+    mock.on(
+        "POST /invoices/in_credit_partial_fail/finalize",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_credit_partial_fail",
+                "status": "open",
+                "subtotal": 2000,
+                "total": 2000,
+                "starting_balance": -500,
+                "ending_balance": 0,
+                "amount_due": 1500,
+                "amount_remaining": 1500,
+                "total_discount_amounts": []
+            }),
+        )],
+    );
+    mock.on(
+        "POST /invoices/in_credit_partial_fail/pay",
+        vec![refusal(
+            402,
+            "card_error",
+            Some("card_declined"),
+            "Your card was declined.",
+        )],
+    );
+    mock.on(
+        "POST /invoices/in_credit_partial_fail/void",
+        vec![reply(
+            200,
+            json!({"id": "in_credit_partial_fail", "status": "void"}),
+        )],
+    );
+
+    // 5. Unexpected discount that finalizes as status="paid" must STILL be refused (#11862).
+    mock.on(
+        "POST /invoices/in_credit_discounted/finalize",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_credit_discounted",
+                "status": "paid",
+                "total_discount_amounts": [{"amount": 2000}]
+            }),
+        )],
+    );
+
+    // 6. Unexpected non-open, non-paid status (e.g. uncollectible) must NOT be treated as paid.
+    mock.on(
+        "POST /invoices/in_uncollectible/finalize",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_uncollectible",
+                "status": "uncollectible",
+                "total_discount_amounts": []
+            }),
+        )],
+    );
+    mock.on(
+        "POST /invoices/in_uncollectible/pay",
+        vec![refusal(
+            400,
+            "invalid_request_error",
+            None,
+            "You can only pass in open invoices. This invoice isn't open.",
+        )],
+    );
+    mock.on(
+        "POST /invoices/in_uncollectible/void",
+        vec![refusal(
+            400,
+            "invalid_request_error",
+            None,
+            "You can only pass in open invoices. This invoice isn't open.",
+        )],
+    );
+
+    let charge = InvoiceCharge {
+        customer_id: "cus_credit",
+        item_text: "SMS or Call Balance Recharge",
+        amount_in_usd: 20.0,
+    };
+
+    // 1. Direct create_and_pay_prepaid_invoice succeeds without calling /pay or /void.
+    let paid_id = stripe.create_and_pay_prepaid_invoice(charge).await?;
+    assert_eq!(paid_id, "in_credit_full");
+    let calls = mock.take_calls();
+    assert_eq!(
+        calls.iter().map(Call::route).collect::<Vec<_>>(),
+        vec![
+            "POST /invoices",
+            "POST /invoiceitems",
+            "POST /invoices/in_credit_full/finalize",
+        ]
+    );
+    assert_eq!(
+        calls[0].form(),
+        pairs(&[
+            ("customer", "cus_credit"),
+            ("auto_advance", "true"),
+            ("collection_method", "charge_automatically"),
+            ("discounts", ""),
+        ])
+    );
+    assert_eq!(
+        calls[1].form(),
+        pairs(&[
+            ("invoice", "in_credit_full"),
+            ("amount", "2000"),
+            ("description", "SMS or Call Balance Recharge"),
+            ("customer", "cus_credit"),
+            ("discountable", "false"),
+        ])
+    );
+
+    // 2. BillingProvider::generate_invoice_and_charge_customer also succeeds without /pay or /void.
+    stripe.generate_invoice_and_charge_customer(charge).await?;
+    let calls = mock.take_calls();
+    assert_eq!(
+        calls.iter().map(Call::route).collect::<Vec<_>>(),
+        vec![
+            "POST /invoices",
+            "POST /invoiceitems",
+            "POST /invoices/in_credit_full_trait/finalize",
+        ]
+    );
+
+    // 3. Partial credit balance calls /pay for the remaining balance and succeeds.
+    let partial_id = stripe.create_and_pay_prepaid_invoice(charge).await?;
+    assert_eq!(partial_id, "in_credit_partial_ok");
+    let calls = mock.take_calls();
+    assert_eq!(
+        calls.iter().map(Call::route).collect::<Vec<_>>(),
+        vec![
+            "POST /invoices",
+            "POST /invoiceitems",
+            "POST /invoices/in_credit_partial_ok/finalize",
+            "POST /invoices/in_credit_partial_ok/pay",
+        ]
+    );
+
+    // 4. Partial credit balance with declined card voids the open invoice and returns card error.
+    assert_eq!(
+        stripe.create_and_pay_prepaid_invoice(charge).await,
+        Err(BillingError::StripeApi {
+            status: 402,
+            message: "Your card was declined.".to_string(),
+        })
+    );
+    let calls = mock.take_calls();
+    assert_eq!(
+        calls.iter().map(Call::route).collect::<Vec<_>>(),
+        vec![
+            "POST /invoices",
+            "POST /invoiceitems",
+            "POST /invoices/in_credit_partial_fail/finalize",
+            "POST /invoices/in_credit_partial_fail/pay",
+            "POST /invoices/in_credit_partial_fail/void",
+        ]
+    );
+
+    // 5. Unexpected discount on paid invoice is still refused and never paid or voided.
+    assert_eq!(
+        stripe.create_and_pay_prepaid_invoice(charge).await,
+        Err(BillingError::Api(UNEXPECTED_INVOICE_DISCOUNT.to_string()))
+    );
+    let calls = mock.take_calls();
+    assert_eq!(
+        calls.iter().map(Call::route).collect::<Vec<_>>(),
+        vec![
+            "POST /invoices",
+            "POST /invoiceitems",
+            "POST /invoices/in_credit_discounted/finalize",
+        ]
+    );
+
+    // 6. Uncollectible invoice is not treated as paid.
+    assert_eq!(
+        stripe.create_and_pay_prepaid_invoice(charge).await,
+        Err(BillingError::StripeApi {
+            status: 400,
+            message: "You can only pass in open invoices. This invoice isn't open.".to_string(),
+        })
+    );
+    let calls = mock.take_calls();
+    assert_eq!(
+        calls.iter().map(Call::route).collect::<Vec<_>>(),
+        vec![
+            "POST /invoices",
+            "POST /invoiceitems",
+            "POST /invoices/in_uncollectible/finalize",
+            "POST /invoices/in_uncollectible/pay",
+            "POST /invoices/in_uncollectible/void",
+        ]
+    );
+
     Ok(())
 }

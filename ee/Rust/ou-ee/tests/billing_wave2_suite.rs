@@ -44,8 +44,10 @@ use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{
     find_table, DbError, DeleteBy, InteractionProps, PermissionScope, PgHookRegistry, PgService,
-    PgServiceConfig, SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
+use ou_domain_core::hooks::ProjectHooks;
 use ou_ee::billing::{
     amount_in_major_units, billing_settings_from_env, build_pg_billing_router,
     derive_marketing_event, format_payment_not_completed_message,
@@ -5555,6 +5557,323 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         wh_send(&pay_app, json!({"id":"e","type":"invoice.paid","data":{"object":{"id":"in_drop","customer":"cus_telerr","amount_paid":1000,"currency":"usd","status":"paid"}}})).await?.0,
         StatusCode::INTERNAL_SERVER_ERROR
     );
+
+    Ok(())
+}
+
+/// Regression test for customers with a Stripe customer credit balance (e.g. from a credit note):
+/// when Stripe finalizes a prepaid top-up invoice directly to `status: "paid"` with `$0` due by
+/// applying the customer's credit balance, enabling Auto Recharge in Project Settings and running
+/// manual SMS/Call & AI recharges must succeed, credit the project's balance, email the invoice
+/// when configured, and never call `/invoices/{id}/pay` or `/invoices/{id}/void`.
+#[tokio::test]
+async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed_without_paying_paid_invoice(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (cache, semaphore) = connect_cache().await;
+
+    let project_id = insert_project(
+        &pool,
+        "Webplus Credit Project",
+        Some("cus_credit_bal"),
+        Some("price_growth_m"),
+        Some("sub_credit_bal"),
+        None,
+        Some("active"),
+        None,
+        None,
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "smsOrCallCurrentBalanceInUSDCents" = 500,
+               "aiCurrentBalanceInUSDCents" = 200,
+               "enableAutoRechargeSmsOrCallBalance" = FALSE,
+               "enableAutoRechargeAiBalance" = FALSE,
+               "sendInvoicesByEmail" = TRUE,
+               "financeAccountingEmail" = 'finance@webplus.test'
+           WHERE _id = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let owner_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1, 1, 'owner@webplus.test', 'owner-webplus')"#)
+        .bind(owner_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Owners', 'owners-webplus')"#)
+        .bind(team_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(owner_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "TeamPermission" (_id, version, "projectId", "teamId", permission, "isBlockPermission") VALUES ($1, 1, $2, $3, 'ProjectOwner', false)"#)
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .execute(&pool)
+        .await?;
+
+    let mock = MockStripe::default();
+    let invoice_ids = [
+        ("in_auto_sms", 2000_i64, -42991_i64, -40991_i64),
+        ("in_auto_ai", 3000_i64, -40991_i64, -37991_i64),
+        ("in_manual_sms", 2000_i64, -37991_i64, -35991_i64),
+        ("in_manual_ai", 2500_i64, -35991_i64, -33491_i64),
+    ];
+    mock.on(
+        "POST /invoices",
+        invoice_ids
+            .iter()
+            .map(|(id, _, _, _)| reply(200, json!({ "id": id, "status": "draft" })))
+            .collect(),
+    );
+    mock.on(
+        "POST /invoiceitems",
+        invoice_ids
+            .iter()
+            .enumerate()
+            .map(|(idx, _)| reply(200, json!({ "id": format!("ii_credit_{idx}") })))
+            .collect(),
+    );
+    for (id, total, starting, ending) in invoice_ids {
+        mock.on(
+            &format!("POST /invoices/{id}/finalize"),
+            vec![reply(
+                200,
+                json!({
+                    "id": id,
+                    "status": "paid",
+                    "paid": true,
+                    "subtotal": total,
+                    "total": total,
+                    "starting_balance": starting,
+                    "ending_balance": ending,
+                    "amount_due": 0,
+                    "amount_paid": 0,
+                    "amount_remaining": 0,
+                    "total_discount_amounts": []
+                }),
+            )],
+        );
+        // Tripwires: Stripe rejects /pay and /void on an already-paid invoice.
+        mock.on(
+            &format!("POST /invoices/{id}/pay"),
+            vec![refusal(
+                400,
+                "invalid_request_error",
+                None,
+                "Invoice is already paid",
+            )],
+        );
+        mock.on(
+            &format!("POST /invoices/{id}/void"),
+            vec![refusal(
+                400,
+                "invalid_request_error",
+                None,
+                "You can only pass in open invoices. This invoice isn't open.",
+            )],
+        );
+    }
+    mock.on(
+        "GET /payment_methods",
+        vec![list(
+            json!([{ "id": "pm_webplus", "card": { "brand": "visa", "last4": "4242" } }]),
+            false,
+        )],
+    );
+    mock.on(
+        "GET /invoices/in_manual_sms",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_manual_sms",
+                "number": "DD6PXSOB-0023",
+                "created": 1_700_000_000,
+                "amount_due": 0,
+                "currency": "usd",
+                "invoice_pdf": "https://stripe.test/in_manual_sms.pdf",
+                "customer_email": "owner@webplus.test",
+                "customer": "cus_credit_bal"
+            }),
+        )],
+    );
+    mock.on(
+        "GET /invoices/in_manual_ai",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_manual_ai",
+                "number": "DD6PXSOB-0024",
+                "created": 1_700_000_000,
+                "amount_due": 0,
+                "currency": "usd",
+                "invoice_pdf": "https://stripe.test/in_manual_ai.pdf",
+                "customer_email": "owner@webplus.test",
+                "customer": "cus_credit_bal"
+            }),
+        )],
+    );
+
+    let base = mock.serve().await?;
+    let stripe =
+        Arc::new(StripeBillingProvider::new("sk_test_credit", Some(base))?.with_retry_scale_ms(1));
+    let mailer = Arc::new(RecordingMailer::default());
+    let enterprise = Arc::new(EnterpriseBillingProvider::new(
+        Arc::clone(&stripe),
+        pool.clone(),
+        Some(Arc::clone(&mailer) as Arc<dyn BillingMailer>),
+        "https://app.oneuptime.test",
+    ));
+
+    // 1. Turning Auto Recharge back on (Edit Auto Recharge -> Save Changes) triggers immediate
+    //    low-balance recharges settled by customer credit balance and persists the settings.
+    let mut registry = PgHookRegistry::new();
+    registry.register(
+        "Project",
+        Arc::new(ProjectHooks::with_billing(
+            true,
+            Some(Arc::clone(&enterprise) as Arc<dyn BillingProvider>),
+            Some(Arc::clone(&cache)),
+        )),
+    )?;
+    let pg_svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    );
+    let project_table = find_table("Project").ok_or("Project table metadata missing")?;
+    let mut data = Map::new();
+    data.insert(
+        "enableAutoRechargeSmsOrCallBalance".to_string(),
+        Value::Bool(true),
+    );
+    data.insert("autoRechargeSmsOrCallByBalanceInUSD".to_string(), json!(20));
+    data.insert(
+        "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD".to_string(),
+        json!(10),
+    );
+    data.insert("enableAutoRechargeAiBalance".to_string(), Value::Bool(true));
+    data.insert("autoAiRechargeByBalanceInUSD".to_string(), json!(30));
+    data.insert(
+        "autoRechargeAiWhenCurrentBalanceFallsInUSD".to_string(),
+        json!(10),
+    );
+    let mut props = InteractionProps::for_user(owner_id.to_string(), Some(project_id.to_string()));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![project_id.to_string()],
+        global_permissions: Vec::new(),
+    });
+    props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let updated = pg_svc
+        .update_one_by_id(project_table, project_id, data, None, &props)
+        .await?;
+    assert_eq!(updated, 1);
+
+    let (sms_enabled, ai_enabled, sms_bal, ai_bal): (bool, bool, i32, i32) = sqlx::query_as(
+        r#"SELECT "enableAutoRechargeSmsOrCallBalance",
+                  "enableAutoRechargeAiBalance",
+                  "smsOrCallCurrentBalanceInUSDCents",
+                  "aiCurrentBalanceInUSDCents"
+           FROM "Project" WHERE _id = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(sms_enabled);
+    assert!(ai_enabled);
+    assert_eq!(sms_bal, 2500);
+    assert_eq!(ai_bal, 3200);
+    assert_eq!(
+        mock.routes(),
+        vec![
+            "POST /invoices",
+            "POST /invoiceitems",
+            "POST /invoices/in_auto_sms/finalize",
+            "POST /invoices",
+            "POST /invoiceitems",
+            "POST /invoices/in_auto_ai/finalize",
+        ]
+    );
+    mock.take_calls();
+
+    // 2. Manual SMS/Call and AI recharges through PgNotificationRechargeService also succeed,
+    //    credit PostgreSQL balances, deliver finance + owner emails, and never call /pay or /void.
+    let store = Arc::new(PgBillingStore::new(pool.clone()));
+    let recharge_svc = PgNotificationRechargeService::new(
+        Arc::clone(&store),
+        Arc::clone(&semaphore),
+        Some(Arc::clone(&mailer) as Arc<dyn BillingMailer>),
+        "https://app.oneuptime.test",
+    );
+    let after_manual_sms = recharge_svc
+        .recharge_balance(
+            NotificationRechargeRequest {
+                project_id,
+                amount_in_usd: 20.0,
+                is_automatic: false,
+                send_owner_confirmation_email: true,
+            },
+            true,
+            Some(enterprise.as_ref()),
+        )
+        .await?;
+    assert_eq!(after_manual_sms, 4500);
+
+    let after_manual_ai = recharge_svc
+        .recharge_ai_balance(
+            NotificationRechargeRequest {
+                project_id,
+                amount_in_usd: 25.0,
+                is_automatic: false,
+                send_owner_confirmation_email: false,
+            },
+            enterprise.as_ref(),
+        )
+        .await?;
+    assert_eq!(after_manual_ai, 5700);
+
+    let routes = mock.routes();
+    assert!(!routes.iter().any(|r| r.ends_with("/pay")));
+    assert!(!routes.iter().any(|r| r.ends_with("/void")));
+    assert!(routes
+        .iter()
+        .any(|r| r == "POST /invoices/in_manual_sms/finalize"));
+    assert!(routes
+        .iter()
+        .any(|r| r == "POST /invoices/in_manual_ai/finalize"));
+
+    let sent = mailer.take();
+    assert_eq!(
+        sent.iter()
+            .filter(|m| m.template == "Invoice.hbs" && m.recipient == "finance@webplus.test")
+            .count(),
+        2
+    );
+    assert!(sent
+        .iter()
+        .any(|m| m.template == "SimpleMessage.hbs" && m.recipient == "owner@webplus.test"));
 
     Ok(())
 }
