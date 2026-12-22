@@ -446,9 +446,13 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
         .await?;
     let disabled_scim_id =
         Uuid::parse_str(disabled_created.record["_id"].as_str().ok_or("no id")?)?;
-    // Create a second StatusPageSCIM with flags disabled + non-string bearerToken (falls back to generated).
+    // Empty or whitespace-only encryption_secret MUST fail closed on BOTH create and update
+    // instead of silently substituting literal `"secret"`.
     let mut empty_hook_reg = PgHookRegistry::new();
-    register_scim_model_hooks(&mut empty_hook_reg, Arc::new(RwLock::new(String::new())))?;
+    register_scim_model_hooks(
+        &mut empty_hook_reg,
+        Arc::new(RwLock::new("   ".to_string())),
+    )?;
     let empty_secret_svc = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -463,7 +467,38 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
     sp_disabled_data.insert("bearerToken".into(), json!(12345));
     sp_disabled_data.insert("autoProvisionUsers".into(), json!(false));
     sp_disabled_data.insert("autoDeprovisionUsers".into(), json!(false));
-    let sp_disabled_created = empty_secret_svc
+    let empty_create_err = empty_secret_svc
+        .create(sp_scim_table, sp_disabled_data.clone(), &root, Vec::new())
+        .await;
+    assert!(
+        matches!(empty_create_err, Err(ou_db_pg::props::DbError::BadData(ref msg)) if msg.contains("Encryption secret is not configured")),
+        "empty secret create must fail closed: {empty_create_err:?}"
+    );
+    let mut empty_upd = Map::new();
+    empty_upd.insert("bearerToken".into(), json!("cannot-hash-without-secret"));
+    let empty_upd_err = empty_secret_svc
+        .update_one_by_id(sp_scim_table, sp_scim_id, empty_upd, None, &root)
+        .await;
+    assert!(
+        matches!(empty_upd_err, Err(ou_db_pg::props::DbError::BadData(ref msg)) if msg.contains("Encryption secret is not configured")),
+        "empty secret update must fail closed: {empty_upd_err:?}"
+    );
+
+    // Create a second StatusPageSCIM hashed under a previous encryption secret with flags
+    // disabled + non-string bearerToken (falls back to generated) to verify rehash-on-use.
+    let mut prev_hook_reg = PgHookRegistry::new();
+    register_scim_model_hooks(
+        &mut prev_hook_reg,
+        Arc::new(RwLock::new("wave2-prev-enc-secret".to_string())),
+    )?;
+    let prev_secret_svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: prev_hook_reg,
+            ..PgServiceConfig::default()
+        },
+    );
+    let sp_disabled_created = prev_secret_svc
         .create(sp_scim_table, sp_disabled_data, &root, Vec::new())
         .await?;
     let sp_disabled_id =
@@ -477,7 +512,7 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
     let signing_key = TokenSigningKey::from_encryption_secret(Some("wave2-pg-signing-key-01"));
     let store = Arc::new(scim_store(&pool, true)?.with_encryption_secrets(
         "wave2-pg-enc-secret".to_string(),
-        Some("secret".to_string()),
+        Some("wave2-prev-enc-secret".to_string()),
     ));
     let state = Arc::new(PgScimApiState {
         license: active_license(),

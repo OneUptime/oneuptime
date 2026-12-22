@@ -25,15 +25,6 @@ const PG_BASELINE_DIR = path.join(REPO_ROOT, "rust/crates/ou-db-pg/baseline");
 const CLICKHOUSE_DATABASE = "oneuptime";
 const CLICKHOUSE_CLUSTER = "oneuptime";
 
-/*
- * Data migrations the baseline leaves to run on the server itself: none.
- * UpdateGlobalConfigFromEnv, whose effect depends on the configuration a
- * server starts with, is recorded like every other: `oneuptime migrate`
- * writes what it writes from the server's configuration into the
- * GlobalConfig row it seeds (crates/ou-setup).
- */
-const PENDING_IN_RUST = [];
-
 const PLACEHOLDER_DATABASE = "__OU_DATABASE__";
 const PLACEHOLDER_CLUSTER = "__OU_CLUSTER__";
 
@@ -192,7 +183,6 @@ module.exports = {
   withoutRustOwnObjects,
   templateClickhouseStatement,
   clickhouseOrder,
-  PENDING_IN_RUST,
 };
 
 if (require.main === module) {

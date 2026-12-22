@@ -77,11 +77,6 @@ pub const BRIDGE_TYPEORM_MIGRATIONS: &[BridgeTypeOrmMigration] = &[
     },
 ];
 
-/// Data migrations of the Node release that this release does not run yet:
-/// none. `Scripts/RustCodegen/GenerateDatabaseBaseline.js` leaves the same
-/// ones (`PENDING_IN_RUST`) out of `data_migrations.txt`.
-pub const DATA_MIGRATIONS_NOT_YET_PORTED: &[&str] = &[];
-
 /// Data migrations of the Node release that `oneuptime migrate` runs itself
 /// on a database that lacks them, so they are not required of one.
 ///
@@ -852,7 +847,6 @@ pub fn decide(state: &DatabaseState, baseline: &Baseline) -> Result<BaselineStep
                 // are written by deferred background worker jobs rather than the migrate job,
                 // so a freshly migrated 18.7.0 database may legitimately lack them (#14395).
                 .filter(|name| !name.contains(':'))
-                .filter(|name| !DATA_MIGRATIONS_NOT_YET_PORTED.contains(&name.as_str()))
                 .filter(|name| !DATA_MIGRATIONS_RUN_BY_THIS_RELEASE.contains(&name.as_str()))
                 .cloned()
                 .collect();

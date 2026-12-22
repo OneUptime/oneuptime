@@ -62,7 +62,6 @@ use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
 use crate::licensing::{LicenseResponseSettings, LicenseRoute};
-use crate::not_served::{self, NOT_SERVED};
 use crate::{identity, ingest, keys, probes};
 
 use super::ai_and_analytics::{
@@ -518,10 +517,6 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     );
 }
 
-/// The CRUD routes this server does not serve yet, in the report.
-const NOT_SERVED_ROUTES: &str =
-    "ou_base_api::BaseApiRouter's routes for the tables and operations ou_app::not_served::NOT_SERVED names";
-
 /// The CRUD API's name in the report.
 const BASE_API_ROUTER: &str = "ou_base_api::BaseApiRouter (every model's CRUD under /api) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
 
@@ -585,11 +580,7 @@ pub(super) fn base_api(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(
         feature_set,
         BASE_API_ROUTER,
-        not_served::refuse(
-            BaseApiRouter::build_with_create_gate(crud, Arc::new(method_adds)),
-            prefix,
-            NOT_SERVED,
-        ),
+        BaseApiRouter::build_with_create_gate(crud, Arc::new(method_adds)),
     );
     builder.wired(
         BASE_API_ROUTER,
@@ -600,13 +591,6 @@ pub(super) fn base_api(context: &Context<'_>, builder: &mut Builder) {
         PERMISSION_SNAPSHOT_ROUTER,
         Router::new().nest(prefix, permission_snapshot_router(Arc::clone(&resolver))),
     );
-    if !NOT_SERVED.is_empty() {
-        builder.lacks(
-            feature_set,
-            NOT_SERVED_ROUTES,
-            "this server serving those tables as Node does: until it does, their routes answer that they are not served yet",
-        );
-    }
     builder.mount(
         feature_set,
         LICENSE_ROUTER,
@@ -667,7 +651,7 @@ pub(super) fn base_api(context: &Context<'_>, builder: &mut Builder) {
         Some(project_llm_for_platform),
         Some(Arc::clone(&code_tasks)),
     );
-    builder.mount(feature_set, PLATFORM_ROUTER, not_served_yet(platform));
+    builder.mount(feature_set, PLATFORM_ROUTER, platform);
     builder.wired(PLATFORM_ROUTER, platform_wiring);
     let (core, core_wiring) = crate::core_domain::router_with_providers(
         context,
@@ -684,13 +668,6 @@ pub(super) fn base_api(context: &Context<'_>, builder: &mut Builder) {
     cloud_cost_groups(context, builder, Arc::clone(&resolver));
     cloud_tags(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver, exception_ai);
-}
-
-/// `router`, under `/api`, with its routes under the paths of the tables
-/// this server does not serve yet, whole or in part, answering so
-/// ([`not_served::refuse_under`]).
-pub(super) fn not_served_yet(router: Router) -> Router {
-    not_served::refuse_under(router, "/api", NOT_SERVED)
 }
 
 type EmailEventSecretsRow = (

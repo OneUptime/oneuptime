@@ -49,7 +49,7 @@ use crate::enterprise::EnterpriseContext;
 use crate::keys;
 use crate::mcp_docs::McpDocs;
 
-use super::core_and_notifications::{not_served_yet, ANALYTICS_ROUTER};
+use super::core_and_notifications::ANALYTICS_ROUTER;
 use super::*;
 
 /// Shared AI stores & LLM service wired into both `ou_ai` and `ou_domain_incidents`.
@@ -539,7 +539,7 @@ pub(super) fn ai(
     builder.mount(
         feature_set,
         AI_ROUTER,
-        not_served_yet(Router::new().nest("/api", ou_ai::build_router(Arc::new(state)))),
+        Router::new().nest("/api", ou_ai::build_router(Arc::new(state))),
     );
     // What a code-fix run does reaches its open pages as it happens.
     let live = ou_ai::code_fix::live::CodeTaskLive::new(
@@ -568,16 +568,14 @@ pub(super) fn ai(
     builder.mount(
         feature_set,
         CODE_TASK_ROUTER,
-        not_served_yet(
-            Router::new().nest(
-                "/api",
-                ou_ai::code_task::build_code_task_router(Arc::clone(&code_state))
-                    .merge(build_ai_readiness_router(
-                        Arc::clone(&resolver),
-                        code_fix_readiness,
-                    ))
-                    .merge(service_knowledge),
-            ),
+        Router::new().nest(
+            "/api",
+            ou_ai::code_task::build_code_task_router(Arc::clone(&code_state))
+                .merge(build_ai_readiness_router(
+                    Arc::clone(&resolver),
+                    code_fix_readiness,
+                ))
+                .merge(service_knowledge),
         ),
     );
     // GitLab, Forgejo, Gitea and Git servers a person names are reached through the egress
@@ -603,10 +601,10 @@ pub(super) fn ai(
     builder.mount(
         feature_set,
         CODE_CONNECTION_ROUTER,
-        not_served_yet(Router::new().nest(
+        Router::new().nest(
             "/api",
             ou_ai::code_connect::build_code_connection_router(Arc::new(connection_state)),
-        )),
+        ),
     );
     let has_charger = ai_core.has_charger;
     let pipeline_state = build_ai_pipeline_state(
@@ -655,12 +653,10 @@ pub(super) fn ai(
     builder.mount(
         feature_set,
         AI_PIPELINES_ROUTER,
-        not_served_yet(
-            ou_ai::build_app_pipelines_router(pipeline_state)
-                .merge(approval_inbox)
-                .merge(ask_ai_ratings)
-                .merge(closed_loop),
-        ),
+        ou_ai::build_app_pipelines_router(pipeline_state)
+            .merge(approval_inbox)
+            .merge(ask_ai_ratings)
+            .merge(closed_loop),
     );
     builder.wired(AI_PIPELINES_ROUTER, pipeline_wiring);
     if !has_charger {
@@ -901,7 +897,7 @@ pub(super) fn analytics(
     builder.mount(
         feature_set,
         ANALYTICS_ROUTER,
-        not_served_yet(Router::new().nest("/api", router)),
+        Router::new().nest("/api", router),
     );
     builder.wired(ANALYTICS_ROUTER, wiring);
 }

@@ -4,13 +4,10 @@
  * The Rust rewrite's database baseline (Scripts/RustCodegen/
  * GenerateDatabaseBaseline.js) and the Rust code that applies it agree.
  *
- * - The data migrations the generator leaves out of data_migrations.txt
- *   (PENDING_IN_RUST) are the ones `oneuptime migrate` does not run yet
- *   (DATA_MIGRATIONS_NOT_YET_PORTED in rust/crates/ou-db-pg/src/baseline.rs).
- *   A name in one list only would make migrate refuse every database the
- *   Node release migrated, or accept one that lacks a migration. The ones
- *   migrate runs itself when a database lacks them
- *   (DATA_MIGRATIONS_RUN_BY_THIS_RELEASE) are recorded like any other.
+ * - Every non-worker-marker data migration of the frozen Node release is run
+ *   by `oneuptime migrate` (`DATA_MIGRATIONS_RUN_BY_THIS_RELEASE` in
+ *   rust/crates/ou-db-pg/src/baseline.rs) and recorded in
+ *   `baseline/data_migrations.txt`, with no remaining unported backlog.
  * - Rust Test compares a pg_dump of a database `oneuptime migrate` made with
  *   the baseline (--compare-postgres), less Rust's own ou_ tables and what
  *   belongs to them. pg_dump names an index on its own, not after its table,
@@ -27,7 +24,6 @@ const { spawnSync } = require("child_process");
 const {
   cleanPostgresSchema,
   withoutRustOwnObjects,
-  PENDING_IN_RUST,
 } = require("../../Scripts/RustCodegen/GenerateDatabaseBaseline");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -37,26 +33,13 @@ function read(relativePath) {
 }
 
 describe("the Rust database baseline", () => {
-  test("leaves out the data migrations oneuptime migrate does not run yet, and only those", () => {
+  test("records every data migration oneuptime migrate runs itself, with no unported backlog", () => {
     const rust = read("rust/crates/ou-db-pg/src/baseline.rs");
-    const declaration =
-      /pub const DATA_MIGRATIONS_NOT_YET_PORTED: &\[&str\] = &\[([^\]]*)\];/.exec(
-        rust,
-      );
-    expect(declaration).not.toBeNull();
-    const notYetPorted = [...declaration[1].matchAll(/"([^"]+)"/g)].map(
-      (match) => {
-        return match[1];
-      },
-    );
-    expect([...notYetPorted].sort()).toEqual([...PENDING_IN_RUST].sort());
+    expect(rust).not.toMatch(/DATA_MIGRATIONS_NOT_YET_PORTED/);
 
     const recorded = read("rust/crates/ou-db-pg/baseline/data_migrations.txt")
       .split("\n")
       .filter(Boolean);
-    for (const name of PENDING_IN_RUST) {
-      expect(recorded).not.toContain(name);
-    }
 
     const runByRust =
       /pub const DATA_MIGRATIONS_RUN_BY_THIS_RELEASE: &\[&str\] = &\[([^\]]*)\];/.exec(
@@ -69,7 +52,6 @@ describe("the Rust database baseline", () => {
     expect(runItself).toContain("UpdateGlobalConfigFromEnv");
     for (const name of runItself) {
       expect(recorded).toContain(name);
-      expect(PENDING_IN_RUST).not.toContain(name);
     }
   });
 
