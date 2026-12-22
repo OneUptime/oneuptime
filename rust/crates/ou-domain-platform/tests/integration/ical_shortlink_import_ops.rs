@@ -1113,6 +1113,54 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
         )
         .await?
         .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            &format!("/api/on-call-calendar/schedule-feed/{sched_id}/publish"),
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            &format!("/api/on-call-calendar/schedule-feed/{sched_id}/rotate"),
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            "/api/on-call-calendar/project-feed/rotate",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            "/api/on-call-calendar/project-feed/publish",
+            &auth,
+            None
+        )
+        .await?
+        .status,
         StatusCode::OK
     );
     assert_eq!(
@@ -1132,6 +1180,30 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
             &router,
             Method::GET,
             "/api/scheduled-maintenance-calendar/project-feed/current",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            "/api/scheduled-maintenance-calendar/project-feed/rotate",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            "/api/scheduled-maintenance-calendar/project-feed/publish",
             &auth,
             None
         )

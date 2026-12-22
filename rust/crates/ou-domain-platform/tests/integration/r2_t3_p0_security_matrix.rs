@@ -4,13 +4,14 @@
 
 use crate::common::{self, send, send_json, TestResult};
 use async_trait::async_trait;
-use axum::http::{Method, StatusCode};
+use axum::http::{Method, StatusCode, Uri};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{Duration, Utc};
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_crypto::encrypt as encrypt_secret;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
+use ou_domain_platform::calendar_feed_cache::CachedCalendarBody;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::public_dashboard::PROJECT_METRICS_DATA_SOURCE_ID;
 use ou_domain_platform::state::{
@@ -1528,5 +1529,762 @@ async fn r2_t3_06_calendar_feeds_enforce_rbac_label_scoping_and_cross_project_is
     assert_eq!(form_post.status, StatusCode::BAD_REQUEST);
 
     pool.close().await;
+    Ok(())
+}
+
+// ============================================================================
+// #16390 (R2-T3-09): SLO Recommended Wire Keys & OwnPolicy Preservation
+// ============================================================================
+
+#[tokio::test]
+async fn r2_t3_09_slo_recommended_wire_keys_and_own_policy_preservation() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    ensure_project(&pool, project_id).await?;
+
+    // Seed two AlertSeverity rows (order 1 = Critical, order 3 = Low) so
+    // recommended burn-rate rules pick the most/least severe names like Node.
+    for (name, order, color) in [("Critical", 1i16, "#ef4444"), ("Low", 3i16, "#3b82f6")] {
+        let sev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" (
+                   "_id", "version", "projectId", "name", "slug", "color", "order", "isArchived",
+                   "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, $3, $4, $5, $6, FALSE, NOW(), NOW())"#,
+        )
+        .bind(sev_id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("sev-{}", sev_id.simple()))
+        .bind(color)
+        .bind(order)
+        .execute(&pool)
+        .await?;
+    }
+
+    let slo_single = insert_slo(&pool, project_id, "Single SLO").await?;
+    let slo_empty = insert_slo(&pool, project_id, "Bulk Empty SLO").await?;
+    let slo_partial = insert_slo(&pool, project_id, "Bulk Partial SLO").await?;
+    let slo_own = insert_slo(&pool, project_id, "Bulk OwnPolicy SLO").await?;
+
+    // Seed slo_partial with 1 recommended tier (Budget half spent @ 50%).
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveErrorBudgetPolicyTier" (
+               "_id", "version", "projectId", "serviceLevelObjectiveId",
+               "name", "thresholdPercentage", "whatWeDo", "isEnabled",
+               "freezesDeployments", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, 'Budget half spent', 50, 'Post a note in the team channel.', TRUE, FALSE, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(slo_partial)
+    .execute(&pool)
+    .await?;
+
+    // Seed slo_own with custom team tiers (must be classified OwnPolicy and never overwritten by bulk).
+    for (name, threshold, freeze) in [("Team Warn", 30i32, false), ("Team Stop", 10i32, true)] {
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveErrorBudgetPolicyTier" (
+                   "_id", "version", "projectId", "serviceLevelObjectiveId",
+                   "name", "thresholdPercentage", "whatWeDo", "isEnabled",
+                   "freezesDeployments", "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, $3, $4, $5, 'Custom team runbook', TRUE, $6, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(slo_own)
+        .bind(name)
+        .bind(threshold)
+        .bind(freeze)
+        .execute(&pool)
+        .await?;
+    }
+
+    let state = pg_state_with_executor(
+        pool.clone(),
+        None,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+    );
+    let resolver = Arc::new(InMemoryAuthResolver::default());
+    let (owner_auth, tenant) = issue_user_headers(
+        &resolver,
+        Uuid::new_v4(),
+        project_id,
+        vec![UserPermission::allow("ProjectOwner")],
+    )?;
+    let hdrs = [
+        ("authorization", owner_auth.as_str()),
+        ("tenantid", tenant.as_str()),
+    ];
+    let router = build_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
+
+    // 1. Single-SLO burn-rate rules preview -> exact Node wire key `{ "rules": [...] }`
+    let preview_rules = send_json(
+        &router,
+        Method::POST,
+        "/api/service-level-objective-burn-rate-rule/recommended-rules",
+        &hdrs,
+        &json!({ "serviceLevelObjectiveId": slo_single }),
+    )
+    .await?;
+    assert_eq!(preview_rules.status, StatusCode::OK);
+    let preview_rules_json = preview_rules.json()?;
+    assert!(
+        preview_rules_json.get("missing").is_none(),
+        "legacy key 'missing' must not be returned"
+    );
+    let rules_arr = preview_rules_json["rules"]
+        .as_array()
+        .ok_or("expected 'rules' array")?;
+    assert_eq!(rules_arr.len(), 3);
+    assert_eq!(rules_arr[0]["alertSeverityName"], json!("Critical"));
+    assert_eq!(rules_arr[1]["alertSeverityName"], json!("Critical"));
+    assert_eq!(rules_arr[2]["alertSeverityName"], json!("Low"));
+    assert!(rules_arr[0].get("id").is_none());
+
+    // 2. Single-SLO burn-rate rules add -> exact Node wire key `{ "rules": [...with id] }`
+    let add_rules = send_json(
+        &router,
+        Method::POST,
+        "/api/service-level-objective-burn-rate-rule/recommended-rules/add",
+        &hdrs,
+        &json!({ "serviceLevelObjectiveId": slo_single }),
+    )
+    .await?;
+    assert_eq!(add_rules.status, StatusCode::OK);
+    let add_rules_json = add_rules.json()?;
+    assert!(add_rules_json.get("addedCount").is_none());
+    let added_rules = add_rules_json["rules"]
+        .as_array()
+        .ok_or("expected added 'rules' array")?;
+    assert_eq!(added_rules.len(), 3);
+    for rule in added_rules {
+        let id = rule["id"].as_str().ok_or("expected rule id")?;
+        assert!(Uuid::parse_str(id).is_ok(), "rule id must be valid UUID");
+    }
+
+    // Previewing again returns empty `rules: []`.
+    let preview_after = send_json(
+        &router,
+        Method::POST,
+        "/api/service-level-objective-burn-rate-rule/recommended-rules",
+        &hdrs,
+        &json!({ "serviceLevelObjectiveId": slo_single }),
+    )
+    .await?;
+    assert_eq!(preview_after.status, StatusCode::OK);
+    assert_eq!(preview_after.json()?["rules"], json!([]));
+
+    // 3. Single-SLO policy tiers preview -> exact Node wire key `{ "tiers": [...] }`
+    let preview_pol = send_json(
+        &router,
+        Method::POST,
+        "/api/service-level-objective-error-budget-policy-tier/recommended-policy",
+        &hdrs,
+        &json!({ "serviceLevelObjectiveId": slo_single }),
+    )
+    .await?;
+    assert_eq!(preview_pol.status, StatusCode::OK);
+    let preview_pol_json = preview_pol.json()?;
+    assert!(preview_pol_json.get("missing").is_none());
+    let preview_tiers = preview_pol_json["tiers"]
+        .as_array()
+        .ok_or("expected 'tiers' array")?;
+    assert_eq!(preview_tiers.len(), 3);
+    assert!(preview_tiers[0].get("id").is_none());
+
+    // 4. Single-SLO policy tiers add -> exact Node wire key `{ "tiers": [...with id] }`
+    let add_pol = send_json(
+        &router,
+        Method::POST,
+        "/api/service-level-objective-error-budget-policy-tier/recommended-policy/add",
+        &hdrs,
+        &json!({ "serviceLevelObjectiveId": slo_single }),
+    )
+    .await?;
+    assert_eq!(add_pol.status, StatusCode::OK);
+    let add_pol_json = add_pol.json()?;
+    assert!(add_pol_json.get("addedCount").is_none());
+    let added_tiers = add_pol_json["tiers"]
+        .as_array()
+        .ok_or("expected added 'tiers' array")?;
+    assert_eq!(added_tiers.len(), 3);
+    for tier in added_tiers {
+        let id = tier["id"].as_str().ok_or("expected tier id")?;
+        assert!(Uuid::parse_str(id).is_ok(), "tier id must be valid UUID");
+    }
+
+    // 5. Bulk policy preview classifies Missing (3), Missing (2), OwnPolicy (0), NothingMissing (0).
+    let bulk_preview = send_json(
+        &router,
+        Method::POST,
+        "/api/service-level-objective-error-budget-policy-tier/recommended-policy/bulk",
+        &hdrs,
+        &json!({
+            "serviceLevelObjectiveIds": [slo_empty, slo_partial, slo_own, slo_single]
+        }),
+    )
+    .await?;
+    assert_eq!(bulk_preview.status, StatusCode::OK);
+    let bp = bulk_preview.json()?;
+    let bp_res = bp["results"].as_array().ok_or("bulk preview results")?;
+    assert_eq!(bp_res.len(), 4);
+    assert_eq!(bp_res[0]["status"], json!("Missing"));
+    assert_eq!(
+        bp_res[0]["tiers"].as_array().map(Vec::len),
+        Some(3),
+        "empty SLO missing 3 recommended tiers"
+    );
+    assert_eq!(bp_res[1]["status"], json!("Missing"));
+    assert_eq!(
+        bp_res[1]["tiers"].as_array().map(Vec::len),
+        Some(2),
+        "partial SLO missing 2 recommended tiers"
+    );
+    assert_eq!(bp_res[2]["status"], json!("OwnPolicy"));
+    assert_eq!(bp_res[2]["tiers"], json!([]));
+    assert!(bp_res[2]["message"].is_null());
+    assert_eq!(bp_res[3]["status"], json!("NothingMissing"));
+    assert_eq!(bp_res[3]["tiers"], json!([]));
+
+    // 6. Bulk policy add populates empty (3) & partial (2), and preserves OwnPolicy (0 inserted)!
+    let bulk_add = send_json(
+        &router,
+        Method::POST,
+        "/api/service-level-objective-error-budget-policy-tier/recommended-policy/bulk/add",
+        &hdrs,
+        &json!({
+            "serviceLevelObjectiveIds": [slo_empty, slo_partial, slo_own, slo_single]
+        }),
+    )
+    .await?;
+    assert_eq!(bulk_add.status, StatusCode::OK);
+    let ba = bulk_add.json()?;
+    let ba_res = ba["results"].as_array().ok_or("bulk add results")?;
+    assert_eq!(ba_res.len(), 4);
+    assert_eq!(ba_res[0]["status"], json!("Added"));
+    assert_eq!(ba_res[0]["tiers"].as_array().map(Vec::len), Some(3));
+    assert_eq!(ba_res[1]["status"], json!("Added"));
+    assert_eq!(ba_res[1]["tiers"].as_array().map(Vec::len), Some(2));
+    assert_eq!(ba_res[2]["status"], json!("OwnPolicy"));
+    assert_eq!(ba_res[2]["tiers"], json!([]));
+    assert_eq!(ba_res[3]["status"], json!("NothingMissing"));
+    assert_eq!(ba_res[3]["tiers"], json!([]));
+
+    // Verify in Postgres that slo_own still has ONLY its 2 custom team tiers.
+    let own_names: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "name" FROM "ServiceLevelObjectiveErrorBudgetPolicyTier"
+           WHERE "serviceLevelObjectiveId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "name" ASC"#,
+    )
+    .bind(slo_own)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(own_names, vec!["Team Stop", "Team Warn"]);
+
+    pool.close().await;
+    Ok(())
+}
+
+// ============================================================================
+// #16393 (R2-T3-12): Calendar Feed /publish Preserves Token & /rotate 404s Unpublished
+// ============================================================================
+
+#[tokio::test]
+async fn r2_t3_12_calendar_feeds_publish_preserves_token_and_rotate_404_when_unpublished(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    ensure_project(&pool, project_id).await?;
+    let sched_id = insert_schedule(&pool, project_id, "Primary On-Call").await?;
+
+    let state = pg_state_with_executor(
+        pool.clone(),
+        None,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+    );
+    let resolver = Arc::new(InMemoryAuthResolver::default());
+    let (owner_auth, tenant) = issue_user_headers(
+        &resolver,
+        Uuid::new_v4(),
+        project_id,
+        vec![UserPermission::allow("ProjectOwner")],
+    )?;
+    let hdrs = [
+        ("authorization", owner_auth.as_str()),
+        ("tenantid", tenant.as_str()),
+    ];
+    let router = build_router(
+        Arc::clone(&state),
+        PlatformAuth::new(resolver as Arc<dyn AuthResolver>),
+    );
+
+    let feed_routes: [(String, String, &'static str, &'static str, &'static str); 3] = [
+        (
+            format!("/api/on-call-calendar/schedule-feed/{sched_id}/publish"),
+            format!("/api/on-call-calendar/schedule-feed/{sched_id}/rotate"),
+            r#"SELECT COUNT(*) FROM "OnCallDutyPolicyScheduleCalendarFeed" WHERE "projectId" = $1"#,
+            r#"UPDATE "OnCallDutyPolicyScheduleCalendarFeed" SET "isEnabled" = FALSE WHERE "projectId" = $1"#,
+            "This schedule has no shared calendar feed yet. Publish one first.",
+        ),
+        (
+            "/api/on-call-calendar/project-feed/publish".to_string(),
+            "/api/on-call-calendar/project-feed/rotate".to_string(),
+            r#"SELECT COUNT(*) FROM "ProjectOnCallCalendarFeed" WHERE "projectId" = $1"#,
+            r#"UPDATE "ProjectOnCallCalendarFeed" SET "isEnabled" = FALSE WHERE "projectId" = $1"#,
+            "This project has no shared calendar feed yet. Publish one first.",
+        ),
+        (
+            "/api/scheduled-maintenance-calendar/project-feed/publish".to_string(),
+            "/api/scheduled-maintenance-calendar/project-feed/rotate".to_string(),
+            r#"SELECT COUNT(*) FROM "ScheduledMaintenanceCalendarFeed" WHERE "projectId" = $1"#,
+            r#"UPDATE "ScheduledMaintenanceCalendarFeed" SET "isEnabled" = FALSE WHERE "projectId" = $1"#,
+            "This project has no calendar link for scheduled maintenance yet. Publish one first.",
+        ),
+    ];
+
+    for (publish_path, rotate_path, count_sql, disable_sql, expected_404_msg) in &feed_routes {
+        // 1. Rotating before publishing MUST return 404 NotFound with Node's message and insert 0 rows!
+        let rotate_unpublished =
+            send_json(&router, Method::POST, rotate_path, &hdrs, &json!({})).await?;
+        assert_eq!(
+            rotate_unpublished.status,
+            StatusCode::NOT_FOUND,
+            "rotate before publish must 404 on {rotate_path}"
+        );
+        assert!(
+            rotate_unpublished.text()?.contains(expected_404_msg),
+            "unexpected 404 body on {rotate_path}"
+        );
+        let count_before: i64 = sqlx::query_scalar(*count_sql)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count_before, 0, "unpublished rotate must not create a row");
+
+        // 2. First /publish creates a live feed with a token URL.
+        let pub1 = send_json(&router, Method::POST, publish_path, &hdrs, &json!({})).await?;
+        assert_eq!(pub1.status, StatusCode::OK, "first publish {publish_path}");
+        let pub1_json = pub1.json()?;
+        assert_eq!(pub1_json["exists"], json!(true));
+        assert_eq!(pub1_json["isEnabled"], json!(true));
+        let url1 = pub1_json["urls"]["https"]
+            .as_str()
+            .ok_or("https url")?
+            .to_string();
+        let hint1 = pub1_json["tokenHint"]
+            .as_str()
+            .ok_or("tokenHint")?
+            .to_string();
+
+        // 3. Second /publish MUST preserve the exact live token & URL (NOT rotate!).
+        let pub2 = send_json(&router, Method::POST, publish_path, &hdrs, &json!({})).await?;
+        assert_eq!(pub2.status, StatusCode::OK, "second publish {publish_path}");
+        let pub2_json = pub2.json()?;
+        assert_eq!(
+            pub2_json["urls"]["https"].as_str(),
+            Some(url1.as_str()),
+            "calling /publish twice must preserve existing live token on {publish_path}"
+        );
+        assert_eq!(pub2_json["tokenHint"].as_str(), Some(hint1.as_str()));
+
+        // 4. Disable the feed in PG, prime calendar_feed_cache, then call /publish:
+        //    must re-enable isEnabled=true, preserve the exact token/URL, AND purge cache!
+        sqlx::query(*disable_sql)
+            .bind(project_id)
+            .execute(&pool)
+            .await?;
+        state
+            .calendar_feed_cache
+            .keep_body(
+                "r2-t3-12-probe-publish",
+                &CachedCalendarBody {
+                    body: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".to_string(),
+                    etag: "\"v1\"".to_string(),
+                    last_modified: Utc::now(),
+                    truncated: false,
+                },
+            )
+            .await;
+        assert!(state
+            .calendar_feed_cache
+            .body("r2-t3-12-probe-publish")
+            .await
+            .is_some());
+
+        let pub3 = send_json(&router, Method::POST, publish_path, &hdrs, &json!({})).await?;
+        assert_eq!(pub3.status, StatusCode::OK, "re-enable {publish_path}");
+        let pub3_json = pub3.json()?;
+        assert_eq!(pub3_json["isEnabled"], json!(true));
+        assert_eq!(
+            pub3_json["urls"]["https"].as_str(),
+            Some(url1.as_str()),
+            "re-enabling via /publish must preserve live token on {publish_path}"
+        );
+        assert!(
+            state
+                .calendar_feed_cache
+                .body("r2-t3-12-probe-publish")
+                .await
+                .is_none(),
+            "/publish must purge calendar_feed_cache"
+        );
+
+        // 5. /rotate on the now-published feed returns 200 OK with a NEW URL and purges cache!
+        state
+            .calendar_feed_cache
+            .keep_body(
+                "r2-t3-12-probe-rotate",
+                &CachedCalendarBody {
+                    body: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".to_string(),
+                    etag: "\"v2\"".to_string(),
+                    last_modified: Utc::now(),
+                    truncated: false,
+                },
+            )
+            .await;
+        let rot = send_json(&router, Method::POST, rotate_path, &hdrs, &json!({})).await?;
+        assert_eq!(rot.status, StatusCode::OK, "rotate {rotate_path}");
+        let rot_json = rot.json()?;
+        let url_rot = rot_json["urls"]["https"]
+            .as_str()
+            .ok_or("rotated https url")?;
+        assert_ne!(
+            url_rot,
+            url1.as_str(),
+            "/rotate must mint a fresh token on {rotate_path}"
+        );
+        assert!(
+            rot_json["previousTokenExpiresAt"].is_string(),
+            "/rotate must record previousTokenExpiresAt grace period"
+        );
+        assert!(
+            state
+                .calendar_feed_cache
+                .body("r2-t3-12-probe-rotate")
+                .await
+                .is_none(),
+            "/rotate must purge calendar_feed_cache"
+        );
+    }
+
+    pool.close().await;
+    Ok(())
+}
+
+// ============================================================================
+// #16394 (R2-T3-13): Matrix Appservice Auth, Mattermost Path Encoding, DB Errors
+// ============================================================================
+
+#[tokio::test]
+async fn r2_t3_13_workspaces_matrix_appservice_auth_mattermost_encoding_and_db_errors() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let _allow_priv = EnvVarGuard::set("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true");
+    let _allow_list = EnvVarGuard::set("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1");
+
+    let recorded_uris: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_channels_uris = Arc::clone(&recorded_uris);
+    let recorded_email_uris = Arc::clone(&recorded_uris);
+
+    let mock_server = Router::new()
+        .route(
+            "/_matrix/client/v3/account/whoami",
+            get(|| async { Json(json!({ "user_id": "@ou-bot:matrix.test" })) }),
+        )
+        .route(
+            "/api/v4/users/me",
+            get(|| async { Json(json!({ "id": "mm-bot-1" })) }),
+        )
+        .route(
+            "/api/v4/teams/{team_id}/channels",
+            get(move |uri: Uri| {
+                let sink = Arc::clone(&recorded_channels_uris);
+                async move {
+                    sink.lock().push(uri.to_string());
+                    Json(json!([{ "id": "ch-1", "display_name": "Alerts" }]))
+                }
+            }),
+        )
+        .route(
+            "/api/v4/users/email/{email}",
+            get(move |uri: Uri| {
+                let sink = Arc::clone(&recorded_email_uris);
+                async move {
+                    sink.lock().push(uri.to_string());
+                    Json(json!({
+                        "id": "mm-alice-1",
+                        "username": "alice_ops",
+                        "email": "alice+ops/1?x=1#frag@acme.test"
+                    }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mock_addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_server).await;
+    });
+    let mock_base = format!("http://{mock_addr}");
+
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    ensure_project(&pool, project_id).await?;
+    let tricky_email = "alice+ops/1?x=1#frag@acme.test";
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified")
+           VALUES ($1, 1, $2, $3, TRUE)"#,
+    )
+    .bind(user_id)
+    .bind(tricky_email)
+    .bind(format!("alice-mm-{}", user_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let state = pg_state_with_executor(
+        pool.clone(),
+        None,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+    );
+    let resolver = Arc::new(InMemoryAuthResolver::default());
+    let (owner_auth, tenant) = issue_user_headers(
+        &resolver,
+        user_id,
+        project_id,
+        vec![UserPermission::allow("ProjectOwner")],
+    )?;
+    let hdrs = [
+        ("authorization", owner_auth.as_str()),
+        ("tenantid", tenant.as_str()),
+    ];
+    let router = build_router(
+        Arc::clone(&state),
+        PlatformAuth::new(resolver.clone() as Arc<dyn AuthResolver>),
+    );
+
+    // 1. Matrix appservice transaction before connect -> 403 M_FORBIDDEN.
+    let txn_disconnected = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/matrix/appservice/{project_id}/transactions/txn-0"),
+        &[],
+        &json!({ "events": [] }),
+    )
+    .await?;
+    assert_eq!(txn_disconnected.status, StatusCode::FORBIDDEN);
+    assert_eq!(txn_disconnected.json()?["errcode"], json!("M_FORBIDDEN"));
+
+    // Connect Matrix WITHOUT appserviceHsToken -> 403 M_FORBIDDEN.
+    let mx_no_hs = send_json(
+        &router,
+        Method::POST,
+        "/api/matrix/connect",
+        &hdrs,
+        &json!({ "homeserverUrl": mock_base, "accessToken": "mx-bot-tok" }),
+    )
+    .await?;
+    assert_eq!(mx_no_hs.status, StatusCode::OK);
+    let txn_unconfigured = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/matrix/appservice/{project_id}/transactions/txn-1"),
+        &[("authorization", "Bearer any-token")],
+        &json!({ "events": [] }),
+    )
+    .await?;
+    assert_eq!(txn_unconfigured.status, StatusCode::FORBIDDEN);
+    assert_eq!(txn_unconfigured.json()?["errcode"], json!("M_FORBIDDEN"));
+
+    // Reconnect Matrix WITH appserviceHsToken.
+    let hs_secret = "hs-secret-token-r2-t3-13";
+    let mx_with_hs = send_json(
+        &router,
+        Method::POST,
+        "/api/matrix/connect",
+        &hdrs,
+        &json!({
+            "homeserverUrl": mock_base,
+            "accessToken": "mx-bot-tok",
+            "appserviceHsToken": hs_secret,
+        }),
+    )
+    .await?;
+    assert_eq!(mx_with_hs.status, StatusCode::OK);
+
+    // Missing token -> 401 M_MISSING_TOKEN.
+    let txn_missing = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/matrix/appservice/{project_id}/_matrix/app/v1/transactions/txn-2"),
+        &[],
+        &json!({ "events": [] }),
+    )
+    .await?;
+    assert_eq!(txn_missing.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(txn_missing.json()?["errcode"], json!("M_MISSING_TOKEN"));
+
+    // Wrong token -> 403 M_FORBIDDEN.
+    let txn_wrong = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/matrix/appservice/{project_id}/_matrix/app/v1/transactions/txn-2"),
+        &[("authorization", "Bearer wrong-hs-token")],
+        &json!({ "events": [] }),
+    )
+    .await?;
+    assert_eq!(txn_wrong.status, StatusCode::FORBIDDEN);
+    assert_eq!(txn_wrong.json()?["errcode"], json!("M_FORBIDDEN"));
+
+    // Valid Bearer token -> 200 OK counting only valid non-bot room events; replay -> duplicate=true!
+    let txn_payload = json!({
+        "events": [
+            { "type": "m.room.message", "room_id": "!warroom:matrix.test", "sender": "@alice:matrix.test" },
+            { "type": "m.room.message", "room_id": "!warroom:matrix.test", "sender": "@ou-bot:matrix.test" }
+        ]
+    });
+    let txn_ok = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/matrix/appservice/{project_id}/_matrix/app/v1/transactions/txn-valid-1"),
+        &[("authorization", &format!("Bearer {hs_secret}"))],
+        &txn_payload,
+    )
+    .await?;
+    assert_eq!(txn_ok.status, StatusCode::OK);
+    assert_eq!(
+        txn_ok.json()?,
+        json!({ "processed": 1, "executed": 0, "duplicate": false })
+    );
+
+    let txn_dup = send_json(
+        &router,
+        Method::PUT,
+        &format!(
+            "/api/matrix/appservice/{project_id}/transactions/txn-valid-1?access_token={hs_secret}"
+        ),
+        &[],
+        &txn_payload,
+    )
+    .await?;
+    assert_eq!(txn_dup.status, StatusCode::OK);
+    assert_eq!(
+        txn_dup.json()?,
+        json!({ "processed": 0, "executed": 0, "duplicate": true })
+    );
+
+    // 2. Mattermost path segment encoding prevents traversal/query injection on teamId and email.
+    let tricky_team = "team/../admin?evil=1#frag";
+    let mm_connect = send_json(
+        &router,
+        Method::POST,
+        "/api/mattermost/connect",
+        &hdrs,
+        &json!({
+            "serverUrl": mock_base,
+            "accessToken": "mm-tok",
+            "teamId": tricky_team,
+            "teamName": "Tricky Team",
+        }),
+    )
+    .await?;
+    assert_eq!(mm_connect.status, StatusCode::OK);
+
+    let mm_channels = send(
+        &router,
+        Method::GET,
+        "/api/mattermost/channels",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(mm_channels.status, StatusCode::OK);
+    assert_eq!(mm_channels.json()?["channels"][0]["id"], json!("ch-1"));
+
+    let mm_suggestion = send(
+        &router,
+        Method::GET,
+        "/api/mattermost/account-suggestion",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(mm_suggestion.status, StatusCode::OK);
+    assert_eq!(
+        mm_suggestion.json()?["suggestion"]["username"],
+        json!("alice_ops")
+    );
+
+    let uris = recorded_uris.lock().clone();
+    assert_eq!(
+        uris.len(),
+        2,
+        "expected 2 Mattermost upstream calls: {uris:?}"
+    );
+    assert_eq!(
+        uris[0],
+        "/api/v4/teams/team%2F%2E%2E%2Fadmin%3Fevil%3D1%23frag/channels?per_page=200"
+    );
+    assert_eq!(
+        uris[1],
+        "/api/v4/users/email/alice%2Bops%2F1%3Fx%3D1%23frag%40acme%2Etest"
+    );
+
+    // 3. DB error propagation: close the pool so every DB read/write fails with sqlx::Error::PoolClosed,
+    //    and verify all workspace handlers return 500 Internal Server Error instead of swallowing errors!
+    pool.close().await;
+
+    for (method, path, body) in [
+        (Method::GET, "/api/mattermost/connected-teams", None),
+        (
+            Method::PUT,
+            "/api/mattermost/default-team",
+            Some(json!({ "teamId": "team-1" })),
+        ),
+        (Method::GET, "/api/mattermost/channels", None),
+        (
+            Method::POST,
+            "/api/mattermost/channels/test",
+            Some(json!({ "channelId": "ch-1" })),
+        ),
+        (Method::GET, "/api/mattermost/account-suggestion", None),
+        (Method::GET, "/api/microsoft-teams/channels?teamId=t1", None),
+        (Method::GET, "/api/microsoft-teams/chats", None),
+        (
+            Method::POST,
+            "/api/microsoft-teams/channels/test",
+            Some(json!({ "teamId": "t1", "channelId": "c1" })),
+        ),
+        (
+            Method::GET,
+            "/api/video-call-connection/zoom-transcript-reconnect",
+            None,
+        ),
+    ] {
+        let resp = match body {
+            Some(ref payload) => send_json(&router, method.clone(), path, &hdrs, payload).await?,
+            None => send(&router, method.clone(), path, &hdrs, None).await?,
+        };
+        assert_eq!(
+            resp.status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{method} {path} must return 500 on DB failure instead of swallowing error"
+        );
+    }
+
+    let txn_db_err = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/matrix/appservice/{project_id}/transactions/txn-db-err"),
+        &[("authorization", &format!("Bearer {hs_secret}"))],
+        &json!({ "events": [] }),
+    )
+    .await?;
+    assert_eq!(
+        txn_db_err.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Matrix appservice transaction must return 500 on DB failure"
+    );
+
     Ok(())
 }

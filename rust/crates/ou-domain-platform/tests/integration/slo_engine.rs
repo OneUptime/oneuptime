@@ -863,7 +863,7 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
     .await?;
     assert_eq!(preview_rules.status, StatusCode::OK);
     assert_eq!(
-        preview_rules.json()?["missing"].as_array().map(Vec::len),
+        preview_rules.json()?["rules"].as_array().map(Vec::len),
         Some(3)
     );
 
@@ -876,7 +876,7 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
     )
     .await?;
     assert_eq!(add_rules.status, StatusCode::OK);
-    assert_eq!(add_rules.json()?["addedCount"], 3);
+    assert_eq!(add_rules.json()?["rules"].as_array().map(Vec::len), Some(3));
 
     let bulk_preview = send_json(
         &router,
@@ -917,7 +917,7 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
     .await?;
     assert_eq!(preview_pol.status, StatusCode::OK);
     assert_eq!(
-        preview_pol.json()?["missing"].as_array().map(Vec::len),
+        preview_pol.json()?["tiers"].as_array().map(Vec::len),
         Some(3)
     );
 
@@ -930,7 +930,7 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
     )
     .await?;
     assert_eq!(add_pol.status, StatusCode::OK);
-    assert_eq!(add_pol.json()?["addedCount"], 3);
+    assert_eq!(add_pol.json()?["tiers"].as_array().map(Vec::len), Some(3));
 
     let bulk_pol = send_json(
         &router,

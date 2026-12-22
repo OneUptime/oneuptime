@@ -1,7 +1,7 @@
 //! Authenticated schedule, project on-call, and scheduled-maintenance calendar feed management
 //! routes with table RBAC and `@CanAccessIfCanReadOn` label/owner scoping (`#16353` / `R2-T3-06`).
 
-use super::calendar_feeds::{build_feed_status_json, rotate_or_mint_feed};
+use super::calendar_feeds::{build_feed_status_json, publish_or_enable_feed, rotate_existing_feed};
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::state::{CalendarFeedKind, PlatformDomainState};
 use crate::{
@@ -23,6 +23,12 @@ const PROJECT_ON_CALL_FEED_TABLE: &str = "ProjectOnCallCalendarFeed";
 const MAINTENANCE_FEED_TABLE: &str = "ScheduledMaintenanceCalendarFeed";
 const SCHEDULE_FEED_CHANGE_REFUSAL: &str =
     "You do not have permission to change the shared link of this on-call schedule.";
+const NO_SCHEDULE_FEED_MESSAGE: &str =
+    "This schedule has no shared calendar feed yet. Publish one first.";
+const NO_PROJECT_ON_CALL_FEED_MESSAGE: &str =
+    "This project has no shared calendar feed yet. Publish one first.";
+const NO_MAINTENANCE_FEED_MESSAGE: &str =
+    "This project has no calendar link for scheduled maintenance yet. Publish one first.";
 
 /// Rejects form-encoded or text POST requests (`Content-Type` present and not `application/json`).
 fn reject_non_json_content_type(headers: &RequestHeaders) -> Result<(), PlatformError> {
@@ -319,7 +325,7 @@ pub(super) async fn on_call_schedule_feed_publish(
             "You do not have permission to publish this schedule's calendar link.",
         )?;
     }
-    let feed = rotate_or_mint_feed(
+    let feed = publish_or_enable_feed(
         &state,
         CalendarFeedKind::OnCallSchedule,
         &project_id,
@@ -353,7 +359,7 @@ pub(super) async fn on_call_schedule_feed_rotate(
         SCHEDULE_FEED_CHANGE_REFUSAL,
     )?;
     if state.store.pg_pool().is_some() {
-        if let Some((existing_id, is_enabled)) = find_feed_row_as_caller(
+        let Some((existing_id, is_enabled)) = find_feed_row_as_caller(
             &state,
             &headers,
             SCHEDULE_FEED_TABLE,
@@ -361,36 +367,29 @@ pub(super) async fn on_call_schedule_feed_rotate(
             Some(&schedule_id),
         )
         .await?
-        {
-            probe_feed_update_as_caller(
-                &state,
-                &headers,
-                SCHEDULE_FEED_TABLE,
-                &existing_id,
-                &project_id,
-                is_enabled,
-                SCHEDULE_FEED_CHANGE_REFUSAL,
-            )
-            .await?;
-        } else {
-            assert_schedule_readable_as_caller(&state, &headers, &project_id, &schedule_id).await?;
-            probe_feed_create_as_caller(
-                &state,
-                &headers,
-                SCHEDULE_FEED_TABLE,
-                &project_id,
-                Some(&schedule_id),
-            )
-            .await?;
-        }
+        else {
+            return Err(PlatformError::NotFound(
+                NO_SCHEDULE_FEED_MESSAGE.to_string(),
+            ));
+        };
+        probe_feed_update_as_caller(
+            &state,
+            &headers,
+            SCHEDULE_FEED_TABLE,
+            &existing_id,
+            &project_id,
+            is_enabled,
+            SCHEDULE_FEED_CHANGE_REFUSAL,
+        )
+        .await?;
     }
-    let feed = rotate_or_mint_feed(
+    let feed = rotate_existing_feed(
         &state,
         CalendarFeedKind::OnCallSchedule,
         &project_id,
         None,
         Some(&schedule_id),
-        &format!("On-Call Schedule {schedule_id}"),
+        NO_SCHEDULE_FEED_MESSAGE,
     )
     .await?;
     Ok(Json(build_feed_status_json(
@@ -450,12 +449,6 @@ pub(super) async fn on_call_project_feed_publish(
             "You can see only some of this project's on-call schedules, so its calendar link is not yours to publish or rotate.".to_string(),
         ));
     }
-    assert_table_permission(
-        &principal,
-        PROJECT_ON_CALL_FEED_TABLE,
-        DatabaseRequestType::Create,
-        "You do not have permission to publish the project on-call calendar feed.",
-    )?;
     if state.store.pg_pool().is_some() {
         if let Some((existing_id, _)) = find_feed_row_as_caller(
             &state,
@@ -477,6 +470,12 @@ pub(super) async fn on_call_project_feed_publish(
             )
             .await?;
         } else {
+            assert_table_permission(
+                &principal,
+                PROJECT_ON_CALL_FEED_TABLE,
+                DatabaseRequestType::Create,
+                "You do not have permission to publish the project on-call calendar feed.",
+            )?;
             probe_feed_create_as_caller(
                 &state,
                 &headers,
@@ -486,8 +485,15 @@ pub(super) async fn on_call_project_feed_publish(
             )
             .await?;
         }
+    } else {
+        assert_table_permission(
+            &principal,
+            PROJECT_ON_CALL_FEED_TABLE,
+            DatabaseRequestType::Create,
+            "You do not have permission to publish the project on-call calendar feed.",
+        )?;
     }
-    let feed = rotate_or_mint_feed(
+    let feed = publish_or_enable_feed(
         &state,
         CalendarFeedKind::OnCallProject,
         &project_id,
@@ -524,7 +530,7 @@ pub(super) async fn on_call_project_feed_rotate(
         "You do not have permission to rotate the project on-call calendar feed.",
     )?;
     if state.store.pg_pool().is_some() {
-        if let Some((existing_id, is_enabled)) = find_feed_row_as_caller(
+        let Some((existing_id, is_enabled)) = find_feed_row_as_caller(
             &state,
             &headers,
             PROJECT_ON_CALL_FEED_TABLE,
@@ -532,35 +538,29 @@ pub(super) async fn on_call_project_feed_rotate(
             None,
         )
         .await?
-        {
-            probe_feed_update_as_caller(
-                &state,
-                &headers,
-                PROJECT_ON_CALL_FEED_TABLE,
-                &existing_id,
-                &project_id,
-                is_enabled,
-                "You do not have permission to rotate the project on-call calendar feed.",
-            )
-            .await?;
-        } else {
-            probe_feed_create_as_caller(
-                &state,
-                &headers,
-                PROJECT_ON_CALL_FEED_TABLE,
-                &project_id,
-                None,
-            )
-            .await?;
-        }
+        else {
+            return Err(PlatformError::NotFound(
+                NO_PROJECT_ON_CALL_FEED_MESSAGE.to_string(),
+            ));
+        };
+        probe_feed_update_as_caller(
+            &state,
+            &headers,
+            PROJECT_ON_CALL_FEED_TABLE,
+            &existing_id,
+            &project_id,
+            is_enabled,
+            "You do not have permission to rotate the project on-call calendar feed.",
+        )
+        .await?;
     }
-    let feed = rotate_or_mint_feed(
+    let feed = rotate_existing_feed(
         &state,
         CalendarFeedKind::OnCallProject,
         &project_id,
         None,
         None,
-        "Project On-Call Calendar",
+        NO_PROJECT_ON_CALL_FEED_MESSAGE,
     )
     .await?;
     Ok(Json(build_feed_status_json(
@@ -629,12 +629,6 @@ pub(super) async fn maintenance_project_feed_publish(
             "You must be able to read every scheduled maintenance in the project to manage its calendar link.".to_string(),
         ));
     }
-    assert_table_permission(
-        &principal,
-        MAINTENANCE_FEED_TABLE,
-        DatabaseRequestType::Create,
-        "You do not have permission to publish the scheduled maintenance calendar feed.",
-    )?;
     if state.store.pg_pool().is_some() {
         if let Some((existing_id, _)) =
             find_feed_row_as_caller(&state, &headers, MAINTENANCE_FEED_TABLE, &project_id, None)
@@ -651,6 +645,12 @@ pub(super) async fn maintenance_project_feed_publish(
             )
             .await?;
         } else {
+            assert_table_permission(
+                &principal,
+                MAINTENANCE_FEED_TABLE,
+                DatabaseRequestType::Create,
+                "You do not have permission to publish the scheduled maintenance calendar feed.",
+            )?;
             probe_feed_create_as_caller(
                 &state,
                 &headers,
@@ -660,8 +660,15 @@ pub(super) async fn maintenance_project_feed_publish(
             )
             .await?;
         }
+    } else {
+        assert_table_permission(
+            &principal,
+            MAINTENANCE_FEED_TABLE,
+            DatabaseRequestType::Create,
+            "You do not have permission to publish the scheduled maintenance calendar feed.",
+        )?;
     }
-    let feed = rotate_or_mint_feed(
+    let feed = publish_or_enable_feed(
         &state,
         CalendarFeedKind::ScheduledMaintenanceProject,
         &project_id,
@@ -699,38 +706,32 @@ pub(super) async fn maintenance_project_feed_rotate(
         "You do not have permission to rotate the scheduled maintenance calendar feed.",
     )?;
     if state.store.pg_pool().is_some() {
-        if let Some((existing_id, is_enabled)) =
+        let Some((existing_id, is_enabled)) =
             find_feed_row_as_caller(&state, &headers, MAINTENANCE_FEED_TABLE, &project_id, None)
                 .await?
-        {
-            probe_feed_update_as_caller(
-                &state,
-                &headers,
-                MAINTENANCE_FEED_TABLE,
-                &existing_id,
-                &project_id,
-                is_enabled,
-                "You do not have permission to rotate the scheduled maintenance calendar feed.",
-            )
-            .await?;
-        } else {
-            probe_feed_create_as_caller(
-                &state,
-                &headers,
-                MAINTENANCE_FEED_TABLE,
-                &project_id,
-                None,
-            )
-            .await?;
-        }
+        else {
+            return Err(PlatformError::NotFound(
+                NO_MAINTENANCE_FEED_MESSAGE.to_string(),
+            ));
+        };
+        probe_feed_update_as_caller(
+            &state,
+            &headers,
+            MAINTENANCE_FEED_TABLE,
+            &existing_id,
+            &project_id,
+            is_enabled,
+            "You do not have permission to rotate the scheduled maintenance calendar feed.",
+        )
+        .await?;
     }
-    let feed = rotate_or_mint_feed(
+    let feed = rotate_existing_feed(
         &state,
         CalendarFeedKind::ScheduledMaintenanceProject,
         &project_id,
         None,
         None,
-        "Project Scheduled Maintenance",
+        NO_MAINTENANCE_FEED_MESSAGE,
     )
     .await?;
     Ok(Json(build_feed_status_json(

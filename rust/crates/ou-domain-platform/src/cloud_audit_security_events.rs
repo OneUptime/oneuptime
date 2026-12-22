@@ -245,7 +245,13 @@ pub async fn store_events(
     }
 
     if !rows.is_empty() {
-        let _ = real_time::screen(pool, project_id, &rows).await;
+        let detections = real_time::screen(pool, project_id, &rows).await;
+        tracing::debug!(
+            %project_id,
+            row_count = rows.len(),
+            detections,
+            "CloudAuditSecurityEvents: screened stored events against real-time detection rules."
+        );
     }
 
     Ok(stored)
@@ -553,5 +559,44 @@ mod tests {
         assert!(!gcp_events[0]
             .attributes
             .contains_key(CLOUD_AUDIT_CONNECTION_ATTRIBUTE));
+    }
+
+    #[tokio::test]
+    async fn store_propagates_error_when_clickhouse_is_missing_for_parsed_events(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let source_id = Uuid::new_v4();
+        let now = Utc::now();
+        let req = StoreAuditRecords {
+            project_id,
+            source_id,
+            connection_id: None,
+            provider: "aws".to_owned(),
+            records: vec![CloudAuditRecord {
+                account_id: "123456789012".to_owned(),
+                record: json!({
+                    "eventID": "ct-err-1",
+                    "eventTime": "2026-10-30T10:00:00Z",
+                    "eventSource": "iam.amazonaws.com",
+                    "eventName": "CreateAccessKey",
+                    "awsRegion": "us-east-1",
+                    "recipientAccountId": "123456789012",
+                    "readOnly": false,
+                    "userIdentity": { "type": "IAMUser", "userName": "alice" }
+                }),
+            }],
+            now,
+        };
+        let err = store(&pool, None, "", None, None, req)
+            .await
+            .err()
+            .ok_or("expected error when ClickHouse is absent")?;
+        assert!(
+            err.contains("ClickHouse is not configured"),
+            "unexpected error: {err}"
+        );
+        pool.close().await;
+        Ok(())
     }
 }

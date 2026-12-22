@@ -465,7 +465,13 @@ impl<'a> Asked<'a> {
         match may_post {
             Ok(()) => return Ok(()),
             Err(error) if !is_refusal(&error) => return Err(refused(error)),
-            Err(_) => {}
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    project_id = %self.project,
+                    "StatusPageReach: create check refused on ScheduledMaintenancePublicNote; checking update permission on existing notes."
+                );
+            }
         }
         let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
         let written = self
@@ -984,6 +990,17 @@ mod tests {
             st == StatusCode::FORBIDDEN || st == StatusCode::UNPROCESSABLE_ENTITY,
             "got {st}"
         );
+        // Non-refusal DB errors propagate as 500 Internal Server Error instead of being swallowed.
+        pool.close().await;
+        let (st, _) = post_json(
+            &app,
+            "/api/scheduled-maintenance/public-note-reach",
+            &editor_auth,
+            &tenant,
+            json!({ "eventId": sm_live }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
         Ok(())
     }
 }
