@@ -1426,4 +1426,178 @@ mod tests {
         assert!(no_wh_api.query("SELECT 1", &[], &[], "q").await.is_err());
         let _ = no_wh_api.get_catalog().await;
     }
+
+    #[tokio::test]
+    async fn databricks_catalog_open_read_lineage_aggregate_and_warnings_are_covered(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Also cover `httpPath` query-string parsing.
+        let parsed = read_databricks_connection(
+            "databricks://token:pat@adb-1.azuredatabricks.net/main?httpPath=/sql/1.0/warehouses/a1b2c3d4e5f60708",
+        )?;
+        assert_eq!(parsed.warehouse_id.as_deref(), Some("a1b2c3d4e5f60708"));
+
+        let conn_json = json!({
+            "host": "adb-1.azuredatabricks.net",
+            "token": "pat",
+            "catalog": "main",
+            "warehouseId": "a1b2c3d4e5f60708",
+        })
+        .to_string();
+
+        let mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("/unity-catalog/catalogs/main") {
+                Ok(answer(200, &json!({"name": "main"})))
+            } else if req.url.contains("/unity-catalog/schemas") {
+                Ok(answer(
+                    200,
+                    &json!({"schemas": [{"name": "analytics"}, {"name": "broken"}, {"name": "information_schema"}]}),
+                ))
+            } else if req.url.contains("schema_name=broken") {
+                Ok(HttpResponse::new(
+                    403,
+                    "plain forbidden text",
+                    BTreeMap::new(),
+                ))
+            } else if req.url.contains("schema_name=analytics") {
+                Ok(answer(
+                    200,
+                    &json!({
+                        "tables": [
+                            {
+                                "schema_name": "analytics",
+                                "name": "orders",
+                                "table_type": "MANAGED",
+                                "updated_at": 1700000000000i64,
+                                "properties": {
+                                    "spark.sql.statistics.numRows": "500",
+                                    "spark.sql.statistics.totalSize": "2048",
+                                    "delta.lastUpdateVersion": "4"
+                                },
+                                "columns": [
+                                    {"name": "id", "type_text": "BIGINT", "nullable": false, "position": 0}
+                                ]
+                            },
+                            {
+                                "schema_name": "analytics",
+                                "name": "orders_v",
+                                "table_type": "VIEW",
+                                "view_dependencies": {
+                                    "dependencies": [
+                                        {"table": {"table_full_name": "main.analytics.orders"}},
+                                        {"table": {"table_full_name": "other_cat.raw.events"}}
+                                    ]
+                                },
+                                "columns": []
+                            }
+                        ]
+                    }),
+                ))
+            } else if req.url.contains("/api/2.0/sql/statements") {
+                let body = match &req.body {
+                    Some(ou_security_connectors::transport::HttpBody::Text(s)) => s.as_str(),
+                    _ => "",
+                };
+                if body.contains("table_lineage") {
+                    Ok(answer(
+                        200,
+                        &json!({
+                            "statement_id": "st-lin",
+                            "status": {"state": "SUCCEEDED"},
+                            "manifest": {
+                                "schema": {
+                                    "columns": [
+                                        {"name": "source_catalog"},
+                                        {"name": "source_schema"},
+                                        {"name": "source_table"},
+                                        {"name": "target_catalog"},
+                                        {"name": "target_schema"},
+                                        {"name": "target_table"},
+                                        {"name": "seconds_since_seen"},
+                                        {"name": "seen_by"}
+                                    ]
+                                }
+                            },
+                            "result": {
+                                "data_array": [
+                                    ["main", "analytics", "orders", "main", "analytics", "orders_v", "30", "etl"]
+                                ]
+                            }
+                        }),
+                    ))
+                } else {
+                    Ok(answer(
+                        200,
+                        &json!({
+                            "statement_id": "st-agg",
+                            "status": {"state": "SUCCEEDED"},
+                            "manifest": {"schema": {"columns": [{"name": "cnt"}]}},
+                            "result": {"data_array": [["42"]]}
+                        }),
+                    ))
+                }
+            } else {
+                Ok(HttpResponse::new(404, "missing", BTreeMap::new()))
+            }
+        });
+
+        let mut cat = DatabricksCatalog::open(&conn_json, mock)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(format!("{cat:?}").contains("adb-1.azuredatabricks.net"));
+        assert_eq!(cat.api.catalog(), "main");
+        assert_eq!(cat.api.warehouse_id(), Some("a1b2c3d4e5f60708"));
+
+        let opts = TableHealthCollectOptions {
+            query_history_lookback_in_seconds: 3600,
+            ..TableHealthCollectOptions::new()
+        };
+        let read = cat.read(&opts).await.map_err(EngineError::into_message)?;
+        assert_eq!(read.tables.len(), 2);
+        assert_eq!(read.columns.len(), 1);
+        assert!(read.is_table_list_partial);
+        assert!(!read.warnings.is_empty());
+
+        let lin = cat
+            .read_lineage(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(lin.edges.len(), 3);
+
+        let agg = cat
+            .read_aggregate("SELECT COUNT(*) AS cnt FROM analytics.orders", &[], None)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(agg.len(), 1);
+        Box::new(cat).close().await;
+
+        // Without warehouseId -> lineage_warnings explains warehouse requirement.
+        let no_wh_json = json!({
+            "host": "adb-1.azuredatabricks.net",
+            "token": "pat",
+            "catalog": "main",
+        })
+        .to_string();
+        let no_wh_mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("/unity-catalog/catalogs/main") {
+                Ok(answer(200, &json!({"name": "main"})))
+            } else if req.url.contains("/unity-catalog/schemas") {
+                Ok(answer(200, &json!({"schemas": []})))
+            } else {
+                Ok(answer(200, &json!({})))
+            }
+        });
+        let mut no_wh_cat = DatabricksCatalog::open(&no_wh_json, no_wh_mock)
+            .await
+            .map_err(EngineError::into_message)?;
+        let _ = no_wh_cat
+            .read(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        let lin_warn = no_wh_cat
+            .read_lineage(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(!lin_warn.warnings.is_empty());
+        Ok(())
+    }
 }

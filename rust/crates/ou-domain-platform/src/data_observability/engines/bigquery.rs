@@ -1189,4 +1189,222 @@ mod tests {
         }
         Ok(())
     }
+
+    fn bq_query_resp(fields: &[&str], rows: Vec<Vec<&str>>) -> HttpResponse {
+        answer(
+            200,
+            &json!({
+                "jobComplete": true,
+                "schema": {
+                    "fields": fields.iter().map(|f| json!({"name": f})).collect::<Vec<_>>()
+                },
+                "rows": rows.into_iter().map(|r| {
+                    json!({"f": r.into_iter().map(|v| json!({"v": v})).collect::<Vec<_>>()})
+                }).collect::<Vec<_>>()
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn bigquery_catalog_read_lineage_and_spend_cover_happy_and_warning_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pair = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+        let der = pair.as_der().map_err(|_| "der")?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            B64.encode(der.as_ref())
+        );
+        let conn = read_bigquery_connection(
+            &json!({
+                "projectId": "acme-prod",
+                "dataset": "analytics",
+                "location": "US",
+                "serviceAccountJson": {
+                    "client_email": "bq@acme-prod.iam.gserviceaccount.com",
+                    "private_key": pem,
+                    "token_uri": "https://oauth2.googleapis.com/token"
+                }
+            })
+            .to_string(),
+        )?;
+        let conn_str = build_bigquery_connection_string(&conn);
+
+        assert_eq!(read_bigquery_kind(Some(&json!("1"))), Some("Table"));
+        assert_eq!(read_bigquery_kind(Some(&json!("2"))), Some("View"));
+        assert!(build_bigquery_spend_query(&conn).is_some());
+
+        let happy_mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("oauth2.googleapis.com") {
+                return Ok(answer(
+                    200,
+                    &json!({"access_token": "tok", "expires_in": 3600}),
+                ));
+            }
+            let body = match &req.body {
+                Some(ou_security_connectors::transport::HttpBody::Text(s)) => s.as_str(),
+                _ => "",
+            };
+            if body.contains("__TABLES__") {
+                Ok(bq_query_resp(
+                    &[
+                        "table_id",
+                        "type",
+                        "row_count",
+                        "size_bytes",
+                        "seconds_since_change",
+                    ],
+                    vec![
+                        vec!["orders", "1", "100", "2048", "60"],
+                        vec!["orders_v", "2", "0", "0", "0"],
+                    ],
+                ))
+            } else if body.contains("INFORMATION_SCHEMA.COLUMNS") {
+                Ok(bq_query_resp(
+                    &[
+                        "table_name",
+                        "column_name",
+                        "data_type",
+                        "is_nullable",
+                        "ordinal_position",
+                    ],
+                    vec![vec!["orders", "id", "INT64", "NO", "1"]],
+                ))
+            } else if body.contains("INFORMATION_SCHEMA.VIEWS") {
+                Ok(bq_query_resp(
+                    &["table_name", "view_definition"],
+                    vec![vec![
+                        "orders_v",
+                        "SELECT * FROM `acme-prod.analytics.orders`",
+                    ]],
+                ))
+            } else if body.contains("total_bytes_billed") {
+                Ok(bq_query_resp(
+                    &[
+                        "job_key",
+                        "user_name",
+                        "runs",
+                        "failed_runs",
+                        "bytes_billed",
+                        "written_table",
+                        "seconds_since_last_run",
+                    ],
+                    vec![vec![
+                        "jk-bq",
+                        "etl@acme.test",
+                        "3",
+                        "0",
+                        "4096",
+                        "summary",
+                        "90",
+                    ]],
+                ))
+            } else if body.contains("referenced_tables") {
+                Ok(bq_query_resp(
+                    &[
+                        "upstream_database",
+                        "upstream_schema",
+                        "upstream_table",
+                        "downstream_schema",
+                        "downstream_table",
+                        "seconds_since_seen",
+                        "seen_by",
+                    ],
+                    vec![vec![
+                        "acme-prod",
+                        "analytics",
+                        "orders",
+                        "analytics",
+                        "summary",
+                        "120",
+                        "etl@acme.test",
+                    ]],
+                ))
+            } else {
+                Ok(bq_query_resp(&["ok"], vec![vec!["1"]]))
+            }
+        });
+
+        let mut cat = BigQueryCatalog::open(&conn_str, happy_mock)
+            .await
+            .map_err(EngineError::into_message)?;
+        let opts = TableHealthCollectOptions {
+            query_history_lookback_in_seconds: 3600,
+            ..TableHealthCollectOptions::new()
+        };
+        let read = cat.read(&opts).await.map_err(EngineError::into_message)?;
+        assert_eq!(read.tables.len(), 2);
+        assert_eq!(read.columns.len(), 1);
+        let lin = cat
+            .read_lineage(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(lin.edges.len(), 2);
+        let spend = cat
+            .read_spend(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(spend.is_read);
+        assert_eq!(spend.jobs.len(), 1);
+        assert!(cat
+            .read_spend(&TableHealthCollectOptions {
+                query_history_lookback_in_seconds: 0,
+                ..TableHealthCollectOptions::new()
+            })
+            .await
+            .map_err(EngineError::into_message)?
+            .jobs
+            .is_empty());
+
+        // Error warning paths on COLUMNS, VIEWS, JOBS lineage, and JOBS spend.
+        let warn_mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("oauth2.googleapis.com") {
+                return Ok(answer(
+                    200,
+                    &json!({"access_token": "tok", "expires_in": 3600}),
+                ));
+            }
+            let body = match &req.body {
+                Some(ou_security_connectors::transport::HttpBody::Text(s)) => s.as_str(),
+                _ => "",
+            };
+            if body.contains("__TABLES__") {
+                Ok(bq_query_resp(
+                    &[
+                        "table_id",
+                        "type",
+                        "row_count",
+                        "size_bytes",
+                        "seconds_since_change",
+                    ],
+                    vec![vec!["orders_v", "2", "0", "0", "0"]],
+                ))
+            } else {
+                Ok(answer(
+                    403,
+                    &json!({"error": {"message": "permission denied"}}),
+                ))
+            }
+        });
+        let mut warn_cat = BigQueryCatalog::open(&conn_str, warn_mock)
+            .await
+            .map_err(EngineError::into_message)?;
+        warn_cat.api.retry = warn_cat.api.retry.without_sleep();
+        let w_read = warn_cat
+            .read(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(!w_read.warnings.is_empty());
+        let w_lin = warn_cat
+            .read_lineage(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(w_lin.warnings.len(), 2);
+        let w_spend = warn_cat
+            .read_spend(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(!w_spend.is_read);
+        assert!(!w_spend.warnings.is_empty());
+        Ok(())
+    }
 }

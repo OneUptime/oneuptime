@@ -1509,3 +1509,135 @@ pub fn render_public_dashboard_llms_txt(
         overview_api_url,
     )
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn rss_and_maintenance_edge_cases_are_covered() {
+        assert_eq!(
+            status_page_history_in_days(None),
+            DEFAULT_STATUS_PAGE_HISTORY_IN_DAYS
+        );
+        assert_eq!(
+            status_page_history_in_days(Some(0)),
+            DEFAULT_STATUS_PAGE_HISTORY_IN_DAYS
+        );
+        assert_eq!(status_page_history_in_days(Some(7)), 7);
+
+        assert_eq!(
+            IncidentDisplayMode::from_switches(true, true, true),
+            IncidentDisplayMode::GroupedByEpisode
+        );
+        assert_eq!(
+            IncidentDisplayMode::from_switches(true, true, false),
+            IncidentDisplayMode::Separate
+        );
+        assert_eq!(
+            IncidentDisplayMode::from_switches(true, false, false),
+            IncidentDisplayMode::IncidentsOnly
+        );
+        assert_eq!(
+            IncidentDisplayMode::from_switches(false, true, false),
+            IncidentDisplayMode::EpisodesOnly
+        );
+        assert_eq!(
+            IncidentDisplayMode::from_switches(false, false, false),
+            IncidentDisplayMode::None
+        );
+
+        let states = vec![
+            ScheduledMaintenanceStateMeta {
+                id: "s1".to_string(),
+                name: "Scheduled".to_string(),
+                order: 1,
+                is_scheduled_state: true,
+                is_ongoing_state: false,
+                is_ended_state: false,
+                is_resolved_state: false,
+            },
+            ScheduledMaintenanceStateMeta {
+                id: "s2".to_string(),
+                name: "Custom Pre-Start".to_string(),
+                order: 2,
+                is_scheduled_state: false,
+                is_ongoing_state: false,
+                is_ended_state: false,
+                is_resolved_state: false,
+            },
+            ScheduledMaintenanceStateMeta {
+                id: "s3".to_string(),
+                name: "Ongoing".to_string(),
+                order: 3,
+                is_scheduled_state: false,
+                is_ongoing_state: true,
+                is_ended_state: false,
+                is_resolved_state: false,
+            },
+        ];
+        assert!(is_maintenance_state_waiting_to_start(&states, &states[0]));
+        assert!(is_maintenance_state_waiting_to_start(&states, &states[1]));
+        assert!(!is_maintenance_state_waiting_to_start(&states, &states[2]));
+
+        let start = Utc.with_ymd_and_hms(2026, 12, 22, 10, 0, 0).single();
+        let end = Utc.with_ymd_and_hms(2026, 12, 22, 11, 0, 0).single();
+        let data = StatusPageRssFeedData {
+            status_page_id: "sp-1".to_string(),
+            title: "Status".to_string(),
+            description: "Updates".to_string(),
+            is_search_engine_indexing_enabled: true,
+            is_open_to_everyone: true,
+            has_read_access: Some(true),
+            incident_display_mode: IncidentDisplayMode::Separate,
+            incidents: Vec::new(),
+            episodes: Vec::new(),
+            announcements: vec![
+                StatusPageRssAnnouncement {
+                    id: "a1".to_string(),
+                    title: "Undated A".to_string(),
+                    description: "A".to_string(),
+                    show_announcement_at: None,
+                    created_at: None,
+                },
+                StatusPageRssAnnouncement {
+                    id: "a2".to_string(),
+                    title: "Undated B".to_string(),
+                    description: "B".to_string(),
+                    show_announcement_at: None,
+                    created_at: None,
+                },
+            ],
+            scheduled_maintenances: vec![StatusPageRssMaintenance {
+                id: "m1".to_string(),
+                title: "Window Only".to_string(),
+                description: String::new(),
+                starts_at: start,
+                ends_at: end,
+                created_at: None,
+            }],
+            last_build_date: start,
+        };
+        let xml = render_status_page_rss_xml(
+            &data,
+            "https://status.example.test",
+            "https://status.example.test/rss",
+            start.unwrap_or_else(Utc::now),
+        );
+        assert!(xml.contains("Window Only"));
+        assert!(xml.contains("Undated A"));
+        assert!(xml.contains("Undated B"));
+
+        // HTML stripping edge cases: non-tag `<scriptx>`, unclosed `<div`, and unclosed `<script>`.
+        assert_eq!(skip_raw_html_block("<scriptx>hi</scriptx>", "script"), None);
+        assert_eq!(
+            skip_html_tag("<div title=\"unclosed"),
+            "<div title=\"unclosed".len()
+        );
+        let stripped = strip_html_markup("hello <script>unclosed");
+        assert_eq!(stripped, "hello ");
+        let stripped_tag = strip_html_markup("before <span class='x'>mid</span> after");
+        assert_eq!(stripped_tag, "before mid after");
+    }
+}

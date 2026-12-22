@@ -914,3 +914,34 @@ fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
     }
     joined.starts_with(root).then_some(joined)
 }
+
+#[cfg(test)]
+mod spa_coverage_tests {
+    use super::*;
+
+    #[test]
+    fn parse_maintenance_event_query_handles_unrelated_and_empty_params(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let no_query: Uri = "/maintenance.ics".parse()?;
+        assert!(matches!(
+            parse_maintenance_event_query(&no_query),
+            MaintenanceEventQuery::All
+        ));
+        let unrelated: Uri = "/maintenance.ics?foo=bar".parse()?;
+        assert!(matches!(
+            parse_maintenance_event_query(&unrelated),
+            MaintenanceEventQuery::All
+        ));
+        let blank_event: Uri = "/maintenance.ics?event=%20%20".parse()?;
+        assert!(matches!(
+            parse_maintenance_event_query(&blank_event),
+            MaintenanceEventQuery::All
+        ));
+        let invalid: Uri = "/maintenance.ics?event=not-a-uuid".parse()?;
+        assert!(matches!(
+            parse_maintenance_event_query(&invalid),
+            MaintenanceEventQuery::Invalid
+        ));
+        Ok(())
+    }
+}

@@ -914,6 +914,17 @@ mod tests {
         assert!(!onto.is_match("모니터를"));
         // Persian does not read "دادن" (give): its "داده" (given) is the docs' "داده" (data).
         assert_eq!(stem_of("fa", "داد")?, None);
+        assert!(!WordScript::Latin.writes(""));
+        assert_eq!(locale_compare("alert", "alert"), Ordering::Equal);
+        // Exercise DocsVocabulary::near skipping out-of-range place & non-matching first char / self.
+        let mut by_len = HashMap::new();
+        by_len.insert(5, vec![0u32, 1, 99]);
+        let vocab = DocsVocabulary {
+            sorted: vec!["alert".into(), "blert".into()],
+            page_counts: vec![2, 1],
+            by_length: by_len,
+        };
+        assert!(vocab.near("alert", 1, 5).is_empty());
         Ok(())
     }
 }

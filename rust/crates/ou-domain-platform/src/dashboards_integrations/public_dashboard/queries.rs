@@ -1026,3 +1026,243 @@ pub(in super::super) fn shape_data_source_table_result(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{DashboardRecord, HashedSecret, InMemoryPlatformStore, PlatformConfig};
+    use axum::http::HeaderMap;
+
+    #[test]
+    fn public_dashboard_query_helpers_and_table_shaping_cover_all_branches() {
+        assert_eq!(
+            telemetry_type_table_and_ts_col(Some("Logs")),
+            ("LogItemV3", "time")
+        );
+        assert_eq!(
+            telemetry_type_table_and_ts_col(Some("Spans")),
+            ("SpanItemV3", "startTime")
+        );
+        assert_eq!(
+            telemetry_type_table_and_ts_col(Some("Exceptions")),
+            ("ExceptionItemV3", "time")
+        );
+        assert_eq!(
+            telemetry_type_table_and_ts_col(Some("Profiles")),
+            ("ProfileItemV3", "startTime")
+        );
+        assert_eq!(
+            telemetry_type_table_and_ts_col(None),
+            ("MetricItemV3", "time")
+        );
+
+        let cfg = json!({
+            "components": [
+                {"id": "c-legacy", "arguments": {"sort": "name:asc"}},
+                {"componentId": "c-new", "arguments": {"maxRows": "2"}}
+            ]
+        });
+        assert!(find_drawn_component_arguments(&cfg, "c-legacy").is_some());
+        assert!(find_drawn_component_arguments(&cfg, "c-new").is_some());
+        assert!(find_drawn_component_arguments(&cfg, "missing").is_none());
+
+        assert_eq!(parse_data_source_sort_choice(None), None);
+        assert_eq!(parse_data_source_sort_choice(Some(&json!(""))), None);
+        assert_eq!(
+            parse_data_source_sort_choice(Some(&json!("a".repeat(260)))),
+            None
+        );
+        assert_eq!(parse_data_source_sort_choice(Some(&json!("nocolon"))), None);
+        assert_eq!(parse_data_source_sort_choice(Some(&json!(":asc"))), None);
+        assert_eq!(parse_data_source_sort_choice(Some(&json!("   :asc"))), None);
+        assert_eq!(
+            parse_data_source_sort_choice(Some(&json!("col:sideways"))),
+            None
+        );
+        assert_eq!(
+            parse_data_source_sort_choice(Some(&json!("col:asc"))),
+            Some(("col".to_string(), false))
+        );
+        assert_eq!(
+            parse_data_source_sort_choice(Some(&json!("col:DESC"))),
+            Some(("col".to_string(), true))
+        );
+
+        assert_eq!(compare_natural_ci("host-02", "host-10"), Ordering::Less);
+        assert_eq!(compare_natural_ci("host-002a", "host-2b"), Ordering::Less);
+        assert_eq!(compare_natural_ci("Host", "host-1"), Ordering::Less);
+        assert_eq!(compare_natural_ci("abc", "abc"), Ordering::Equal);
+
+        assert_eq!(cell_as_sort_text(&json!("x")), "x");
+        assert_eq!(cell_as_sort_text(&json!(42)), "42");
+        assert_eq!(cell_as_sort_text(&json!(true)), "true");
+        assert_eq!(cell_as_sort_text(&json!([1])), "[1]");
+
+        assert_eq!(parse_positive_max_rows(None), None);
+        assert_eq!(parse_positive_max_rows(Some(&json!(0))), None);
+        assert_eq!(parse_positive_max_rows(Some(&json!(-5))), None);
+        assert_eq!(parse_positive_max_rows(Some(&json!("abc"))), None);
+        assert_eq!(parse_positive_max_rows(Some(&json!(true))), None);
+        assert_eq!(parse_positive_max_rows(Some(&json!(3.9))), Some(3));
+        assert_eq!(parse_positive_max_rows(Some(&json!(" 2 "))), Some(2));
+
+        let mut non_obj = json!(123);
+        shape_data_source_table_result(&mut non_obj, None, None);
+        let mut no_rows = json!({"columns": ["name"]});
+        shape_data_source_table_result(&mut no_rows, None, None);
+
+        let args = json!({"sort": "name:asc", "maxRows": 3})
+            .as_object()
+            .cloned();
+        let mut tbl = json!({
+            "columns": ["name", {"name": "score"}, {"key": "flag"}],
+            "rows": [
+                {"name": "", "score": 10, "flag": true},
+                {"name": "node-10", "score": 2, "flag": false},
+                {"name": "node-2", "score": 20, "flag": true},
+                {"name": null, "score": 5, "flag": false}
+            ]
+        });
+        shape_data_source_table_result(&mut tbl, args.as_ref(), Some(&json!("unknown:asc")));
+        assert_eq!(tbl["rows"].as_array().map(Vec::len), Some(3));
+        assert_eq!(tbl["rows"][0]["name"], json!("node-2"));
+        assert_eq!(tbl["rows"][1]["name"], json!("node-10"));
+
+        let mut num_tbl = json!({
+            "columns": ["score"],
+            "rows": [{"score": 1}, {"score": 10}, {"score": null}]
+        });
+        shape_data_source_table_result(&mut num_tbl, None, Some(&json!("score:desc")));
+        assert_eq!(num_tbl["rows"][0]["score"], json!(10));
+        assert_eq!(num_tbl["rows"][1]["score"], json!(1));
+        assert_eq!(num_tbl["rows"][2]["score"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn dashboard_master_password_and_metrics_aggregate_cover_error_and_cookie_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mem = Arc::new(InMemoryPlatformStore::new());
+        let dash_id = Uuid::new_v4().to_string();
+        let blocked_id = Uuid::new_v4().to_string();
+        let project_id = Uuid::new_v4().to_string();
+
+        let cfg = PlatformConfig {
+            http_protocol: "https".to_string(),
+            ..PlatformConfig::default()
+        };
+        let pw_salt = "fixed-test-salt-16";
+        let pw_hash = ou_crypto::hash_password("CorrectHorse!1", pw_salt, &cfg.encryption_secret)
+            .map_err(|e| format!("hash failed: {e}"))?;
+        let base_dash = DashboardRecord {
+            id: dash_id.clone(),
+            project_id,
+            name: "Public Ops".into(),
+            page_title: "Public Ops".into(),
+            is_public: true,
+            enable_master_password: true,
+            master_password: Some(HashedSecret {
+                hash: pw_hash,
+                salt: Some(pw_salt.to_string()),
+            }),
+            view_config: json!({
+                "_type": "DashboardViewConfig",
+                "components": [{
+                    "componentId": "m-1",
+                    "componentType": "Chart",
+                    "arguments": {
+                        "metricQueryConfigs": [{ "metricName": "cpu.usage" }]
+                    }
+                }]
+            }),
+            ..DashboardRecord::default()
+        };
+        mem.seed_dashboard(base_dash.clone());
+
+        let mut blocked = base_dash;
+        blocked.id = blocked_id.clone();
+        blocked.is_project_blocked = true;
+        mem.seed_dashboard(blocked);
+
+        let base_state = PlatformDomainState::in_memory();
+        let state = Arc::new(PlatformDomainState::with_components(
+            cfg,
+            mem,
+            base_state.data_source_executor.clone(),
+            base_state.oauth_provider.clone(),
+            base_state.health_probe.clone(),
+        ));
+
+        // Missing password -> BadData
+        assert!(dashboard_master_password(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(HeaderMap::new()),
+            Path(dash_id.clone()),
+            Json(json!({})),
+        )
+        .await
+        .is_err());
+
+        // Missing dashboard -> NotFound
+        assert!(dashboard_master_password(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(HeaderMap::new()),
+            Path(Uuid::new_v4().to_string()),
+            Json(json!({"password": "x"})),
+        )
+        .await
+        .is_err());
+
+        // Blocked dashboard -> Forbidden
+        assert!(dashboard_master_password(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(HeaderMap::new()),
+            Path(blocked_id),
+            Json(json!({"password": "CorrectHorse!1"})),
+        )
+        .await
+        .is_err());
+
+        // Correct password -> 200 with Secure cookie (Host matches config.host under https)
+        let mut https_headers = HeaderMap::new();
+        https_headers.insert(header::HOST, HeaderValue::from_str(&state.config.host)?);
+        let resp = dashboard_master_password(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(https_headers),
+            Path(dash_id.clone()),
+            Json(json!({"password": "CorrectHorse!1"})),
+        )
+        .await?;
+        let set_cookie = resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .ok_or("expected Set-Cookie")?;
+        assert!(set_cookie.contains("; Secure"));
+
+        // Use the returned master-password cookie to hit dashboard_metrics_aggregate (no CH -> empty data).
+        let cookie_pair = set_cookie.split(';').next().unwrap_or(set_cookie);
+        let mut authed = HeaderMap::new();
+        authed.insert(header::COOKIE, HeaderValue::from_str(cookie_pair)?);
+        let now = state.config.now();
+        let agg = dashboard_metrics_aggregate(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(authed),
+            Path(dash_id),
+            Bytes::from(
+                json!({
+                    "aggregateBy": {
+                        "query": { "name": "cpu.usage" },
+                        "startTimestamp": (now - chrono::Duration::hours(1)).to_rfc3339(),
+                        "endTimestamp": now.to_rfc3339(),
+                        "aggregationType": "Avg"
+                    }
+                })
+                .to_string(),
+            ),
+        )
+        .await?;
+        assert_eq!(agg.0["data"], json!([]));
+        assert_eq!(agg.0["truncated"], json!(false));
+        Ok(())
+    }
+}

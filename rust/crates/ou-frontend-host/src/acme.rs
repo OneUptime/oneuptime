@@ -704,3 +704,116 @@ fn parse_retry_after(resp: &reqwest::Response) -> Option<DateTime<Utc>> {
         .ok()
         .map(|dt| dt.with_timezone(&Utc))
 }
+
+#[cfg(test)]
+mod acme_coverage_tests {
+    use super::*;
+    use axum::routing::{get, head, post};
+    use axum::{Json, Router};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn acme_executor_covers_unreadable_override_key_and_missing_cert_url(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let storage = InMemoryAcmeStorage::default();
+        let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder()).build()?;
+
+        // Unreadable account_key_override returns ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE (L418).
+        let mut bad_exec = AcmeOrderExecutor::with_custom_client(
+            AcmeConfig::default(),
+            client.clone(),
+            AcmeChallengeStore::new(),
+            None,
+        );
+        bad_exec.account_key_override = Some("not-a-valid-pem".to_string());
+        let err = bad_exec.load_or_create_account_key(&storage).await;
+        assert!(err.is_err());
+
+        // Mock ACME server whose finalize returns `status: "valid"` with NO `certificate` URL (L379-380).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base = format!("http://{addr}");
+        let base_dir = base.clone();
+        let base_ord = base.clone();
+        let app = Router::new()
+            .route(
+                "/directory",
+                get(move || {
+                    let b = base_dir.clone();
+                    async move {
+                        Json(json!({
+                            "newNonce": format!("{b}/new-nonce"),
+                            "newAccount": format!("{b}/new-account"),
+                            "newOrder": format!("{b}/new-order"),
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/new-nonce",
+                head(|| async { ([("replay-nonce", "n-1")], "") }),
+            )
+            .route(
+                "/new-account",
+                post(|| async {
+                    (
+                        [("replay-nonce", "n-2"), ("location", "/acct/1")],
+                        Json(json!({"status": "valid"})),
+                    )
+                }),
+            )
+            .route(
+                "/new-order",
+                post(move || {
+                    let b = base_ord.clone();
+                    async move {
+                        (
+                            [
+                                ("replay-nonce", "n-3".to_string()),
+                                ("location", format!("{b}/order/1")),
+                            ],
+                            Json(json!({
+                                "status": "ready",
+                                "authorizations": [],
+                                "finalize": format!("{b}/finalize/1"),
+                            })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/finalize/1",
+                post(|| async {
+                    (
+                        [("replay-nonce", "n-4")],
+                        Json(json!({
+                            "status": "valid",
+                            "authorizations": [],
+                            "finalize": "/finalize/1"
+                        })),
+                    )
+                }),
+            );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = AcmeConfig {
+            directory_url: format!("{base}/directory"),
+            contact_email: Some("ops@example.test".to_string()),
+            ..AcmeConfig::default()
+        };
+        let exec =
+            AcmeOrderExecutor::with_custom_client(cfg, client, AcmeChallengeStore::new(), None);
+        let missing_cert = exec
+            .issue_certificate(
+                "status.example.test",
+                &storage,
+                &AcmeOrderOptions::default(),
+            )
+            .await;
+        assert!(missing_cert.is_err());
+        server.abort();
+        Ok(())
+    }
+}

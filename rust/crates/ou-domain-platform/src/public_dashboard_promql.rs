@@ -1321,4 +1321,123 @@ mod tests {
             json!({ "instance": "web-1", "job": "api" })
         );
     }
+
+    #[test]
+    fn promql_lexer_macros_matchers_and_outside_interpolation_are_covered(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Exercise Grafana braced macros, subquery colons, metric identifiers with colons,
+        // comments, hex/float/scientific/compound durations, raw strings, 1- and 2-char ops.
+        let complex = concat!(
+            "# leading comment\n",
+            "sum(rate(http:req_total{env!=\"prod\",job=~`api.*`,host!~\"bad\\\\\\\"x\"}[${__rate_interval}])) ",
+            "+ (0x1f + 1.5e+2 - 2.5e-1 * 3 / 2 % 4 ^ 2) ",
+            "and (metric:sub[1h30m500ms : 5m] @ 1700000000 == 1 != 2 >= 3 <= 4 > 5 < 6)"
+        );
+        let tokens = tokenize_promql(complex).map_err(|()| "expected valid tokens")?;
+        assert!(tokens
+            .iter()
+            .any(|t| t.kind == PromQlTokenKind::MetricIdentifier));
+        assert!(tokens.iter().any(|t| t.kind == PromQlTokenKind::Colon));
+        assert!(tokens.iter().any(|t| t.kind == PromQlTokenKind::Duration));
+        assert!(tokens.iter().any(|t| t.kind == PromQlTokenKind::Eql));
+        assert!(tokens.iter().any(|t| t.kind == PromQlTokenKind::Gte));
+        assert!(tokens.iter().any(|t| t.kind == PromQlTokenKind::Lte));
+        assert!(tokens
+            .iter()
+            .any(|t| t.kind == PromQlTokenKind::RegexNoMatch));
+        assert!(tokens.iter().any(|t| t.kind == PromQlTokenKind::At));
+
+        // Compound duration stopping before non-unit trailing digits + `ms` duration unit.
+        assert!(tokenize_promql("m[500ms]").is_ok());
+        assert!(tokenize_promql("m[1h30]").is_ok());
+        assert!(tokenize_promql("m[5m:1m]").is_ok());
+        // Nested brackets in subquery detection.
+        assert!(tokenize_promql("rate(m[5m])[1h:5m]").is_ok());
+
+        // Malformed lexer inputs return Err(()).
+        for bad in [
+            "metric{a=\"unterminated",
+            "metric{a=\"line\nbreak\"}",
+            "metric{a=\"trailing\\",
+            "metric{a=`unterminated",
+            "0x",
+            "1e+",
+            "metric{a=@}",
+            "metric ! 1",
+        ] {
+            if bad == "metric{a=@}" {
+                assert!(tokenize_promql(bad).is_ok());
+            } else {
+                assert!(tokenize_promql(bad).is_err(), "should fail: {bad}");
+            }
+        }
+
+        // Interpolate outside-matcher variables + multi-select `!~` / `!=` + single-element multi-select
+        // + escape of `\` and quotes + unfillable value defense.
+        let vars = vec![
+            ValidatedDashboardVariable {
+                id: "v1".to_string(),
+                name: "env".to_string(),
+                label: Some("Environment".to_string()),
+                variable_type: "Custom List".to_string(),
+                custom_list_values: None,
+                label_option_values: Vec::new(),
+                is_multi_select: true,
+                default_value: None,
+                selected_value: None,
+                selected_values: Some(vec!["prod".to_string()]),
+            },
+            ValidatedDashboardVariable {
+                id: "v2".to_string(),
+                name: "regions".to_string(),
+                label: Some("Regions".to_string()),
+                variable_type: "Custom List".to_string(),
+                custom_list_values: None,
+                label_option_values: Vec::new(),
+                is_multi_select: true,
+                default_value: None,
+                selected_value: None,
+                selected_values: Some(vec!["us-east".to_string(), "eu-west".to_string()]),
+            },
+            ValidatedDashboardVariable {
+                id: "v3".to_string(),
+                name: "step".to_string(),
+                label: Some("Step".to_string()),
+                variable_type: "Text".to_string(),
+                custom_list_values: None,
+                label_option_values: Vec::new(),
+                is_multi_select: false,
+                default_value: None,
+                selected_value: Some("5m".to_string()),
+                selected_values: None,
+            },
+        ];
+        let q =
+            "rate(http_total{env!=\"$env\",region!~\"$regions\",esc=\"a\\\\b\"}[$step]) + $unknown";
+        let out = interpolate_promql_variables(q, &vars)?;
+        assert!(out.contains("env!=\"prod\""), "{out}");
+        assert!(out.contains("region!~\"us-east|eu-west\""), "{out}");
+        assert!(out.contains("[5m]"), "{out}");
+
+        // Outside-matcher multi-select joins with `|`.
+        let out_multi = interpolate_promql_variables("vector(1) # $regions", &vars)?;
+        assert!(out_multi.contains("us-east|eu-west"), "{out_multi}");
+
+        // Unfillable control-character value in multi-select is rejected defensively.
+        let bad_multi = vec![ValidatedDashboardVariable {
+            id: "v4".to_string(),
+            name: "bad".to_string(),
+            label: Some("Bad".to_string()),
+            variable_type: "Custom List".to_string(),
+            custom_list_values: None,
+            label_option_values: Vec::new(),
+            is_multi_select: true,
+            default_value: None,
+            selected_value: None,
+            selected_values: Some(vec!["ok".to_string(), "bad\nline".to_string()]),
+        }];
+        assert!(interpolate_promql_variables("m{a=\"$bad\"}", &bad_multi).is_err());
+
+        Ok(())
+    }
 }

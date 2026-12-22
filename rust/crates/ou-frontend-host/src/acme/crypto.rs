@@ -779,4 +779,28 @@ mod account_key_tests {
             assert_eq!(decode_account_key(blank), None);
         }
     }
+
+    #[test]
+    fn der_tlv_large_and_rsa_and_eab_error_paths_are_covered() -> TestResult {
+        // 3-byte length encoding (len > 0xffff).
+        let big = vec![0u8; 70_000];
+        let encoded = der_tlv(0x04, &big);
+        assert_eq!(encoded[0], 0x04);
+        assert_eq!(encoded[1], 0x83);
+        assert_eq!(encoded.len(), 5 + 70_000);
+
+        // rsa_canonical_jwk rejects non-integer modulus or non-integer exponent.
+        let bad_mod = der_sequence(&[der_tlv(0x04, &[1, 2]), der_unsigned(&[3])]);
+        assert!(rsa_canonical_jwk(&bad_mod).is_err());
+        let bad_exp = der_sequence(&[der_unsigned(&[1, 2]), der_tlv(0x04, &[3])]);
+        assert!(rsa_canonical_jwk(&bad_exp).is_err());
+
+        // Invalid EAB base64url key is rejected cleanly.
+        let (_, pem) = generate_p256_key_pair_pem()?;
+        let account = AcmeAccountKey::from_pem(&pem)?;
+        assert!(account
+            .build_eab_jws_for_url("https://ca.test/new-account", "kid-1", "!!!invalid!!!")
+            .is_err());
+        Ok(())
+    }
 }

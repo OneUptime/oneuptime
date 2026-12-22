@@ -808,7 +808,8 @@ async fn reference_fallback_not_found() -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_html_attribute;
+    use super::{escape_html_attribute, ApiReferenceEngine};
+    use crate::site_links::{ChatKind, ChatLink, DocsSiteLinks};
 
     #[test]
     fn escape_html_attribute_escapes_all_attribute_special_chars() {
@@ -820,5 +821,31 @@ mod tests {
             escape_html_attribute("Database resource `Monitor` served at `/api/monitor`."),
             "Database resource `Monitor` served at `/api/monitor`."
         );
+    }
+
+    #[tokio::test]
+    async fn render_page_html_handles_teams_other_chat_and_unknown_pages() {
+        let engine = ApiReferenceEngine::new("https://oneuptime.com", false, None);
+        for kind in [ChatKind::MicrosoftTeams, ChatKind::Other] {
+            let links = DocsSiteLinks {
+                chat: Some(ChatLink {
+                    url: "https://chat.example.test".to_string(),
+                    kind,
+                    is_one_uptime: false,
+                }),
+                support_url: Some("https://support.example.test".to_string()),
+                is_github_shown: false,
+            };
+            let html = engine
+                .render_page_html("en", "introduction", Some(&links))
+                .await;
+            assert!(html.is_some());
+        }
+        assert!(engine
+            .render_page_html("en", "does-not-exist", None)
+            .await
+            .is_none());
+        engine.page_cache.invalidate_all();
+        engine.page_cache.run_pending_tasks().await;
     }
 }

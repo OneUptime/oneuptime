@@ -592,3 +592,24 @@ impl AcmeStorage for InMemoryAcmeStorage {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod storage_coverage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn in_memory_storage_challenge_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+        let storage = InMemoryAcmeStorage::default();
+        assert_eq!(storage.get_challenge("tok-1"), None);
+        storage
+            .save_http01_challenge("status.example.test", "tok-1", "key-auth-1")
+            .await?;
+        assert_eq!(
+            storage.get_challenge("tok-1").as_deref(),
+            Some("key-auth-1")
+        );
+        storage.delete_http01_challenge("tok-1").await?;
+        assert_eq!(storage.get_challenge("tok-1"), None);
+        Ok(())
+    }
+}

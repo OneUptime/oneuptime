@@ -842,3 +842,88 @@ pub async fn status_page_loads_tailwind_runtime(
         .can_serve_status_page_customizations(host, &meta.id)
         .await
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use crate::spa::{InMemoryFrontendResolver, StatusPageDocumentMeta};
+
+    #[tokio::test]
+    async fn css_scanner_and_customization_guards_cover_edge_cases() {
+        assert_eq!(css_end_of_string("", 0), 0);
+        assert_eq!(css_end_of_string("\"abc\\\"", 0), 6);
+        assert_eq!(css_end_of_string("'unterminated", 0), 13);
+
+        assert!(!is_keyframes_at_rule("keyframes"));
+        assert!(!is_keyframes_at_rule("@-bad"));
+        assert!(!is_keyframes_at_rule("@kf"));
+        assert!(is_keyframes_at_rule("@-webkit-keyframes fade"));
+        assert!(!is_font_face_at_rule("font-face"));
+        assert!(!is_font_face_at_rule("@ff"));
+        assert!(is_font_face_at_rule("@font-face"));
+
+        let classes = read_stylesheet_classes(
+            r#"/* comment */ .ok { color: red; } @-webkit-keyframes spin { .ignored {} } @font-face { .ff-ignored {} } .a[data-x="\""] .b\:c { margin: 0; } .5 { display: none; } .unclosed-trail\"#,
+        );
+        assert!(classes.contains("ok"));
+        assert!(classes.contains("a"));
+        assert!(classes.contains("b:c"));
+        assert!(!classes.contains("ignored"));
+        assert!(!classes.contains("ff-ignored"));
+
+        let resolver = InMemoryFrontendResolver::default();
+        let mut meta = StatusPageDocumentMeta {
+            id: "sp-1".to_string(),
+            title: "Status".to_string(),
+            description: "Desc".to_string(),
+            has_custom_code: false,
+            custom_code_classes: None,
+            ..StatusPageDocumentMeta::default()
+        };
+        assert!(
+            !status_page_loads_tailwind_runtime(
+                &resolver,
+                Some("status.example.test"),
+                "oneuptime.com",
+                false,
+                Some(&meta),
+                None,
+            )
+            .await
+        );
+        meta.has_custom_code = true;
+        assert!(
+            !status_page_loads_tailwind_runtime(
+                &resolver,
+                None,
+                "oneuptime.com",
+                false,
+                Some(&meta),
+                None,
+            )
+            .await
+        );
+        assert!(
+            !status_page_loads_tailwind_runtime(
+                &resolver,
+                Some("   "),
+                "oneuptime.com",
+                false,
+                Some(&meta),
+                None,
+            )
+            .await
+        );
+        assert!(
+            !status_page_loads_tailwind_runtime(
+                &resolver,
+                Some("oneuptime.com"),
+                "oneuptime.com",
+                false,
+                Some(&meta),
+                None,
+            )
+            .await
+        );
+    }
+}

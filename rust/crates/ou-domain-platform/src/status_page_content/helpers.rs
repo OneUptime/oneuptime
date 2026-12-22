@@ -1200,7 +1200,10 @@ mod tests {
         assert_eq!(min_offline_priority(&[op.clone(), named_off]), Some(6.0));
         // Fallback to max non-operational priority when neither flag nor name matches
         let custom_bad = status_row(Uuid::new_v4(), "Down", 7.0, false, false);
-        assert_eq!(min_offline_priority(&[op.clone(), custom_bad]), Some(7.0));
+        assert_eq!(
+            min_offline_priority(&[op.clone(), custom_bad.clone()]),
+            Some(7.0)
+        );
 
         // Aggregation methods
         let members = [&op, &off];
@@ -1238,5 +1241,88 @@ mod tests {
             .and_then(|s| id(s, "_id")),
             Some(id_part)
         );
+        assert_eq!(
+            aggregate_monitor_statuses(
+                &members,
+                &statuses,
+                &idx,
+                GroupStatusAggregation::PartialOutage,
+                50
+            )
+            .and_then(|s| id(s, "_id")),
+            Some(id_part)
+        );
+        // No offline statuses -> is_offline_status returns false
+        assert!(!is_offline_status(&custom_bad, std::slice::from_ref(&op)));
+        // parse_group_status_aggregation wrapped & Partial Outage
+        assert_eq!(
+            parse_group_status_aggregation(Some(&json!({"value": "Partial Outage"}))),
+            GroupStatusAggregation::PartialOutage
+        );
+        assert_eq!(
+            parse_group_status_aggregation(Some(&json!("Threshold"))),
+            GroupStatusAggregation::Threshold
+        );
+        assert_eq!(
+            parse_group_status_aggregation(Some(&json!("Best Status"))),
+            GroupStatusAggregation::BestStatus
+        );
+        assert_eq!(history_in_days(None), DEFAULT_HISTORY_IN_DAYS);
+        assert_eq!(history_in_days(Some(&json!(0))), DEFAULT_HISTORY_IN_DAYS);
+        assert_eq!(history_in_days(Some(&json!(30))), 30);
+
+        // All 5 incident_list_mode variants + shows_related_incidents_on_episodes
+        for (inc, ep, grp, expected) in [
+            (true, true, true, "GroupedByEpisode"),
+            (true, true, false, "Separate"),
+            (true, false, false, "IncidentsOnly"),
+            (false, true, false, "EpisodesOnly"),
+            (false, false, false, "None"),
+        ] {
+            let mut row = NodeRow::new();
+            row.insert("showIncidentsOnStatusPage".into(), json!(inc));
+            row.insert("showEpisodesOnStatusPage".into(), json!(ep));
+            row.insert("groupIncidentsByEpisode".into(), json!(grp));
+            assert_eq!(incident_list_mode(&row), expected);
+            let _ = shows_related_incidents_on_episodes(&row);
+        }
+
+        // classify_maintenance_states with order-inferred waiting, in-progress (with & without ended), and invalid ID
+        let mut s_bad = NodeRow::new();
+        s_bad.insert("order".into(), json!(1));
+        let mut s_pre = NodeRow::new();
+        s_pre.insert("_id".into(), json!(Uuid::new_v4().to_string()));
+        s_pre.insert("order".into(), json!(1));
+        let mut s_ong = NodeRow::new();
+        s_ong.insert("_id".into(), json!(Uuid::new_v4().to_string()));
+        s_ong.insert("order".into(), json!(2));
+        s_ong.insert("isOngoingState".into(), json!(true));
+        let mut s_mid = NodeRow::new();
+        s_mid.insert("_id".into(), json!(Uuid::new_v4().to_string()));
+        s_mid.insert("order".into(), json!(3));
+        let mut s_end = NodeRow::new();
+        s_end.insert("_id".into(), json!(Uuid::new_v4().to_string()));
+        s_end.insert("order".into(), json!(4));
+        s_end.insert("isEndedState".into(), json!(true));
+
+        let with_end = classify_maintenance_states(&[
+            s_bad.clone(),
+            s_pre.clone(),
+            s_ong.clone(),
+            s_mid.clone(),
+            s_end,
+        ]);
+        assert_eq!(with_end.waiting_ids.len(), 1);
+        assert_eq!(with_end.in_progress_ids.len(), 2);
+        let without_end = classify_maintenance_states(&[s_pre, s_ong, s_mid]);
+        assert_eq!(without_end.in_progress_ids.len(), 2);
+
+        // is_monitor_not_monitored_yet archived / disabled early return
+        let mut archived_mon = NodeRow::new();
+        archived_mon.insert("isArchived".into(), json!(true));
+        assert!(!is_monitor_not_monitored_yet(
+            &archived_mon,
+            &HashSet::new()
+        ));
     }
 }

@@ -987,3 +987,122 @@ pub async fn create_form_target_and_submission(
         title,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submission_title_prefix_and_slug_helpers_cover_fallbacks() {
+        let mut form = FormRecord {
+            title: "Outage Form".to_string(),
+            ..FormRecord::default()
+        };
+        assert_eq!(
+            resolve_submission_title(Some(&json!("  Custom Title  ")), None, &form, 50),
+            "Custom Title"
+        );
+        assert_eq!(
+            resolve_submission_title(
+                None,
+                Some(&json!({"defaultTitle": "From Setting"})),
+                &form,
+                50
+            ),
+            "From Setting"
+        );
+        assert_eq!(
+            resolve_submission_title(None, None, &form, 50),
+            "Outage Form"
+        );
+        form.title = "   ".to_string();
+        assert_eq!(
+            resolve_submission_title(None, None, &form, 50),
+            "Form Submission"
+        );
+
+        assert_eq!(format_number_with_prefix(Some("INC-"), 42), "INC-42");
+        assert_eq!(format_number_with_prefix(None, 7), "#7");
+        assert_eq!(format_number_with_prefix(Some("  "), 8), "#8");
+
+        assert!(!slug_of("DB Failover", "fallback").is_empty());
+        assert!(!slug_of("   ", "fallback").is_empty());
+    }
+
+    #[tokio::test]
+    async fn pg_load_form_build_inputs_covers_alert_and_maintenance_custom_fields_and_allowed_ids(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let label_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'Form Inputs Proj', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("fip-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'P1', $3, '#ff0000', NOW(), NOW())"#,
+        )
+        .bind(label_id)
+        .bind(project_id)
+        .bind(format!("lbl-{}", label_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        for (target_type, cf_table) in [
+            ("Alert", "AlertCustomField"),
+            ("ScheduledMaintenance", "ScheduledMaintenanceCustomField"),
+        ] {
+            let cf_id = Uuid::new_v4();
+            let sql = format!(
+                r#"INSERT INTO "{cf_table}" ("_id", "version", "projectId", "name", "customFieldType", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, 'Customer Tier', 'Text', NOW(), NOW())"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(cf_id)
+                .bind(project_id)
+                .execute(&pool)
+                .await?;
+
+            let form = FormRecord {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                target_type: target_type.to_string(),
+                fields: vec![
+                    json!({
+                        "id": "f-cf",
+                        "label": "Tier",
+                        "source": "TargetCustomField",
+                        "customFieldId": cf_id.to_string()
+                    }),
+                    json!({
+                        "id": "f-lbl",
+                        "label": "Labels",
+                        "source": "TargetField",
+                        "targetField": "labels",
+                        "allowedOptionIds": [label_id.to_string()]
+                    }),
+                ],
+                ..FormRecord::default()
+            };
+            let loaded = pg_load_form_build_inputs(Some(&pool), &form).await?;
+            assert_eq!(loaded.custom_fields.len(), 1);
+            assert!(loaded
+                .record_options
+                .get(&FormTargetOptionsSource::Label)
+                .is_some_and(|opts| opts.len() == 1));
+        }
+
+        // No pool -> returns defaults cleanly without touching DB.
+        let empty = pg_load_form_build_inputs(None, &FormRecord::default()).await?;
+        assert!(empty.custom_fields.is_empty());
+        Ok(())
+    }
+}

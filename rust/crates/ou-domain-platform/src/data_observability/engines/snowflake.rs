@@ -1600,4 +1600,265 @@ mod tests {
         assert!(api_no_wh.query("SELECT 1", &[], true, None).await.is_err());
         Ok(())
     }
+
+    fn sf_rows(cols: &[&str], rows: Vec<Vec<&str>>) -> HttpResponse {
+        answer(
+            200,
+            &json!({
+                "statementHandle": "h-1",
+                "resultSetMetaData": {
+                    "rowType": cols.iter().map(|c| json!({"name": c})).collect::<Vec<_>>()
+                },
+                "data": rows
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn snowflake_catalog_read_lineage_spend_aggregate_and_fallbacks_are_covered(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pem = test_pem()?;
+        let conn_json = json!({
+            "account": "xy12345.us-east-1",
+            "user": "reader",
+            "database": "ANALYTICS",
+            "warehouse": "WH1",
+            "privateKey": pem,
+        })
+        .to_string();
+
+        // Pure helper edge cases: read_spend_row, read_snowflake_object_name, column defaults.
+        let mut spend_map = Map::new();
+        spend_map.insert("job_key".into(), json!("jk-1"));
+        spend_map.insert("query_tag".into(), json!("team:data-eng"));
+        spend_map.insert("user_name".into(), json!("dbt_bot"));
+        spend_map.insert("query_type".into(), json!("MERGE"));
+        spend_map.insert("warehouse_name".into(), json!("WH1"));
+        spend_map.insert("runs".into(), json!("12"));
+        spend_map.insert("failed_runs".into(), json!("1"));
+        spend_map.insert("credits".into(), json!("4.5"));
+        spend_map.insert("bytes_billed".into(), json!("1024"));
+        spend_map.insert("seconds_since_last_run".into(), json!("60"));
+        let spend_item = read_spend_row(
+            &spend_map,
+            vec![WrittenTableRef {
+                schema: "PUBLIC".into(),
+                table: "ORDERS".into(),
+            }],
+        )
+        .ok_or("expected spend row")?;
+        assert_eq!(spend_item.job_key, "jk-1");
+        assert_eq!(spend_item.runs, 12);
+        assert_eq!(
+            read_snowflake_object_name(Some(&json!("ANALYTICS.PUBLIC.ORDERS")), "ANALYTICS"),
+            Some(WrittenTableRef {
+                schema: "PUBLIC".into(),
+                table: "ORDERS".into(),
+            })
+        );
+        assert_eq!(
+            read_snowflake_column_type(Some(&json!(r#"{"type":"FIXED"}"#))),
+            ("NUMBER(38,0)".to_string(), true)
+        );
+        assert_eq!(
+            read_snowflake_column_type(Some(&json!(r#"{"type":"BOOLEAN"}"#))),
+            ("BOOLEAN".to_string(), true)
+        );
+        assert_eq!(
+            read_snowflake_table_kind(&serde_json::from_value(json!({"kind": "TABLE"}))?),
+            Some("Table")
+        );
+
+        // Full happy-path catalog session covering read, read_lineage, read_spend, read_aggregate, close.
+        let mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            let body = match &req.body {
+                Some(ou_security_connectors::transport::HttpBody::Text(s)) => s.as_str(),
+                _ => "",
+            };
+            if body.contains("SHOW SCHEMAS") {
+                Ok(sf_rows(&["name"], vec![vec!["PUBLIC"]]))
+            } else if body.contains("SHOW TABLES") {
+                Ok(sf_rows(
+                    &["schema_name", "name", "kind", "rows", "bytes"],
+                    vec![
+                        vec!["PUBLIC", "ORDERS", "TABLE", "100", "4096"],
+                        vec!["INFORMATION_SCHEMA", "SKIP", "TABLE", "1", "1"],
+                    ],
+                ))
+            } else if body.contains("SHOW VIEWS") {
+                Ok(sf_rows(
+                    &["schema_name", "name", "is_materialized"],
+                    vec![
+                        vec!["PUBLIC", "ORDERS_V", "false"],
+                        vec!["PUBLIC", "ORDERS_MV", "true"],
+                    ],
+                ))
+            } else if body.contains("SHOW COLUMNS") {
+                Ok(sf_rows(
+                    &["table_name", "column_name", "data_type"],
+                    vec![vec!["ORDERS", "ID", r#"{"type":"FIXED","nullable":false}"#]],
+                ))
+            } else if body.contains("OBJECT_DEPENDENCIES") {
+                Ok(sf_rows(
+                    &[
+                        "upstream_database",
+                        "upstream_schema",
+                        "upstream_table",
+                        "downstream_schema",
+                        "downstream_table",
+                    ],
+                    vec![vec!["ANALYTICS", "PUBLIC", "ORDERS", "PUBLIC", "ORDERS_V"]],
+                ))
+            } else if body.contains("baseSources") {
+                Ok(sf_rows(
+                    &[
+                        "upstream_object",
+                        "upstream_column",
+                        "downstream_object",
+                        "downstream_column",
+                    ],
+                    vec![vec![
+                        "ANALYTICS.PUBLIC.ORDERS",
+                        "ID",
+                        "ANALYTICS.PUBLIC.SUMMARY",
+                        "ORDER_ID",
+                    ]],
+                ))
+            } else if body.contains("ACCESS_HISTORY") && body.contains("QUERY_HISTORY") {
+                Ok(sf_rows(
+                    &["job_key", "object_name"],
+                    vec![vec!["jk-1", "ANALYTICS.PUBLIC.SUMMARY"]],
+                ))
+            } else if body.contains("ACCESS_HISTORY") {
+                Ok(sf_rows(
+                    &[
+                        "upstream_object",
+                        "downstream_object",
+                        "seconds_since_seen",
+                        "seen_by",
+                    ],
+                    vec![vec![
+                        "ANALYTICS.PUBLIC.ORDERS",
+                        "ANALYTICS.PUBLIC.SUMMARY",
+                        "30",
+                        "dbt",
+                    ]],
+                ))
+            } else if body.contains("QUERY_ATTRIBUTION_HISTORY") {
+                Ok(sf_rows(
+                    &[
+                        "job_key",
+                        "query_tag",
+                        "query_type",
+                        "user_name",
+                        "warehouse_name",
+                        "runs",
+                        "failed_runs",
+                        "credits",
+                        "seconds_since_last_run",
+                    ],
+                    vec![vec![
+                        "jk-1", "etl", "INSERT", "dbt", "WH1", "5", "0", "1.25", "40",
+                    ]],
+                ))
+            } else {
+                Ok(sf_rows(&["cnt"], vec![vec!["7"]]))
+            }
+        });
+
+        let mut catalog = SnowflakeCatalog::open(&conn_json, mock)
+            .await
+            .map_err(EngineError::into_message)?;
+        let opts = TableHealthCollectOptions {
+            query_history_lookback_in_seconds: 3600,
+            ..TableHealthCollectOptions::new()
+        };
+        let cat_read = catalog
+            .read(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(cat_read.tables.len(), 3);
+        assert_eq!(cat_read.columns.len(), 1);
+        let lin = catalog
+            .read_lineage(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(lin.edges.len(), 2);
+        let spend = catalog
+            .read_spend(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(spend.is_read);
+        assert_eq!(spend.jobs.len(), 1);
+        let agg = catalog
+            .read_aggregate("SELECT COUNT(*) AS cnt FROM PUBLIC.ORDERS", &[], None)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(agg.len(), 1);
+
+        // Zero lookback early returns & non-JSON error warnings path.
+        let zero_opts = TableHealthCollectOptions {
+            query_history_lookback_in_seconds: 0,
+            ..TableHealthCollectOptions::new()
+        };
+        assert!(catalog
+            .read_lineage(&zero_opts)
+            .await
+            .map_err(EngineError::into_message)?
+            .edges
+            .is_empty());
+        assert!(catalog
+            .read_spend(&zero_opts)
+            .await
+            .map_err(EngineError::into_message)?
+            .jobs
+            .is_empty());
+        Box::new(catalog).close().await;
+
+        // Error-warning paths: SHOW VIEWS fails, SHOW COLUMNS fails, attribution fails -> falls back to QUERY_HISTORY.
+        let warn_mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            let body = match &req.body {
+                Some(ou_security_connectors::transport::HttpBody::Text(s)) => s.as_str(),
+                _ => "",
+            };
+            if body.contains("SHOW SCHEMAS") {
+                Ok(sf_rows(&["name"], vec![vec!["PUBLIC"]]))
+            } else if body.contains("SHOW TABLES") {
+                Ok(sf_rows(
+                    &["schema_name", "name", "kind"],
+                    vec![vec!["PUBLIC", "T1", "TABLE"]],
+                ))
+            } else if body.contains("QUERY_ATTRIBUTION_HISTORY") {
+                Ok(HttpResponse::new(
+                    500,
+                    "plain text failure",
+                    BTreeMap::new(),
+                ))
+            } else if body.contains("QUERY_HISTORY") && !body.contains("ACCESS_HISTORY") {
+                Ok(sf_rows(&["job_key", "runs"], vec![vec!["jk-2", "2"]]))
+            } else {
+                Ok(HttpResponse::new(403, "denied", BTreeMap::new()))
+            }
+        });
+        let mut warn_cat = SnowflakeCatalog::open(&conn_json, warn_mock)
+            .await
+            .map_err(EngineError::into_message)?;
+        warn_cat.api.retry = warn_cat.api.retry.without_sleep();
+        let warn_read = warn_cat
+            .read(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(warn_read.warnings.len() >= 2);
+        let warn_lin = warn_cat
+            .read_lineage(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(warn_lin.warnings.len() >= 2);
+        let warn_spend = warn_cat
+            .read_spend(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(!warn_spend.warnings.is_empty());
+        Ok(())
+    }
 }

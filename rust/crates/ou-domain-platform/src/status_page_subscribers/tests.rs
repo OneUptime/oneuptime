@@ -1623,6 +1623,19 @@ async fn pg_subscribers_full_lifecycle_and_routes_work_against_live_pg(
         in_mem.oauth_provider.clone(),
         in_mem.health_probe.clone(),
     ));
+    // Foreign statusPageResources rejected by live PG store (routes.rs:246-249).
+    assert!(subscribe(
+        State(Arc::clone(&state)),
+        RequestHeaders::anonymous(HeaderMap::new()),
+        Path(page_id.to_string()),
+        Json(json!({
+            "subscriberEmail": "badres@example.test",
+            "isSubscribedToAllResources": false,
+            "statusPageResources": [Uuid::new_v4().to_string()]
+        })),
+    )
+    .await
+    .is_err());
     let sub_resp = subscribe(
         State(Arc::clone(&state)),
         RequestHeaders::anonymous(HeaderMap::new()),
@@ -2346,5 +2359,385 @@ async fn subscriber_validation_routes_and_notifier_cover_all_channels_and_unsubs
         .await?;
         assert!(resp.0.is_object());
     }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FailingMailTransport;
+
+#[async_trait]
+impl MailTransport for FailingMailTransport {
+    fn provider_name(&self) -> &'static str {
+        "FailingSMTP"
+    }
+
+    async fn send_mail(&self, _message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        Err(EmailError::Transport("simulated smtp failure".into()))
+    }
+}
+
+#[derive(Debug)]
+struct FailingMailTransports;
+
+#[async_trait]
+impl MailTransports for FailingMailTransports {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(FailingMailTransport))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(FailingMailTransport)
+    }
+}
+
+#[derive(Debug)]
+struct FailingAtomicCache;
+
+#[async_trait]
+impl ou_cache::AtomicCacheBackend for FailingAtomicCache {
+    async fn set_if_absent(
+        &self,
+        _key: &str,
+        _value: String,
+        _ttl: Duration,
+    ) -> Result<bool, ou_cache::CacheError> {
+        Err(ou_cache::CacheError::Backend("cache down".into()))
+    }
+
+    async fn take(&self, _key: &str) -> Result<Option<String>, ou_cache::CacheError> {
+        Err(ou_cache::CacheError::Backend("cache down".into()))
+    }
+
+    async fn delete_if_value(
+        &self,
+        _key: &str,
+        _expected: &str,
+    ) -> Result<bool, ou_cache::CacheError> {
+        Err(ou_cache::CacheError::Backend("cache down".into()))
+    }
+}
+
+#[tokio::test]
+async fn subscriber_routes_cover_default_policy_limits_tokens_and_cache_errors(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mem = Arc::new(crate::state::InMemoryPlatformStore::new());
+    let sp_id = Uuid::new_v4().to_string();
+    let p_id = Uuid::new_v4().to_string();
+
+    // 1. Default policy fallback (no seeded subscriber policy -> falls back to StatusPageRecord).
+    let mut fallback_page = crate::state::StatusPageRecord {
+        id: sp_id.clone(),
+        project_id: p_id.clone(),
+        name: "Fallback Page".into(),
+        page_title: Some("   ".into()),
+        is_public: true,
+        is_archived: true,
+        is_project_blocked: false,
+        ..crate::state::StatusPageRecord::default()
+    };
+    mem.seed_status_page(fallback_page.clone());
+    let base_state = PlatformDomainState::in_memory();
+    let cfg = PlatformConfig {
+        is_billing_enabled: true,
+        ..PlatformConfig::default()
+    };
+    let mut raw_state = PlatformDomainState::with_components(
+        cfg,
+        mem.clone(),
+        base_state.data_source_executor.clone(),
+        base_state.oauth_provider.clone(),
+        base_state.health_probe.clone(),
+    );
+    raw_state.workspace_lock_cache = Arc::new(FailingAtomicCache);
+    let state = Arc::new(raw_state);
+    let anon = || RequestHeaders::anonymous(HeaderMap::new());
+
+    assert!(subscribe(
+        State(Arc::clone(&state)),
+        anon(),
+        Path(sp_id.clone()),
+        Json(json!({ "subscriberEmail": "a@example.test" })),
+    )
+    .await
+    .is_err());
+    fallback_page.is_archived = false;
+    mem.seed_status_page(fallback_page);
+    let manage_ok = manage_subscription(
+        State(Arc::clone(&state)),
+        anon(),
+        Path(sp_id.clone()),
+        Json(json!({ "subscriberEmail": "a@example.test" })),
+    )
+    .await?;
+    assert!(manage_ok.0.is_object());
+
+    // 2. Blocked project, archived page, unpaid subscription, free-plan limit, invalid resource IDs.
+    let base_policy = StatusPageSubscriberPolicy {
+        status_page_id: sp_id.clone(),
+        project_id: p_id.clone(),
+        page_title: "Policy Page".into(),
+        show_subscriber_page_on_status_page: true,
+        is_public_status_page: true,
+        enable_email_subscribers: true,
+        ..StatusPageSubscriberPolicy::default()
+    };
+    for pol in [
+        StatusPageSubscriberPolicy {
+            is_project_blocked: true,
+            ..base_policy.clone()
+        },
+        StatusPageSubscriberPolicy {
+            is_archived: true,
+            ..base_policy.clone()
+        },
+        StatusPageSubscriberPolicy {
+            is_subscription_unpaid: true,
+            ..base_policy.clone()
+        },
+    ] {
+        mem.seed_subscriber_policy(pol);
+        assert!(subscribe(
+            State(Arc::clone(&state)),
+            anon(),
+            Path(sp_id.clone()),
+            Json(json!({ "subscriberEmail": "blocked@example.test" })),
+        )
+        .await
+        .is_err());
+    }
+    // Free-plan subscriber limit (100 existing project subscribers in store).
+    let other_sp = Uuid::new_v4().to_string();
+    for i in 0..100 {
+        mem.upsert_subscriber_full(StatusPageSubscriberFull::from_record(
+            StatusPageSubscriberRecord {
+                id: Uuid::new_v4().to_string(),
+                status_page_id: other_sp.clone(),
+                project_id: p_id.clone(),
+                subscriber_email: Some(format!("s{i}@example.test")),
+                unsubscribe_token: format!("{i:064x}"),
+                is_confirmed: true,
+                is_unsubscribed: false,
+                subscribed_resource_ids: Vec::new(),
+            },
+        ))
+        .await?;
+    }
+    mem.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        is_free_plan: true,
+        ..base_policy.clone()
+    });
+    assert!(subscribe(
+        State(Arc::clone(&state)),
+        anon(),
+        Path(sp_id.clone()),
+        Json(json!({ "subscriberEmail": "overlimit@example.test" })),
+    )
+    .await
+    .is_err());
+    mem.seed_subscriber_policy(base_policy);
+
+    // 3. Invalid tokens on update_subscription and unsubscribe_with_link + team-added flag + cache dedup fallback.
+    assert!(update_subscription(
+        State(Arc::clone(&state)),
+        HeaderMap::new(),
+        Path((
+            sp_id.clone(),
+            Uuid::new_v4().to_string(),
+            "bad-token".to_string()
+        )),
+        Json(json!({})),
+    )
+    .await
+    .is_err());
+    let bad_unsub = unsubscribe_with_link(
+        State(Arc::clone(&state)),
+        Path((
+            sp_id.clone(),
+            Uuid::new_v4().to_string(),
+            "bad-token".to_string(),
+        )),
+    )
+    .await?;
+    assert_eq!(bad_unsub.status(), axum::http::StatusCode::OK);
+
+    let team_sub_id = Uuid::new_v4().to_string();
+    let tok = "b".repeat(64);
+    let mut team_sub = StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+        id: team_sub_id.clone(),
+        status_page_id: sp_id.clone(),
+        project_id: p_id.clone(),
+        subscriber_email: Some("team-added@example.test".into()),
+        unsubscribe_token: tok.clone(),
+        is_confirmed: true,
+        is_unsubscribed: false,
+        subscribed_resource_ids: Vec::new(),
+    });
+    team_sub.is_added_by_team = true;
+    mem.upsert_subscriber_full(team_sub).await?;
+    let details = get_unsubscribe_link_details(
+        State(Arc::clone(&state)),
+        Path((sp_id.clone(), team_sub_id.clone(), tok.clone())),
+    )
+    .await?;
+    assert_eq!(details.status(), axum::http::StatusCode::OK);
+    let details_bytes = axum::body::to_bytes(details.into_body(), 16_384).await?;
+    let details_json: serde_json::Value = serde_json::from_slice(&details_bytes)?;
+    assert_eq!(details_json["wasAddedByTeam"], json!(true));
+    let unsub =
+        unsubscribe_with_link(State(Arc::clone(&state)), Path((sp_id, team_sub_id, tok))).await?;
+    assert_eq!(unsub.status(), axum::http::StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn subscriber_mod_and_notifier_cover_helper_webhook_and_mail_failure_branches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let sp_id = Uuid::new_v4().to_string();
+    let p_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+
+    assert!(SubscriberMessageKind::ManageLink
+        .client_refusal()
+        .contains("Too many links"));
+    assert_eq!(
+        SubscriberRateLimitChannel::TextMessage.contact_name(),
+        "this phone number"
+    );
+    assert!(SubscriberRateLimitContact::for_email("not-a-valid-mailbox").is_err());
+    let permit = super::SubscriberRateLimitPermit {
+        contact_key: Some(("k".into(), 60_000)),
+    };
+    permit.give_back(&FailingRateLimitStore).await;
+    assert_eq!(
+        default_email_subject(SubscriberNotificationKind::Subscribed),
+        "You have been subscribed to {{statusPageName}}"
+    );
+
+    for title in [
+        "\nsecond line",
+        "https://status.example.test",
+        "mailto:a@b.test",
+        "Acme Status\nLine 2",
+    ] {
+        let msg = SubscriberNotificationMessage {
+            kind: SubscriberNotificationKind::Subscribed,
+            project_id: p_id.clone(),
+            status_page_id: sp_id.clone(),
+            subscriber_id: "sub-1".into(),
+            page_title: title.into(),
+            channel: "sms".into(),
+            destination: "+15551234567".into(),
+            action_url: "https://status.example.test/manage".into(),
+            unsubscribe_url: "https://status.example.test/unsub".into(),
+            language: None,
+            status_page_url: "https://status.example.test".into(),
+            logo_url: None,
+            is_public_status_page: true,
+            smtp_config_id: None,
+            call_sms_config_id: None,
+            footer_text: None,
+            template: None,
+            is_added_by_team: false,
+        };
+        assert!(!subscriber_sms_text(&msg).is_empty());
+        assert!(subscriber_chat_message(&msg).is_some());
+    }
+
+    // post_subscriber_webhook error paths.
+    let strict = SsrfPolicy::default();
+    assert!(post_subscriber_webhook(&strict, "not a url", &json!({}))
+        .await
+        .is_err());
+    assert!(
+        post_subscriber_webhook(&strict, "ftp://example.com/hook", &json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        post_subscriber_webhook(&strict, "http://127.0.0.1/hook", &json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        post_subscriber_webhook(&strict, "https://no-such-r2-t3.invalid/hook", &json!({}))
+            .await
+            .is_err()
+    );
+
+    let mut env_map = std::collections::BTreeMap::new();
+    env_map.insert("INTERNAL_SMTP_EMAIL".into(), "noreply@example.test".into());
+    env_map.insert("INTERNAL_SMTP_HOST".into(), "smtp.example.test".into());
+    env_map.insert("INTERNAL_SMTP_PORT".into(), "587".into());
+    let email_store = Arc::new(CapturingStore::default());
+    let mail = Arc::new(MailService::new(
+        email_store,
+        Arc::new(FailingMailTransports),
+        ou_notifications::email_settings::read_server_email_environment(&env_map),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    ));
+    let notifier = LiveSubscriberNotifier::with_mail_service(mail);
+
+    for (channel, kind) in [
+        ("slack", SubscriberNotificationKind::Confirmation),
+        ("microsoft-teams", SubscriberNotificationKind::Confirmation),
+        ("webhook", SubscriberNotificationKind::Confirmation),
+        ("slack", SubscriberNotificationKind::Subscribed),
+        ("microsoft-teams", SubscriberNotificationKind::Subscribed),
+        ("webhook", SubscriberNotificationKind::Subscribed),
+        ("email", SubscriberNotificationKind::Subscribed),
+    ] {
+        notifier
+            .deliver(SubscriberNotificationMessage {
+                kind,
+                project_id: p_id.clone(),
+                status_page_id: sp_id.clone(),
+                subscriber_id: "sub-w".into(),
+                page_title: "Acme".into(),
+                channel: channel.into(),
+                destination: if channel == "email" {
+                    "user@example.test".into()
+                } else {
+                    "http://127.0.0.1:1/blocked".into()
+                },
+                action_url: "https://status.example.test/manage".into(),
+                unsubscribe_url: "https://status.example.test/unsub".into(),
+                language: None,
+                status_page_url: "https://status.example.test".into(),
+                logo_url: None,
+                is_public_status_page: true,
+                smtp_config_id: None,
+                call_sms_config_id: None,
+                footer_text: None,
+                template: None,
+                is_added_by_team: false,
+            })
+            .await;
+    }
+
+    notifier
+        .send_team_notice(TeamUnsubscribeNotice {
+            project_id: p_id,
+            status_page_id: sp_id,
+            subscriber_id: "sub-w".into(),
+            status_page_name: "Acme".into(),
+            channel: "Email".into(),
+            contact: "user@example.test".into(),
+            source: "unsubscribe-link".into(),
+            recipients: vec![NoticeRecipient {
+                user_id: Uuid::new_v4().to_string(),
+                email: "owner@example.test".into(),
+            }],
+            unsubscribed_at: now,
+            added_by_name: None,
+            added_at: None,
+            subscriber_list_url: "https://oneuptime.com/subs".into(),
+        })
+        .await;
+
     Ok(())
 }

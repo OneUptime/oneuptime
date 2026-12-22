@@ -788,3 +788,107 @@ pub fn resolve_hidden_template_answers(
     };
     get_form_template_answers(&tpl.answers, answered_by_template)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_form_builder_options_and_template_visibility_cover_edge_branches() {
+        let recs = vec![
+            FormRecordOption {
+                id: "11111111-1111-1111-1111-111111111111".to_string(),
+                name: "Allowed".to_string(),
+                color: Some("#00ff00".to_string()),
+            },
+            FormRecordOption {
+                id: "22222222-2222-2222-2222-222222222222".to_string(),
+                name: "FilteredOut".to_string(),
+                color: None,
+            },
+        ];
+        assert!(to_record_options(&recs, &[], true).is_empty());
+        let filtered = to_record_options(
+            &recs,
+            &["11111111-1111-1111-1111-111111111111".to_string()],
+            true,
+        );
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].label, "Allowed");
+
+        assert_eq!(
+            question_asked_for_template(false, true, true, Some("Hidden")),
+            (true, true)
+        );
+        assert_eq!(
+            question_asked_for_template(false, false, false, Some("Required")),
+            (true, true)
+        );
+        assert_eq!(
+            question_asked_for_template(true, false, false, Some("Optional")),
+            (true, false)
+        );
+        assert_eq!(
+            question_asked_for_template(true, false, false, Some("Hidden")),
+            (false, false)
+        );
+        assert_eq!(
+            question_asked_for_template(true, true, false, None),
+            (false, false)
+        );
+
+        // Build form with mixed string/object/invalid options + template hiding/making optional + branding logo/favicon.
+        let form = FormRecord {
+            id: "33333333-3333-3333-3333-333333333333".to_string(),
+            project_id: "44444444-4444-4444-4444-444444444444".to_string(),
+            share_key: "sk-1".to_string(),
+            title: "Support".to_string(),
+            description: "Desc".to_string(),
+            fields: vec![
+                json!({
+                    "id": "f-select",
+                    "source": "Question",
+                    "label": "Priority",
+                    "type": "Dropdown",
+                    "isRequired": true,
+                    "dropdownOptions": r#"["Low", {"value": "high", "label": "High"}, 123]"#
+                }),
+                json!({
+                    "id": "f-hidden",
+                    "source": "Question",
+                    "label": "Internal",
+                    "type": "ShortText",
+                    "isHidden": false
+                }),
+            ],
+            templates: Some(json!([
+                {
+                    "id": "tpl-1",
+                    "name": "Quick Report",
+                    "fieldSettings": {
+                        "f-select": "Optional",
+                        "f-hidden": "Hidden"
+                    },
+                    "answers": {
+                        "f-hidden": "auto-val"
+                    }
+                }
+            ])),
+            branding_logo: Some(("image/png".to_string(), vec![1u8, 2, 3])),
+            branding_favicon: Some(("image/x-icon".to_string(), vec![4u8, 5])),
+            logo_alt_text: Some("Acme Logo".to_string()),
+            enable_follow_ups: true,
+            ..FormRecord::default()
+        };
+        let built = build_public_form(&form, &FormBuildInputs::default(), false);
+        let q_for_tpl = get_form_questions_for_template(&built, Some("tpl-1"));
+        assert_eq!(q_for_tpl.asked.len(), 1);
+        assert!(!q_for_tpl.asked[0].is_required);
+        assert_eq!(q_for_tpl.answered_by_template.len(), 1);
+        let hidden_ans =
+            resolve_hidden_template_answers(&built, Some("tpl-1"), &q_for_tpl.answered_by_template);
+        assert_eq!(hidden_ans.get("f-hidden"), Some(&json!("auto-val")));
+        assert!(resolve_hidden_template_answers(&built, None, &[]).is_empty());
+        assert!(resolve_hidden_template_answers(&built, Some("missing"), &[]).is_empty());
+    }
+}

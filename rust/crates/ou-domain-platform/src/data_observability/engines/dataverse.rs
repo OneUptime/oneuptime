@@ -2273,4 +2273,242 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn dataverse_catalog_covers_open_fallback_throttles_due_errors_and_sql_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let conn_json = json!({
+            "url": "https://org.crm.dynamics.com",
+            "tenantId": "11111111-1111-1111-1111-111111111111",
+            "clientId": "22222222-2222-2222-2222-222222222222",
+            "clientSecret": "test-secret",
+        })
+        .to_string();
+
+        // 1. DataverseCatalog::open + Debug + single waiting table message + unknown_names > 20 ellipsis + zero-lookback (no columns).
+        let open_transport: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                Ok(answer(
+                    200,
+                    &json!({"access_token": "tok", "expires_in": 3600}),
+                ))
+            } else if req.url.contains("EntityDefinitions") {
+                Ok(answer(
+                    200,
+                    &json!({"value": [
+                        {"LogicalName": "account", "EntitySetName": "accounts", "TableType": "Standard", "IsCustomEntity": false}
+                    ]}),
+                ))
+            } else if req.url.contains("RetrieveTotalRecordCount") {
+                Ok(answer(
+                    403,
+                    &json!({"error": {"message": "row count forbidden"}}),
+                ))
+            } else {
+                Ok(answer(
+                    403,
+                    &json!({"error": {"message": "change forbidden"}}),
+                ))
+            }
+        });
+        let mut cat = DataverseCatalog::open(
+            &conn_json,
+            ApprovedHosts::default(),
+            Arc::clone(&open_transport),
+        )
+        .await
+        .map_err(EngineError::into_message)?;
+        assert!(format!("{cat:?}").contains("org.crm.dynamics.com"));
+        let mut opts_many = TableHealthCollectOptions::new();
+        opts_many.query_history_lookback_in_seconds = 0;
+        opts_many.watched_tables = (1..=22).map(|i| format!("missing_tbl_{i}")).collect();
+        let fp = cat.compute_fingerprint(
+            &[json!({"LogicalName": "account", "EntitySetName": "accounts"})],
+            &opts_many.watched_tables,
+        );
+        opts_many.skipped_tables = Some(SkippedTables {
+            fingerprint: fp,
+            tables: vec![SkippedTable {
+                table: "account".to_string(),
+                read: SkippedTableRead::RowCount,
+                reason: "prev".to_string(),
+                since: "2020-01-01T00:00:00Z".to_string(),
+                next_try_at: "2099-01-01T00:00:00Z".to_string(),
+                refusals: 1,
+            }],
+        });
+        let r = cat
+            .read(&opts_many)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(r.warnings.iter().any(|w| w.contains(", ...")));
+        assert!(r
+            .warnings
+            .iter()
+            .any(|w| w.contains("1 table Dataverse refused before")));
+
+        // 2. list_definitions server-side 500 -> read_table_definitions throttled (429) & empty definitions error.
+        let base_conn = read_dataverse_connection(&conn_json).map_err(EngineError::into_message)?;
+        let empty_500_transport: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                Ok(answer(
+                    200,
+                    &json!({"access_token": "tok", "expires_in": 3600}),
+                ))
+            } else if req.url.contains("$filter=") {
+                Ok(answer(200, &json!({"value": []})))
+            } else {
+                Ok(answer(
+                    500,
+                    &json!({"error": {"message": "server exploded"}}),
+                ))
+            }
+        });
+        let mut cat_empty = DataverseCatalog::from_api(
+            DataverseApi::new(base_conn.clone(), Arc::clone(&empty_500_transport)).without_sleep(),
+            ApprovedHosts::default(),
+            empty_500_transport,
+        );
+        assert!(cat_empty
+            .read(&TableHealthCollectOptions::new())
+            .await
+            .is_err());
+
+        // 3. list_definitions server-side 500 -> partial named definitions with 429 throttle + column due-retry error.
+        let filter_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let filter_calls_ref = Arc::clone(&filter_calls);
+        let throttle_500_transport: Arc<dyn ConnectorTransport> = FakeApi::new(move |req, _| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                Ok(answer(
+                    200,
+                    &json!({"access_token": "tok", "expires_in": 3600}),
+                ))
+            } else if req.url.contains("$filter=") {
+                let n = filter_calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == 0 {
+                    Ok(answer(
+                        200,
+                        &json!({"value": [
+                            {"LogicalName": "account", "EntitySetName": "accounts", "TableType": "Standard", "IsCustomEntity": false}
+                        ]}),
+                    ))
+                } else {
+                    Ok(with_header(
+                        answer(429, &json!({"error": {"message": "too many requests"}})),
+                        "retry-after",
+                        "1",
+                    ))
+                }
+            } else if req.url.contains("EntityDefinitions") {
+                Ok(answer(
+                    500,
+                    &json!({"error": {"message": "list all failed"}}),
+                ))
+            } else {
+                Ok(answer(200, &json!({"value": []})))
+            }
+        });
+        let mut cat_th = DataverseCatalog::from_api(
+            DataverseApi::new(base_conn.clone(), Arc::clone(&throttle_500_transport))
+                .without_sleep(),
+            ApprovedHosts::default(),
+            throttle_500_transport,
+        );
+        let th_read = cat_th
+            .read(&TableHealthCollectOptions::new())
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(th_read.is_table_list_partial);
+
+        // 4. Column read error on due retry & batch error.
+        let col_err_transport: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                Ok(answer(
+                    200,
+                    &json!({"access_token": "tok", "expires_in": 3600}),
+                ))
+            } else if req.url.contains("$expand") {
+                if req.url.contains("account") {
+                    Ok(answer(
+                        401,
+                        &json!({"error": {"message": "col due unauthorized"}}),
+                    ))
+                } else {
+                    Ok(answer(200, &json!({"value": []})))
+                }
+            } else if req.url.contains("EntityDefinitions") {
+                Ok(answer(
+                    200,
+                    &json!({"value": [
+                        {"LogicalName": "account", "EntitySetName": "accounts", "TableType": "Standard", "IsCustomEntity": false},
+                        {"LogicalName": "contact", "EntitySetName": "contacts", "TableType": "Standard", "IsCustomEntity": false}
+                    ]}),
+                ))
+            } else if req.url.contains("RetrieveTotalRecordCount") {
+                Ok(answer(
+                    200,
+                    &json!({"EntityRecordCountCollection": {"Keys": ["account"], "Values": [1]}}),
+                ))
+            } else {
+                Ok(answer(200, &json!({"value": []})))
+            }
+        });
+        let mut cat_col_err = DataverseCatalog::from_api(
+            DataverseApi::new(base_conn, Arc::clone(&col_err_transport)).without_sleep(),
+            ApprovedHosts::default(),
+            col_err_transport,
+        );
+        let fp2 = cat_col_err.compute_fingerprint(
+            &[
+                json!({"LogicalName": "account", "EntitySetName": "accounts"}),
+                json!({"LogicalName": "contact", "EntitySetName": "contacts"}),
+            ],
+            &[],
+        );
+        let mut opts_due_err = TableHealthCollectOptions::new();
+        opts_due_err.query_history_lookback_in_seconds = 3600;
+        opts_due_err.skipped_tables = Some(SkippedTables {
+            fingerprint: fp2,
+            tables: vec![SkippedTable {
+                table: "account".to_string(),
+                read: SkippedTableRead::Columns,
+                reason: "prev".to_string(),
+                since: "2020-01-01T00:00:00Z".to_string(),
+                next_try_at: "2020-01-02T00:00:00Z".to_string(),
+                refusals: 1,
+            }],
+        });
+        let r_col = cat_col_err
+            .read(&opts_due_err)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(r_col
+            .warnings
+            .iter()
+            .any(|w| w.contains("Columns were not read")));
+
+        // 5. read_aggregate connecting to a closed local port exercises open_sql error path & close.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let closed_port = listener.local_addr()?.port();
+        drop(listener);
+        let sql_conn_json = json!({
+            "url": format!("https://org.crm.dynamics.com:{closed_port}"),
+            "tenantId": "11111111-1111-1111-1111-111111111111",
+            "clientId": "22222222-2222-2222-2222-222222222222",
+            "clientSecret": "test-secret",
+        })
+        .to_string();
+        let mut approved = ApprovedHosts::default();
+        approved.approve(
+            "org.crm.dynamics.com",
+            vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+        );
+        let mut sql_cat = DataverseCatalog::open(&sql_conn_json, approved, open_transport)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(sql_cat.read_aggregate("SELECT 1", &[], None).await.is_err());
+        Box::new(sql_cat).close().await;
+
+        Ok(())
+    }
 }

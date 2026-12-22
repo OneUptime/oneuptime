@@ -913,3 +913,18 @@ pub fn load_glossaries_from_content_root(
     }
     out
 }
+
+#[cfg(test)]
+mod placeholders_coverage_tests {
+    use super::*;
+
+    #[test]
+    fn non_assignable_permissions_and_version_resolution_are_covered() {
+        assert!(!is_role_permission_key("Public"));
+        assert!(!is_role_permission_key("MasterAdmin"));
+        assert!(is_role_permission_key("ProjectOwner"));
+        assert!(!is_role_permission_key("ReadIncident"));
+        let ver = resolve_runtime_app_version();
+        assert!(!ver.is_empty());
+    }
+}

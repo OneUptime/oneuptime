@@ -2197,4 +2197,319 @@ mod tests {
             .await;
         let _ = json!({});
     }
+
+    #[tokio::test]
+    async fn health_coordinator_config_and_in_memory_store_paths_are_covered(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. ServerSettings Debug redacts secrets.
+        let settings = ServerSettings {
+            host: "status.example.test".to_string(),
+            http_protocol: "https".to_string(),
+            encryption_secret: "top-secret-enc".to_string(),
+            token_signing_key: "top-secret-jwt".to_string(),
+            issues_free_custom_domain_certificates: true,
+        };
+        let dbg = format!("{settings:?}");
+        assert!(dbg.contains("status.example.test"));
+        assert!(!dbg.contains("top-secret-enc"));
+        assert!(!dbg.contains("top-secret-jwt"));
+
+        // 2. PlatformConfig helpers & plan resolution.
+        let plan = SubscriptionPlan {
+            name: "Growth".to_string(),
+            monthly_plan_id: "price_growth_m".to_string(),
+            yearly_plan_id: "price_growth_y".to_string(),
+        };
+        let cfg = PlatformConfig::default().with_subscription_plans(vec![plan]);
+        assert_eq!(
+            cfg.resolve_plan_type(Some("price_growth_m")),
+            Some(PlanType::Growth)
+        );
+        assert_eq!(
+            cfg.resolve_plan_type(Some("price_growth_y")),
+            Some(PlanType::Growth)
+        );
+        assert_eq!(cfg.resolve_plan_type(Some("Scale")), Some(PlanType::Scale));
+        assert_eq!(cfg.resolve_plan_type(None), None);
+        assert!(!cfg.is_shutting_down());
+        assert!(!cfg.is_calendar_feed_disabled());
+
+        // 3. HealthCheckCoordinator single-flight + TTL cache hit/miss/expiry/invalidate.
+        let mut coord = HealthCheckCoordinator::default();
+        let now = Utc::now();
+        assert!(coord.get_cached("db", now).is_none());
+        let leader = coord.join_or_start("db").map_err(|_| "expected leader")?;
+        assert!(coord.join_or_start("db").is_err());
+        drop(leader);
+        coord.finish("db", CachedHealthOutcome::Ok, now, 5000, true);
+        assert!(coord.get_cached("db", now + Duration::seconds(1)).is_some());
+        assert!(coord
+            .get_cached("db", now + Duration::seconds(10))
+            .is_none());
+        coord.finish(
+            "db",
+            CachedHealthOutcome::Err {
+                status: 503,
+                message: "down".to_string(),
+            },
+            now,
+            5000,
+            true,
+        );
+        coord.finish("db", CachedHealthOutcome::Ok, now, 5000, false);
+        assert!(coord.get_cached("db", now).is_none());
+        coord.invalidate("db");
+
+        // 4. InMemoryPlatformStore seeders & calendar/maintenance/form-session/short-link/inventory reads.
+        let store = InMemoryPlatformStore::new();
+        let proj_uuid = uuid::Uuid::new_v4();
+        let sched_uuid = uuid::Uuid::new_v4();
+        let proj = proj_uuid.to_string();
+        let user_id = uuid::Uuid::new_v4().to_string();
+        let sched_id = sched_uuid.to_string();
+        let sp_id = uuid::Uuid::new_v4().to_string();
+        let form_id = uuid::Uuid::new_v4().to_string();
+
+        store.seed_project_name(&proj, "Acme Ops");
+        assert_eq!(
+            store.read_project_name(&proj).await?.as_deref(),
+            Some("Acme Ops")
+        );
+
+        store.seed_status_page(StatusPageRecord {
+            id: sp_id.clone(),
+            project_id: proj.clone(),
+            name: "Acme Status".to_string(),
+            ..StatusPageRecord::default()
+        });
+        store.seed_status_page_notice_recipients(
+            &sp_id,
+            vec![NoticeRecipient {
+                user_id: user_id.clone(),
+                email: "owner@acme.test".to_string(),
+            }],
+        );
+        let recips = store
+            .find_status_page_notice_recipients(&sp_id, None)
+            .await?;
+        assert_eq!(recips.len(), 1);
+
+        store.seed_form_private_user_session(FormPrivateUserSessionRecord {
+            session_id: "sess-1".to_string(),
+            form_id: form_id.clone(),
+            private_user_id: user_id.clone(),
+            email: "reader@acme.test".to_string(),
+            is_revoked: false,
+            refresh_token_expires_at: now + Duration::hours(1),
+            is_login_code: false,
+            is_sso_session: false,
+        });
+        let found_sess = store
+            .find_active_form_private_user_session(&form_id, "sess-1", &user_id, false, now)
+            .await?;
+        assert!(found_sess.is_some());
+
+        store.seed_data_source(DataSourceRecord {
+            id: "ds-1".to_string(),
+            project_id: proj.clone(),
+            name: "Prom".to_string(),
+            data_source_type: "Prometheus".to_string(),
+            endpoint: "http://127.0.0.1:9090".to_string(),
+            ..DataSourceRecord::default()
+        });
+        assert!(store.get_data_source(&proj, "ds-1").await?.is_some());
+
+        store.seed_short_link(ShortLinkRecord {
+            id: "sl-1".to_string(),
+            short_id: "abc".to_string(),
+            link: "https://oneuptime.com/x".to_string(),
+            created_at: now,
+        });
+        assert!(store.find_short_link("abc").await?.is_some());
+        store.delete_short_link("abc").await?;
+        assert!(store.find_short_link("abc").await?.is_none());
+
+        store.seed_inventory_item(TopologyInventoryItemRecord {
+            id: "inv-1".to_string(),
+            project_id: proj.clone(),
+            entity_key: "svc:api".to_string(),
+            ..TopologyInventoryItemRecord::default()
+        });
+        store.seed_inventory_relationship(TopologyInventoryRelationshipRecord {
+            id: "rel-1".to_string(),
+            project_id: proj.clone(),
+            from_entity_key: "svc:api".to_string(),
+            to_entity_key: "db:pg".to_string(),
+            ..TopologyInventoryRelationshipRecord::default()
+        });
+
+        let feed = CalendarFeedRecord {
+            id: "feed-1".to_string(),
+            project_id: proj.clone(),
+            kind: CalendarFeedKind::OnCallSchedule,
+            schedule_id: Some(sched_id.clone()),
+            user_id: Some(user_id.clone()),
+            calendar_name: "Primary".to_string(),
+            is_enabled: true,
+            plan_enabled: true,
+            owner_is_project_member: true,
+            include_covering_shifts: true,
+            include_coverage_gaps: true,
+            minimum_gap_minutes: 60,
+            rotate_when_member_leaves: false,
+            encrypted_token: String::new(),
+            token_hash: "hash-1".to_string(),
+            token_hint: "hint".to_string(),
+            rotated_at: now,
+            previous_token_hash: None,
+            previous_token_expires_at: None,
+            past_days: 2,
+            future_days: 30,
+            refresh_interval: "PT1H".to_string(),
+            last_modified: now,
+            fetch_count: 0,
+            last_fetched_at: None,
+            last_fetched_client: None,
+            last_render_truncated: false,
+            simulate_render_error: false,
+            simulate_render_delay_ms: 0,
+        };
+        store.upsert_calendar_feed(feed.clone()).await?;
+        assert!(store
+            .find_calendar_feed_by_scope(
+                CalendarFeedKind::OnCallSchedule,
+                &proj,
+                Some(&user_id),
+                Some(&sched_id),
+            )
+            .await?
+            .is_some());
+
+        let segs = crate::oncall_calendar_feed::ScheduleSegments {
+            schedule_id: sched_id.clone(),
+            schedule_name: "Primary".to_string(),
+            schedule_timezone: Some("UTC".to_string()),
+            project_id: proj.clone(),
+            shift_config_version: 1,
+            last_modified_at: now,
+            truncated: false,
+            shifts: vec![
+                ou_domain_incidents::policy_runs::shift_materializer::MaterializedShift {
+                    project_id: proj_uuid,
+                    schedule_id: sched_uuid,
+                    schedule_name: "Primary".to_string(),
+                    schedule_timezone: Some("UTC".to_string()),
+                    user_id: user_id.clone(),
+                    user_name: "On Call".to_string(),
+                    start: now - Duration::hours(1),
+                    end: now + Duration::hours(1),
+                    layer_id: Some("l1".to_string()),
+                    layer_name: Some("Layer 1".to_string()),
+                    override_of: None,
+                    policy_variant_of: None,
+                    policies: Vec::new(),
+                    last_modified_at: now,
+                    shift_config_version: 1,
+                },
+            ],
+            envelope: Vec::new(),
+            envelope_truncated: false,
+        };
+        store.seed_calendar_schedule(&proj, segs);
+        let user_scheds = store
+            .list_user_shift_schedules(
+                &user_id,
+                std::slice::from_ref(&proj),
+                now - Duration::hours(2),
+                now + Duration::hours(2),
+            )
+            .await?;
+        assert_eq!(user_scheds.len(), 1);
+
+        let facts = store
+            .read_calendar_feed_facts(
+                &feed,
+                Some(&sched_id),
+                now - Duration::hours(2),
+                now + Duration::hours(2),
+            )
+            .await?;
+        assert_eq!(facts.schedules.len(), 1);
+
+        let mat = store
+            .materialize_calendar_schedules(
+                &proj,
+                &[
+                    facts.schedules[0].clone(),
+                    CalendarFeedSchedule {
+                        id: "missing-sched".to_string(),
+                        name: "Empty".to_string(),
+                        timezone: Some("UTC".to_string()),
+                        shift_config_version: 1,
+                    },
+                ],
+                now - Duration::hours(2),
+                now + Duration::hours(2),
+                now,
+            )
+            .await?;
+        assert_eq!(mat.len(), 2);
+        assert_eq!(store.calendar_materializations(), 1);
+
+        // Maintenance calendar: first fallback from maintenances, then seeded.
+        store.seed_scheduled_maintenance(ScheduledMaintenanceRecord {
+            id: "m-1".to_string(),
+            project_id: proj.clone(),
+            title: "DB Upgrade".to_string(),
+            description: "Rolling".to_string(),
+            starts_at: now,
+            ends_at: now + Duration::hours(1),
+            updated_at: now,
+            current_state_name: "Scheduled".to_string(),
+            status_page_ids: vec![sp_id.clone()],
+            ..ScheduledMaintenanceRecord::default()
+        });
+        let cal_fb = store
+            .read_team_maintenance_calendar(
+                &proj,
+                now - Duration::hours(1),
+                now + Duration::hours(2),
+            )
+            .await?;
+        assert_eq!(cal_fb.events.len(), 1);
+
+        store.seed_team_maintenance_calendar(
+            &proj,
+            crate::maintenance_calendar::TeamMaintenanceCalendarData {
+                project_name: "Seeded Name".to_string(),
+                events: vec![crate::maintenance_calendar::TeamMaintenanceCalendarEvent {
+                    id: "ev-1".to_string(),
+                    title: "Seeded Window".to_string(),
+                    description: None,
+                    starts_at: now,
+                    ends_at: Some(now + Duration::hours(1)),
+                    state_name: Some("Scheduled".to_string()),
+                    is_called_off: false,
+                    created_at: Some(now),
+                    updated_at: Some(now),
+                    version: Some(1),
+                    monitors: Vec::new(),
+                    status_pages: Vec::new(),
+                    labels: Vec::new(),
+                }],
+                is_truncated: false,
+            },
+        );
+        let cal_seeded = store
+            .read_team_maintenance_calendar(
+                &proj,
+                now - Duration::hours(1),
+                now + Duration::hours(2),
+            )
+            .await?;
+        assert_eq!(cal_seeded.project_name, "Seeded Name");
+        assert_eq!(cal_seeded.events.len(), 1);
+
+        Ok(())
+    }
 }

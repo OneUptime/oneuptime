@@ -1287,4 +1287,126 @@ mod tests {
             .await
             .is_err());
     }
+
+    #[tokio::test]
+    async fn athena_catalog_open_read_lineage_aggregate_and_iceberg_params_are_covered(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let conn_json = json!({
+            "region": "us-east-1",
+            "database": "analytics",
+            "outputLocation": "s3://bucket/results/",
+            "accessKeyId": "AKIAEXAMPLE",
+            "secretAccessKey": "secret-example",
+        })
+        .to_string();
+
+        // Cover Iceberg metadata_location parameter shapes (string/bool/null/number).
+        for param in [
+            json!({"metadata_location": "s3://b/m.json"}),
+            json!({"metadata_location": true}),
+            json!({"metadata_location": null}),
+            json!({"metadata_location": 1}),
+        ] {
+            let _ = read_glue_table(
+                &json!({
+                    "Name": "iceberg_tbl",
+                    "DatabaseName": "analytics",
+                    "TableType": "EXTERNAL_TABLE",
+                    "Parameters": param,
+                    "StorageDescriptor": {"Columns": [{"Name": "id", "Type": "bigint"}]}
+                }),
+                Utc::now(),
+            );
+        }
+
+        let mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            let target = req
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("x-amz-target"))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("");
+            match target {
+                "AWSGlue.GetDatabase" => {
+                    Ok(answer(200, &json!({"Database": {"Name": "analytics"}})))
+                }
+                "AWSGlue.GetTables" => Ok(answer(
+                    200,
+                    &json!({
+                        "TableList": [
+                            {
+                                "Name": "orders",
+                                "DatabaseName": "analytics",
+                                "TableType": "EXTERNAL_TABLE",
+                                "StorageDescriptor": {
+                                    "Columns": [{"Name": "id", "Type": "bigint"}]
+                                }
+                            },
+                            {
+                                "Name": "orders_view",
+                                "DatabaseName": "analytics",
+                                "TableType": "VIRTUAL_VIEW",
+                                "ViewExpandedText": "SELECT * FROM analytics.orders JOIN other_db.raw_tbl ON 1=1"
+                            },
+                            {"Name": ""}
+                        ]
+                    }),
+                )),
+                "AmazonAthena.StartQueryExecution" => {
+                    Ok(answer(200, &json!({"QueryExecutionId": "q-agg"})))
+                }
+                "AmazonAthena.GetQueryExecution" => Ok(answer(
+                    200,
+                    &json!({"QueryExecution": {"Status": {"State": "SUCCEEDED"}}}),
+                )),
+                "AmazonAthena.GetQueryResults" => Ok(answer(
+                    200,
+                    &json!({
+                        "ResultSet": {
+                            "ResultSetMetadata": {"ColumnInfo": [{"Name": "cnt", "Type": "bigint"}]},
+                            "Rows": [
+                                {"Data": [{"VarCharValue": "cnt"}]},
+                                {"Data": [{"VarCharValue": "9"}]}
+                            ]
+                        }
+                    }),
+                )),
+                _ => Ok(ou_security_connectors::transport::HttpResponse::new(
+                    500,
+                    "plain error text",
+                    std::collections::BTreeMap::new(),
+                )),
+            }
+        });
+
+        let mut cat = AthenaCatalog::open(&conn_json, mock)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(format!("{cat:?}").contains("analytics"));
+        assert_eq!(cat.api.database(), "analytics");
+
+        let opts = TableHealthCollectOptions::new();
+        let read = cat.read(&opts).await.map_err(EngineError::into_message)?;
+        assert_eq!(read.tables.len(), 2);
+        assert_eq!(read.columns.len(), 1);
+        let lin = cat
+            .read_lineage(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(lin.edges.len(), 2);
+        assert!(lin.is_view_lineage_complete);
+        let agg = cat
+            .read_aggregate(
+                "SELECT COUNT(*) AS cnt FROM orders",
+                &[],
+                Some(&CheckLimits {
+                    max_bytes_scanned: Some(10_000),
+                }),
+            )
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(agg.len(), 1);
+        Box::new(cat).close().await;
+        Ok(())
+    }
 }

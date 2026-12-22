@@ -382,3 +382,162 @@ fn ipv6_cidr_matches(ip: Ipv6Addr, network: Ipv6Addr, prefix: u32) -> bool {
     let mask = !0u128 << (128 - prefix);
     (ip_u128 & mask) == (net_u128 & mask)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use ou_base_api::session_token::sign_ordered;
+    use serde_json::json;
+
+    #[test]
+    fn cookie_verifiers_cover_legacy_mismatch_and_invalid_claims(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let key = "test-signing-key-for-pg-resolver";
+        let page_id = Uuid::new_v4();
+        let other_page = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let now_ms = 1_700_000_000_000_i64;
+        let exp = (now_ms / 1000) + 3600;
+
+        let make_headers =
+            |cookie_name: &str, token: &str| -> Result<HeaderMap, Box<dyn std::error::Error>> {
+                let mut h = HeaderMap::new();
+                h.insert(
+                    header::COOKIE,
+                    HeaderValue::from_str(&format!("{cookie_name}={token}"))?,
+                );
+                Ok(h)
+            };
+
+        // Empty statusPageId claim -> None.
+        let tok_empty_page = sign_ordered(
+            key,
+            &[
+                ("statusPageId", json!("")),
+                ("sessionId", json!(session_id.to_string())),
+                ("userId", json!(user_id.to_string())),
+                ("purpose", json!(STATUS_PAGE_SESSION_PURPOSE)),
+                ("exp", json!(exp)),
+            ],
+        );
+        let h = make_headers(&format!("user-token-{page_id}"), &tok_empty_page)?;
+        assert_eq!(
+            verify_status_page_session_cookie(&h, page_id, key, now_ms),
+            None
+        );
+
+        // Legacy token with no `purpose` but valid `sessionId` -> accepted.
+        let tok_legacy = sign_ordered(
+            key,
+            &[
+                ("statusPageId", json!(page_id.to_string())),
+                ("sessionId", json!(session_id.to_string())),
+                ("userId", json!(user_id.to_string())),
+                ("exp", json!(exp)),
+            ],
+        );
+        let h = make_headers(&format!("user-token-{page_id}"), &tok_legacy)?;
+        assert_eq!(
+            verify_status_page_session_cookie(&h, page_id, key, now_ms),
+            Some((session_id, user_id))
+        );
+
+        // Wrong purpose -> None.
+        let tok_bad_purpose = sign_ordered(
+            key,
+            &[
+                ("statusPageId", json!(page_id.to_string())),
+                ("sessionId", json!(session_id.to_string())),
+                ("userId", json!(user_id.to_string())),
+                ("purpose", json!("other")),
+                ("exp", json!(exp)),
+            ],
+        );
+        let h = make_headers(&format!("user-token-{page_id}"), &tok_bad_purpose)?;
+        assert_eq!(
+            verify_status_page_session_cookie(&h, page_id, key, now_ms),
+            None
+        );
+
+        // Mismatched page_id -> None.
+        let tok_other_page = sign_ordered(
+            key,
+            &[
+                ("statusPageId", json!(other_page.to_string())),
+                ("sessionId", json!(session_id.to_string())),
+                ("userId", json!(user_id.to_string())),
+                ("purpose", json!(STATUS_PAGE_SESSION_PURPOSE)),
+                ("exp", json!(exp)),
+            ],
+        );
+        let h = make_headers(&format!("user-token-{page_id}"), &tok_other_page)?;
+        assert_eq!(
+            verify_status_page_session_cookie(&h, page_id, key, now_ms),
+            None
+        );
+
+        // Master password cookie: missing, invalid JWT, non-UUID statusPageId, valid.
+        assert!(!verify_master_password_cookie(
+            &HeaderMap::new(),
+            page_id,
+            key,
+            now_ms
+        ));
+        let mp_name = format!("{STATUS_PAGE_MASTER_PASSWORD_COOKIE_PREFIX}{page_id}");
+        let h_bad_jwt = make_headers(&mp_name, "not-a-jwt")?;
+        assert!(!verify_master_password_cookie(
+            &h_bad_jwt, page_id, key, now_ms
+        ));
+
+        let tok_bad_uuid = sign_ordered(
+            key,
+            &[
+                ("statusPageId", json!("not-a-uuid")),
+                ("type", json!(STATUS_PAGE_MASTER_PASSWORD_TYPE)),
+                ("exp", json!(exp)),
+            ],
+        );
+        let h_bad_uuid = make_headers(&mp_name, &tok_bad_uuid)?;
+        assert!(!verify_master_password_cookie(
+            &h_bad_uuid,
+            page_id,
+            key,
+            now_ms
+        ));
+
+        let tok_ok_mp = sign_ordered(
+            key,
+            &[
+                ("statusPageId", json!(page_id.to_string())),
+                ("type", json!(STATUS_PAGE_MASTER_PASSWORD_TYPE)),
+                ("exp", json!(exp)),
+            ],
+        );
+        let h_ok_mp = make_headers(&mp_name, &tok_ok_mp)?;
+        assert!(verify_master_password_cookie(
+            &h_ok_mp, page_id, key, now_ms
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn ip_whitelist_handles_malformed_cidr_and_ipv6_prefix_zero(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let v6_exact: IpAddr = "2001:db8::1".parse()?;
+        let v6_other: IpAddr = "2001:db8::2".parse()?;
+        let v4: IpAddr = "198.51.100.7".parse()?;
+
+        assert!(is_ip_in_whitelist(
+            v6_exact,
+            "not-a-cidr/abc\n2001:db8::1/0\n"
+        ));
+        assert!(!is_ip_in_whitelist(v6_other, "2001:db8::1/0"));
+        assert!(is_ip_in_whitelist(v6_other, "2001:db8::/64"));
+        assert!(is_ip_in_whitelist(v4, "198.51.100.7/0"));
+        assert!(!is_ip_in_whitelist(v4, "198.51.100.8/0\nnot-an-ip/xyz"));
+        Ok(())
+    }
+}

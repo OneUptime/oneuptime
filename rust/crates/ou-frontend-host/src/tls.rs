@@ -881,6 +881,47 @@ mod tests {
         assert!(certificate_covers_host(&info, "127.0.0.1"));
         let compiled = compile_certified_key(&pair.certificate_pem, &pair.private_key_pem)?;
         assert_eq!(compiled.cert.len(), 1);
+
+        // Unreadable/missing/unterminated private key blocks & malformed DER name/SAN paths.
+        assert!(parse_private_key_pem("no pem blocks here").is_err());
+        assert!(parse_private_key_pem(
+            "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
+        )
+        .is_err());
+        assert!(parse_private_key_pem("-----BEGIN PRIVATE KEY-----\nno-end-line").is_err());
+        assert!(parse_private_key_pem(
+            "-----BEGIN UNKNOWN PRIVATE KEY-----\nAA==\n-----END UNKNOWN PRIVATE KEY-----\n"
+        )
+        .is_err());
+        let (org, cn) = parse_rdn_name(&[0x31, 0x05, 0x30, 0x09, 0x00, 0x00, 0x00]);
+        assert!(org.is_none() && cn.is_none());
+        let mut bad_dns = Vec::new();
+        let mut bad_ips = Vec::new();
+        parse_san_extension(&[0x01, 0x00], &mut bad_dns, &mut bad_ips);
+        parse_san_extension(&[0x30, 0x03, 0x82, 0x05, 0x61], &mut bad_dns, &mut bad_ips);
+        assert!(bad_dns.is_empty() && bad_ips.is_empty());
+
+        // `der_tlv` covers 1-byte (`0x81`) and 3-byte (`0x83`) long length encodings.
+        let med = der_tlv(0x04, &[1u8; 200]);
+        assert_eq!(med[1], 0x81);
+        assert_eq!(med[2], 200);
+        let big = der_tlv(0x04, &vec![2u8; 70_000]);
+        assert_eq!(big[1], 0x83);
+
+        // Empty common name defaults to "localhost" and blank SAN entries are skipped.
+        let fallback_pair = generate_self_signed_with_window(
+            "   ",
+            &["  ", "::1"],
+            now - chrono::Duration::hours(1),
+            now + chrono::Duration::days(1),
+        )?;
+        let fb_blocks = parse_pem_blocks(&fallback_pair.certificate_pem);
+        let fb_der = fb_blocks[0]
+            .1
+            .as_ref()
+            .map_err(|e| TlsError::Certificate(e.to_string()))?;
+        let fb_info = parse_x509_der(fb_der)?;
+        assert!(certificate_covers_host(&fb_info, "::1"));
         Ok(())
     }
 }

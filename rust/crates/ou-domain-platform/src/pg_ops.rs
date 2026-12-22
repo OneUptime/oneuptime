@@ -1477,3 +1477,592 @@ impl PgPlatformStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::PlatformConfig;
+    use chrono::Duration;
+    use serde_json::json;
+
+    fn sample_feed(
+        kind: CalendarFeedKind,
+        project_id: Uuid,
+        user_id: Option<Uuid>,
+        schedule_id: Option<Uuid>,
+        token_hash: &str,
+    ) -> CalendarFeedRecord {
+        let now = Utc::now();
+        CalendarFeedRecord {
+            id: Uuid::new_v4().to_string(),
+            kind,
+            project_id: project_id.to_string(),
+            user_id: user_id.map(|u| u.to_string()),
+            schedule_id: schedule_id.map(|s| s.to_string()),
+            calendar_name: "Test Calendar".to_string(),
+            is_enabled: true,
+            plan_enabled: true,
+            owner_is_project_member: true,
+            include_covering_shifts: true,
+            include_coverage_gaps: true,
+            minimum_gap_minutes: 60,
+            rotate_when_member_leaves: false,
+            encrypted_token: "enc-tok".to_string(),
+            token_hash: token_hash.to_string(),
+            token_hint: "hint".to_string(),
+            rotated_at: now,
+            previous_token_hash: Some(format!("prev-{token_hash}")),
+            previous_token_expires_at: Some(now + Duration::hours(1)),
+            past_days: 2,
+            future_days: 30,
+            refresh_interval: "PT1H".to_string(),
+            last_modified: now,
+            fetch_count: 1,
+            last_fetched_at: Some(now),
+            last_fetched_client: Some("Apple Calendar".to_string()),
+            last_render_truncated: false,
+            simulate_render_error: false,
+            simulate_render_delay_ms: 0,
+        }
+    }
+
+    async fn seed_project_and_user(
+        pool: &sqlx::PgPool,
+        project_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'PgOps Project', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("pgops-{}", project_id.simple()))
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug", "timezone", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'UTC', NOW(), NOW())"#,
+        )
+        .bind(user_id)
+        .bind(format!("user-{}@example.com", user_id.simple()))
+        .bind(format!("u-{}", user_id.simple()))
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, true, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn exercise_data_sources_and_dashboards(
+        pool: &sqlx::PgPool,
+        store: &PgPlatformStore,
+        project_id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let domain_id = Uuid::new_v4();
+        let dashboard_id = Uuid::new_v4();
+        let favicon_id = Uuid::new_v4();
+        let logo_id = Uuid::new_v4();
+
+        assert!(store.pg_get_data_source("bad", "bad").await?.is_none());
+        assert!(store
+            .pg_get_data_source(&project_id.to_string(), &Uuid::new_v4().to_string())
+            .await?
+            .is_none());
+
+        for (idx, (url, host, port)) in [
+            (Some("https://prom.example.com"), None, None),
+            (None, Some("db.example.com"), Some(5432i32)),
+            (None, Some("db-only.example.com"), None),
+            (None, None, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ds_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "DataSource"
+                     ("_id", "version", "projectId", "name", "slug", "dataSourceType",
+                      "url", "databaseHost", "databasePort", "databaseName",
+                      "username", "password", "apiToken", "customHeaders", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, 'PostgreSQL', $5, $6, $7, 'app', 'u', 'p', 't', $8, NOW(), NOW())"#,
+            )
+            .bind(ds_id)
+            .bind(project_id)
+            .bind(format!("DS {idx}"))
+            .bind(format!("ds-{idx}-{}", ds_id.simple()))
+            .bind(url)
+            .bind(host)
+            .bind(port)
+            .bind(json!({"X-Env": "test"}))
+            .execute(pool)
+            .await?;
+            let ds = store
+                .pg_get_data_source(&project_id.to_string(), &ds_id.to_string())
+                .await?
+                .ok_or("expected data source")?;
+            assert_eq!(
+                ds.custom_headers.get("X-Env").map(String::as_str),
+                Some("test")
+            );
+            if idx == 1 {
+                assert_eq!(ds.endpoint, "db.example.com:5432");
+            } else if idx == 2 {
+                assert_eq!(ds.endpoint, "db-only.example.com");
+            } else if idx == 3 {
+                assert!(ds.endpoint.is_empty());
+            }
+        }
+
+        assert!(store.pg_find_dashboard("   ").await?.is_none());
+        assert!(store
+            .pg_find_dashboard(&Uuid::new_v4().to_string())
+            .await?
+            .is_none());
+
+        sqlx::query(
+            r#"INSERT INTO "File" ("_id", "version", "projectId", "name", "slug", "fileType", "file", "isPublic", "createdAt", "updatedAt")
+               VALUES
+                 ($1, 1, $3, 'fav.ico', $4, 'image/x-icon', E'\\x0001', true, NOW(), NOW()),
+                 ($2, 1, $3, 'logo.png', $5, 'image/png', E'\\x8950', true, NOW(), NOW())"#,
+        )
+        .bind(favicon_id)
+        .bind(logo_id)
+        .bind(project_id)
+        .bind(format!("fav-{}", favicon_id.simple()))
+        .bind(format!("logo-{}", logo_id.simple()))
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Dashboard"
+                 ("_id", "version", "projectId", "name", "slug", "dashboardViewConfig",
+                  "isPublicDashboard", "enableMasterPassword", "masterPassword", "masterPasswordSalt",
+                  "faviconFileId", "logoFileId", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Ops Dash', $3, $4, true, true, 'hash-1', 'salt-1', $5, $6, NOW(), NOW())"#,
+        )
+        .bind(dashboard_id)
+        .bind(project_id)
+        .bind(format!("dash-{}", dashboard_id.simple()))
+        .bind(json!({"_type": "DashboardViewConfig", "components": []}))
+        .bind(favicon_id)
+        .bind(logo_id)
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Domain"
+                 ("_id", "version", "projectId", "domain", "slug", "domainVerificationText", "isVerified", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'example.com', $3, 'verify-txt', true, NOW(), NOW())"#,
+        )
+        .bind(domain_id)
+        .bind(project_id)
+        .bind(format!("dom-{}", domain_id.simple()))
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "DashboardDomain"
+                 ("_id", "version", "projectId", "domainId", "dashboardId", "subdomain", "fullDomain", "cnameVerificationToken", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, 'dash', 'dash.example.com', 'cname-tok', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(domain_id)
+        .bind(dashboard_id)
+        .execute(pool)
+        .await?;
+
+        let by_id = store
+            .pg_find_dashboard(&dashboard_id.to_string())
+            .await?
+            .ok_or("expected dashboard by id")?;
+        assert_eq!(
+            by_id.favicon_file_id.as_deref(),
+            Some(favicon_id.to_string().as_str())
+        );
+        assert_eq!(
+            by_id.logo_file_id.as_deref(),
+            Some(logo_id.to_string().as_str())
+        );
+        assert!(by_id.master_password.is_some());
+
+        let by_domain = store
+            .pg_find_dashboard("dash.example.com:443.")
+            .await?
+            .ok_or("expected dashboard by custom domain")?;
+        assert_eq!(by_domain.custom_domain.as_deref(), Some("dash.example.com"));
+
+        store
+            .pg_update_dashboard_master_password(
+                "not-a-uuid",
+                HashedSecret {
+                    hash: "h".to_string(),
+                    salt: None,
+                },
+            )
+            .await?;
+        store
+            .pg_update_dashboard_master_password(
+                &dashboard_id.to_string(),
+                HashedSecret {
+                    hash: "hash-2".to_string(),
+                    salt: Some("salt-2".to_string()),
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn exercise_calendar_feeds_and_shifts(
+        pool: &sqlx::PgPool,
+        store: &PgPlatformStore,
+        project_id: Uuid,
+        user_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let schedule_id = Uuid::new_v4();
+        let layer_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicySchedule"
+                 ("_id", "version", "projectId", "name", "slug", "timezone", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Primary', $3, 'UTC', NOW(), NOW())"#,
+        )
+        .bind(schedule_id)
+        .bind(project_id)
+        .bind(format!("sched-{}", schedule_id.simple()))
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicyScheduleLayer"
+                 ("_id", "version", "projectId", "onCallDutyPolicyScheduleId", "name", "order", "startsAt", "handOffTime", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'Layer 1', 1, $4, $4, NOW(), NOW())"#,
+        )
+        .bind(layer_id)
+        .bind(project_id)
+        .bind(schedule_id)
+        .bind(now - Duration::days(1))
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicyScheduleLayerUser"
+                 ("_id", "version", "projectId", "onCallDutyPolicyScheduleId", "onCallDutyPolicyScheduleLayerId", "order", "userId", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, 1, $5, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(schedule_id)
+        .bind(layer_id)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+
+        let mut bad_feed =
+            sample_feed(CalendarFeedKind::OnCallProject, project_id, None, None, "t");
+        bad_feed.id = "not-uuid".to_string();
+        assert!(store.pg_upsert_calendar_feed(bad_feed).await.is_err());
+        assert!(store
+            .pg_upsert_calendar_feed(sample_feed(
+                CalendarFeedKind::OnCallUser,
+                project_id,
+                None,
+                None,
+                "t2"
+            ))
+            .await
+            .is_err());
+        assert!(store
+            .pg_upsert_calendar_feed(sample_feed(
+                CalendarFeedKind::OnCallSchedule,
+                project_id,
+                None,
+                None,
+                "t3"
+            ))
+            .await
+            .is_err());
+
+        assert!(store
+            .pg_find_calendar_feed_by_scope(CalendarFeedKind::OnCallProject, "bad", None, None)
+            .await?
+            .is_none());
+        assert!(store
+            .pg_find_calendar_feed_by_scope(
+                CalendarFeedKind::OnCallUser,
+                &project_id.to_string(),
+                Some("bad-user"),
+                None
+            )
+            .await?
+            .is_none());
+        assert!(store
+            .pg_find_calendar_feed_by_scope(
+                CalendarFeedKind::OnCallSchedule,
+                &project_id.to_string(),
+                None,
+                Some("bad-sched")
+            )
+            .await?
+            .is_none());
+
+        let feeds = [
+            sample_feed(
+                CalendarFeedKind::OnCallUser,
+                project_id,
+                Some(user_id),
+                None,
+                "hash-user",
+            ),
+            sample_feed(
+                CalendarFeedKind::OnCallSchedule,
+                project_id,
+                None,
+                Some(schedule_id),
+                "hash-sched",
+            ),
+            sample_feed(
+                CalendarFeedKind::OnCallProject,
+                project_id,
+                None,
+                None,
+                "hash-proj",
+            ),
+            sample_feed(
+                CalendarFeedKind::ScheduledMaintenanceProject,
+                project_id,
+                None,
+                None,
+                "hash-maint",
+            ),
+        ];
+
+        let mut bad_fetch = feeds[0].clone();
+        bad_fetch.id = "not-uuid".to_string();
+        store.pg_record_calendar_feed_fetch(&bad_fetch).await?;
+
+        for feed in &feeds {
+            store.pg_upsert_calendar_feed(feed.clone()).await?;
+            let found_scope = store
+                .pg_find_calendar_feed_by_scope(
+                    feed.kind,
+                    &feed.project_id,
+                    feed.user_id.as_deref(),
+                    feed.schedule_id.as_deref(),
+                )
+                .await?
+                .ok_or("expected calendar feed by scope")?;
+            assert_eq!(found_scope.token_hash, feed.token_hash);
+
+            let (found_prev, matched_prev) = store
+                .pg_find_calendar_feed_by_token_hash(
+                    feed.kind,
+                    feed.previous_token_hash.as_deref().ok_or("prev hash")?,
+                )
+                .await?
+                .ok_or("expected feed by previous hash")?;
+            assert!(matched_prev);
+            assert_eq!(found_prev.id, found_scope.id);
+
+            let mut updated = found_scope.clone();
+            updated.fetch_count += 1;
+            store.pg_record_calendar_feed_fetch(&updated).await?;
+
+            let facts = store
+                .pg_read_calendar_feed_facts(
+                    feed,
+                    (feed.kind == CalendarFeedKind::OnCallUser)
+                        .then_some(schedule_id.to_string())
+                        .as_deref(),
+                    now - Duration::days(1),
+                    now + Duration::days(7),
+                )
+                .await?;
+            assert!(facts.project_exists);
+        }
+
+        let mut bad_proj_feed = feeds[0].clone();
+        bad_proj_feed.project_id = "bad".to_string();
+        assert!(
+            !store
+                .pg_read_calendar_feed_facts(&bad_proj_feed, None, now, now + Duration::days(1))
+                .await?
+                .project_exists
+        );
+        let filtered_bad = store
+            .pg_read_calendar_feed_facts(&feeds[0], Some("bad-sched"), now, now + Duration::days(1))
+            .await?;
+        assert!(filtered_bad.schedules.is_empty());
+
+        assert!(store
+            .pg_list_member_project_ids("bad-uuid")
+            .await?
+            .is_empty());
+        let member_projects = store
+            .pg_list_member_project_ids(&user_id.to_string())
+            .await?;
+        assert_eq!(member_projects, vec![project_id.to_string()]);
+        assert!(store
+            .pg_list_user_shift_schedules("bad", &member_projects, now, now + Duration::days(1))
+            .await?
+            .is_empty());
+        assert!(store
+            .pg_list_user_shift_schedules(&user_id.to_string(), &[], now, now + Duration::days(1))
+            .await?
+            .is_empty());
+        let shift_scheds = store
+            .pg_list_user_shift_schedules(
+                &user_id.to_string(),
+                &member_projects,
+                now - Duration::days(1),
+                now + Duration::days(2),
+            )
+            .await?;
+        assert_eq!(shift_scheds.len(), 1);
+        let segs = store
+            .pg_materialize_calendar_schedules(
+                &project_id.to_string(),
+                &[shift_scheds[0].schedule.clone()],
+                now - Duration::hours(1),
+                now + Duration::hours(6),
+                now,
+            )
+            .await?;
+        assert_eq!(segs.len(), 1);
+        Ok(())
+    }
+
+    async fn exercise_maintenance_and_short_links(
+        pool: &sqlx::PgPool,
+        store: &PgPlatformStore,
+        project_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert!(store.pg_read_project_name("bad").await?.is_none());
+        assert!(store
+            .pg_read_team_maintenance_calendar("bad", now, now + Duration::days(1))
+            .await?
+            .events
+            .is_empty());
+        assert!(store
+            .pg_read_team_maintenance_calendar(
+                &project_id.to_string(),
+                now - Duration::days(1),
+                now + Duration::days(2)
+            )
+            .await?
+            .events
+            .is_empty());
+
+        let state_sched_id = Uuid::new_v4();
+        let state_ongoing_id = Uuid::new_v4();
+        let state_ended_id = Uuid::new_v4();
+        for (sid, name, order, is_sched, is_ongoing, is_ended) in [
+            (state_sched_id, "Scheduled", 1i16, true, false, false),
+            (state_ongoing_id, "Ongoing", 2i16, false, true, false),
+            (state_ended_id, "Ended", 3i16, false, false, true),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ScheduledMaintenanceState"
+                     ("_id", "version", "projectId", "name", "slug", "color", "order",
+                      "isScheduledState", "isOngoingState", "isEndedState", "isResolvedState", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, '#000000', $5, $6, $7, $8, false, NOW(), NOW())"#,
+            )
+            .bind(sid)
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("ms-{}-{}", order, sid.simple()))
+            .bind(order)
+            .bind(is_sched)
+            .bind(is_ongoing)
+            .bind(is_ended)
+            .execute(pool)
+            .await?;
+        }
+
+        let maint_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance"
+                 ("_id", "version", "projectId", "title", "slug", "currentScheduledMaintenanceStateId",
+                  "startsAt", "endsAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'DB Upgrade', $3, $4, $5, $6, NOW(), NOW())"#,
+        )
+        .bind(maint_id)
+        .bind(project_id)
+        .bind(format!("maint-{}", maint_id.simple()))
+        .bind(state_ended_id)
+        .bind(now)
+        .bind(now + Duration::hours(2))
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceStateTimeline"
+                 ("_id", "version", "projectId", "scheduledMaintenanceId", "scheduledMaintenanceStateId", "startsAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(maint_id)
+        .bind(state_ended_id)
+        .bind(now + Duration::minutes(10))
+        .execute(pool)
+        .await?;
+
+        let maint_cal = store
+            .pg_read_team_maintenance_calendar(
+                &project_id.to_string(),
+                now - Duration::hours(1),
+                now + Duration::hours(4),
+            )
+            .await?;
+        assert_eq!(maint_cal.project_name, "PgOps Project");
+        assert_eq!(maint_cal.events.len(), 1);
+        assert!(maint_cal.events[0].is_called_off);
+
+        assert!(store.pg_find_short_link("missing-short").await?.is_none());
+        sqlx::query(
+            r#"INSERT INTO "ShortLink" ("_id", "version", "shortId", "link", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'sl-pgops', 'https://oneuptime.com/status', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .execute(pool)
+        .await?;
+        let found_sl = store
+            .pg_find_short_link("sl-pgops")
+            .await?
+            .ok_or("expected short link")?;
+        assert_eq!(found_sl.link, "https://oneuptime.com/status");
+        store.pg_delete_short_link("sl-pgops").await?;
+        assert!(store.pg_find_short_link("sl-pgops").await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pg_ops_covers_data_sources_dashboards_calendar_feeds_maintenance_and_short_links(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let cfg = PlatformConfig::default();
+        let store = PgPlatformStore::new(pool.clone(), &cfg);
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        seed_project_and_user(&pool, project_id, user_id).await?;
+        exercise_data_sources_and_dashboards(&pool, &store, project_id).await?;
+        exercise_calendar_feeds_and_shifts(&pool, &store, project_id, user_id, now).await?;
+        exercise_maintenance_and_short_links(&pool, &store, project_id, now).await?;
+        Ok(())
+    }
+}

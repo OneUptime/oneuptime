@@ -884,5 +884,16 @@ mod tests {
         assert_eq!(remove_html_markup("a <script b"), "a script b");
         assert_eq!(remove_html_markup("x <!-- a > b --> y"), "x  y");
         assert_eq!(remove_html_markup("1 < 2 > 0"), "1  0");
+        // Unclosed comments (exercising comment_close = Some(None)) and helper boundaries.
+        assert_eq!(
+            remove_html_markup("x <!-- unclosed <!-- second >"),
+            "x !-- unclosed !-- second >"
+        );
+        assert_eq!(find_from(&['a'], &[], 0), None);
+        assert_eq!(find_from(&['a'], &['a', 'b'], 0), None);
+        assert!(!is_not_prose("   ", true));
+        assert!(is_not_prose("@tab Rust", true));
+        assert_eq!(utf16_prefix("short", 20), "short");
+        assert!(spans("hello", "").is_empty());
     }
 }

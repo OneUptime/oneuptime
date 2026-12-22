@@ -1432,3 +1432,378 @@ pub fn mssql_cell_to_json(data: &ColumnData<'static>) -> Value {
             }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::DataSourceExecutor as _;
+    use axum::routing::{any, get, post};
+    use axum::Router;
+    use chrono::TimeZone as _;
+    use ou_http_kit::SsrfPolicy;
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn permissive_executor(timeout_ms: u64) -> LiveDataSourceExecutor {
+        let mut exec = LiveDataSourceExecutor::new(
+            None,
+            SsrfPolicy {
+                allow_private_networks: true,
+                allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1")
+                    .into_iter()
+                    .collect(),
+                ..SsrfPolicy::default()
+            },
+        );
+        exec.connect_timeout = Duration::from_millis(timeout_ms);
+        exec.query_timeout = Duration::from_millis(timeout_ms);
+        exec
+    }
+
+    fn base_source(kind: &str, endpoint: &str) -> DataSourceRecord {
+        DataSourceRecord {
+            id: "ds-1".to_string(),
+            project_id: "proj-1".to_string(),
+            name: "Test Source".to_string(),
+            data_source_type: kind.to_string(),
+            endpoint: endpoint.to_string(),
+            ..DataSourceRecord::default()
+        }
+    }
+
+    fn query_req<'a>(
+        query: &'a str,
+        result_kind: &'a str,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> DataSourceQueryRequest<'a> {
+        DataSourceQueryRequest {
+            project_id: "proj-1",
+            source: None,
+            query,
+            start_date: start,
+            end_date: end,
+            step_in_seconds: Some(60),
+            result_kind,
+            service_ids: None,
+            excluded_service_ids: None,
+            series_labels: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn http_connectors_cover_non_json_rest_paths_timeout_and_headers() -> TestResult {
+        let app = Router::new()
+            .route("/bad-json/api/v1/query", get(|| async { "not-json" }))
+            .route("/bad-json/api/v1/query_range", get(|| async { "not-json" }))
+            .route(
+                "/bad-json/loki/api/v1/query_range",
+                get(|| async { "not-json" }),
+            )
+            .route("/bad-json/_search", post(|| async { "not-json" }))
+            .route(
+                "/rest/items",
+                get(|| async { r#"[{"t":1700000000,"v":1.5}]"# }),
+            )
+            .route("/rest/bad", get(|| async { "plain-text" }))
+            .route("/rest/obj", post(|| async { r#"{"not_an_array":1}"# }))
+            .route("/ch/", post(|| async { "{bad-json-line\n" }))
+            .route(
+                "/slow",
+                any(|| async {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    "ok"
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let exec = permissive_executor(150);
+        let base = format!("http://{addr}");
+        let start = Utc
+            .with_ymd_and_hms(2026, 12, 22, 0, 0, 0)
+            .single()
+            .ok_or("start")?;
+        let end = Utc
+            .with_ymd_and_hms(2026, 12, 22, 1, 0, 0)
+            .single()
+            .ok_or("end")?;
+
+        // Invalid header name & timeout on send_pinned_with_auth.
+        let src = base_source("REST API", &base);
+        let bad_hdr = exec
+            .send_pinned(
+                &src,
+                Method::GET,
+                &format!("{base}/rest/items"),
+                &[("bad header\nname", "v")],
+                None,
+                Duration::from_millis(150),
+            )
+            .await;
+        assert!(bad_hdr.is_err());
+
+        let timed_out = exec
+            .send_pinned(
+                &src,
+                Method::GET,
+                &format!("{base}/slow"),
+                &[],
+                None,
+                Duration::from_millis(50),
+            )
+            .await;
+        assert!(timed_out.is_err());
+
+        // Non-JSON responses from Prometheus, Loki, Elasticsearch.
+        let prom = base_source("Prometheus", &format!("{base}/bad-json"));
+        assert!(exec.test_prometheus(&prom).await.is_err());
+        assert!(exec
+            .query_prometheus(&prom, &query_req("up", "TimeSeries", start, end))
+            .await
+            .is_err());
+        assert!(exec
+            .query_prometheus(&prom, &query_req("up", "Table", start, end))
+            .await
+            .is_err());
+
+        let loki = base_source("Loki", &format!("{base}/bad-json"));
+        assert!(exec
+            .query_loki(&loki, &query_req("{job=\"a\"}", "Table", start, end))
+            .await
+            .is_err());
+
+        // Elasticsearch default "/_search" path (no elasticsearchIndex option) + non-JSON.
+        let es = base_source("Elasticsearch", &format!("{base}/bad-json"));
+        assert!(exec
+            .query_elasticsearch(&es, &query_req("{}", "Table", start, end))
+            .await
+            .is_err());
+
+        // REST API: invalid JSON, non-object JSON, relative path without leading '/',
+        // rowsPath = None resolving directly to root JSON array, non-JSON, string POST body,
+        // and non-array rowsPath error.
+        let rest_root = base_source("REST API", &format!("{base}/rest"));
+        assert!(exec
+            .query_rest_api(&rest_root, &query_req("not-json", "Table", start, end))
+            .await
+            .is_err());
+        assert!(exec
+            .query_rest_api(&rest_root, &query_req("[1,2]", "Table", start, end))
+            .await
+            .is_err());
+        let rest_ok = exec
+            .query_rest_api(
+                &rest_root,
+                &query_req(r#"{"path":"items","method":"GET"}"#, "Table", start, end),
+            )
+            .await?;
+        assert_eq!(rest_ok.result_kind, "Table");
+        assert!(exec
+            .query_rest_api(
+                &rest_root,
+                &query_req(r#"{"path":"bad","method":"GET"}"#, "Table", start, end),
+            )
+            .await
+            .is_err());
+        assert!(exec
+            .query_rest_api(
+                &rest_root,
+                &query_req(
+                    r#"{"path":"/obj","method":"POST","body":"{\"k\":\"v\"}"}"#,
+                    "Table",
+                    start,
+                    end
+                ),
+            )
+            .await
+            .is_err());
+
+        // ClickHouse: auth headers, database_name param, host:port HTTPS URL, invalid JSONEachRow.
+        let mut ch = base_source("ClickHouse", &format!("{base}/ch"));
+        ch.username = Some("ch_user".to_string());
+        ch.password = Some("ch_pass".to_string());
+        ch.database_name = Some("analytics".to_string());
+        let auth_hdrs = exec.clickhouse_auth_headers(&ch);
+        assert_eq!(auth_hdrs.len(), 2);
+        assert!(exec
+            .query_clickhouse(&ch, &query_req("SELECT 1", "Table", start, end))
+            .await
+            .is_err());
+        let mut ch_host = base_source("ClickHouse", "");
+        ch_host.database_host = Some("127.0.0.1".to_string());
+        ch_host.database_port = Some(8443);
+        ch_host.additional_options = Some(json!({ "sslEnabled": true }));
+        assert_eq!(
+            exec.clickhouse_http_url(&ch_host)?,
+            "https://127.0.0.1:8443"
+        );
+
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mysql_mssql_cell_decoders_and_error_paths_are_covered() -> TestResult {
+        // Closed TCP port to exercise immediate connect failures & error sanitization.
+        let closed = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_port = closed.local_addr()?.port();
+        drop(closed);
+
+        let exec = permissive_executor(150);
+        let start = Utc
+            .with_ymd_and_hms(2026, 12, 22, 0, 0, 0)
+            .single()
+            .ok_or("start")?;
+        let end = Utc
+            .with_ymd_and_hms(2026, 12, 22, 1, 0, 0)
+            .single()
+            .ok_or("end")?;
+
+        // MySQL missing host + connect failure with credentials redacted + SSL option variants.
+        let mut mysql_src = base_source("MySQL", "");
+        assert!(exec.test_mysql(&mysql_src).await.is_err());
+        mysql_src.database_host = Some("127.0.0.1".to_string());
+        mysql_src.database_port = Some(closed_port);
+        mysql_src.username = Some("mysql_user".to_string());
+        mysql_src.password = Some("s3cr3t_mysql_pw".to_string());
+        mysql_src.database_name = Some("mydb".to_string());
+        mysql_src.additional_options =
+            Some(json!({ "sslEnabled": true, "sslRejectUnauthorized": false }));
+        let err = exec
+            .test_connection(&mysql_src)
+            .await
+            .err()
+            .ok_or("expected mysql err")?;
+        assert!(!err.contains("s3cr3t_mysql_pw"));
+        let _ = build_mysql_connect_options(
+            "db.example.test",
+            3306,
+            Some("app"),
+            Some("u"),
+            Some("p"),
+            true,
+            true,
+        );
+        let _ =
+            build_mysql_connect_options("db.example.test", 3306, None, None, None, false, false);
+
+        // MSSQL missing host + SSL enabled/disabled + connect error sanitization.
+        let mut mssql_src = base_source("Microsoft SQL Server", "");
+        assert!(exec.test_sql_server(&mssql_src).await.is_err());
+        mssql_src.database_host = Some("127.0.0.1".to_string());
+        mssql_src.database_port = Some(closed_port);
+        mssql_src.database_name = Some("master".to_string());
+        mssql_src.username = Some("sa".to_string());
+        mssql_src.password = Some("s3cr3t_mssql_pw".to_string());
+        mssql_src.additional_options =
+            Some(json!({ "sslEnabled": true, "sslRejectUnauthorized": false }));
+        let err = exec
+            .query_sql_server(&mssql_src, &query_req("SELECT 1", "Table", start, end))
+            .await
+            .err()
+            .ok_or("expected mssql err")?;
+        assert!(!err.contains("s3cr3t_mssql_pw"));
+
+        // mysql_cell_to_json across all type families.
+        assert_eq!(mysql_cell_to_json("INT", None), Value::Null);
+        assert_eq!(mysql_cell_to_json("INT", Some(b"42")), json!(42.0));
+        assert_eq!(mysql_cell_to_json("DOUBLE", Some(b"3.5")), json!(3.5));
+        assert_eq!(mysql_cell_to_json("INT", Some(b"nan")), Value::Null);
+        assert_eq!(
+            mysql_cell_to_json("DATE", Some(b"2026-12-22")),
+            json!("2026-12-22T00:00:00+00:00")
+        );
+        assert_eq!(
+            mysql_cell_to_json("DATE", Some(b"not-date")),
+            json!("not-date")
+        );
+        assert!(mysql_cell_to_json("DATETIME", Some(b"2026-12-22 10:20:30"))
+            .as_str()
+            .is_some_and(|s| s.starts_with("2026-12-22T10:20:30")));
+        assert_eq!(
+            mysql_cell_to_json("TIMESTAMP", Some(b"bad-ts")),
+            json!("bad-ts")
+        );
+        assert_eq!(
+            mysql_cell_to_json("JSON", Some(b"{\"a\":1}")),
+            json!({"a": 1})
+        );
+        assert_eq!(mysql_cell_to_json("JSON", Some(b"{bad")), Value::Null);
+        assert_eq!(
+            mysql_cell_to_json("BLOB", Some(b"\x01\x02")),
+            json!("[binary]")
+        );
+        assert_eq!(
+            mysql_cell_to_json("VARCHAR", Some(b"hello")),
+            json!("hello")
+        );
+
+        // mssql_cell_to_json across ColumnData variants.
+        assert_eq!(mssql_cell_to_json(&ColumnData::U8(Some(7))), json!(7));
+        assert_eq!(mssql_cell_to_json(&ColumnData::U8(None)), Value::Null);
+        assert_eq!(mssql_cell_to_json(&ColumnData::I16(Some(-3))), json!(-3));
+        assert_eq!(mssql_cell_to_json(&ColumnData::I32(Some(99))), json!(99));
+        assert_eq!(
+            mssql_cell_to_json(&ColumnData::I64(Some(1000))),
+            json!(1000)
+        );
+        assert_eq!(mssql_cell_to_json(&ColumnData::F32(Some(1.5))), json!(1.5));
+        assert_eq!(
+            mssql_cell_to_json(&ColumnData::F64(Some(2.25))),
+            json!(2.25)
+        );
+        assert_eq!(
+            mssql_cell_to_json(&ColumnData::Bit(Some(true))),
+            json!(true)
+        );
+        assert_eq!(
+            mssql_cell_to_json(&ColumnData::String(Some("hi".into()))),
+            json!("hi")
+        );
+        assert_eq!(
+            mssql_cell_to_json(&ColumnData::Binary(Some(vec![1u8].into()))),
+            json!("[binary]")
+        );
+        assert_eq!(
+            mssql_cell_to_json(&ColumnData::Guid(Some(uuid::Uuid::nil()))),
+            json!("00000000-0000-0000-0000-000000000000")
+        );
+        assert_eq!(mssql_cell_to_json(&ColumnData::Date(None)), Value::Null);
+        assert_eq!(mssql_cell_to_json(&ColumnData::Time(None)), Value::Null);
+        assert_eq!(mssql_cell_to_json(&ColumnData::DateTime(None)), Value::Null);
+        assert_eq!(
+            mssql_cell_to_json(&ColumnData::DateTimeOffset(None)),
+            Value::Null
+        );
+
+        // Live Postgres row decoding (if OU_TEST_PG_URL is available) covering SHOW + pg_row_to_json.
+        if let Ok(pg_url) = std::env::var("OU_TEST_PG_URL") {
+            let pool = sqlx::PgPool::connect(&pg_url).await?;
+            let row = sqlx::query(
+                "SELECT true AS b, 1::int2 AS i2, 2::int4 AS i4, 3::int8 AS i8, \
+                 1.5::float4 AS f4, 2.5::float8 AS f8, '{\"k\":1}'::jsonb AS jb, \
+                 '00000000-0000-0000-0000-000000000000'::uuid AS u, \
+                 now() AS tz, '2026-12-22 10:00:00'::timestamp AS ts, \
+                 '2026-12-22'::date AS d, 'abc'::text AS t",
+            )
+            .fetch_one(&pool)
+            .await?;
+            let decoded = pg_row_to_json(&row);
+            assert_eq!(decoded["b"], json!(true));
+            assert_eq!(decoded["i2"], json!(1));
+            assert_eq!(decoded["i4"], json!(2));
+            assert_eq!(decoded["i8"], json!(3));
+            assert_eq!(decoded["jb"], json!({"k": 1}));
+            assert_eq!(decoded["t"], json!("abc"));
+            pool.close().await;
+        }
+
+        Ok(())
+    }
+}

@@ -1630,4 +1630,84 @@ mod tests {
             Box::new(cat).close().await;
         }
     }
+
+    #[tokio::test]
+    async fn clickhouse_catalog_read_lineage_and_connection_parsing_cover_remaining_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Connection JSON with numeric port, `username`, and https secure default port.
+        let json_conn = read_clickhouse_connection(
+            &json!({
+                "host": "ch.example.test",
+                "port": 8443,
+                "username": "reader",
+                "password": "pw",
+                "database": "analytics",
+                "secure": true
+            })
+            .to_string(),
+        )?;
+        assert_eq!(json_conn.port, 8443);
+        assert!(json_conn.secure);
+        let https_default = read_clickhouse_connection("https://ch.example.test/analytics")?;
+        assert_eq!(https_default.port, SECURE_PORT);
+        assert_eq!(read_clickhouse_kind("View", "v_orders"), Some("View"));
+
+        let mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            let body = match &req.body {
+                Some(HttpBody::Text(t)) => t.as_str(),
+                _ => "",
+            };
+            if body.contains("system.part_log") {
+                Ok(answer(
+                    200,
+                    &json!({"data": [{"table_schema": "analytics", "table_name": "events", "seconds_since_change": 15}]}),
+                ))
+            } else if body.contains("system.query_log") {
+                Ok(answer(
+                    200,
+                    &json!({"data": [{"table_schema": "analytics", "table_name": "events", "seconds_since_read": 20}]}),
+                ))
+            } else if body.contains("system.columns") {
+                Ok(answer(
+                    200,
+                    &json!({"data": [{"table_schema": "analytics", "table_name": "events", "column_name": "id", "data_type": "UInt64", "ordinal_position": 1, "is_nullable": "NO"}]}),
+                ))
+            } else if body.contains("dependencies_table") {
+                Ok(answer(
+                    200,
+                    &json!({"data": [{"database": "analytics", "name": "events", "dependencies_database": ["analytics"], "dependencies_table": ["mv_events"]}]}),
+                ))
+            } else if body.contains("create_table_query") {
+                Ok(answer(
+                    200,
+                    &json!({"data": [{"database": "analytics", "name": "v_events", "engine": "View", "definition": "CREATE VIEW analytics.v_events AS SELECT * FROM analytics.events"}]}),
+                ))
+            } else if body.contains("system.tables") {
+                Ok(answer(
+                    200,
+                    &json!({"data": [
+                        {"table_schema": "analytics", "table_name": "events", "engine": "MergeTree", "total_rows": 500, "total_bytes": 4096, "parts_table": "events", "write_count": 3},
+                        {"table_schema": "analytics", "table_name": "v_events", "engine": "View", "total_rows": 0, "total_bytes": 0, "parts_table": "", "write_count": 0}
+                    ]}),
+                ))
+            } else {
+                Ok(answer(200, &json!({"data": [{"ok": 1}]})))
+            }
+        });
+
+        let mut cat = ClickHouseCatalog::open("https://default:@ch.internal/analytics", mock)
+            .await
+            .map_err(EngineError::into_message)?;
+        let mut opts = TableHealthCollectOptions::new();
+        opts.query_history_lookback_in_seconds = 3600;
+        let read = cat.read(&opts).await.map_err(EngineError::into_message)?;
+        assert_eq!(read.tables.len(), 2);
+        assert_eq!(read.columns.len(), 1);
+        let lin = cat
+            .read_lineage(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(!lin.edges.is_empty());
+        Ok(())
+    }
 }
