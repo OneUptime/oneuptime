@@ -75,6 +75,7 @@ use ou_domain_platform::data_security::linked_fixes::{
     DataSecurityLinkedFixStarterRelay, DataSecurityLinkedFixes,
 };
 use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
+use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::{
     DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, StatusPageSubscriberMessagesRelay,
 };
@@ -1067,6 +1068,13 @@ impl AppDatabase {
                 .with_access_changes(deps.access_changes.clone())
                 .with_milestones(Arc::clone(&milestones)),
         );
+        // Install the server's shared PgService for discovered resource label/owner rules so
+        // auto-discovery paths emit full hooks, audit logs, workflow triggers, and realtime updates
+        // instead of falling back to an ephemeral PgServiceConfig::default() (#16632).
+        install_new_resource_rules(NewResourceRules::new(
+            Arc::clone(&service),
+            deps.dashboard_url.clone(),
+        ));
         let http_protocol = env
             .get_non_empty("HTTP_PROTOCOL")
             .unwrap_or_else(|| "http".to_string());
@@ -1337,8 +1345,10 @@ mod postmortem_reader_tests {
     use super::*;
     use ou_db_pg::testing::fresh_pool;
     use ou_db_pg::{find_table, InteractionProps};
+    use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
     use ou_realtime::{apply_markdown_to_ydoc, encode_ydoc_state, PostmortemDocumentStore};
     use serde_json::{json, Map, Value};
+    use std::time::Duration;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -1486,6 +1496,191 @@ mod postmortem_reader_tests {
                 .get("markdown")
                 .and_then(Value::as_str),
             Some("Fallback note text")
+        );
+
+        Ok(())
+    }
+
+    /// Regression test for `#16632` (`R3-T9-06`):
+    /// `AppDatabase::new` / `AppDatabase::with_enterprise_env` installs the server's shared
+    /// `PgService` via `install_new_resource_rules`, so `apply_rules_to_discovered_resource`
+    /// writes labels and owners through `AppDatabase::service()` and emits real workflow triggers
+    /// (`WorkflowLog`) and model hooks instead of falling back to a bare `PgServiceConfig::default()`.
+    #[tokio::test]
+    async fn app_database_installs_new_resource_rules_on_startup_pg() -> TestResult {
+        let (pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+        let parsed = url::Url::parse(pg.url())?;
+        let port = parsed.port().unwrap_or(5432).to_string();
+        let db_name = parsed.path().trim_start_matches('/');
+        let env = EnvSource::from_pairs([
+            ("DATABASE_HOST", parsed.host_str().unwrap_or("127.0.0.1")),
+            ("DATABASE_PORT", port.as_str()),
+            ("DATABASE_USERNAME", parsed.username()),
+            ("DATABASE_PASSWORD", parsed.password().unwrap_or_default()),
+            ("DATABASE_NAME", db_name),
+            ("CLICKHOUSE_HOST", "127.0.0.1"),
+            ("CLICKHOUSE_PORT", "58123"),
+            ("CLICKHOUSE_USER", "default"),
+            ("CLICKHOUSE_PASSWORD", "password"),
+            ("BLOB_STORE_BACKEND", "memory"),
+        ]);
+        let datastores = Datastores::connect(&env, Duration::from_secs(5)).await?;
+        // Constructing AppDatabase must install the server's shared PgService for discovered
+        // resource rules (`install_new_resource_rules`).
+        let _app_db = AppDatabase::new(&env, &datastores)?;
+
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let label_id = Uuid::new_v4();
+        let label_rule_id = Uuid::new_v4();
+        let owner_rule_id = Uuid::new_v4();
+        let workflow_id = Uuid::new_v4();
+        let service_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'Discovery Rules Test', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("disc-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'Service Owner', $2, $3, 1, NOW(), NOW())"#,
+        )
+        .bind(user_id)
+        .bind(format!("svc-owner-{}@example.com", user_id.simple()))
+        .bind(format!("svc-owner-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Platform', $3, 1, NOW(), NOW())"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .bind(format!("team-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, TRUE, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Backend', $3, '#2563eb', 1, NOW(), NOW())"#,
+        )
+        .bind(label_id)
+        .bind(project_id)
+        .bind(format!("lbl-{}", label_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Seed matching ServiceLabelRule and ServiceOwnerRule.
+        sqlx::query(
+            r#"INSERT INTO "ServiceLabelRule" ("_id", "projectId", "name", "isEnabled", "serviceNamePattern", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Tag Payments', TRUE, '^payments-', 1, NOW(), NOW())"#,
+        )
+        .bind(label_rule_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ServiceLabelRuleLabelToAdd" ("serviceLabelRuleId", "labelId") VALUES ($1, $2)"#,
+        )
+        .bind(label_rule_id)
+        .bind(label_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ServiceOwnerRule" ("_id", "projectId", "name", "isEnabled", "notifyOwners", "serviceNamePattern", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Own Payments', TRUE, FALSE, '^payments-', 1, NOW(), NOW())"#,
+        )
+        .bind(owner_rule_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ServiceOwnerRuleOwnerUser" ("serviceOwnerRuleId", "userId") VALUES ($1, $2)"#,
+        )
+        .bind(owner_rule_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+
+        // Seed an enabled Workflow listening on `service-owner-user-on-create`. The bare fallback
+        // `NewResourceRules::over` has `workflow_emitter: None`, so a `WorkflowLog` is ONLY
+        // created when `apply_rules_to_discovered_resource` runs through `AppDatabase::service()`!
+        sqlx::query(
+            r#"INSERT INTO "Workflow" ("_id", "projectId", "name", "slug", "isEnabled", "isArchived", "triggerId", "graph", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'On Service Owner Added', $3, TRUE, FALSE, 'service-owner-user-on-create', '{"nodes":[],"edges":[]}'::jsonb, 1, NOW(), NOW())"#,
+        )
+        .bind(workflow_id)
+        .bind(project_id)
+        .bind(format!("wf-svc-{}", workflow_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Insert a raw discovered Service (bypassing PgService, simulating ingest discovery).
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'payments-api', $3, 1, NOW(), NOW())"#,
+        )
+        .bind(service_id)
+        .bind(project_id)
+        .bind(format!("svc-{}", service_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        apply_rules_to_discovered_resource(
+            &pool,
+            "Service",
+            &project_id.to_string(),
+            &service_id.to_string(),
+        )
+        .await;
+
+        // 1. Both ServiceLabel and ServiceOwnerUser rows were applied.
+        let label_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "ServiceLabel" WHERE "serviceId" = $1 AND "labelId" = $2"#,
+        )
+        .bind(service_id)
+        .bind(label_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(label_count, 1, "ServiceLabelRule must attach Backend label");
+
+        let owner_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "ServiceOwnerUser"
+               WHERE "serviceId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(service_id)
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            owner_count, 1,
+            "ServiceOwnerRule must attach ServiceOwnerUser"
+        );
+
+        // 2. AppDatabase's PgWorkflowTriggerEmitter queued a WorkflowLog for `service-on-update`!
+        let wf_log_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "WorkflowLog" WHERE "workflowId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(workflow_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            wf_log_count >= 1,
+            "apply_rules_to_discovered_resource must route through AppDatabase::service() and emit workflow triggers (expected >=1 WorkflowLog, got {wf_log_count})"
         );
 
         Ok(())
