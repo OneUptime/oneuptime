@@ -781,12 +781,14 @@ pub async fn plan_clickhouse_baseline(
             .filter(|object| !existing.contains_key(&object.name))
             .map(|object| object.name.clone())
             .collect();
-        let existing_idx = existing_skip_indexes(client, target)
-            .await
-            .unwrap_or_default();
-        let existing_proj = existing_projections(client, target)
-            .await
-            .unwrap_or_default();
+        let missing_idx = match existing_skip_indexes(client, target).await {
+            Ok(existing_idx) => missing_indexes(baseline, &existing, &existing_idx),
+            Err(_) => BTreeMap::new(),
+        };
+        let missing_proj = match existing_projections(client, target).await {
+            Ok(existing_proj) => missing_projections(baseline, &existing, &existing_proj),
+            Err(_) => BTreeMap::new(),
+        };
         let pending_migrations = if database_exists {
             plan_clickhouse_migrations(client, target, &applicable_migrations)
                 .await
@@ -807,8 +809,8 @@ pub async fn plan_clickhouse_baseline(
             database_exists,
             missing,
             missing_columns: missing_columns(baseline, &existing),
-            missing_indexes: missing_indexes(baseline, &existing, &existing_idx),
-            missing_projections: missing_projections(baseline, &existing, &existing_proj),
+            missing_indexes: missing_idx,
+            missing_projections: missing_proj,
             pending_migrations,
         });
     }
@@ -2726,6 +2728,99 @@ mod tests {
             ["proj_other"]
         );
         mock_ch24_cluster.handle.abort();
+
+        // 2b. Negative-path ClickHouse 24.8 projection checks:
+        // - Non-Code:60 error (e.g. Code: 159 TIMEOUT_EXCEEDED) on system.projections MUST NOT
+        //   trigger the system.tables create_table_query fallback or falsely report all
+        //   projections missing (single-node and multi-node).
+        let mock_ch24_non60 = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "1\t1\n".to_string())
+            } else if sql.contains("FROM system.databases") {
+                ("200 OK", "1\n".to_string())
+            } else if sql.contains("FROM system.tables AS t") {
+                (
+                    "200 OK",
+                    "TLocal\tprojectId\nTLocal\tseverity\n".to_string(),
+                )
+            } else if sql.contains("FROM system.projections") {
+                (
+                    "500 Internal Server Error",
+                    "Code: 159. DB::Exception: Timeout exceeded. (TIMEOUT_EXCEEDED)".to_string(),
+                )
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        let plan_non60 =
+            plan_clickhouse_baseline(&mock_ch24_non60.client, &baseline, &target).await?;
+        assert!(plan_non60.missing_projections.is_empty());
+        assert!(!mock_ch24_non60
+            .seen
+            .lock()
+            .iter()
+            .any(|q| q.contains("create_table_query")));
+        mock_ch24_non60.handle.abort();
+
+        // - Code: 60 followed by 500 or malformed JSONEachRow on system.tables DDL fallback
+        //   degrades cleanly without falsely reporting all baseline projections missing.
+        for (single_node, fallback_status, fallback_body) in [
+            (true, "500 Internal Server Error", "system.tables failed"),
+            (true, "200 OK", "{not-json\n"),
+            (
+                false,
+                "500 Internal Server Error",
+                "cluster system.tables failed",
+            ),
+            (false, "200 OK", "{not-json\n"),
+        ] {
+            let mock_ch24_bad_fallback = spawn_mock_schema_server(move |sql| {
+                if sql.contains("FROM system.clusters") {
+                    (
+                        "200 OK",
+                        if single_node { "1\t1\n" } else { "2\t1\n" }.to_string(),
+                    )
+                } else if sql.contains("system.databases") {
+                    (
+                        "200 OK",
+                        if single_node { "1\n" } else { "2\n" }.to_string(),
+                    )
+                } else if sql.contains("FROM system.tables AS t") {
+                    ("200 OK", "TLocal\tprojectId\nTLocal\tseverity\n".to_string())
+                } else if sql.contains("SELECT name, count() FROM clusterAllReplicas") {
+                    ("200 OK", "TLocal\t2\n".to_string())
+                } else if sql.contains("system.columns") {
+                    (
+                        "200 OK",
+                        "TLocal\tprojectId\t2\nTLocal\tseverity\t2\n".to_string(),
+                    )
+                } else if sql.contains("system.projections") {
+                    (
+                        "404 Not Found",
+                        "Code: 60. DB::Exception: Table system.projections does not exist. (UNKNOWN_TABLE)".to_string(),
+                    )
+                } else if sql.contains("create_table_query") {
+                    (fallback_status, fallback_body.to_string())
+                } else {
+                    ("200 OK", String::new())
+                }
+            })
+            .await?;
+            let plan_bad =
+                plan_clickhouse_baseline(&mock_ch24_bad_fallback.client, &baseline, &target)
+                    .await?;
+            assert!(
+                plan_bad.missing_projections.is_empty(),
+                "single_node={single_node} status={fallback_status} must not fabricate missing projections"
+            );
+            assert!(mock_ch24_bad_fallback
+                .seen
+                .lock()
+                .iter()
+                .any(|q| q.contains("create_table_query")));
+            mock_ch24_bad_fallback.handle.abort();
+        }
 
         // 3. Multi-shard migration tracking: shard 2 reads via clusterAllReplicas and sees m_001
         // recorded on shard 1, so it does NOT re-execute m_001.
