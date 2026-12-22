@@ -114,6 +114,67 @@ fn private_repo_review_comment_includes_aggregate_metrics_and_remediation() {
     assert!(comment.contains("`TypeError` (42)"));
     assert!(comment.contains("kubectl rollout undo deployment/checkout -n prod"));
     assert!(comment.contains("GitOps note: Managed by Argo CD"));
+
+    // Private Link-only mode + empty defaults + version-only + revert_proposal (with & without SHAs)
+    let link_private = compose_deploy_regression_comment(&DeployRegressionCommentInput {
+        evidence: &ev,
+        service_name: None,
+        insight_url: "https://oneuptime.com/dashboard/p/ai/insights/i",
+        product_name: "",
+        posting: ProductionReviewPosting::Link,
+        pull_request_term: "",
+        commit_sha: None,
+        rollback_proposal: None,
+        revert_proposal: None,
+        is_public_repository: Some(false),
+    });
+    assert!(link_private.contains("configured to post links only"));
+
+    let mut ev_min = ev.clone();
+    ev_min.change_title = String::new();
+    ev_min.previous_version = None;
+    let rev_with_shas = RevertProposalEvidence {
+        status: "Available".to_string(),
+        code_repository_id: Some("repo-1".to_string()),
+        repository_full_name: Some("acme/web".to_string()),
+        revert_commit_shas: vec!["abcdef1234567890".to_string()],
+        previous_commit_sha: None,
+        pull_request_numbers: vec![42],
+        request_message: None,
+        ai_run_id: None,
+        reason: None,
+    };
+    let rev_no_shas = RevertProposalEvidence {
+        revert_commit_shas: Vec::new(),
+        ..rev_with_shas.clone()
+    };
+    let c_shas = compose_deploy_regression_comment(&DeployRegressionCommentInput {
+        evidence: &ev_min,
+        service_name: None,
+        insight_url: "https://oneuptime.com/dashboard/p/ai/insights/i",
+        product_name: "",
+        posting: ProductionReviewPosting::Review,
+        pull_request_term: "",
+        commit_sha: None,
+        rollback_proposal: None,
+        revert_proposal: Some(&rev_with_shas),
+        is_public_repository: Some(false),
+    });
+    assert!(c_shas.contains("**Service** regressed after deploy **deploy**"));
+    assert!(c_shas.contains("commits:"));
+    let c_no_shas = compose_deploy_regression_comment(&DeployRegressionCommentInput {
+        evidence: &ev_min,
+        service_name: None,
+        insight_url: "https://oneuptime.com/dashboard/p/ai/insights/i",
+        product_name: "OneUptime",
+        posting: ProductionReviewPosting::Review,
+        pull_request_term: "merge request",
+        commit_sha: None,
+        rollback_proposal: None,
+        revert_proposal: Some(&rev_no_shas),
+        is_public_repository: Some(false),
+    });
+    assert!(c_no_shas.contains("merge request is ready in OneUptime."));
 }
 
 #[test]

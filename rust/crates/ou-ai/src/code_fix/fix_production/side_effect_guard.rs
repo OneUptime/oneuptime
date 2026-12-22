@@ -1300,6 +1300,49 @@ mod tests {
         ] {
             assert!(sql.contains(part), "{part}: {sql}");
         }
+
+        // Multiple regressed SLOs (including empty slo_name -> fallback to slo_id & "SLO",
+        // plus extra count beyond MAX_SLO_REASONS_CITED).
+        let multi = assess_side_effects(&SideEffectGuardSignals {
+            slo_burns: vec![
+                SloBurnComparison {
+                    slo_id: "slo-1".to_string(),
+                    slo_name: String::new(),
+                    burn_rate_before: Some(0.5),
+                    burn_rate_after: Some(6.0),
+                    samples_before: Some(10),
+                    samples_after: Some(10),
+                },
+                SloBurnComparison {
+                    slo_id: "slo-2".to_string(),
+                    slo_name: "Checkout API".to_string(),
+                    burn_rate_before: Some(0.5),
+                    burn_rate_after: Some(6.0),
+                    samples_before: Some(10),
+                    samples_after: Some(10),
+                },
+                SloBurnComparison {
+                    slo_id: "slo-3".to_string(),
+                    slo_name: "Billing API".to_string(),
+                    burn_rate_before: Some(0.5),
+                    burn_rate_after: Some(5.0),
+                    samples_before: Some(10),
+                    samples_after: Some(10),
+                },
+                SloBurnComparison {
+                    slo_id: "slo-4".to_string(),
+                    slo_name: "Search API".to_string(),
+                    burn_rate_before: Some(0.5),
+                    burn_rate_after: Some(4.5),
+                    samples_before: Some(10),
+                    samples_after: Some(10),
+                },
+            ],
+            ..healthy_signals()
+        });
+        assert!(multi.has_regression);
+        assert!(multi.reasons.iter().any(|r| r.contains("\"SLO\"")));
+        assert!(multi.reasons.iter().any(|r| r.contains("additional SLO")));
     }
 }
 

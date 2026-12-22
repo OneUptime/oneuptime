@@ -957,6 +957,50 @@ async fn covers_manual_and_automatic_round_two_flows_with_live_pg_ch_and_mock_gi
         trigger_automatic_round_two_fix(&state, &llm_ok, project_id, fresh_pr, now).await;
     assert_eq!(gate_blocked.outcome, FollowUpOutcome::GateBlocked);
 
+    // 5f2. External-agent registered PR watch refuses automatic Round-2 cleanly (L1610-1620),
+    //      and read_commit_files exercises GitHub (unbound/missing app) + plain Git -> Ok(vec![]).
+    let ext_pr = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" (
+               "_id", "version", "projectId", "codeRepositoryId", "title", "pullRequestNumber",
+               "pullRequestState", "productionStatus", "productionBaseline"
+           ) VALUES ($1, 1, $2, $3, 'External watch PR', 901, 'merged', 'Regressed',
+                     '{"externalWatch": {"registeredByExternalAgent": true}}'::jsonb)"#,
+    )
+    .bind(ext_pr)
+    .bind(project_id)
+    .bind(repo_id)
+    .execute(&pool)
+    .await?;
+    let ext_auto = trigger_automatic_round_two_fix(&state, &llm_ok, project_id, ext_pr, now).await;
+    assert_eq!(ext_auto.outcome, FollowUpOutcome::NotOptedIn);
+    let dummy_repo = FixRepository {
+        id: repo_id,
+        hosted_at: Some("Git".to_string()),
+        organization_name: Some("acme".to_string()),
+        repository_name: Some("api".to_string()),
+        main_branch_name: Some("main".to_string()),
+        github_app_installation_id: Some("inst-unbound".to_string()),
+    };
+    assert!(read_commit_files(
+        &state,
+        project_id,
+        &dummy_repo,
+        CodeRepositoryType::Git,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .await
+    .is_ok_and(|f| f.is_empty()));
+    assert!(read_commit_files(
+        &state,
+        project_id,
+        &dummy_repo,
+        CodeRepositoryType::GitHub,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .await
+    .is_ok_and(|f| f.is_empty()));
+
     // 5g. Closed pool exercises DB error paths (failed(), read_original_run error, automatic error).
     pool.close().await;
     let closed_auto =

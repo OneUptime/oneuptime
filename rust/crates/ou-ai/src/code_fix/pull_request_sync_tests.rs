@@ -339,6 +339,30 @@ async fn pull_request_sync_covers_github_and_gitlab_forgejo_read_and_error_paths
         "expected unbound GH installation skipped: {report:?}"
     );
 
+    // Sync WITHOUT code_hosts configured exercises the `told_no_code_hosts` path on GitLab/Forgejo PRs,
+    // plus a PR without a pullRequestNumber exercises the early PassedBy guard.
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" (
+               "_id", "version", "projectId", "codeRepositoryId", "title", "pullRequestState"
+           ) VALUES ($1, 1, $2, $3, 'No Number PR', 'open')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(gl_repo)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "AIAgentTaskPullRequest"
+           SET "nextSyncAt" = NULL, "pullRequestState" = 'open'
+           WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let sync_no_hosts = PullRequestSync::new(pool.clone(), Arc::clone(&db));
+    let no_hosts_report = sync_no_hosts.run(&|| false).await?;
+    assert!(no_hosts_report.passed_by >= 1);
+
     server.abort();
     Ok(())
 }

@@ -220,6 +220,34 @@ async fn mcp_egress_addresses_redirects_headers_size_limit_and_error_classificat
         .ok_or("expected TooLarge error")?;
     assert_eq!(too_big.kind, FailureKind::TooLarge);
 
+    // 4. resolve_reqwest_proxy: valid http/https proxy, invalid proxy fails closed, bypassed host returns Ok(None)
+    let ok_proxies = ou_http_kit::ProxyConfig {
+        http_proxy: Some("http://127.0.0.1:8888".to_string()),
+        https_proxy: Some("http://127.0.0.1:8889".to_string()),
+        all_proxy: None,
+        no_proxy: vec!["bypass.example.com".to_string()],
+        ..ou_http_kit::ProxyConfig::default()
+    };
+    let https_url = reqwest::Url::parse("https://api.example.com/mcp")?;
+    let http_url = reqwest::Url::parse("http://api.example.com/mcp")?;
+    let bypass_url = reqwest::Url::parse("https://bypass.example.com/mcp")?;
+    assert!(resolve_reqwest_proxy(&ok_proxies, &https_url)?.is_some());
+    assert!(resolve_reqwest_proxy(&ok_proxies, &http_url)?.is_some());
+    assert!(resolve_reqwest_proxy(&ok_proxies, &bypass_url)?.is_none());
+
+    let bad_proxies = ou_http_kit::ProxyConfig {
+        http_proxy: Some("://bad-proxy".to_string()),
+        https_proxy: Some("://bad-proxy".to_string()),
+        all_proxy: None,
+        no_proxy: Vec::new(),
+        ..ou_http_kit::ProxyConfig::default()
+    };
+    assert!(resolve_reqwest_proxy(&bad_proxies, &https_url).is_err());
+    assert!(resolve_reqwest_proxy(&bad_proxies, &http_url).is_err());
+    // Unsupported scheme -> None
+    let ftp_url = reqwest::Url::parse("ftp://example.com/file")?;
+    assert!(resolve_reqwest_proxy(&bad_proxies, &ftp_url)?.is_none());
+
     server.abort();
     Ok(())
 }

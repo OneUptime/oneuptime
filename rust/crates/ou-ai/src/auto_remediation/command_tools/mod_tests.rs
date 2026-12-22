@@ -864,7 +864,7 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
     let auto_tk = RemediationCommandToolkit::new(CommandToolkitConfig {
         pool: pool.clone(),
         clickhouse: Some(Arc::clone(&ch_client)),
-        suggestion,
+        suggestion: suggestion.clone(),
         run_id,
         created_at: now,
         mode: ToolkitMode::FullAuto,
@@ -1397,6 +1397,45 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         })))
         .await;
     assert!(!not_plan.success && not_plan.text.contains("no longer in Planning"));
+
+    // list_targets with allow_bash + held/breaker clusters & resources, plus roll_back_change
+    // error guards (missing changeId, invalid UUID, missing clickhouse)!
+    let list_tk = RemediationCommandToolkit::new(CommandToolkitConfig {
+        pool: pool.clone(),
+        clickhouse: None,
+        suggestion: suggestion.clone(),
+        run_id,
+        created_at: now,
+        mode: ToolkitMode::Suggest,
+        allow_bash: true,
+        allowed_runner_ids: Some([runner_ok].into_iter().collect()),
+        bash_allowlist: Vec::new(),
+        clusters: Vec::new(),
+        held_clusters: vec![("prod-k8s".to_string(), "Incident #1".to_string())],
+        breaker_tripped_clusters: vec!["staging-k8s".to_string()],
+        resources: Vec::new(),
+        held_resources: vec![("prod-aws".to_string(), "Incident #2".to_string())],
+        breaker_tripped_resources: vec!["staging-aws".to_string()],
+        require_two_approvals_for_riskier_fixes: false,
+        is_cluster_round: false,
+    });
+    let listed = list_tk.list_targets().await;
+    assert!(listed.success);
+    assert!(listed.text.contains("Runners (Bash):"));
+    assert!(listed.text.contains("prod-k8s"));
+    assert!(listed.text.contains("staging-k8s"));
+    assert!(listed.text.contains("prod-aws"));
+    assert!(listed.text.contains("staging-aws"));
+
+    assert!(!list_tk.roll_back_change(&Map::new()).await.success);
+    let bad_cid = list_tk
+        .roll_back_change(&obj(json!({ "changeId": "not-a-uuid" })))
+        .await;
+    assert!(!bad_cid.success && bad_cid.text.contains("Invalid changeId"));
+    let no_ch = list_tk
+        .roll_back_change(&obj(json!({ "changeId": Uuid::new_v4().to_string() })))
+        .await;
+    assert!(!no_ch.success && no_ch.text.contains("not available"));
 
     responder_handle.abort();
     Ok(())

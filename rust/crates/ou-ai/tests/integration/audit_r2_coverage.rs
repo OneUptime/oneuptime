@@ -12,6 +12,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::ai_memory::{read_code_fix_outcomes, MemoryReader, MemorySubjectKind};
 use ou_ai::ai_rules::RuleEntity;
+use ou_ai::ask_ai::actions::ToolActions;
 use ou_ai::auto_remediation::lasting_fix::{
     after_verification as lasting_after_verification, LastingFixOutcome, LastingFixSkip,
 };
@@ -19,18 +20,25 @@ use ou_ai::auto_remediation::suggestion::{Suggestion, SuggestionType};
 use ou_ai::auto_remediation::RemediationServices;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::change_impact::{ChangeWindowStats, NewExceptionType};
+use ou_ai::closed_loop::ClosedLoopState;
+use ou_ai::code_fix::code_host_run_reply::CodeHostSweepReport;
+use ou_ai::code_fix::fix_production::store_configuration_verdict::is_a_day_after_merge;
 use ou_ai::code_fix::lessons::capture::{CaptureOutcome, LessonCapture};
 use ou_ai::code_fix::lessons::store::LessonStore;
+use ou_ai::code_fix::on_its_way::FixesOnTheirWay;
 use ou_ai::code_fix::profile_evidence::{read_function, ProfileFunctionAsk, ProfileWindow};
+use ou_ai::code_fix::profile_fix::{suggestion as suggest_profile_fix, ProfileFixRequest};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
+use ou_ai::code_fix::suggested_fixes::SuggestedFixes;
 use ou_ai::code_fix::telemetry_scope::{RepositoryServices, RepositoryServicesGap};
-use ou_ai::code_task::readiness::ResolvableRepository;
+use ou_ai::code_task::readiness::{CodeFixReadiness, ResolvableRepository};
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::{build_code_task_router, CodeTaskApiState};
 use ou_ai::code_webhooks::code_host::{CodeHostDelivery, CodeHostProvider};
 use ou_ai::code_webhooks::github::DEFAULT_GITHUB_TRIGGER_LABEL;
 use ou_ai::code_webhooks::CodeWebhooks;
 use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::external_mcp::error::{FailureKind as McpFailureKind, McpError};
 use ou_ai::fix_rules::{
     apply_rules_to_new_record, evaluate_rules_for_alert, evaluate_rules_for_incident,
 };
@@ -39,13 +47,22 @@ use ou_ai::insight_scan::store::{
     upsert_candidates_with_options, UpsertOptions, MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN,
     STATUS_DISMISSED,
 };
+use ou_ai::insight_scan::trace_insight::TraceTracingGap;
 use ou_ai::insight_scan::InsightCandidate;
 use ou_ai::investigation_start::{InvestigationStarter, InvestigationTriggerOutcome};
 use ou_ai::llm::{LLMProviderConfig, LlmType};
+use ou_ai::llm_connections::azure::MonitorClient;
+use ou_ai::llm_connections::bedrock::CloudWatchClient;
+use ou_ai::llm_connections::chats::{ChatFetchOptions, PullState};
+use ou_ai::llm_connections::copilot::GraphCopilotClient;
+use ou_ai::llm_connections::entra::{EntraTokenClient, MicrosoftCloud};
+use ou_ai::llm_connections::error::{FailureKind as LlmFailureKind, LlmProviderError};
 use ou_ai::llm_connections::{test_connection, Settings, TestedProvider};
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
 use ou_ai::production_review::findings::FindingsReads;
-use ou_ai::production_review::host::ProductionReviewHosts;
+use ou_ai::production_review::host::{
+    GitHubReviewedRepository, LineSuggestion, ProductionReviewHost, ProductionReviewHosts,
+};
 use ou_ai::production_review::queue::{
     ProductionReviewQueue, ProductionReviewRequest, ReviewRun, ReviewedHost,
 };
@@ -56,11 +73,15 @@ use ou_ai::production_review::repository_profile::{
 };
 use ou_ai::production_review::runner::ProductionReviewRunner;
 use ou_ai::production_review::scope::{ProductionReviewScope, RumApplicationFacts, ScopeReads};
+use ou_ai::production_review::task_context::ProductionReviewTaskContext;
 use ou_ai::recent_changes::{ChangeTelemetry, RecordedChange};
-use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm, ProjectLlmRelay};
+use ou_ai::store::memory::InMemoryAiStore;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::PgAiPipelinesStore;
+use ou_ai::telemetry_ai::duplicate_check::{DuplicateVerdict, DuplicateVerdictKind};
 use ou_ai::toolbox::ProjectScopedToolExecutor;
+use ou_ai::unified_approval::UnifiedApprovalState;
 use ou_ai::usage::AiUsage;
 use ou_ai::{
     AIBillingService, AlwaysSucceedCharger, ClickHouseQueryClient, GitHubApp,
@@ -72,6 +93,7 @@ use ou_cache::LocalCacheBackend;
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
 };
+use ou_code_host::hosts::types::{CodeHostLineComment, CodeHostPullRequestDetails};
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
@@ -1974,6 +1996,824 @@ async fn int_batch_10c_covers_profile_evidence_ai_memory_lasting_fix_review_star
         })
         .await;
     assert_eq!(summary.dropped_by_cap, 0);
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct MockLessonMergeTransport;
+
+#[async_trait]
+impl CodeHostTransport for MockLessonMergeTransport {
+    async fn send(
+        &self,
+        request: CodeHostHttpRequest,
+    ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+        let u = &request.url;
+        let ok = |v: Value| {
+            Ok(CodeHostHttpResponse::new(
+                200,
+                v.to_string(),
+                BTreeMap::new(),
+            ))
+        };
+        // GitLab endpoints
+        if u.contains("/merge_requests/51/commits") {
+            return ok(json!([
+                {
+                    "id": "1111111111111111111111111111111111111111",
+                    "title": "fix: initial AI fix",
+                    "message": "fix: initial AI fix",
+                    "author_name": "OneUptime AI",
+                    "author_email": "ai@oneuptime.com"
+                },
+                {
+                    "id": "2222222222222222222222222222222222222222",
+                    "title": "Merge branch 'main' into fix-branch",
+                    "message": "Merge branch 'main' into fix-branch",
+                    "author_name": "Alice",
+                    "author_email": "alice@acme.test"
+                },
+                {
+                    "id": "3333333333333333333333333333333333333333",
+                    "title": "refactor: tighten guard",
+                    "message": "refactor: tighten guard",
+                    "author_name": "Alice",
+                    "author_email": "alice@acme.test"
+                },
+                {
+                    "id": "4444444444444444444444444444444444444444",
+                    "title": "fix: add null check",
+                    "message": "fix: add null check",
+                    "author_name": "Alice",
+                    "author_email": "alice@acme.test"
+                }
+            ]));
+        }
+        if u.contains("/merge_requests/51/changes") || u.contains("/merge_requests/51/diffs") {
+            return ok(json!([
+                {
+                    "old_path": "src/pay.ts",
+                    "new_path": "src/pay.ts",
+                    "new_file": false,
+                    "deleted_file": false,
+                    "renamed_file": false,
+                    "diff": "@@ -1,2 +1,3 @@\n-old()\n+new()\n+guard()\n"
+                }
+            ]));
+        }
+        if u.contains("/repository/commits/") && u.contains("/diff") {
+            return ok(json!([
+                {
+                    "old_path": "src/pay.ts",
+                    "new_path": "src/pay.ts",
+                    "new_file": false,
+                    "deleted_file": false,
+                    "renamed_file": false,
+                    "diff": "@@ -2,1 +2,2 @@\n+check()\n"
+                }
+            ]));
+        }
+        if u.contains("/merge_requests/51/notes") {
+            return ok(json!([]));
+        }
+        // Forgejo endpoints
+        if u.contains("/pulls/52/commits") {
+            return ok(json!([
+                {
+                    "sha": "1111111111111111111111111111111111111111",
+                    "commit": {
+                        "message": "fix: initial AI fix",
+                        "author": { "name": "OneUptime AI", "email": "ai@oneuptime.com" }
+                    },
+                    "author": { "login": "oneuptime-bot" }
+                },
+                {
+                    "sha": "2222222222222222222222222222222222222222",
+                    "commit": {
+                        "message": "Merge branch 'main' into fix-branch",
+                        "author": { "name": "Alice", "email": "alice@acme.test" }
+                    },
+                    "author": { "login": "alice" }
+                },
+                {
+                    "sha": "3333333333333333333333333333333333333333",
+                    "commit": {
+                        "message": "refactor: tighten guard",
+                        "author": { "name": "Alice", "email": "alice@acme.test" }
+                    },
+                    "author": { "login": "alice" }
+                },
+                {
+                    "sha": "4444444444444444444444444444444444444444",
+                    "commit": {
+                        "message": "fix: add null check",
+                        "author": { "name": "Alice", "email": "alice@acme.test" }
+                    },
+                    "author": { "login": "alice" }
+                }
+            ]));
+        }
+        if u.contains("/pulls/52/files") {
+            return ok(json!([
+                {
+                    "filename": "src/pay.ts",
+                    "status": "modified",
+                    "additions": 2,
+                    "deletions": 1
+                }
+            ]));
+        }
+        if u.contains("/git/commits/") {
+            return ok(json!({
+                "sha": "3333333333333333333333333333333333333333",
+                "commit": {
+                    "message": "refactor: tighten guard",
+                    "author": { "name": "Alice", "email": "alice@acme.test" }
+                },
+                "files": [
+                    { "filename": "src/pay.ts", "status": "modified" }
+                ]
+            }));
+        }
+        if u.contains("/pulls/52/reviews") || u.contains("/issues/52/comments") {
+            return ok(json!([]));
+        }
+        Ok(CodeHostHttpResponse::new(
+            404,
+            "{}".to_string(),
+            BTreeMap::new(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn int_batch_11d_covers_lessons_merge_profile_fix_code_task_sort_readiness_and_gh_host(
+) -> TestResult {
+    let (_db_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let secret = "int-11d-secret";
+    let db = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: secret.to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let svc_id = Uuid::new_v4();
+    let now = Utc::now();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId",
+               "enableAi", "gitHubAppInstallationId")
+           VALUES ($1, 1, 'Int11D', $2, 'enterprise', TRUE, 'inst-11d')"#,
+    )
+    .bind(project_id)
+    .bind(format!("int11d-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+           VALUES ($1, 1, 'Owner11D', $2, $3)"#,
+    )
+    .bind(user_id)
+    .bind(format!("o11d-{}@example.com", user_id.simple()))
+    .bind(format!("o11d-{}", user_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'checkout', 'checkout')"#,
+    )
+    .bind(svc_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug",
+               "llmType", "modelName", "isDefault")
+           VALUES ($1, 1, $2, 'OpenAI', 'openai-11d', 'OpenAI', 'gpt-4o', TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // 1. LessonCapture with intermediate branch merge + multi-commit same-file merging on GitLab & Forgejo!
+    let gl_conn = Uuid::new_v4();
+    let fg_conn = Uuid::new_v4();
+    let conn_table = find_table("CodeRepositoryConnection").ok_or("no conn table")?;
+    for (cid, prov, host) in [
+        (gl_conn, "GitLab", "https://gitlab.example.test"),
+        (fg_conn, "Forgejo", "https://forgejo.example.test"),
+    ] {
+        db.create(
+            conn_table,
+            map_of(json!({
+                "_id": cid.to_string(),
+                "projectId": project_id.to_string(),
+                "provider": prov,
+                "hostUrl": host,
+                "accountLogin": "oneuptime-bot",
+                "credentials": json!({"token": "tok-11d", "username": "oneuptime-bot"}).to_string(),
+                "isReachableFromServer": true
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    }
+    let gl_repo = Uuid::new_v4();
+    let fg_repo = Uuid::new_v4();
+    let disconnected_repo = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+               "organizationName", "repositoryName", "mainBranchName",
+               "codeRepositoryConnectionId", "repositoryUrl", "gitLabProjectId"
+           ) VALUES
+           ($1, 1, $4, 'gl-pay', 'gl-pay', 'GitLab', 'acme', 'gl-pay', 'main', $5, 'https://gitlab.example.test/acme/gl-pay', 'acme/gl-pay'),
+           ($2, 1, $4, 'fg-pay', 'fg-pay', 'Forgejo', 'acme', 'fg-pay', 'main', $6, 'https://forgejo.example.test/acme/fg-pay', NULL),
+           ($3, 1, $4, 'unconn', 'unconn', 'GitLab', 'acme', 'unconn', 'main', NULL, NULL, NULL)"#,
+    )
+    .bind(gl_repo)
+    .bind(fg_repo)
+    .bind(disconnected_repo)
+    .bind(project_id)
+    .bind(gl_conn)
+    .bind(fg_conn)
+    .execute(&pool)
+    .await?;
+
+    let gl_pr = Uuid::new_v4();
+    let fg_pr = Uuid::new_v4();
+    for (pr_id, rid, num, url) in [
+        (
+            gl_pr,
+            gl_repo,
+            51i32,
+            "https://gitlab.example.test/acme/gl-pay/-/merge_requests/51",
+        ),
+        (
+            fg_pr,
+            fg_repo,
+            52i32,
+            "https://forgejo.example.test/acme/fg-pay/pulls/52",
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AIAgentTaskPullRequest" (
+                   "_id", "version", "projectId", "codeRepositoryId", "title", "pullRequestNumber",
+                   "pullRequestUrl", "pullRequestState", "mergedAt"
+               ) VALUES ($1, 1, $2, $3, 'Fix pay', $4, $5, 'merged', $6)"#,
+        )
+        .bind(pr_id)
+        .bind(project_id)
+        .bind(rid)
+        .bind(num)
+        .bind(url)
+        .bind(now)
+        .execute(&pool)
+        .await?;
+    }
+
+    let capture = LessonCapture::new(
+        LessonStore::new(Arc::new(LocalCacheBackend::new(64))),
+        pool.clone(),
+        Arc::clone(&db),
+    )
+    .with_code_hosts(Some(CodeHosts::new(
+        Arc::clone(&db),
+        Arc::new(MockLessonMergeTransport),
+    )));
+    let gl_cap = capture.capture(gl_pr, PullRequestState::Merged, now).await;
+    assert!(!matches!(
+        gl_cap,
+        CaptureOutcome::Skipped("code-host-reader-unavailable")
+    ));
+    let fg_cap = capture.capture(fg_pr, PullRequestState::Merged, now).await;
+    assert!(!matches!(
+        fg_cap,
+        CaptureOutcome::Skipped("code-host-reader-unavailable")
+    ));
+
+    // 2. code_task/routes.rs POST /code-task/repositories?sortBy=activity + CodeFixReadiness runner checks!
+    let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&db)));
+    let usage = AiUsage::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(
+        ai_store.clone(),
+        RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let auth = Arc::new(InMemoryAuthResolver::new("int-11d-jwt"));
+    auth.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    auth.set_user_tenant_permissions(
+        user_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let token = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: user_id.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: None,
+    })?;
+
+    let tel = Arc::new(StubProfileTelemetry {
+        empty_file: false,
+        zero_line: false,
+        anonymous: false,
+    });
+    let code_state = Arc::new(
+        CodeTaskApiState::new(
+            Arc::clone(&auth) as Arc<dyn AuthResolver>,
+            Arc::clone(&db),
+            pool.clone(),
+            ai_store.clone(),
+            ai_store.clone(),
+            usage,
+            billing.clone(),
+        )
+        .with_telemetry(tel),
+    );
+    let code_router = build_code_task_router(Arc::clone(&code_state));
+
+    // Seed an active CodeRequest profile-fix AIRun on gl_repo (used for both sortBy=activity AND profile_fix!)
+    let active_prof_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "codeRepositoryId", "runType",
+               "codeFixTaskType", "status", "taskContext", "carriedIncidentIds"
+           ) VALUES ($1, 1, $2, $3, 'CodeFix', 'CodeRequest', 'Queued', $4, $5)"#,
+    )
+    .bind(active_prof_run)
+    .bind(project_id)
+    .bind(gl_repo)
+    .bind(json!({
+        "request": {
+            "context": [{
+                "type": "Profile",
+                "serviceId": svc_id.to_string(),
+                "functionName": "renderCart",
+                "fileName": "src/cart.ts"
+            }]
+        }
+    }))
+    .bind(json!([Uuid::new_v4().to_string()]))
+    .execute(&pool)
+    .await?;
+
+    let sort_req = Request::builder()
+        .method(Method::POST)
+        .uri("/code-task/repositories")
+        .header("content-type", "application/json")
+        .header("tenantid", project_id.to_string())
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(
+            json!({ "sortBy": "activity", "skip": 0, "limit": 10 }).to_string(),
+        ))?;
+    let sort_resp = code_router.clone().oneshot(sort_req).await?;
+    assert_eq!(sort_resp.status(), StatusCode::OK);
+
+    // CodeFixReadiness: project runner with takesCodeFixes = FALSE -> blocker with RUNNER_TAKES_CODE_FIXES_CHECK_TITLE,
+    // then takesCodeFixes = TRUE -> "Runner online: ..."!
+    let runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" (
+               "_id", "version", "projectId", "name", "slug", "key",
+               "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes", "lastAlive"
+           ) VALUES ($1, 1, $2, 'ProjectRunner11D', 'pr-11d', $3, FALSE, TRUE, TRUE, FALSE, NOW())"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(ou_crypto::encrypt("rk", secret))
+    .execute(&pool)
+    .await?;
+    let readiness = Arc::new(CodeFixReadiness::new(
+        Arc::clone(&db),
+        pool.clone(),
+        ai_store.clone(),
+        ai_store,
+        billing,
+        false,
+    ));
+    let (r_off, _) = readiness
+        .exception_readiness_in_repository(project_id, gl_repo)
+        .await?;
+    assert!(!r_off.is_ready());
+    sqlx::query(r#"UPDATE "Runner" SET "takesCodeFixes" = TRUE WHERE "_id" = $1"#)
+        .bind(runner_id)
+        .execute(&pool)
+        .await?;
+    let (r_on, _) = readiness
+        .exception_readiness_in_repository(project_id, gl_repo)
+        .await?;
+    assert!(r_on.is_ready());
+
+    // 3. code_fix::profile_fix::suggestion inside INT binary:
+    //    (a) active FixProfile task visible to root owner AND hidden from zero-perm viewer
+    //    (b) cancelled task + zero-perm viewer with connected repo -> returns none
+    //    (c) project AI disabled -> returns none
+    let fixes = SuggestedFixes::new(Arc::clone(&code_state), Arc::clone(&readiness));
+    let root_props = InteractionProps::root();
+    let other_label = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $2, 'OtherLbl', 'other-lbl', '#112233')"#,
+    )
+    .bind(other_label)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let mut bare_props = InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(Uuid::new_v4().to_string()),
+        ..InteractionProps::default()
+    };
+    bare_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission {
+                permission: "ReadCodeRepository".to_string(),
+                label_ids: vec![other_label.to_string()],
+                is_block_permission: false,
+                scope: None,
+                team_id: None,
+                team_name: None,
+            }],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let win = ProfileWindow {
+        start: now - Duration::hours(1),
+        end: now,
+    };
+    let req_owner = ProfileFixRequest {
+        project_id,
+        person: &root_props,
+        service_id: svc_id,
+        function_name: "renderCart",
+        file_name: "src/cart.ts",
+        profile_type: Some("cpu"),
+        window: win,
+        before_window: None,
+    };
+    let sug_owner = suggest_profile_fix(&fixes, &req_owner).await?;
+    assert_eq!(sug_owner.task_id, Some(active_prof_run));
+    assert!(!sug_owner.is_hidden);
+
+    let req_bare = ProfileFixRequest {
+        person: &bare_props,
+        ..req_owner
+    };
+    let sug_bare_active = suggest_profile_fix(&fixes, &req_bare).await?;
+    assert!(sug_bare_active.is_hidden);
+    assert!(sug_bare_active.task_id.is_none());
+
+    // Cancel active task -> bare viewer has locatable.is_empty() while connected repo exists -> returns none
+    sqlx::query(r#"UPDATE "AIRun" SET "status" = 'Cancelled' WHERE "_id" = $1"#)
+        .bind(active_prof_run)
+        .execute(&pool)
+        .await?;
+    let sug_bare_no_repo = suggest_profile_fix(&fixes, &req_bare).await?;
+    assert!(sug_bare_no_repo.evidence.is_none());
+
+    // Delete all repositories -> owner sees offer with has_connected_repository = false
+    sqlx::query(r#"UPDATE "CodeRepository" SET "deletedAt" = NOW() WHERE "projectId" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let sug_no_conn = suggest_profile_fix(&fixes, &req_owner).await?;
+    assert!(sug_no_conn.evidence.is_some());
+
+    // Disable AI -> returns none immediately
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let sug_ai_off = suggest_profile_fix(&fixes, &req_owner).await?;
+    assert!(sug_ai_off.evidence.is_none());
+
+    // 4. GitHubReviewHost::write_suggestions, line_suggestion_format, and commit_reader inside INT binary!
+    let gh_router = Router::new()
+        .route(
+            "/app/installations/{inst}/access_tokens",
+            post(|| async {
+                (
+                    StatusCode::CREATED,
+                    json!({ "token": "ghs_11d", "expires_at": "2099-01-01T00:00:00Z" }).to_string(),
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/web/pulls/7/reviews",
+            post(|| async { (StatusCode::OK, json!({ "id": 999 }).to_string()) }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, gh_router).await;
+    });
+    let gh_app = Arc::new(ephemeral_github_app(&format!("http://{addr}"))?);
+    let hosts = ProductionReviewHosts::new(Arc::clone(&db)).with_github_app(gh_app, None);
+    let gh_host = hosts
+        .github(GitHubReviewedRepository {
+            installation_id: "inst-11d".to_string(),
+            organization_name: "acme".to_string(),
+            repository_name: "web".to_string(),
+        })
+        .ok_or("expected github review host")?;
+    assert!(gh_host.writes_suggestions());
+    let _ = gh_host.line_suggestion_format().await;
+    assert!(gh_host.commit_reader().is_some());
+    let pr_details = CodeHostPullRequestDetails {
+        number: 7,
+        title: "Fix".to_string(),
+        is_open: true,
+        is_merged: false,
+        is_draft: false,
+        html_url: "https://github.com/acme/web/pull/7".to_string(),
+        author_login: "alice".to_string(),
+        author_id: "42".to_string(),
+        head_sha: "a".repeat(40),
+        head_ref_name: "fix".to_string(),
+        base_ref_name: "main".to_string(),
+        is_from_fork: false,
+        changed_files_count: 1,
+        changed_line_count: 2,
+        updated_at: now.to_rfc3339(),
+        labels: Vec::new(),
+        body: Some(String::new()),
+        diff_refs: None,
+    };
+    let posted_keys = gh_host
+        .write_suggestions(
+            &pr_details,
+            "Review body",
+            &[LineSuggestion {
+                key: "sug-1".to_string(),
+                comment: CodeHostLineComment {
+                    path: "src/pay.ts".to_string(),
+                    old_path: None,
+                    line: 12,
+                    body: "Check null".to_string(),
+                },
+            }],
+        )
+        .await
+        .map_err(|e| format!("write_suggestions: {e:?}"))?;
+    assert_eq!(posted_keys, vec!["sug-1".to_string()]);
+
+    srv.abort();
+    Ok(())
+}
+
+#[derive(Debug)]
+struct NoopConnTransport;
+
+#[async_trait]
+impl ConnectorTransport for NoopConnTransport {
+    async fn send(&self, _req: HttpRequest) -> Result<HttpResponse, TransportError> {
+        Err(TransportError::new("unused"))
+    }
+}
+
+#[tokio::test]
+async fn int_batch_11e_covers_public_debug_parse_builders_and_helpers() -> TestResult {
+    let (_db_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let db = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let now = Utc::now();
+
+    // 1. ProjectScopedToolExecutor Debug
+    let exec = ProjectScopedToolExecutor::new(pool.clone(), None);
+    assert!(format!("{exec:?}").contains("ProjectScopedToolExecutor"));
+
+    // 2. llm_connections Debug/Display impls (ChatFetchOptions, Entra, Copilot, Bedrock, Azure, LlmProviderError)
+    let transport = NoopConnTransport;
+    let opts = ChatFetchOptions {
+        transport: &transport,
+        now,
+        state: PullState::default(),
+        backfill_start: now - Duration::days(1),
+        window_end: now,
+        max_requests: 1,
+        max_duration: std::time::Duration::from_secs(5),
+        timeout: None,
+    };
+    assert!(format!("{opts:?}").contains("ChatFetchOptions"));
+
+    let guid = Uuid::new_v4().to_string();
+    let entra = EntraTokenClient::new(
+        &transport,
+        &guid,
+        &guid,
+        "secret-1",
+        MicrosoftCloud::Public,
+        "Azure",
+        None,
+    )
+    .map_err(|e| format!("entra: {e}"))?;
+    assert!(format!("{entra:?}").contains("EntraTokenClient"));
+
+    let mut ms_cfg = Map::new();
+    ms_cfg.insert("tenantId".to_string(), json!(guid));
+    ms_cfg.insert("clientId".to_string(), json!(guid));
+    ms_cfg.insert("subscriptionId".to_string(), json!(guid));
+    ms_cfg.insert("cloud".to_string(), json!("public"));
+    let mut ms_sec = Map::new();
+    ms_sec.insert("clientSecret".to_string(), json!("sec-ms"));
+    let ms_settings = Settings {
+        provider: TestedProvider::AzureOpenAi,
+        config: ms_cfg,
+        secrets: ms_sec,
+    };
+    let copilot = GraphCopilotClient::new(&transport, &ms_settings, None)
+        .map_err(|e| format!("copilot: {e}"))?;
+    assert!(format!("{copilot:?}").contains("GraphCopilotClient"));
+    let azure =
+        MonitorClient::new(&transport, &ms_settings, None).map_err(|e| format!("azure: {e}"))?;
+    assert!(format!("{azure:?}").contains("MonitorClient"));
+
+    let mut aws_cfg = Map::new();
+    aws_cfg.insert("accessKeyId".to_string(), json!("AKIAIOSFODNN7EXAMPLE"));
+    let mut aws_sec = Map::new();
+    aws_sec.insert("secretAccessKey".to_string(), json!("secret-aws-key"));
+    let aws_settings = Settings {
+        provider: TestedProvider::AwsBedrock,
+        config: aws_cfg,
+        secrets: aws_sec,
+    };
+    let bedrock = CloudWatchClient::new(&transport, &aws_settings, "us-east-1", None, now)
+        .map_err(|e| format!("bedrock: {e}"))?;
+    assert!(format!("{bedrock:?}").contains("CloudWatchClient"));
+
+    let llm_err = LlmProviderError::new("bad config", LlmFailureKind::Settings, &[]);
+    assert_eq!(format!("{llm_err}"), "bad config");
+    let mcp_err = McpError::new(McpFailureKind::Unreachable, "cannot connect");
+    assert_eq!(format!("{mcp_err}"), "cannot connect");
+
+    // 3. TraceTracingGap::parse, DuplicateVerdict::to_json, CodeHostSweepReport::summary,
+    //    is_a_day_after_merge, ToolActions::is_empty, ProjectLlmRelay, InMemoryAiStore
+    assert_eq!(
+        TraceTracingGap::parse("NoChildSpans"),
+        Some(TraceTracingGap::NoChildSpans)
+    );
+    assert_eq!(
+        TraceTracingGap::parse("UntracedTime"),
+        Some(TraceTracingGap::UntracedTime)
+    );
+    assert_eq!(
+        TraceTracingGap::parse("SilentFailures"),
+        Some(TraceTracingGap::SilentFailures)
+    );
+    assert_eq!(TraceTracingGap::parse("Other"), None);
+
+    let dup_v = DuplicateVerdict {
+        telemetry_exception_id: Uuid::new_v4().to_string(),
+        verdict: DuplicateVerdictKind::Duplicate,
+        reason: "same stack".to_string(),
+    };
+    assert_eq!(dup_v.to_json()["reason"], "same stack");
+
+    let sweep_rep = CodeHostSweepReport {
+        answered: 2,
+        deferred: 1,
+        failed: 0,
+        ..CodeHostSweepReport::default()
+    };
+    assert!(sweep_rep.summary().contains("answered 2"));
+    assert!(is_a_day_after_merge(now - Duration::hours(25), now));
+    assert!(!is_a_day_after_merge(now - Duration::hours(1), now));
+    assert!(ToolActions::default().is_empty());
+
+    let relay = ProjectLlmRelay::new();
+    assert!(relay.get().is_none());
+    relay.set(Arc::new(NoModelStub));
+    assert!(relay.get().is_some());
+
+    let mem_store = InMemoryAiStore::new();
+    mem_store.put_project_run_limits(Uuid::new_v4(), Default::default());
+
+    // 4. ProductionReview & CodeFix Debug/builder methods
+    let pr_hosts = ProductionReviewHosts::new(Arc::clone(&db))
+        .with_github_app_name(Some("ou-bot".to_string()));
+    assert!(format!("{pr_hosts:?}").contains("ProductionReviewHosts"));
+    let findings = FindingsReads::new(pool.clone(), None);
+    assert!(format!("{findings:?}").contains("FindingsReads"));
+    let profile = RepositoryProfile::new(Arc::new(NoTelemetryStub), None);
+    assert!(format!("{profile:?}").contains("RepositoryProfile"));
+    let scope = ProductionReviewScope::new(Arc::new(NoServicesStub));
+    assert!(format!("{scope:?}").contains("ProductionReviewScope"));
+    let queue = ProductionReviewQueue::new(pool.clone(), Semaphore::in_process());
+    assert!(format!("{queue:?}").contains("ProductionReviewQueue"));
+
+    let mut pr_ctx = ProductionReviewTaskContext::read(Some(&json!({
+        "productionReview": {
+            "requestNumber": 1,
+            "requestedAt": now.to_rfc3339(),
+            "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "requestedByLogin": "alice"
+        },
+        "codeHostPullRequest": {
+            "provider": "GitLab",
+            "codeRepositoryId": Uuid::new_v4().to_string(),
+            "pullRequestNumber": 9
+        }
+    })))
+    .ok_or("expected task context")?;
+    assert_eq!(pr_ctx.requested_by_login(), Some("alice"));
+    pr_ctx.as_map_mut().insert("extra".to_string(), json!(true));
+    assert_eq!(pr_ctx.into_value()["extra"], json!(true));
+
+    let code_hosts = CodeHosts::guarded(Arc::clone(&db), true);
+    assert!(format!("{code_hosts:?}").contains("CodeHosts"));
+    let on_its_way = FixesOnTheirWay::hold(&pool, Uuid::new_v4()).await?;
+    assert!(format!("{on_its_way:?}").contains("FixesOnTheirWay"));
+    let lesson_store = LessonStore::new(Arc::new(LocalCacheBackend::new(16)));
+    assert!(format!("{lesson_store:?}").contains("LessonStore"));
+
+    let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&db)));
+    let usage = AiUsage::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(
+        ai_store.clone(),
+        RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let auth = Arc::new(InMemoryAuthResolver::new("11e-jwt"));
+    let code_state = Arc::new(CodeTaskApiState::new(
+        Arc::clone(&auth) as Arc<dyn AuthResolver>,
+        Arc::clone(&db),
+        pool.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        usage,
+        billing.clone(),
+    ));
+    let readiness = Arc::new(CodeFixReadiness::new(
+        Arc::clone(&db),
+        pool.clone(),
+        ai_store.clone(),
+        ai_store,
+        billing,
+        false,
+    ));
+    assert!(format!("{readiness:?}").contains("CodeFixReadiness"));
+    let fixes = SuggestedFixes::new(Arc::clone(&code_state), Arc::clone(&readiness));
+    assert!(format!("{fixes:?}").contains("SuggestedFixes"));
+
+    let local_cache = Arc::new(LocalCacheBackend::new(16));
+    let webhooks = CodeWebhooks::new(
+        pool.clone(),
+        Arc::clone(&db),
+        local_cache.clone(),
+        "https://dash.example.com",
+    )
+    .with_lessons(LessonCapture::new(
+        lesson_store,
+        pool.clone(),
+        Arc::clone(&db),
+    ));
+    let _ = webhooks;
+
+    let ai_state = Arc::new(AiState::new(default_provider()));
+    let approvals = Arc::new(UnifiedApprovalState::new(Arc::clone(&ai_state)));
+    let cl = ClosedLoopState::new(
+        ai_state,
+        approvals,
+        Arc::clone(&code_state),
+        Arc::clone(&db),
+        local_cache,
+    )
+    .with_server_products(ServerProducts::new(Arc::clone(&db), "", false));
+    assert!(format!("{cl:?}").contains("ClosedLoopState"));
 
     Ok(())
 }

@@ -557,3 +557,26 @@ impl SetupAction for SetUpServiceMonitor {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::setup_actions::SetupAction;
+
+    #[test]
+    fn service_monitor_action_metadata_and_title_branches_are_covered() {
+        let action = SetUpServiceMonitor;
+        assert_eq!(action.plan_order(), PLAN_ORDER);
+        assert!(!action.products().is_empty());
+        assert!(!action.required_permission_groups(&Map::new()).is_empty());
+
+        let unnamed = action.title(&Map::new());
+        assert_eq!(unnamed.template, TITLE_UNNAMED);
+
+        let mut args = Map::new();
+        args.insert("service".to_string(), json!("checkout"));
+        args.insert("monitor".to_string(), json!("errors"));
+        let named = action.title(&args);
+        assert_eq!(named.template, TITLE);
+    }
+}

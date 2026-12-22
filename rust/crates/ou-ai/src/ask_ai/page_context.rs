@@ -656,6 +656,24 @@ mod tests {
                 .and_then(|context| PageContext::sanitize(&context.to_json())),
             context
         );
+
+        // Minimal context (no optional fields) + subresource with only kind
+        let minimal = PageContext {
+            kind: "Overview".to_string(),
+            page: None,
+            resource_type: None,
+            entity_id: None,
+            subresource: Some(Subresource {
+                kind: "Pod".to_string(),
+                key: None,
+                namespace: None,
+            }),
+            entity_title: None,
+        };
+        let min_json = minimal.to_json();
+        assert_eq!(min_json["type"], "Overview");
+        assert!(min_json.get("page").is_none());
+        assert_eq!(min_json["subresource"]["kind"], "Pod");
     }
 
     #[test]

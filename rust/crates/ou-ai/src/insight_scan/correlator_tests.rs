@@ -113,4 +113,20 @@ fn correlator_helpers_cover_truncation_service_extraction_merge_and_episode_disa
     working.window_start_ms = None;
     let k3 = build_episode_key(&working, &primary, &mut used);
     assert_ne!(k1, k3);
+
+    // Existing episode key reuse + service_name and "global" scope fallbacks
+    let mut with_existing = primary.clone();
+    with_existing.existing_episode_key = Some("ep-existing-1".to_string());
+    assert_eq!(
+        build_episode_key(&working, &with_existing, &mut used),
+        "ep-existing-1"
+    );
+    let mut name_only = primary.clone();
+    name_only.service_id = String::new();
+    name_only.service_name = "checkout".to_string();
+    assert!(build_episode_key(&working, &name_only, &mut used).starts_with("ep-"));
+    let mut global_only = primary;
+    global_only.service_id = String::new();
+    global_only.service_name = String::new();
+    assert!(build_episode_key(&working, &global_only, &mut used).starts_with("ep-"));
 }

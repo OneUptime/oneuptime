@@ -468,6 +468,69 @@ async fn code_reads_run_search_read_and_find_exception_cover_all_branches() -> T
     assert!(out_match.text.contains("openableWithReadCodeFile"));
     assert!(out_match.text.contains("src/app.ts"));
 
+    // Exercise find_code_for_exception validation errors, library-only stack trace (app_frames == 0),
+    // and non-tree runtime path (openable == 0)!
+    assert!(
+        find_code_for_exception(&service, &readers, project_id, &owner, &Map::new())
+            .await
+            .is_err()
+    );
+    assert!(find_code_for_exception(
+        &service,
+        &readers,
+        project_id,
+        &owner,
+        &map_of(json!({"exceptionId": "not-a-uuid"}))
+    )
+    .await
+    .is_err());
+    let exc_lib = Uuid::new_v4();
+    let exc_miss_path = Uuid::new_v4();
+    for (eid, fp, trace) in [
+        (
+            exc_lib,
+            "fp-lib-only",
+            "Error: middleware\n    at next (/app/node_modules/express/lib/router/index.js:284:10)",
+        ),
+        (
+            exc_miss_path,
+            "fp-miss-path",
+            "Error: missing\n    at unknownFn (/app/src/does_not_exist_in_tree.ts:12:3)",
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException" (
+                   "_id", "version", "projectId", "primaryEntityId", "exceptionType",
+                   "message", "stackTrace", "fingerprint", "occuranceCount", "firstSeenAt", "lastSeenAt"
+               ) VALUES ($1, 1, $2, $3, 'Error', 'boom', $4, $5, 2, NOW(), NOW())"#,
+        )
+        .bind(eid)
+        .bind(project_id)
+        .bind(svc_id)
+        .bind(trace)
+        .bind(fp)
+        .execute(&pool)
+        .await?;
+    }
+    let out_lib = find_code_for_exception(
+        &service,
+        &readers,
+        project_id,
+        &owner,
+        &map_of(json!({"exceptionId": exc_lib.to_string()})),
+    )
+    .await?;
+    assert!(out_lib.result.text.contains("NOT application code"));
+    let out_miss = find_code_for_exception(
+        &service,
+        &readers,
+        project_id,
+        &owner,
+        &map_of(json!({"exceptionId": exc_miss_path.to_string()})),
+    )
+    .await?;
+    assert!(out_miss.result.text.contains("raw runtime paths"));
+
     // Multiple readable repositories without repositoryId -> helpful refusal
     let repo2_id = Uuid::new_v4();
     sqlx::query(

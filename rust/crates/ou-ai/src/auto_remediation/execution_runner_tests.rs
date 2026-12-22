@@ -1287,6 +1287,128 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     assert_eq!(st_after_ok, "Suggested");
     assert_eq!(mode_after_ok, "Suggest");
 
+    // Exercise execute_remediation early-exit guards:
+    // (a) non-Planning status completes quietly,
+    // (b) missing subject ends as error,
+    // (c) deleted cluster round settles NoneApplicable,
+    // (d) project AI disabled settles NoneApplicable.
+    let (exec_services, exec_rem) = test_services(&pool);
+    let mk_run = |pool: &PgPool| {
+        let pool = pool.clone();
+        async move {
+            let rid = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "attemptCount", "title")
+                   VALUES ($1, 1, $2, 'RemediationExecution', 'Running', 1, 'Exec Guard')"#,
+            )
+            .bind(rid)
+            .bind(project_id)
+            .execute(&pool)
+            .await?;
+            let att = crate::investigation::Attempt::load(&pool, rid).await?;
+            Ok::<(Uuid, crate::investigation::Attempt), Box<dyn std::error::Error>>((rid, att))
+        }
+    };
+    let (r_non_plan, a_non_plan) = mk_run(&pool).await?;
+    let done_non_plan = execute_command_plan(
+        &exec_services,
+        &exec_rem,
+        r_non_plan,
+        None,
+        a_non_plan,
+        PlanningFix {
+            fix: fix.clone(),
+            status: Some("Dismissed".to_string()),
+            is_full_auto: false,
+        },
+    )
+    .await?;
+    assert_eq!(done_non_plan.run_id, r_non_plan);
+
+    let (r_no_subj, a_no_subj) = mk_run(&pool).await?;
+    let mut no_subj_fix = fix.clone();
+    no_subj_fix.incident_id = None;
+    no_subj_fix.alert_id = None;
+    assert!(execute_command_plan(
+        &exec_services,
+        &exec_rem,
+        r_no_subj,
+        None,
+        a_no_subj,
+        PlanningFix {
+            fix: no_subj_fix,
+            status: Some("Planning".to_string()),
+            is_full_auto: false,
+        },
+    )
+    .await
+    .is_err());
+
+    let (r_del_c, a_del_c) = mk_run(&pool).await?;
+    let sug_del_c = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" ("_id", "version", "projectId", "incidentId", "status", "executionMode", "suggestionType")
+           VALUES ($1, 1, $2, $3, 'Planning', 'Suggest', 'CommandPlan')"#,
+    )
+    .bind(sug_del_c)
+    .bind(project_id)
+    .bind(incident_id)
+    .execute(&pool)
+    .await?;
+    let mut del_c_fix = fix.clone();
+    del_c_fix.id = sug_del_c;
+    del_c_fix.kubernetes_cluster_id = None;
+    del_c_fix.auto_remediation_rule_id = None;
+    del_c_fix.rule_name_snapshot = Some("Kubernetes cluster: gone-cluster".to_string());
+    let done_del_c = execute_command_plan(
+        &exec_services,
+        &exec_rem,
+        r_del_c,
+        None,
+        a_del_c,
+        PlanningFix {
+            fix: del_c_fix,
+            status: Some("Planning".to_string()),
+            is_full_auto: false,
+        },
+    )
+    .await?;
+    assert_eq!(done_del_c.run_id, r_del_c);
+
+    // AI disabled settles NoneApplicable
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let (r_ai_off, a_ai_off) = mk_run(&pool).await?;
+    let sug_ai_off = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" ("_id", "version", "projectId", "incidentId", "status", "executionMode", "suggestionType")
+           VALUES ($1, 1, $2, $3, 'Planning', 'Suggest', 'CommandPlan')"#,
+    )
+    .bind(sug_ai_off)
+    .bind(project_id)
+    .bind(incident_id)
+    .execute(&pool)
+    .await?;
+    let mut ai_off_fix = fix.clone();
+    ai_off_fix.id = sug_ai_off;
+    ai_off_fix.rule_name_snapshot = None;
+    let done_ai_off = execute_command_plan(
+        &exec_services,
+        &exec_rem,
+        r_ai_off,
+        None,
+        a_ai_off,
+        PlanningFix {
+            fix: ai_off_fix,
+            status: Some("Planning".to_string()),
+            is_full_auto: false,
+        },
+    )
+    .await?;
+    assert_eq!(done_ai_off.run_id, r_ai_off);
+
     responder.abort();
     Ok(())
 }

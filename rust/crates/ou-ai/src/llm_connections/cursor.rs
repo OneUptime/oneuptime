@@ -1318,6 +1318,44 @@ mod tests {
             format_hour(at("2026-10-19T14:00:00Z").timestamp_millis()),
             "2026-10-19T14:00 UTC"
         );
+
+        // merge_records sums overlapping keys across batches and records_of rounds cost_usd
+        let mut a = Records::new();
+        let mut b = Records::new();
+        let rec = UsageRecord {
+            day: at("2026-10-19T00:00:00Z"),
+            model: "claude".to_string(),
+            person: "u1".to_string(),
+            project: "proj".to_string(),
+            api_key: "k".to_string(),
+            input_tokens: 100.0,
+            output_tokens: 50.0,
+            cache_read_tokens: 10.0,
+            cache_write_tokens: 5.0,
+            requests: Some(2.0),
+            cost_usd: Some(0.123456789),
+        };
+        let k1 = (
+            1i64,
+            "claude".to_string(),
+            "u1".to_string(),
+            "proj".to_string(),
+        );
+        let k2 = (
+            2i64,
+            "claude".to_string(),
+            "u1".to_string(),
+            "proj".to_string(),
+        );
+        a.insert(k1.clone(), rec.clone());
+        b.insert(k1.clone(), rec.clone());
+        b.insert(k2, rec);
+        merge_records(&mut a, b);
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[&k1].input_tokens, 200.0);
+        assert_eq!(a[&k1].requests, Some(4.0));
+        let out = records_of(a);
+        assert_eq!(out.len(), 2);
     }
 }
 
