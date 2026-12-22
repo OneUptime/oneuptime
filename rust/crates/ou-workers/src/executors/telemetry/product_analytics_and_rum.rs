@@ -1007,6 +1007,10 @@ pub(super) async fn finalize_rum_sessions(
     let Some(ref ch) = deps.clickhouse else {
         return Ok(0);
     };
+    // Always read candidates, chunks, traces, and exceptions from ClickHouse
+    // primary so read-replica lag never seals a session with missing chunks or
+    // drops recently ingested sessions.
+    let ch = ch.reading_from_primary();
     let db = ch.database();
     let candidate_sql = build_rum_candidate_sql(db, mode, Utc::now());
 
@@ -1024,7 +1028,7 @@ pub(super) async fn finalize_rum_sessions(
         if deadline.has_passed() {
             break;
         }
-        if let Some(row) = build_finalized_rum_session_row(deps, ch, db, mode, &cand).await? {
+        if let Some(row) = build_finalized_rum_session_row(deps, &ch, db, mode, &cand).await? {
             finalized_rows.push(row);
         }
     }
@@ -1032,7 +1036,7 @@ pub(super) async fn finalize_rum_sessions(
     // The traces and exception groups each session took part in, one read
     // of each table per project, merged after the ids its header showed
     // while live.
-    merge_rum_session_correlations(ch, mode, &mut finalized_rows).await;
+    merge_rum_session_correlations(&ch, mode, &mut finalized_rows).await;
 
     // Checked again right before the insert: an erasure may have tombstoned
     // a session while its header was being built.
