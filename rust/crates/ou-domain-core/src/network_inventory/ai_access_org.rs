@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
-fn mint_cloud_ai_agent_key(account_id: &str) -> (String, String) {
+pub(super) fn mint_cloud_ai_agent_key(account_id: &str) -> (String, String) {
     let mut random = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut random);
     let secret = hex::encode(random);
@@ -42,7 +42,7 @@ fn mint_cloud_ai_agent_key(account_id: &str) -> (String, String) {
     (key, hash)
 }
 
-fn append_pending_cloud_ai_agent_key(
+pub(super) fn append_pending_cloud_ai_agent_key(
     existing: Option<&Value>,
     key_hash: &str,
     maker_user_id: Option<&str>,
@@ -88,7 +88,7 @@ fn append_pending_cloud_ai_agent_key(
     })
 }
 
-async fn persist_cloud_account_agent_key(
+pub(super) async fn persist_cloud_account_agent_key(
     pool: &PgPool,
     project_id: Uuid,
     account_id: Uuid,
