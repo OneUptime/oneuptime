@@ -11,7 +11,7 @@ pub(super) async fn logs_histogram(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_LOG).await?;
     let bucket_mins = compute_bucket_minutes(
         req.start,
         req.end,
@@ -26,7 +26,7 @@ pub(super) async fn logs_histogram(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".LogItemV3");
     append_common_where(&mut stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut stmt, &req.body);
+    append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
     stmt.push_sql(" GROUP BY time, severity ORDER BY time ASC LIMIT 10000");
 
     let rows = st
@@ -68,7 +68,8 @@ pub(super) async fn logs_facets(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_signal_facets(st, h, b, SIG_LOG, &["severityText", "primaryEntityId"], 1).await
+    let defaults = build_default_facet_keys(&["severityText", "primaryEntityId"], &[]);
+    run_signal_facets(st, h, b, SIG_LOG, &defaults, 1).await
 }
 
 pub(super) fn push_group_field_expr(
@@ -76,18 +77,37 @@ pub(super) fn push_group_field_expr(
     table_name: &str,
     field: &str,
 ) -> Result<(), AnalyticsApiError> {
+    let norm = normalize_facet_key(field);
+    if resource_facet_service_type(norm).is_some() || norm == "primaryEntityId" {
+        stmt.push_sql("toString(primaryEntityId)");
+        return Ok(());
+    }
     let table = find_ch_table(table_name);
     let is_col =
-        table.is_some_and(|t| t.find_column(field).is_some()) && bare_identifier(field).is_ok();
+        table.is_some_and(|t| t.find_column(norm).is_some()) && bare_identifier(norm).is_ok();
     if is_col {
-        stmt.push_sql(&format!("toString({field})"));
+        stmt.push_sql(&format!("toString({norm})"));
     } else {
-        validate_attribute_key(field)?;
+        validate_attribute_key(norm)?;
         stmt.push_sql("attributes[");
-        stmt.push_text_param(field, ParamOptions::plain());
+        stmt.push_text_param(norm, ParamOptions::plain());
         stmt.push_sql("]");
     }
     Ok(())
+}
+
+/// Appends dimension-implied `primaryEntityType` predicates for virtual resource
+/// dimensions (`hostId`, `kubernetesClusterId`, ...) and the canonical `primaryEntityId`
+/// Services dimension (`TraceAggregationService.ts:2760`, `LogAggregationService.ts`).
+pub(super) fn append_group_by_dimension_filters(stmt: &mut Statement, fields: &[String]) {
+    for field in fields {
+        let norm = normalize_facet_key(field);
+        if let Some(service_type) = resource_facet_service_type(norm) {
+            append_primary_entity_type_is(stmt, service_type, false);
+        } else if norm == "primaryEntityId" {
+            append_primary_entity_type_is_service(stmt, false);
+        }
+    }
 }
 
 pub(super) async fn logs_analytics(
@@ -95,7 +115,7 @@ pub(super) async fn logs_analytics(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_LOG).await?;
     let chart_type = req
         .body
         .get("chartType")
@@ -201,7 +221,8 @@ pub(super) async fn logs_analytics(
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
             append_common_where(&mut stmt, SIG_LOG, &req)?;
-            append_log_filters(&mut stmt, &req.body);
+            append_group_by_dimension_filters(&mut stmt, &[field.to_string()]);
+            append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
             stmt.push_sql(&format!(
                 " GROUP BY value ORDER BY count DESC LIMIT {limit}"
             ));
@@ -235,7 +256,8 @@ pub(super) async fn logs_analytics(
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
             append_common_where(&mut stmt, SIG_LOG, &req)?;
-            append_log_filters(&mut stmt, &req.body);
+            append_group_by_dimension_filters(&mut stmt, &group_by);
+            append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
             if !group_by.is_empty() {
                 stmt.push_sql(" GROUP BY ");
                 for idx in 0..group_by.len() {
@@ -287,7 +309,8 @@ pub(super) async fn logs_analytics(
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
             append_common_where(&mut stmt, SIG_LOG, &req)?;
-            append_log_filters(&mut stmt, &req.body);
+            append_group_by_dimension_filters(&mut stmt, &group_by);
+            append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
             stmt.push_sql(" GROUP BY time");
             for idx in 0..group_by.len() {
                 stmt.push_sql(&format!(", g_{idx}"));
@@ -347,7 +370,7 @@ pub(super) async fn logs_error_patterns(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_LOG, 24).await?;
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_LOG, 24).await?;
     let limit = req
         .body
         .get("limit")
@@ -373,7 +396,7 @@ pub(super) async fn logs_error_patterns(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".LogItemV3");
     append_common_where(&mut stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut stmt, &req.body);
+    append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
     if !has_explicit_sev {
         stmt.push_sql(" AND (severityNumber >= 17 OR lower(severityText) IN ('error', 'fatal', 'err', 'crit', 'critical'))");
     }
@@ -412,7 +435,7 @@ pub(super) async fn logs_error_pattern_correlation(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_LOG, 24).await?;
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_LOG, 24).await?;
     let pattern = req
         .body
         .get("pattern")
@@ -430,7 +453,7 @@ pub(super) async fn logs_error_pattern_correlation(
 
     let append_pattern_where = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
         append_common_where(stmt, SIG_LOG, &req)?;
-        append_log_filters(stmt, &req.body);
+        append_log_filters(stmt, &req.body, req.hashed_addresses.as_ref());
         stmt.push_sql(&format!(" AND {LOG_PATTERN_SQL_EXPR} = "));
         stmt.push_text_param(&pattern, ParamOptions::plain());
         Ok(())
@@ -492,7 +515,7 @@ pub(super) async fn logs_error_pattern_correlation(
     co_stmt.push_identifier(db);
     co_stmt.push_sql(".LogItemV3");
     append_common_where(&mut co_stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut co_stmt, &req.body);
+    append_log_filters(&mut co_stmt, &req.body, req.hashed_addresses.as_ref());
     co_stmt.push_sql(&format!(
         " AND severityNumber >= 17 AND {LOG_PATTERN_SQL_EXPR} != "
     ));
@@ -597,7 +620,7 @@ pub(super) async fn logs_export(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_LOG).await?;
     let limit = req
         .body
         .get("limit")
@@ -616,7 +639,7 @@ pub(super) async fn logs_export(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".LogItemV3");
     append_common_where(&mut stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut stmt, &req.body);
+    append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
     stmt.push_sql(&format!(" ORDER BY time DESC LIMIT {limit}"));
 
     let rows = st
@@ -670,7 +693,7 @@ pub(super) async fn logs_context(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_LOG).await?;
     let log_id = req
         .body
         .get("logId")
@@ -1020,7 +1043,7 @@ pub(super) async fn logs_drop_filter_estimate(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_LOG, 24).await?;
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_LOG, 24).await?;
     let filter_query = req
         .body
         .get("filterQuery")
@@ -1033,13 +1056,13 @@ pub(super) async fn logs_drop_filter_estimate(
     total_stmt.push_identifier(st.client.database());
     total_stmt.push_sql(".LogItemV3");
     append_common_where(&mut total_stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut total_stmt, &req.body);
+    append_log_filters(&mut total_stmt, &req.body, req.hashed_addresses.as_ref());
 
     let mut match_stmt = Statement::from_sql("SELECT count() AS matchingLogs FROM ");
     match_stmt.push_identifier(st.client.database());
     match_stmt.push_sql(".LogItemV3");
     append_common_where(&mut match_stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut match_stmt, &req.body);
+    append_log_filters(&mut match_stmt, &req.body, req.hashed_addresses.as_ref());
     append_drop_filter_query(&mut match_stmt, &filter_query)?;
 
     let qs = QuerySettings::interactive().with_bound_scan_memory(true);
@@ -1109,7 +1132,7 @@ pub(super) async fn run_bucketed_monitor_preview(
     if let Some(attrs) = req.body.get("attributes").and_then(Value::as_object) {
         append_attribute_filters(&mut stmt, attrs, validate_attribute_key)?;
     }
-    append_signal_filters(&mut stmt, sig, &req.body)?;
+    append_signal_filters(&mut stmt, sig, &req.body, req.hashed_addresses.as_ref())?;
     append_originals_only(&mut stmt, sig);
     if !extra_excluded_fps.is_empty() {
         stmt.push_sql(" AND fingerprint NOT IN ");
@@ -1149,7 +1172,7 @@ pub(super) async fn logs_monitor_preview(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_LOG).await?;
     let window_secs = req
         .body
         .get("lastXSecondsOfLogs")

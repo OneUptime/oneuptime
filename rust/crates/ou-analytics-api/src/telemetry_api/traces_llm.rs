@@ -95,7 +95,7 @@ pub(super) async fn traces_histogram(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_TRACE).await?;
     let bucket_mins = compute_bucket_minutes(
         req.start,
         req.end,
@@ -110,7 +110,7 @@ pub(super) async fn traces_histogram(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".SpanItemV3");
     append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    append_trace_filters(&mut stmt, &req.body)?;
+    append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
     stmt.push_sql(" GROUP BY time, series ORDER BY time ASC LIMIT 10000");
 
     let rows = st
@@ -370,15 +370,8 @@ pub(super) async fn traces_facets(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_signal_facets(
-        st,
-        h,
-        b,
-        SIG_TRACE,
-        &["primaryEntityId", "statusCode", "kind", "name"],
-        1,
-    )
-    .await
+    let defaults = build_default_facet_keys(&["primaryEntityId"], &["statusCode", "kind", "name"]);
+    run_signal_facets(st, h, b, SIG_TRACE, &defaults, 1).await
 }
 
 pub(super) async fn traces_analytics(
@@ -386,7 +379,7 @@ pub(super) async fn traces_analytics(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_TRACE).await?;
     let chart_type = req
         .body
         .get("chartType")
@@ -435,7 +428,8 @@ pub(super) async fn traces_analytics(
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".SpanItemV3");
             append_common_where(&mut stmt, SIG_TRACE, &req)?;
-            append_trace_filters(&mut stmt, &req.body)?;
+            append_group_by_dimension_filters(&mut stmt, &[field.to_string()]);
+            append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
             stmt.push_sql(&format!(
                 " GROUP BY value ORDER BY metricValue DESC LIMIT {limit}"
             ));
@@ -476,7 +470,8 @@ pub(super) async fn traces_analytics(
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".SpanItemV3");
             append_common_where(&mut stmt, SIG_TRACE, &req)?;
-            append_trace_filters(&mut stmt, &req.body)?;
+            append_group_by_dimension_filters(&mut stmt, &group_by);
+            append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
             if !group_by.is_empty() {
                 stmt.push_sql(" GROUP BY ");
                 for idx in 0..group_by.len() {
@@ -562,7 +557,8 @@ pub(super) async fn traces_analytics(
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".SpanItemV3");
             append_common_where(&mut stmt, SIG_TRACE, &req)?;
-            append_trace_filters(&mut stmt, &req.body)?;
+            append_group_by_dimension_filters(&mut stmt, &group_by);
+            append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
             stmt.push_sql(" GROUP BY time");
             for idx in 0..group_by.len() {
                 stmt.push_sql(&format!(", g_{idx}"));
@@ -618,7 +614,7 @@ pub(super) async fn traces_session_count(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_TRACE).await?;
     let count_installs = req.body.get("countInstalls").and_then(Value::as_bool) == Some(true);
 
     let mut stmt = Statement::from_sql(
@@ -633,7 +629,7 @@ pub(super) async fn traces_session_count(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".SpanItemV3");
     append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    append_trace_filters(&mut stmt, &req.body)?;
+    append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
 
     let rows = st
         .client
@@ -674,7 +670,7 @@ pub(super) async fn traces_monitor_preview(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_TRACE).await?;
     let window_secs = req
         .body
         .get("lastXSecondsOfSpans")
@@ -715,7 +711,7 @@ pub(super) async fn llm_metric_usage(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_METRIC, 7 * 24).await?;
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_METRIC, 7 * 24).await?;
     let dimension = req
         .body
         .get("dimension")
@@ -809,7 +805,7 @@ pub(super) async fn llm_usage(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_TRACE, 7 * 24).await?;
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_TRACE, 7 * 24).await?;
     let dimension = req
         .body
         .get("dimension")

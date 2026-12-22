@@ -1,9 +1,222 @@
-//! Telemetry attributes, attribute values, parallel facets, and attribute handlers.
+//! Telemetry attributes, attribute values (with `DashboardResourceScope` filtering),
+//! virtual resource facets (`ResourceFacetCatalog`), parallel facets, and attribute handlers.
 
 use super::*;
 
 // ============================================================================
-// Attributes & Attribute Values (`searchText`, `metricName`, `MutableMetricItem`)
+// Resource Facet Catalog (`ResourceFacetCatalog.ts`, `PrimaryEntityTypeCondition.ts`)
+// ============================================================================
+
+/// Canonical catalog order of virtual non-Service resource facet keys
+/// (`ResourceFacetCatalog.ts:RESOURCE_FACET_CATALOG_KEYS`).
+pub(super) const RESOURCE_FACET_CATALOG_KEYS: &[&str] = &[
+    "hostId",
+    "dockerHostId",
+    "podmanHostId",
+    "kubernetesClusterId",
+    "dockerSwarmClusterId",
+    "proxmoxClusterId",
+    "openStackCloudId",
+    "vmwareVCenterId",
+    "xcpNgPoolId",
+    "cephClusterId",
+    "storageArrayId",
+    "serverlessFunctionId",
+    "cloudResourceId",
+    "rumApplicationId",
+    "iotFleetId",
+    "databaseServerId",
+];
+
+/// Normalizes pre-rename legacy facet aliases (`serviceId` -> `primaryEntityId`).
+pub(super) fn normalize_facet_key(key: &str) -> &str {
+    match key {
+        "serviceId" => "primaryEntityId",
+        other => other,
+    }
+}
+
+/// Maps a virtual resource facet key to its `primaryEntityType` (`ServiceType`)
+/// discriminator stored in ClickHouse (`ResourceFacetCatalog.ts` + aliases).
+pub(super) fn resource_facet_service_type(key: &str) -> Option<&'static str> {
+    match key {
+        "hostId" => Some("Host"),
+        "dockerHostId" => Some("DockerHost"),
+        "podmanHostId" => Some("PodmanHost"),
+        "kubernetesClusterId" => Some("KubernetesCluster"),
+        "dockerSwarmClusterId" => Some("DockerSwarmCluster"),
+        "proxmoxClusterId" => Some("ProxmoxCluster"),
+        "openStackCloudId" => Some("OpenStackCloud"),
+        "vmwareVCenterId" => Some("VMwareVCenter"),
+        "xcpNgPoolId" => Some("XcpNgPool"),
+        "cephClusterId" => Some("CephCluster"),
+        "storageArrayId" => Some("StorageArray"),
+        "serverlessFunctionId" | "serverlessResourceId" => Some("ServerlessFunction"),
+        "cloudResourceId" => Some("CloudResource"),
+        "rumApplicationId" => Some("RealUserMonitor"),
+        "iotFleetId" => Some("IoTDevice"),
+        "databaseServerId" => Some("DatabaseServer"),
+        "networkDeviceId" => Some("NetworkDevice"),
+        "monitorId" => Some("Monitor"),
+        "messageQueueId" => Some("MessageQueue"),
+        _ => None,
+    }
+}
+
+/// Appends the skip-index-friendly `primaryEntityType` equality predicate for one
+/// resource type (`PrimaryEntityTypeCondition.ts:primaryEntityTypeIs`, #12641).
+pub(super) fn append_primary_entity_type_is(
+    stmt: &mut Statement,
+    service_type: &str,
+    is_mutable_metric: bool,
+) {
+    if is_mutable_metric {
+        stmt.push_sql(" AND primaryEntityType = ");
+    } else {
+        stmt.push_sql(" AND assumeNotNull(primaryEntityType) = ");
+    }
+    stmt.push_text_param(service_type, ParamOptions::plain());
+}
+
+/// Constrains the canonical Services facet / `primaryEntityId` dimension to rows
+/// belonging to a Service (`OpenTelemetry`, legacy `""` / `NULL`, or `"Service"`),
+/// keeping infrastructure/cloud/database entity UUIDs out of the Services facet.
+pub(super) fn append_primary_entity_type_is_service(stmt: &mut Statement, is_mutable_metric: bool) {
+    if is_mutable_metric {
+        stmt.push_sql(" AND primaryEntityType IN ('', 'OpenTelemetry', 'Service')");
+    } else {
+        stmt.push_sql(" AND assumeNotNull(primaryEntityType) IN ('', 'OpenTelemetry', 'Service')");
+    }
+}
+
+/// Builds a default facet key vector combining signal-specific prefix/suffix keys
+/// with all `RESOURCE_FACET_CATALOG_KEYS`.
+pub(super) fn build_default_facet_keys(prefix: &[&str], suffix: &[&str]) -> Vec<String> {
+    let mut out =
+        Vec::with_capacity(prefix.len() + RESOURCE_FACET_CATALOG_KEYS.len() + suffix.len());
+    for k in prefix {
+        out.push((*k).to_string());
+    }
+    for k in RESOURCE_FACET_CATALOG_KEYS {
+        out.push((*k).to_string());
+    }
+    for k in suffix {
+        out.push((*k).to_string());
+    }
+    out
+}
+
+// ============================================================================
+// Dashboard Resource Scope (`DashboardResourceScope.ts` & `HostResource.ts`)
+// ============================================================================
+
+/// Maximum UTF-8 length of a suggested attribute value (`AttributeSuggestionLimits.ts`).
+const MAX_SUGGESTED_ATTRIBUTE_VALUE_LENGTH: usize = 1000;
+
+/// Exact BadData error message when an unknown `resourceScope` is sent (`TelemetryAPI.ts:857`).
+const UNKNOWN_RESOURCE_SCOPE_ERROR: &str = "This variable's Resource Type is not one OneUptime knows. Choose its Resource Type again in the dashboard's Variables.";
+
+/// Resource attributes whose presence rules a row out of `DashboardResourceScope::Host`
+/// (`HostResource.ts:NOT_A_HOST_RESOURCE_ATTRIBUTE_KEYS`, stored under `resource.<key>`).
+const NOT_A_HOST_STORED_ATTRIBUTES: &[&str] = &[
+    "resource.k8s.cluster.name",
+    "resource.k8s.namespace.name",
+    "resource.k8s.node.name",
+    "resource.k8s.node.uid",
+    "resource.k8s.pod.name",
+    "resource.k8s.pod.uid",
+    "resource.k8s.deployment.name",
+    "resource.container.runtime",
+    "resource.container.id",
+    "resource.telemetry.sdk.name",
+    "resource.telemetry.sdk.language",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DashboardResourceScopeSpec {
+    identity_attribute_key: &'static str,
+    excluded_attribute_keys: &'static [&'static str],
+}
+
+fn parse_dashboard_resource_scope(
+    raw: Option<&Value>,
+) -> Result<Option<DashboardResourceScopeSpec>, AnalyticsApiError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(name) = val.as_str() else {
+        return Err(AnalyticsApiError::BadData(
+            UNKNOWN_RESOURCE_SCOPE_ERROR.into(),
+        ));
+    };
+    let spec = match name {
+        "KubernetesCluster" => DashboardResourceScopeSpec {
+            identity_attribute_key: "resource.k8s.cluster.name",
+            excluded_attribute_keys: &[],
+        },
+        "Host" => DashboardResourceScopeSpec {
+            identity_attribute_key: "resource.host.name",
+            excluded_attribute_keys: NOT_A_HOST_STORED_ATTRIBUTES,
+        },
+        "DockerSwarmCluster" => DashboardResourceScopeSpec {
+            identity_attribute_key: "resource.docker.swarm.cluster.name",
+            excluded_attribute_keys: &[],
+        },
+        "ProxmoxCluster" => DashboardResourceScopeSpec {
+            identity_attribute_key: "resource.proxmox.cluster.name",
+            excluded_attribute_keys: &[],
+        },
+        "OpenStackCloud" => DashboardResourceScopeSpec {
+            identity_attribute_key: "resource.openstack.cloud.name",
+            excluded_attribute_keys: &[],
+        },
+        "VMwareVCenter" => DashboardResourceScopeSpec {
+            identity_attribute_key: "resource.vmware.vcenter.name",
+            excluded_attribute_keys: &[],
+        },
+        "XcpNgPool" => DashboardResourceScopeSpec {
+            identity_attribute_key: "resource.xcp_ng.pool.id",
+            excluded_attribute_keys: &[],
+        },
+        "CephCluster" => DashboardResourceScopeSpec {
+            identity_attribute_key: "resource.ceph.cluster.name",
+            excluded_attribute_keys: &[],
+        },
+        "StorageArray" => DashboardResourceScopeSpec {
+            identity_attribute_key: "resource.storage.array.name",
+            excluded_attribute_keys: &[],
+        },
+        _ => {
+            return Err(AnalyticsApiError::BadData(
+                UNKNOWN_RESOURCE_SCOPE_ERROR.into(),
+            ));
+        }
+    };
+    Ok(Some(spec))
+}
+
+fn append_dashboard_resource_scope_filter(
+    stmt: &mut Statement,
+    scope: Option<DashboardResourceScopeSpec>,
+) {
+    let Some(spec) = scope else {
+        return;
+    };
+    stmt.push_sql(" AND attributes[");
+    stmt.push_text_param(spec.identity_attribute_key, ParamOptions::plain());
+    stmt.push_sql("] != ''");
+    for excluded in spec.excluded_attribute_keys {
+        stmt.push_sql(" AND attributes[");
+        stmt.push_text_param(excluded, ParamOptions::plain());
+        stmt.push_sql("] = ''");
+    }
+}
+
+// ============================================================================
+// Attributes & Attribute Values (`searchText`, `metricName`, `resourceScope`, `MutableMetricItem`)
 // ============================================================================
 
 pub(super) async fn run_signal_attributes(
@@ -12,7 +225,8 @@ pub(super) async fn run_signal_attributes(
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&headers, raw_body, sig, 24).await?;
+    let req =
+        prepare_signal_request_with_default_hours(&state, &headers, raw_body, sig, 24).await?;
     let metric_name = (sig.table == SIG_METRIC.table)
         .then(|| {
             req.body
@@ -82,7 +296,8 @@ pub(super) async fn run_signal_attribute_values(
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&headers, raw_body, sig, 24).await?;
+    let req =
+        prepare_signal_request_with_default_hours(&state, &headers, raw_body, sig, 24).await?;
     let attr_key = req
         .body
         .get("attributeKey")
@@ -91,6 +306,13 @@ pub(super) async fn run_signal_attribute_values(
         .ok_or_else(|| AnalyticsApiError::BadData("attributeKey is required".into()))?
         .to_string();
     validate_attribute_key(&attr_key)?;
+
+    let resource_scope = parse_dashboard_resource_scope(req.body.get("resourceScope"))?;
+    if req.start > req.end {
+        return Err(AnalyticsApiError::BadData(
+            "startTime must not be after endTime".into(),
+        ));
+    }
 
     let search_text = req
         .body
@@ -136,18 +358,21 @@ pub(super) async fn run_signal_attribute_values(
         stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.start));
         stmt.push_sql(" AND time <= ");
         stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.end));
+        append_dashboard_resource_scope_filter(&mut stmt, resource_scope);
         stmt.push_sql(" AND mapContains(attributes, ");
         stmt.push_text_param(&attr_key, ParamOptions::plain());
         stmt.push_sql(") AND attributes[");
         stmt.push_text_param(&attr_key, ParamOptions::plain());
-        stmt.push_sql("] != ''");
+        stmt.push_sql("] != '' AND lengthUTF8(attributes[");
+        stmt.push_text_param(&attr_key, ParamOptions::plain());
+        stmt.push_sql(&format!("]) <= {MAX_SUGGESTED_ATTRIBUTE_VALUE_LENGTH}"));
         if let Some(ref search) = search_text {
-            stmt.push_sql(" AND attributes[");
-            stmt.push_text_param(&attr_key, ParamOptions::plain());
-            stmt.push_sql("] ILIKE ");
-            stmt.push_text_param(
-                &format!("%{}%", escape_ilike_pattern(search)),
-                ParamOptions::plain(),
+            stmt.push_sql(" AND ");
+            append_attr_ilike_with_hashed(
+                &mut stmt,
+                &attr_key,
+                search,
+                req.hashed_addresses.as_ref(),
             );
         }
         stmt.push_sql(" ORDER BY attributeValue ASC LIMIT 100");
@@ -163,18 +388,21 @@ pub(super) async fn run_signal_attribute_values(
             stmt.push_sql(" AND name = ");
             stmt.push_text_param(mname, ParamOptions::plain());
         }
+        append_dashboard_resource_scope_filter(&mut stmt, resource_scope);
         stmt.push_sql(" AND ");
         stmt.append(&rows_with_attribute(&attr_key));
         stmt.push_sql(" AND attributes[");
         stmt.push_text_param(&attr_key, ParamOptions::plain());
-        stmt.push_sql("] != ''");
+        stmt.push_sql("] != '' AND lengthUTF8(attributes[");
+        stmt.push_text_param(&attr_key, ParamOptions::plain());
+        stmt.push_sql(&format!("]) <= {MAX_SUGGESTED_ATTRIBUTE_VALUE_LENGTH}"));
         if let Some(ref search) = search_text {
-            stmt.push_sql(" AND attributes[");
-            stmt.push_text_param(&attr_key, ParamOptions::plain());
-            stmt.push_sql("] ILIKE ");
-            stmt.push_text_param(
-                &format!("%{}%", escape_ilike_pattern(search)),
-                ParamOptions::plain(),
+            stmt.push_sql(" AND ");
+            append_attr_ilike_with_hashed(
+                &mut stmt,
+                &attr_key,
+                search,
+                req.hashed_addresses.as_ref(),
             );
         }
         stmt.push_sql(" ORDER BY attributeValue ASC LIMIT 100");
@@ -201,24 +429,32 @@ pub(super) async fn run_signal_attribute_values(
 // Parallel Facets (`timedOutFacets` + `facetSearchText` + Full Signal Filters)
 // ============================================================================
 
+/// Maximum facet keys accepted in one parallel `/telemetry/*/facets` request.
+const MAX_FACET_KEYS_PER_REQUEST: usize = 64;
+
+fn is_hashed_text_column(sig: SignalSpec, col: &str) -> bool {
+    match sig.table {
+        "LogItemV3" => col == "body",
+        "SpanItemV3" => matches!(col, "name" | "statusMessage"),
+        "ExceptionItemV3" => matches!(col, "message" | "stackTrace"),
+        _ => false,
+    }
+}
+
 pub(super) async fn run_signal_facets(
     state: Arc<AnalyticsApiState>,
     headers: RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
-    default_facet_keys: &[&str],
+    default_facet_keys: &[String],
     default_hours: i64,
 ) -> Result<Response, AnalyticsApiError> {
     let req =
-        prepare_signal_request_with_default_hours(&headers, raw_body, sig, default_hours).await?;
+        prepare_signal_request_with_default_hours(&state, &headers, raw_body, sig, default_hours)
+            .await?;
     let keys: Vec<String> = extract_opt_string_vec(&req.body, "facetKeys")
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| {
-            default_facet_keys
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect()
-        });
+        .unwrap_or_else(|| default_facet_keys.to_vec());
     let limit = req
         .body
         .get("limit")
@@ -238,27 +474,34 @@ pub(super) async fn run_signal_facets(
 
     let table_desc = find_ch_table(sig.table);
     let mut compiled_queries: Vec<(String, Statement)> = Vec::new();
-    for key in keys.iter().take(20) {
+    for raw_key in keys.iter().take(MAX_FACET_KEYS_PER_REQUEST) {
+        let norm_key = normalize_facet_key(raw_key);
+        let resource_type = resource_facet_service_type(norm_key);
+        let is_resource = resource_type.is_some();
         let search_filter = facet_search_map
-            .get(key)
+            .get(raw_key)
+            .or_else(|| facet_search_map.get(norm_key))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let is_column = table_desc.is_some_and(|t| t.find_column(key).is_some())
-            && bare_identifier(key).is_ok();
-        if !is_column {
-            validate_attribute_key(key)?;
+        let is_column = !is_resource
+            && table_desc.is_some_and(|t| t.find_column(norm_key).is_some())
+            && bare_identifier(norm_key).is_ok();
+        if !is_resource && !is_column {
+            validate_attribute_key(norm_key)?;
         }
 
         let mut stmt = Statement::new();
         if use_mutable_metrics {
-            if is_column {
+            if is_resource {
+                stmt.push_sql("SELECT toString(primaryEntityId) AS value, count() AS count FROM (");
+            } else if is_column {
                 stmt.push_sql(&format!(
-                    "SELECT toString({key}) AS value, count() AS count FROM ("
+                    "SELECT toString({norm_key}) AS value, count() AS count FROM ("
                 ));
             } else {
                 stmt.push_sql("SELECT attributes[");
-                stmt.push_text_param(key, ParamOptions::plain());
+                stmt.push_text_param(norm_key, ParamOptions::plain());
                 stmt.push_sql("] AS value, count() AS count FROM (");
             }
             stmt.push_sql(
@@ -284,56 +527,83 @@ pub(super) async fn run_signal_facets(
             stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.start));
             stmt.push_sql(" AND time <= ");
             stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.end));
+            if let Some(st) = resource_type {
+                append_primary_entity_type_is(&mut stmt, st, true);
+            } else if norm_key == "primaryEntityId" {
+                append_primary_entity_type_is_service(&mut stmt, true);
+            }
             if let Some(attrs) = req.body.get("attributes").and_then(Value::as_object) {
                 append_attribute_filters(&mut stmt, attrs, validate_attribute_key)?;
             }
-            if !is_column {
+            if !is_resource && !is_column {
                 stmt.push_sql(" AND mapContains(attributes, ");
-                stmt.push_text_param(key, ParamOptions::plain());
+                stmt.push_text_param(norm_key, ParamOptions::plain());
                 stmt.push_sql(")");
             }
         } else {
-            if is_column {
+            if is_resource {
+                stmt.push_sql("SELECT toString(primaryEntityId) AS value, count() AS count FROM ");
+            } else if is_column {
                 stmt.push_sql(&format!(
-                    "SELECT toString({key}) AS value, count() AS count FROM "
+                    "SELECT toString({norm_key}) AS value, count() AS count FROM "
                 ));
             } else {
                 stmt.push_sql("SELECT attributes[");
-                stmt.push_text_param(key, ParamOptions::plain());
+                stmt.push_text_param(norm_key, ParamOptions::plain());
                 stmt.push_sql("] AS value, count() AS count FROM ");
             }
             stmt.push_identifier(state.client.database());
             stmt.push_sql(".");
             stmt.push_identifier(sig.table);
             append_common_where(&mut stmt, sig, &req)?;
-            append_signal_filters(&mut stmt, sig, &req.body)?;
+            if let Some(st) = resource_type {
+                append_primary_entity_type_is(&mut stmt, st, false);
+            } else if norm_key == "primaryEntityId" {
+                append_primary_entity_type_is_service(&mut stmt, false);
+            }
+            append_signal_filters(&mut stmt, sig, &req.body, req.hashed_addresses.as_ref())?;
             append_originals_only(&mut stmt, sig);
-            if !is_column {
+            if !is_resource && !is_column {
                 stmt.push_sql(" AND ");
-                stmt.append(&rows_with_attribute(key));
+                stmt.append(&rows_with_attribute(norm_key));
             }
         }
 
         if let Some(search) = search_filter {
-            let pat = format!("%{}%", escape_ilike_pattern(search));
-            if is_column {
-                stmt.push_sql(&format!(" AND toString({key}) ILIKE "));
+            if is_resource {
+                let pat = format!("%{}%", escape_ilike_pattern(search));
+                stmt.push_sql(" AND toString(primaryEntityId) ILIKE ");
                 stmt.push_text_param(&pat, ParamOptions::plain());
+            } else if is_column {
+                let col_expr = format!("toString({norm_key})");
+                stmt.push_sql(" AND ");
+                append_ilike_with_hashed(
+                    &mut stmt,
+                    &col_expr,
+                    search,
+                    is_hashed_text_column(sig, norm_key)
+                        .then_some(req.hashed_addresses.as_ref())
+                        .flatten(),
+                );
             } else {
-                stmt.push_sql(" AND attributes[");
-                stmt.push_text_param(key, ParamOptions::plain());
-                stmt.push_sql("] ILIKE ");
-                stmt.push_text_param(&pat, ParamOptions::plain());
+                stmt.push_sql(" AND ");
+                append_attr_ilike_with_hashed(
+                    &mut stmt,
+                    norm_key,
+                    search,
+                    req.hashed_addresses.as_ref(),
+                );
             }
         }
 
         stmt.push_sql(&format!(
             " GROUP BY value HAVING value != '' ORDER BY count DESC LIMIT {limit}"
         ));
-        compiled_queries.push((key.clone(), stmt));
+        compiled_queries.push((raw_key.clone(), stmt));
     }
 
-    // Run every facet query concurrently so one slow/timed-out key never blocks or fails the rest.
+    // Run every facet query concurrently so one slow/timed-out key never blocks the rest.
+    // Only genuine timeouts are reported in `timedOutFacets`; hard ClickHouse errors propagate.
     let mut set: JoinSet<(String, Result<Vec<Value>, ou_db_ch::ClickHouseError>)> = JoinSet::new();
     let settings = QuerySettings::interactive().with_bound_scan_memory(true);
     for (key, stmt) in compiled_queries {
@@ -362,16 +632,23 @@ pub(super) async fn run_signal_facets(
                     .collect();
                 results_by_key.insert(key, formatted);
             }
-            Ok((key, Err(_))) => {
+            Ok((key, Err(err))) if err.is_timeout() => {
                 results_by_key.insert(key.clone(), Vec::new());
                 timed_out.push(key);
             }
-            Err(_) => {}
+            Ok((_key, Err(err))) => {
+                return Err(AnalyticsApiError::from(err));
+            }
+            Err(join_err) => {
+                return Err(AnalyticsApiError::Internal(format!(
+                    "Facet query task failed: {join_err}"
+                )));
+            }
         }
     }
 
     let mut facets = Map::new();
-    for key in keys.iter().take(20) {
+    for key in keys.iter().take(MAX_FACET_KEYS_PER_REQUEST) {
         let arr = results_by_key.remove(key).unwrap_or_default();
         facets.insert(key.clone(), Value::Array(arr));
     }

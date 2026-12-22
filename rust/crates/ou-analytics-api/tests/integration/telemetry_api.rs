@@ -7,15 +7,18 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 use http_body_util::BodyExt;
+use ou_analytics_api::hashed_address::scrub_hash_token_of_ip;
 use ou_analytics_api::llm_conversations::{
     build_transcript, normalize_preview_title, read_call_content, read_llm_call_person,
     LlmCallKind, LlmConversationCall, LlmConversationKey, LlmConversationKeyKind,
     LlmTranscriptStepType,
 };
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_db_ch::format_clickhouse_datetime;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 #[tokio::test]
 async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
@@ -3943,6 +3946,845 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
     )
     .await?;
     assert_eq!(st_al, StatusCode::OK, "audit-log minimal select: {b_al}");
+
+    Ok(())
+}
+
+// ============================================================================
+// Audit Round 3 — Track 6 Phase 1 Regression Tests (#16586, #16593, #16594)
+// ============================================================================
+
+async fn insert_ch_rows(
+    ch_client: &ou_db_ch::ClickHouseClient,
+    table: &str,
+    rows: &[Value],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let payload = ndjson(rows);
+    ch_client
+        .insert_json_each_row_bytes(table, payload.as_bytes())
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_t6_02_virtual_resource_facets_service_scoping_and_timeout_vs_error(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let state = Arc::new(AnalyticsApiState::new(
+        ch_client.clone(),
+        Arc::new(HeaderCallers),
+    ));
+    let router = analytics_router(state);
+    let hdrs = owner_headers();
+
+    let now = Utc::now();
+    let ts = format_clickhouse_datetime(now - ChronoDuration::minutes(5));
+    let start = (now - ChronoDuration::minutes(30)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let end = (now + ChronoDuration::minutes(5)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let retention = format_clickhouse_datetime(now + ChronoDuration::days(7));
+
+    let svc_id = Uuid::new_v4().to_string();
+    let host_id = Uuid::new_v4().to_string();
+    let k8s_id = Uuid::new_v4().to_string();
+    let db_id = Uuid::new_v4().to_string();
+
+    // Insert LogItemV3 rows across Service, Host, KubernetesCluster, and DatabaseServer.
+    insert_ch_rows(
+        &ch_client,
+        "LogItemV3",
+        &[
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": ts,
+                    "projectId": TEST_TENANT_ID,
+                    "primaryEntityId": svc_id,
+                    "primaryEntityType": "OpenTelemetry",
+                    "time": ts,
+                    "timeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "severityText": "ERROR",
+                    "severityNumber": 17,
+                    "body": "checkout timeout",
+                    "retentionDate": retention,
+                    "attributes": {},
+                    "attributeKeys": []
+                }),
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": ts,
+                    "projectId": TEST_TENANT_ID,
+                    "primaryEntityId": host_id,
+                    "primaryEntityType": "Host",
+                    "time": ts,
+                    "timeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "severityText": "WARN",
+                    "severityNumber": 13,
+                    "body": "disk high",
+                    "retentionDate": retention,
+                    "attributes": {},
+                    "attributeKeys": []
+                }),
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": ts,
+                    "projectId": TEST_TENANT_ID,
+                    "primaryEntityId": k8s_id,
+                    "primaryEntityType": "KubernetesCluster",
+                    "time": ts,
+                    "timeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "severityText": "INFO",
+                    "severityNumber": 9,
+                    "body": "pod scheduled",
+                    "retentionDate": retention,
+                    "attributes": {},
+                    "attributeKeys": []
+                }),
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": ts,
+                    "projectId": TEST_TENANT_ID,
+                    "primaryEntityId": db_id,
+                    "primaryEntityType": "DatabaseServer",
+                    "time": ts,
+                    "timeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "severityText": "ERROR",
+                    "severityNumber": 17,
+                    "body": "slow query",
+                    "retentionDate": retention,
+                    "attributes": {},
+                    "attributeKeys": []
+                }),
+            ],
+        )
+        .await?;
+
+    // Insert SpanItemV3 rows across Service, Host, KubernetesCluster.
+    insert_ch_rows(
+        &ch_client,
+        "SpanItemV3",
+        &[
+                json!({
+                    "createdAt": ts,
+                    "projectId": TEST_TENANT_ID,
+                    "primaryEntityId": svc_id,
+                    "primaryEntityType": "OpenTelemetry",
+                    "startTime": ts,
+                    "endTime": ts,
+                    "startTimeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "endTimeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "durationUnixNano": 5_000_000,
+                    "traceId": "aaaa1111bbbb2222cccc3333dddd4444",
+                    "spanId": "1111222233334444",
+                    "name": "GET /orders",
+                    "kind": "SPAN_KIND_SERVER",
+                    "statusCode": 1,
+                    "retentionDate": retention,
+                    "attributes": {},
+                    "attributeKeys": []
+                }),
+                json!({
+                    "createdAt": ts,
+                    "projectId": TEST_TENANT_ID,
+                    "primaryEntityId": host_id,
+                    "primaryEntityType": "Host",
+                    "startTime": ts,
+                    "endTime": ts,
+                    "startTimeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "endTimeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "durationUnixNano": 2_000_000,
+                    "traceId": "bbbb1111cccc2222dddd3333eeee4444",
+                    "spanId": "2222333344445555",
+                    "name": "host.check",
+                    "kind": "SPAN_KIND_INTERNAL",
+                    "statusCode": 1,
+                    "retentionDate": retention,
+                    "attributes": {},
+                    "attributeKeys": []
+                }),
+                json!({
+                    "createdAt": ts,
+                    "projectId": TEST_TENANT_ID,
+                    "primaryEntityId": k8s_id,
+                    "primaryEntityType": "KubernetesCluster",
+                    "startTime": ts,
+                    "endTime": ts,
+                    "startTimeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "endTimeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "durationUnixNano": 3_000_000,
+                    "traceId": "cccc1111dddd2222eeee3333ffff4444",
+                    "spanId": "3333444455556666",
+                    "name": "kube.sync",
+                    "kind": "SPAN_KIND_INTERNAL",
+                    "statusCode": 1,
+                    "retentionDate": retention,
+                    "attributes": {},
+                    "attributeKeys": []
+                }),
+            ],
+        )
+        .await?;
+
+    // 1. Default logs/facets includes RESOURCE_FACET_CATALOG_KEYS and separates Service from resources.
+    let (st_lf, body_lf) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/facets",
+        &hdrs,
+        Some(json!({ "startTime": start, "endTime": end })),
+    )
+    .await?;
+    assert_eq!(st_lf, StatusCode::OK, "logs/facets: {body_lf}");
+    let lf: Value = serde_json::from_str(&body_lf)?;
+    let facet_vals = |root: &Value, key: &str| -> Vec<String> {
+        root["facets"][key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["value"].as_str().map(ToString::to_string))
+            .collect()
+    };
+    assert_eq!(facet_vals(&lf, "primaryEntityId"), vec![svc_id.clone()]);
+    assert_eq!(facet_vals(&lf, "hostId"), vec![host_id.clone()]);
+    assert_eq!(facet_vals(&lf, "kubernetesClusterId"), vec![k8s_id.clone()]);
+    assert_eq!(facet_vals(&lf, "databaseServerId"), vec![db_id.clone()]);
+    assert_eq!(lf["timedOutFacets"], json!([]));
+
+    // 2. Legacy alias `serviceId` resolves to Service-scoped `primaryEntityId`.
+    let (st_alias, body_alias) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/facets",
+        &hdrs,
+        Some(json!({ "startTime": start, "endTime": end, "facetKeys": ["serviceId"] })),
+    )
+    .await?;
+    assert_eq!(st_alias, StatusCode::OK, "serviceId alias: {body_alias}");
+    let alias_val: Value = serde_json::from_str(&body_alias)?;
+    assert_eq!(facet_vals(&alias_val, "serviceId"), vec![svc_id.clone()]);
+
+    // 3. Default traces/facets resolves virtual resource facets & isolates Service facet.
+    let (st_tf, body_tf) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/traces/facets",
+        &hdrs,
+        Some(json!({ "startTime": start, "endTime": end })),
+    )
+    .await?;
+    assert_eq!(st_tf, StatusCode::OK, "traces/facets: {body_tf}");
+    let tf: Value = serde_json::from_str(&body_tf)?;
+    assert_eq!(facet_vals(&tf, "primaryEntityId"), vec![svc_id.clone()]);
+    assert_eq!(facet_vals(&tf, "hostId"), vec![host_id.clone()]);
+    assert_eq!(facet_vals(&tf, "kubernetesClusterId"), vec![k8s_id.clone()]);
+
+    // 4. logs/analytics & traces/analytics groupBy virtual resource facets + Service scoping.
+    let (st_la, body_la) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/analytics",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "chartType": "toplist",
+            "groupBy": ["hostId"]
+        })),
+    )
+    .await?;
+    assert_eq!(st_la, StatusCode::OK, "logs/analytics hostId: {body_la}");
+    let la: Value = serde_json::from_str(&body_la)?;
+    assert_eq!(la["data"].as_array().map(Vec::len), Some(1));
+    assert_eq!(la["data"][0]["value"], json!(host_id));
+
+    let (st_ta, body_ta) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/traces/analytics",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "chartType": "toplist",
+            "groupBy": ["kubernetesClusterId"]
+        })),
+    )
+    .await?;
+    assert_eq!(st_ta, StatusCode::OK, "traces/analytics k8s: {body_ta}");
+    let ta: Value = serde_json::from_str(&body_ta)?;
+    assert_eq!(ta["data"].as_array().map(Vec::len), Some(1));
+    assert_eq!(ta["data"][0]["value"], json!(k8s_id));
+
+    // 5. Genuine timeout -> 200 OK with timedOutFacets; non-timeout hard error -> 500!
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("toString(severityText)") {
+            (200, ndjson(&[json!({ "value": "ERROR", "count": 4 })]))
+        } else {
+            (
+                504,
+                "Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_EXCEEDED)".to_string(),
+            )
+        }
+    })
+    .await?;
+    let mock_router = mock.router()?;
+    let (st_to, body_to) = send_json(
+        &mock_router,
+        Method::POST,
+        "/telemetry/logs/facets",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "facetKeys": ["severityText", "hostId"]
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_to,
+        StatusCode::OK,
+        "genuine timeout should degrade: {body_to}"
+    );
+    let to_val: Value = serde_json::from_str(&body_to)?;
+    assert_eq!(to_val["timedOutFacets"], json!(["hostId"]));
+    assert_eq!(to_val["facets"]["severityText"][0]["value"], json!("ERROR"));
+
+    mock.set_responder(|_| {
+        (
+            500,
+            "Code: 47. DB::Exception: Unknown expression identifier `broken` (UNKNOWN_IDENTIFIER)"
+                .to_string(),
+        )
+    });
+    let (st_hard, body_hard) = send_json(
+        &mock_router,
+        Method::POST,
+        "/telemetry/logs/facets",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "facetKeys": ["severityText"]
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_hard,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "hard CH error must propagate, not masquerade as timedOutFacets: {body_hard}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_t6_09_hashed_address_search_across_logs_traces_and_exceptions_endpoints(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+
+    let project_id = Uuid::new_v4().to_string();
+    let unhashed_project_id = Uuid::new_v4().to_string();
+    let svc_id = Uuid::new_v4().to_string();
+    let secret = "r3-t6-09-primary-secret";
+    let prev_secret = "r3-t6-09-previous-secret";
+
+    // Seed Project + LogScrubRule + TraceScrubRule (ipAddress + hash) in PG.
+    {
+        let mut conn = pool.acquire().await?;
+        sqlx::query("SET session_replication_role = replica")
+            .execute(&mut *conn)
+            .await?;
+        for pid in [&project_id, &unhashed_project_id] {
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+                   VALUES ($1::uuid, NOW(), NOW(), 1, 'Hashed Addr Test', $2)"#,
+            )
+            .bind(pid)
+            .bind(format!("hash-{}", &pid[..8]))
+            .execute(&mut *conn)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "LogScrubRule"
+               ("_id", "version", "projectId", "name", "patternType", "scrubAction", "fieldsToScrub", "isEnabled", "sortOrder")
+               VALUES ($1::uuid, 1, $2::uuid, 'Hash IPs', 'ipAddress', 'hash', 'both', true, 1)"#,
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&project_id)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TraceScrubRule"
+               ("_id", "version", "projectId", "name", "patternType", "scrubAction", "fieldsToScrub", "isEnabled", "sortOrder")
+               VALUES ($1::uuid, 1, $2::uuid, 'Hash Trace IPs', 'ipAddress', 'hash', 'both', true, 1)"#,
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&project_id)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    let state = Arc::new(
+        AnalyticsApiState::new(ch_client.clone(), Arc::new(HeaderCallers))
+            .with_pg_pool(pool.clone())
+            .with_encryption_secret(secret)
+            .with_previous_encryption_secret(Some(prev_secret.to_string())),
+    );
+    let router = analytics_router(state);
+
+    let raw_ip = "203.0.113.7";
+    let token = scrub_hash_token_of_ip(secret, &project_id, raw_ip);
+    let prev_token = scrub_hash_token_of_ip(prev_secret, &project_id, "198.51.100.42");
+    let now = Utc::now();
+    let ts = format_clickhouse_datetime(now - ChronoDuration::minutes(2));
+    let start = (now - ChronoDuration::minutes(30)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let end = (now + ChronoDuration::minutes(5)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let retention = format_clickhouse_datetime(now + ChronoDuration::days(7));
+
+    // Seed scrubbed rows under `project_id` and identical token row under `unhashed_project_id`.
+    for pid in [&project_id, &unhashed_project_id] {
+        insert_ch_rows(
+            &ch_client,
+            "LogItemV3",
+            &[
+                    json!({
+                        "_id": Uuid::new_v4().to_string(),
+                        "createdAt": ts,
+                        "projectId": pid,
+                        "primaryEntityId": svc_id,
+                        "primaryEntityType": "OpenTelemetry",
+                        "time": ts,
+                        "timeUnixNano": (now - ChronoDuration::minutes(2)).timestamp_nanos_opt().unwrap_or(0),
+                        "severityText": "ERROR",
+                        "severityNumber": 17,
+                        "body": format!("login failed from {token}"),
+                        "retentionDate": retention,
+                        "attributes": { "client.ip": token, "peer": prev_token },
+                        "attributeKeys": ["client.ip", "peer"]
+                    }),
+                ],
+            )
+            .await?;
+    }
+    insert_ch_rows(
+        &ch_client,
+        "SpanItemV3",
+        &[json!({
+                "createdAt": ts,
+                "projectId": project_id,
+                "primaryEntityId": svc_id,
+                "primaryEntityType": "OpenTelemetry",
+                "startTime": ts,
+                "endTime": ts,
+                "startTimeUnixNano": (now - ChronoDuration::minutes(2)).timestamp_nanos_opt().unwrap_or(0),
+                "endTimeUnixNano": (now - ChronoDuration::minutes(2)).timestamp_nanos_opt().unwrap_or(0),
+                "durationUnixNano": 5_000_000,
+                "traceId": "11112222333344445555666677778888",
+                "spanId": "aaaa1111bbbb2222",
+                "name": format!("POST /pay/{token}"),
+                "kind": "SPAN_KIND_SERVER",
+                "statusCode": 2,
+                "statusMessage": format!("denied {token}"),
+                "retentionDate": retention,
+                "attributes": { "client.ip": token },
+                "attributeKeys": ["client.ip"]
+            })],
+        )
+        .await?;
+    insert_ch_rows(
+        &ch_client,
+        "ExceptionItemV3",
+        &[json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": ts,
+            "projectId": project_id,
+            "primaryEntityId": svc_id,
+            "primaryEntityType": "OpenTelemetry",
+            "time": ts,
+            "timeUnixNano": (now - ChronoDuration::minutes(2)).timestamp_nanos_opt().unwrap_or(0),
+            "exceptionType": "AuthError",
+            "message": format!("blocked {token}"),
+            "stackTrace": "at auth.ts:12",
+            "fingerprint": "fp-hashed-ip-1",
+            "escaped": true,
+            "duplicateOf": "",
+            "retentionDate": retention,
+            "attributes": { "client.ip": token },
+            "attributeKeys": ["client.ip"]
+        })],
+    )
+    .await?;
+
+    let hdrs = [
+        ("tenantid", project_id.as_str()),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+
+    // Logs: histogram, facets, analytics, error-patterns, export, monitor-preview
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/histogram",
+        &hdrs,
+        Some(json!({ "startTime": start, "endTime": end, "bodySearchText": raw_ip })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "logs/histogram: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v["buckets"][0]["count"], json!(1));
+
+    // Also test IPv4-mapped IPv6 canonicalization (`::ffff:203.0.113.7`) + previous secret rotation!
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/facets",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "facetKeys": ["severityText"],
+            "attributes": { "client.ip": "::ffff:203.0.113.7", "peer": "198.51.100.42" }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "logs/facets: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v["facets"]["severityText"][0]["count"], json!(1));
+
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/analytics",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "chartType": "toplist",
+            "groupBy": ["severityText"],
+            "attributes": { "client.ip": [raw_ip] }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "logs/analytics: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v["data"][0]["count"], json!(1.0));
+
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/error-patterns",
+        &hdrs,
+        Some(json!({ "startTime": start, "endTime": end, "bodySearchText": raw_ip })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "logs/error-patterns: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v["patterns"].as_array().map(Vec::len), Some(1));
+
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/export",
+        &hdrs,
+        Some(json!({ "startTime": start, "endTime": end, "bodySearchText": raw_ip, "format": "json" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "logs/export: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v.as_array().map(Vec::len), Some(1));
+
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/monitor-preview",
+        &hdrs,
+        Some(json!({ "lastXSecondsOfLogs": 600, "body": raw_ip })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "logs/monitor-preview: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v["buckets"].as_array().map(Vec::len), Some(1));
+
+    // Traces: histogram (nameSearchText + statusMessageSearchText + spanNames), facets (attributeSearches), analytics
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/traces/histogram",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "nameSearchText": raw_ip,
+            "statusMessageSearchText": raw_ip,
+            "spanNames": [format!("POST /pay/{raw_ip}")]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "traces/histogram: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v["buckets"][0]["count"], json!(1));
+
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/traces/facets",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "facetKeys": ["kind"],
+            "attributeSearches": { "client.ip": raw_ip }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "traces/facets: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v["facets"]["kind"][0]["count"], json!(1));
+
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/traces/analytics",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "chartType": "toplist",
+            "groupBy": ["kind"],
+            "nameSearchText": raw_ip
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "traces/analytics: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v["data"][0]["count"], json!(1));
+
+    // Exceptions: histogram + facets
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/exceptions/histogram",
+        &hdrs,
+        Some(json!({ "startTime": start, "endTime": end, "messageSearchText": raw_ip })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "exceptions/histogram: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v["buckets"][0]["count"], json!(1));
+
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/exceptions/facets",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "facetKeys": ["exceptionType"],
+            "attributes": { "client.ip": { "_type": "EqualTo", "value": raw_ip } }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "exceptions/facets: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(v["facets"]["exceptionType"][0]["count"], json!(1));
+
+    // Negative control: project without IP-hash scrub rule does NOT match scrubbed token.
+    let unhashed_hdrs = [
+        ("tenantid", unhashed_project_id.as_str()),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+    let (st_neg, body_neg) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/histogram",
+        &unhashed_hdrs,
+        Some(json!({ "startTime": start, "endTime": end, "bodySearchText": raw_ip })),
+    )
+    .await?;
+    assert_eq!(st_neg, StatusCode::OK);
+    let v_neg: Value = serde_json::from_str(&body_neg)?;
+    assert_eq!(v_neg["buckets"], json!([]));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_t6_10_attribute_values_resource_scope_validation_and_filtering(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let state = Arc::new(AnalyticsApiState::new(
+        ch_client.clone(),
+        Arc::new(HeaderCallers),
+    ));
+    let router = analytics_router(state);
+    let hdrs = owner_headers();
+
+    let now = Utc::now();
+    let ts = format_clickhouse_datetime(now - ChronoDuration::minutes(5));
+    let start = (now - ChronoDuration::minutes(30)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let end = (now + ChronoDuration::minutes(5)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let retention = format_clickhouse_datetime(now + ChronoDuration::days(7));
+    let ent_id = Uuid::new_v4().to_string();
+
+    // Seed pure Host row, K8s pod row (also carries resource.host.name), and App SDK row (also carries resource.host.name).
+    insert_ch_rows(
+        &ch_client,
+        "LogItemV3",
+        &[
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": ts,
+                    "projectId": TEST_TENANT_ID,
+                    "primaryEntityId": ent_id,
+                    "primaryEntityType": "Host",
+                    "time": ts,
+                    "timeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "severityText": "INFO",
+                    "severityNumber": 9,
+                    "body": "host metric",
+                    "retentionDate": retention,
+                    "attributes": { "resource.host.name": "web-host-01" },
+                    "attributeKeys": ["resource.host.name"]
+                }),
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": ts,
+                    "projectId": TEST_TENANT_ID,
+                    "primaryEntityId": ent_id,
+                    "primaryEntityType": "KubernetesCluster",
+                    "time": ts,
+                    "timeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "severityText": "INFO",
+                    "severityNumber": 9,
+                    "body": "k8s pod log",
+                    "retentionDate": retention,
+                    "attributes": {
+                        "resource.host.name": "k8s-pod-node-01",
+                        "resource.k8s.cluster.name": "prod-k8s",
+                        "resource.k8s.pod.name": "api-pod-1"
+                    },
+                    "attributeKeys": ["resource.host.name", "resource.k8s.cluster.name", "resource.k8s.pod.name"]
+                }),
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": ts,
+                    "projectId": TEST_TENANT_ID,
+                    "primaryEntityId": ent_id,
+                    "primaryEntityType": "OpenTelemetry",
+                    "time": ts,
+                    "timeUnixNano": (now - ChronoDuration::minutes(5)).timestamp_nanos_opt().unwrap_or(0),
+                    "severityText": "INFO",
+                    "severityNumber": 9,
+                    "body": "sdk app log",
+                    "retentionDate": retention,
+                    "attributes": {
+                        "resource.host.name": "app-container-01",
+                        "resource.telemetry.sdk.name": "opentelemetry"
+                    },
+                    "attributeKeys": ["resource.host.name", "resource.telemetry.sdk.name"]
+                }),
+            ],
+        )
+        .await?;
+
+    // 1. Unknown resourceScope -> 400 BadData with exact Node message.
+    for bad_scope in [json!("NotARealScope"), json!(123)] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/logs/get-attribute-values",
+            &hdrs,
+            Some(json!({
+                "startTime": start,
+                "endTime": end,
+                "attributeKey": "resource.host.name",
+                "resourceScope": bad_scope
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "bad resourceScope: {body}");
+        assert!(
+            body.contains("This variable's Resource Type is not one OneUptime knows"),
+            "unexpected message: {body}"
+        );
+    }
+
+    // 2. Inverted time window -> 400 BadData.
+    let (st_inv, body_inv) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/get-attribute-values",
+        &hdrs,
+        Some(json!({
+            "startTime": end,
+            "endTime": start,
+            "attributeKey": "resource.host.name"
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_inv,
+        StatusCode::BAD_REQUEST,
+        "inverted window: {body_inv}"
+    );
+
+    // 3. Host scope excludes K8s and SDK rows even though they carry `resource.host.name`.
+    let (st_h, body_h) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/get-attribute-values",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "attributeKey": "resource.host.name",
+            "resourceScope": "Host"
+        })),
+    )
+    .await?;
+    assert_eq!(st_h, StatusCode::OK, "Host scope: {body_h}");
+    let v_h: Value = serde_json::from_str(&body_h)?;
+    assert_eq!(v_h["values"], json!(["web-host-01"]));
+
+    // 4. KubernetesCluster scope returns only K8s rows.
+    let (st_k, body_k) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/get-attribute-values",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "attributeKey": "resource.host.name",
+            "resourceScope": "KubernetesCluster"
+        })),
+    )
+    .await?;
+    assert_eq!(st_k, StatusCode::OK, "K8s scope: {body_k}");
+    let v_k: Value = serde_json::from_str(&body_k)?;
+    assert_eq!(v_k["values"], json!(["k8s-pod-node-01"]));
+
+    // 5. Omitted/null resourceScope returns all 3 values.
+    let (st_all, body_all) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/get-attribute-values",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "attributeKey": "resource.host.name",
+            "resourceScope": null
+        })),
+    )
+    .await?;
+    assert_eq!(st_all, StatusCode::OK, "null scope: {body_all}");
+    let v_all: Value = serde_json::from_str(&body_all)?;
+    assert_eq!(
+        v_all["values"],
+        json!(["app-container-01", "k8s-pod-node-01", "web-host-01"])
+    );
 
     Ok(())
 }

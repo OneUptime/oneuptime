@@ -11,15 +11,8 @@ pub(super) async fn metrics_facets(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_signal_facets(
-        st,
-        h,
-        b,
-        SIG_METRIC,
-        &["primaryEntityId", "name", "metricPointType"],
-        1,
-    )
-    .await
+    let defaults = build_default_facet_keys(&["primaryEntityId"], &["name", "metricPointType"]);
+    run_signal_facets(st, h, b, SIG_METRIC, &defaults, 1).await
 }
 
 pub(super) async fn metrics_has_exemplars(
@@ -27,7 +20,7 @@ pub(super) async fn metrics_has_exemplars(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_METRIC).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_METRIC).await?;
     let mut names = extract_opt_string_vec(&req.body, "metricNames").unwrap_or_default();
     names.sort();
     names.dedup();
@@ -81,7 +74,7 @@ pub(super) async fn metrics_for_trace(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_METRIC).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_METRIC).await?;
     let trace_id = req
         .body
         .get("traceId")
@@ -143,7 +136,7 @@ pub(super) async fn exceptions_histogram(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_EXCEPTION, 24).await?;
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_EXCEPTION, 24).await?;
     let bucket_mins = compute_bucket_minutes(
         req.start,
         req.end,
@@ -158,7 +151,7 @@ pub(super) async fn exceptions_histogram(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ExceptionItemV3");
     append_common_where(&mut stmt, SIG_EXCEPTION, &req)?;
-    append_exception_filters(&mut stmt, &req.body);
+    append_exception_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
     append_originals_only(&mut stmt, SIG_EXCEPTION);
     stmt.push_sql(" GROUP BY time, series ORDER BY time ASC LIMIT 10000");
 
@@ -201,15 +194,9 @@ pub(super) async fn exceptions_facets(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_signal_facets(
-        st,
-        h,
-        b,
-        SIG_EXCEPTION,
-        &["primaryEntityId", "exceptionType", "environment"],
-        24,
-    )
-    .await
+    let defaults =
+        build_default_facet_keys(&["primaryEntityId"], &["exceptionType", "environment"]);
+    run_signal_facets(st, h, b, SIG_EXCEPTION, &defaults, 24).await
 }
 
 /// The sessions the matching exceptions happened in, the occurrences matched and, asked with
@@ -223,7 +210,7 @@ pub(super) async fn exceptions_session_count(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_EXCEPTION, 24).await?;
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_EXCEPTION, 24).await?;
     let count_installs = req.body.get("countInstalls").and_then(Value::as_bool) == Some(true);
 
     let mut stmt = Statement::from_sql(
@@ -239,7 +226,7 @@ pub(super) async fn exceptions_session_count(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ExceptionItemV3");
     append_common_where(&mut stmt, SIG_EXCEPTION, &req)?;
-    append_exception_filters(&mut stmt, &req.body);
+    append_exception_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
     append_originals_only(&mut stmt, SIG_EXCEPTION);
 
     let rows = st
@@ -340,7 +327,7 @@ pub(super) async fn exceptions_monitor_preview(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_EXCEPTION, 1).await?;
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_EXCEPTION, 1).await?;
     let window_secs = req
         .body
         .get("lastXSecondsOfExceptions")
@@ -364,7 +351,7 @@ pub(super) async fn exceptions_monitor_preview_list(
     Query(q): Query<PreviewListQuery>,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_EXCEPTION, 1).await?;
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_EXCEPTION, 1).await?;
     let monitor_obj = req
         .body
         .get("exceptionMonitor")
@@ -397,7 +384,7 @@ pub(super) async fn exceptions_monitor_preview_list(
     stmt.push_sql(" AND retentionDate >= now() AND duplicateOf = ''");
     req.service_filter
         .append_to_statement(&mut stmt, "primaryEntityId");
-    append_exception_filters(&mut stmt, monitor_obj);
+    append_exception_filters(&mut stmt, monitor_obj, req.hashed_addresses.as_ref());
     if !excluded_fps.is_empty() {
         stmt.push_sql(" AND fingerprint NOT IN ");
         stmt.push_text_array_param(&excluded_fps, ParamOptions::plain());
@@ -484,7 +471,7 @@ pub(super) async fn profiles_get_pprof(
     if profile_id.is_empty() {
         return Err(AnalyticsApiError::BadData("profileId is required".into()));
     }
-    let req = prepare_signal_request(&h, json!({}), SIG_PROFILE).await?;
+    let req = prepare_signal_request(&st, &h, json!({}), SIG_PROFILE).await?;
     let mut stmt = Statement::from_sql(
         "SELECT profileId, profileType, unit, periodType, period, startTime, endTime, \
          startTimeUnixNano, endTimeUnixNano, durationNano FROM ",
@@ -509,7 +496,7 @@ pub(super) async fn profiles_get_pprof(
         return Err(AnalyticsApiError::BadData("Profile not found".into()));
     };
 
-    let sample_req = prepare_signal_request(&h, json!({}), SIG_PROFILE_SAMPLE).await?;
+    let sample_req = prepare_signal_request(&st, &h, json!({}), SIG_PROFILE_SAMPLE).await?;
     let mut sample_stmt =
         Statement::from_sql("SELECT projectId, stacktrace, stacktraceHash, value, labels FROM ");
     sample_stmt.push_identifier(st.client.database());
