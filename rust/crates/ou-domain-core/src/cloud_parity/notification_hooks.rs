@@ -1272,3 +1272,105 @@ pub fn register_connection_and_credential_hooks(
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cloud_parity_notification_hooks_and_mod_helpers_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. cloud_parity/mod.rs pure helpers
+        assert_eq!(normalize_cloud_provider("Amazon"), Some("aws"));
+        assert_eq!(normalize_cloud_provider("AZURE"), Some("azure"));
+        assert_eq!(normalize_cloud_provider("google_cloud"), Some("gcp"));
+        assert_eq!(normalize_cloud_provider("other"), None);
+        assert!(iso_millis(1_700_000_000_000).ends_with('Z'));
+        let (key, hash) = generate_cloud_stream_key("ABCDEF01-2345");
+        assert!(key.starts_with("oucs_abcdef01-2345_"));
+        assert!(is_lower_sha256_hex(&hash));
+        assert!(!is_lower_sha256_hex("SHORT"));
+        assert!(is_gcp_project_id("my-proj-123"));
+        assert!(is_gcp_project_id("example.com:my-proj-123"));
+        assert!(!is_gcp_project_id(":my-proj-123"));
+        assert!(!is_gcp_project_id("bad_domain:my-proj-123"));
+        assert!(!is_gcp_project_id("short"));
+        assert!(!is_gcp_project_id("1starts-with-digit"));
+        assert!(!is_gcp_project_id("ends-with-dash-"));
+        assert_eq!(get_cloud_stream_suffix("AB-cd-1234-5678"), "abcd1234");
+
+        // 2. validate_call_sms_provider edge cases
+        let mut cfg = Map::from_iter([
+            ("authenticationType".into(), json!("IAM Role")),
+            ("accessKeyId".into(), json!("AKIA")),
+        ]);
+        let mut sec = Map::from_iter([
+            ("accessKeyId".into(), json!("AKIA")),
+            ("secretAccessKey".into(), json!("sec")),
+        ]);
+        assert!(validate_call_sms_provider("Amazon SNS", "Invalid", &mut cfg, &mut sec).is_err());
+        validate_call_sms_provider("Amazon SNS", "SMS", &mut cfg, &mut sec)?;
+        assert!(!sec.contains_key("secretAccessKey"));
+        assert!(!cfg.contains_key("accessKeyId"));
+
+        let mut gw_cfg = Map::from_iter([("url".into(), json!("https://sms.example.com/send"))]);
+        let mut gw_sec = Map::new();
+        validate_call_sms_provider("Gateway", "Calls and SMS", &mut gw_cfg, &mut gw_sec)?;
+        assert_eq!(
+            gw_sec.get("secret").and_then(Value::as_str).map(str::len),
+            Some(64)
+        );
+
+        // 3. settle_project_call_sms_defaults & repair_project_call_sms_defaults via real PG
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let c1 = Uuid::new_v4();
+        let c2 = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'NotifHooks', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("nh-{pid}"))
+        .execute(&pool)
+        .await?;
+        for (cid, name, used_for, is_def, sms, calls) in [
+            (c1, "cfg-1", "Calls and SMS", true, false, false),
+            (c2, "cfg-2", "SMS", true, false, false),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ProjectCallSMSConfig" ("_id", "projectId", "name", "slug", "usedFor", "isProjectDefault", "isProjectDefaultForSms", "isProjectDefaultForCalls", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, NOW(), NOW())"#,
+            )
+            .bind(cid)
+            .bind(pid)
+            .bind(name)
+            .bind(format!("slug-{cid}"))
+            .bind(used_for)
+            .bind(is_def)
+            .bind(sms)
+            .bind(calls)
+            .execute(&pool)
+            .await?;
+        }
+        let repaired = repair_project_call_sms_defaults(&pool).await?;
+        assert!(repaired >= 1);
+        sqlx::query(
+            r#"UPDATE "ProjectCallSMSConfig" SET "isProjectDefault" = TRUE WHERE "_id" = $1"#,
+        )
+        .bind(c2)
+        .execute(&pool)
+        .await?;
+        settle_project_call_sms_defaults(&pool, pid, &[c2]).await?;
+        let sms_c2: bool = sqlx::query_scalar(
+            r#"SELECT "isProjectDefaultForSms" FROM "ProjectCallSMSConfig" WHERE "_id" = $1"#,
+        )
+        .bind(c2)
+        .fetch_one(&pool)
+        .await?;
+        assert!(sms_c2);
+        Ok(())
+    }
+}

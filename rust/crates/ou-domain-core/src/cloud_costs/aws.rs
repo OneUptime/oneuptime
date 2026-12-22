@@ -1387,4 +1387,244 @@ mod tests {
         assert_eq!(g_acct.groups.len(), 1);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn aws_costs_coverage_push_govcloud_org_errors_and_resource_costs(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. GovCloud returns NotSetUp without calling AWS
+        let keys = AwsKeys {
+            access_key_id: "AKIAEXAMPLE".into(),
+            secret_access_key: "SECRETEXAMPLE".into(),
+            session_token: None,
+        };
+        let dead = Clouds::local("http://127.0.0.1:1", keys.clone())?;
+        let now = DateTime::parse_from_rfc3339("2026-11-16T12:00:00Z")?.with_timezone(&Utc);
+        let window = Window {
+            start: NaiveDate::from_ymd_opt(2026, 11, 14).ok_or("date")?,
+            end: NaiveDate::from_ymd_opt(2026, 11, 16).ok_or("date")?,
+        };
+        let budget = ReadBudget::new(40, std::time::Duration::from_secs(10));
+        let gov_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "aws".into(),
+            config: Map::from_iter([
+                ("authMethod".into(), json!("aws-access-key")),
+                ("regions".into(), json!("us-gov-west-1")),
+            ]),
+            secrets: Map::from_iter([
+                ("accessKeyId".into(), json!("AKIAEXAMPLE")),
+                ("secretAccessKey".into(), json!("SECRETEXAMPLE")),
+            ]),
+        };
+        let mut st = Map::new();
+        let gov = read_costs(&dead, &gov_settings, &mut st, window, &[], now, &budget)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(gov.complete);
+
+        // 2. Local mock for read_costs: STS fallback, CostExplorer 200 + resource costs, 403 error, 401 auth error, pagination overflow
+        let mode = std::sync::Arc::new(parking_lot::Mutex::new("ok"));
+        let mode_srv = std::sync::Arc::clone(&mode);
+        let page_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let page_counter_srv = std::sync::Arc::clone(&page_counter);
+        let app = Router::new().fallback(any(
+            move |headers: HeaderMap, body: axum::body::Bytes| {
+                let mode_srv = std::sync::Arc::clone(&mode_srv);
+                let page_counter_srv = std::sync::Arc::clone(&page_counter_srv);
+                async move {
+                    let target = headers
+                        .get("x-amz-target")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let body_s = String::from_utf8_lossy(&body).into_owned();
+                    let cur = *mode_srv.lock();
+                    if body_s.contains("Action=GetCallerIdentity") {
+                        return (
+                            StatusCode::OK,
+                            "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:iam::123456789012:user/u</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>".to_string(),
+                        );
+                    }
+                    if target.contains("GetCostAndUsageWithResources") {
+                        return match cur {
+                            "res_auth" => (
+                                StatusCode::FORBIDDEN,
+                                r#"{"__type":"UnrecognizedClientException","message":"bad key"}"#.to_string(),
+                            ),
+                            "res_err" => (
+                                StatusCode::FORBIDDEN,
+                                r#"{"__type":"AccessDeniedException","message":"no access"}"#.to_string(),
+                            ),
+                            _ => (
+                                StatusCode::OK,
+                                json!({
+                                    "ResultsByTime": [{
+                                        "TimePeriod": {"Start": "2026-11-15", "End": "2026-11-16"},
+                                        "Groups": [{
+                                            "Keys": ["i-123"],
+                                            "Metrics": {
+                                                "UnblendedCost": {"Amount": "2.00", "Unit": "USD"},
+                                                "AmortizedCost": {"Amount": "2.00", "Unit": "USD"},
+                                                "NetAmortizedCost": {"Amount": "1.80", "Unit": "USD"}
+                                            }
+                                        }]
+                                    }]
+                                })
+                                .to_string(),
+                            ),
+                        };
+                    }
+                    if target.contains("GetCostAndUsage") {
+                        return match cur {
+                            "auth" => (
+                                StatusCode::FORBIDDEN,
+                                r#"{"__type":"InvalidClientTokenId","message":"bad key"}"#.to_string(),
+                            ),
+                            "denied" => (
+                                StatusCode::FORBIDDEN,
+                                r#"{"__type":"AccessDeniedException","message":"no ce"}"#.to_string(),
+                            ),
+                            "overflow" => {
+                                let n = page_counter_srv
+                                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                (
+                                    StatusCode::OK,
+                                    json!({"NextPageToken": format!("more-{n}"), "ResultsByTime": []})
+                                        .to_string(),
+                                )
+                            }
+                            _ => (
+                                StatusCode::OK,
+                                json!({
+                                    "ResultsByTime": [{
+                                        "TimePeriod": {"Start": "2026-11-15", "End": "2026-11-16"},
+                                        "Groups": [{
+                                            "Keys": ["Amazon Elastic Compute Cloud - Compute"],
+                                            "Metrics": {
+                                                "UnblendedCost": {"Amount": "5.00", "Unit": "USD"},
+                                                "AmortizedCost": {"Amount": "4.50", "Unit": "USD"},
+                                                "NetAmortizedCost": {"Amount": "4.00", "Unit": "USD"}
+                                            }
+                                        }]
+                                    }]
+                                })
+                                .to_string(),
+                            ),
+                        };
+                    }
+                    (StatusCode::OK, "{}".to_string())
+                }
+            },
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let clouds = Clouds::local(&format!("http://{addr}"), keys)?;
+
+        let mut base_settings = gov_settings;
+        base_settings
+            .config
+            .insert("regions".into(), json!("us-east-1"));
+        base_settings
+            .config
+            .insert(RESOURCE_COSTS_FIELD_KEY.into(), json!("on"));
+
+        // Success with STS caller_identity fallback + resource costs split
+        let mut st_ok = Map::new();
+        let ok = read_costs(
+            &clouds,
+            &base_settings,
+            &mut st_ok,
+            window,
+            &[],
+            now,
+            &budget,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(ok.complete);
+        assert!(ok.resource_costs_read_at.is_some());
+
+        // Resource costs AccessDenied (recorded on summary, succeeds overall)
+        *mode.lock() = "res_err";
+        let mut st_re = Map::new();
+        let re = read_costs(
+            &clouds,
+            &base_settings,
+            &mut st_re,
+            window,
+            &[],
+            now,
+            &budget,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(re.complete);
+
+        // Resource costs auth failure bubbles Err
+        *mode.lock() = "res_auth";
+        assert!(read_costs(
+            &clouds,
+            &base_settings,
+            &mut Map::new(),
+            window,
+            &[],
+            now,
+            &budget
+        )
+        .await
+        .is_err());
+
+        // CostExplorer AccessDenied -> incomplete with warning
+        *mode.lock() = "denied";
+        let den = read_costs(
+            &clouds,
+            &base_settings,
+            &mut Map::new(),
+            window,
+            &[],
+            now,
+            &budget,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(!den.complete);
+        assert!(!den.warnings.is_empty());
+
+        // CostExplorer Auth -> Err
+        *mode.lock() = "auth";
+        assert!(read_costs(
+            &clouds,
+            &base_settings,
+            &mut Map::new(),
+            window,
+            &[],
+            now,
+            &budget
+        )
+        .await
+        .is_err());
+
+        // CostExplorer page overflow -> incomplete
+        *mode.lock() = "overflow";
+        let big_budget = ReadBudget::new(500, std::time::Duration::from_secs(20));
+        let ov = read_costs(
+            &clouds,
+            &base_settings,
+            &mut Map::new(),
+            window,
+            &[],
+            now,
+            &big_budget,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(!ov.complete);
+
+        srv.abort();
+        Ok(())
+    }
 }

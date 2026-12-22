@@ -1559,4 +1559,81 @@ mod tests {
         assert_eq!(column_text(Some(&json!("  cisco  "))), "cisco");
         assert_eq!(column_text(Some(&json!(42))), "42");
     }
+
+    #[test]
+    fn network_rules_auto_import_criteria_coverage_push() {
+        let row = |val: Value| val.as_object().cloned().unwrap_or_default();
+        // Legacy columns: empty fails, invalid IP fails, valid succeeds
+        assert!(validate_auto_import_criteria(&row(json!({}))).is_err());
+        assert!(
+            validate_auto_import_criteria(&row(json!({"ipMatchTarget": "not-an-ip"}))).is_err()
+        );
+        assert!(validate_auto_import_criteria(&row(json!({
+            "ipMatchTarget": "10.0.0.0/24",
+            "sysNamePattern": "sw-*",
+            "sysDescrPattern": "*Cisco*",
+            "sysObjectIdPattern": "1.3.6.1.4.1.9.*"
+        })))
+        .is_ok());
+
+        // Criteria mode: invalid shape, empty filters, unsupported field, array value, non-pattern op, pattern checks
+        assert!(validate_auto_import_criteria(&row(json!({"criteria": "bad"}))).is_err());
+        assert!(validate_auto_import_criteria(&row(json!({
+            "criteria": {"schemaVersion": 1, "filterCondition": "All", "filters": []}
+        })))
+        .is_err());
+        let with_f = |f: Value| {
+            row(json!({
+                "criteria": {"schemaVersion": 1, "filterCondition": "All", "filters": [f]}
+            }))
+        };
+        assert!(validate_auto_import_criteria(&with_f(json!({
+            "field": "unknownField",
+            "operator": "Equals",
+            "value": "x"
+        })))
+        .is_err());
+        assert!(validate_auto_import_criteria(&with_f(json!({
+            "field": "ipMatchTarget",
+            "operator": "HasAnyOf",
+            "value": ["10.0.0.1"]
+        })))
+        .is_err());
+        assert!(validate_auto_import_criteria(&with_f(json!({
+            "field": "sysNamePattern",
+            "operator": "Equals",
+            "value": "sw-01"
+        })))
+        .is_ok());
+        assert!(validate_auto_import_criteria(&with_f(json!({
+            "field": "ipMatchTarget",
+            "operator": "MatchesPattern",
+            "value": "10.1-2.0.0/24"
+        })))
+        .is_err());
+        assert!(validate_auto_import_criteria(&with_f(json!({
+            "field": "ipMatchTarget",
+            "operator": "MatchesPattern",
+            "value": "10.1-2.0-255.1-254"
+        })))
+        .is_ok());
+        assert!(validate_auto_import_criteria(&with_f(json!({
+            "field": "sysObjectIdPattern",
+            "operator": "MatchesPattern",
+            "value": "1.3.6.1.*"
+        })))
+        .is_ok());
+        assert!(validate_auto_import_criteria(&with_f(json!({
+            "field": "sysNamePattern",
+            "operator": "MatchesPattern",
+            "value": "core-*"
+        })))
+        .is_ok());
+        assert!(validate_auto_import_criteria(&with_f(json!({
+            "field": "sysDescrPattern",
+            "operator": "MatchesPattern",
+            "value": "*Linux*"
+        })))
+        .is_ok());
+    }
 }

@@ -229,4 +229,103 @@ mod tests {
         assert_eq!(pick_site(&rules, &target()), Some(Uuid::from_u128(5)));
         assert_eq!(pick_site(&rules[..1], &target()), None);
     }
+
+    #[tokio::test]
+    async fn network_site_assignment_operators_and_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. All SiteTarget::meets operators (subnetCidr + hostnamePattern + unsupported field/op)
+        let t = target();
+        let crit = |field: &str, op: &str, val: &str| {
+            Some(json!({
+                "schemaVersion": 1, "filterCondition": "All",
+                "filters": [{ "field": field, "operator": op, "value": val }]
+            }))
+        };
+        assert!(rule(
+            None,
+            None,
+            crit("subnetCidr", "MatchesPattern", "10.48.145.0/24")
+        )
+        .matches(&t));
+        assert!(rule(
+            None,
+            None,
+            crit("subnetCidr", "DoesNotMatchPattern", "192.168.0.0/16")
+        )
+        .matches(&t));
+        assert!(!rule(None, None, crit("subnetCidr", "Equals", "10.48.145.51")).matches(&t));
+        assert!(!rule(None, None, crit("otherField", "Equals", "x")).matches(&t));
+        assert!(rule(
+            None,
+            None,
+            crit("hostnamePattern", "Equals", "store-1216-ap")
+        )
+        .matches(&t));
+        assert!(rule(None, None, crit("hostnamePattern", "NotEquals", "other")).matches(&t));
+        assert!(rule(None, None, crit("hostnamePattern", "Contains", "1216")).matches(&t));
+        assert!(rule(None, None, crit("hostnamePattern", "DoesNotContain", "zzz")).matches(&t));
+        assert!(rule(None, None, crit("hostnamePattern", "EndsWith", "-ap")).matches(&t));
+        assert!(rule(
+            None,
+            None,
+            crit("hostnamePattern", "MatchesPattern", "store-*")
+        )
+        .matches(&t));
+        assert!(!rule(None, None, crit("hostnamePattern", "HasAnyOf", "x")).matches(&t));
+
+        // 2. load_site_rules & assign_site via real PG
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        // Missing device returns Ok(false)
+        assert!(!assign_site(&service, &pool, Uuid::new_v4()).await?);
+
+        let pid = Uuid::new_v4();
+        let site_id = Uuid::new_v4();
+        let dev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'SiteAssign', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("sa-{pid}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Store 1216', $3, 1, NOW(), NOW())"#,
+        )
+        .bind(site_id)
+        .bind(pid)
+        .bind(format!("s1216-{site_id}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkSiteAssignmentRule" ("_id", "projectId", "siteId", "subnetCidr", "priority", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, '10.48.145.0/24', 10, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(site_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "slug", "hostname", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Store-1216-AP', $3, '10.48.145.51', 1, NOW(), NOW())"#,
+        )
+        .bind(dev_id)
+        .bind(pid)
+        .bind(format!("dev-{dev_id}"))
+        .execute(&pool)
+        .await?;
+
+        assert!(assign_site(&service, &pool, dev_id).await?);
+        // Second call is idempotent (already in site -> false)
+        assert!(!assign_site(&service, &pool, dev_id).await?);
+        Ok(())
+    }
 }

@@ -277,3 +277,143 @@ pub async fn is_approver(
     Ok(can_approve(props, owners, project_id)
         && may_change_resource(check, props, project_id, cloud_resource_id).await?)
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cloud_savings_owners_pg_and_permission_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Pure Owners helpers (unowned vs owned, refusal, users_json/teams_json, can_approve)
+        let empty_owners = Owners::default();
+        assert!(!empty_owners.has_owners());
+        assert!(matches!(
+            empty_owners.refusal(),
+            DomainError::NotAuthorized(_)
+        ));
+        assert!(!can_approve(
+            &InteractionProps::default(),
+            &empty_owners,
+            "p1"
+        ));
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let acc = Uuid::new_v4();
+        let res = Uuid::new_v4();
+        let u_direct = Uuid::new_v4();
+        let u_team = Uuid::new_v4();
+        let tid = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'OwnProj', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("own-{pid}"))
+        .execute(&pool)
+        .await?;
+        for (uid, name) in [(u_direct, "Alice"), (u_team, "Bob")] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, 1, NOW(), NOW())"#,
+            )
+            .bind(uid)
+            .bind(format!("{name}-{uid}@example.com"))
+            .bind(name)
+            .bind(format!("u-{uid}"))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Platform', $3, 1, NOW(), NOW())"#,
+        )
+        .bind(tid)
+        .bind(pid)
+        .bind(format!("plat-{tid}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, TRUE, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(tid)
+        .bind(u_team)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Acc', 'aws', '123456789012', 1, NOW(), NOW())"#,
+        )
+        .bind(acc)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" ("_id", "projectId", "name", "slug", "resourceIdentifier", "cloudProvider", "cloudResourceType", "cloudAccountId", "cloudRegion", "providerResourceId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'vm', $3, $3, 'aws', 'AWS::EC2::Instance', '123456789012', 'us-east-1', 'i-1', 1, NOW(), NOW())"#,
+        )
+        .bind(res)
+        .bind(pid)
+        .bind(format!("own-res-{res}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResourceOwnerUser" ("_id", "projectId", "cloudResourceId", "userId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(res)
+        .bind(u_direct)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResourceOwnerTeam" ("_id", "projectId", "cloudResourceId", "teamId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(res)
+        .bind(tid)
+        .execute(&pool)
+        .await?;
+
+        assert!(!owners_of(&pool, pid, None).await?.has_owners());
+        let owned = owners_of(&pool, pid, Some(res)).await?;
+        assert!(owned.has_owners());
+        assert!(owned.user_ids.contains(&u_direct));
+        assert!(owned.user_ids.contains(&u_team));
+        assert_eq!(owned.users_json().as_array().map(Vec::len), Some(1));
+        assert_eq!(owned.teams_json().as_array().map(Vec::len), Some(1));
+        assert!(matches!(owned.refusal(), DomainError::NotAuthorized(_)));
+
+        let check = EditCheck {
+            pool: &pool,
+            billing_enabled: false,
+        };
+        // Root allowed, unprivileged refused
+        assert!(
+            may_change_resource(
+                check,
+                &InteractionProps::root(),
+                &pid.to_string(),
+                Some(res)
+            )
+            .await?
+        );
+        let unpriv = InteractionProps {
+            user_id: Some(u_direct.to_string()),
+            ..InteractionProps::default()
+        };
+        assert!(can_approve(&unpriv, &owned, &pid.to_string()));
+        assert!(!is_approver(check, &unpriv, &owned, &pid.to_string(), Some(res)).await?);
+        Ok(())
+    }
+}

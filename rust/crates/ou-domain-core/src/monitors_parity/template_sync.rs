@@ -1680,4 +1680,139 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn template_sync_coverage_push_preserve_retarget_and_edge_cases() {
+        // 1. preserve_path edge cases (empty path, missing nested child, remove missing leaf)
+        let mut target = Map::from_iter([("a".into(), json!(1))]);
+        let source = Map::from_iter([("b".into(), json!({"c": 2}))]);
+        preserve_path(&mut target, &source, &[]);
+        preserve_path(&mut target, &source, &["missing", "leaf"]);
+        preserve_path(&mut target, &source, &["b", "c"]);
+        assert_eq!(target["b"]["c"], json!(2));
+        preserve_path(&mut target, &source, &["a"]);
+        assert!(!target.contains_key("a"));
+
+        // 2. build_synced_monitor_steps error paths & single-step fallback
+        assert!(build_synced_monitor_steps(None, None, "Website").is_err());
+        assert!(build_synced_monitor_steps(Some(&json!(42)), None, "Website").is_err());
+        assert!(build_synced_monitor_steps(Some(&json!({})), None, "Website").is_err());
+        let tpl_steps = json!({
+            "monitorStepsInstanceArray": [{
+                "id": "s1",
+                "monitorDestination": "https://tpl.example/health",
+                "doNotSyncFields": ["monitorDestination"]
+            }]
+        });
+        let cur_steps = json!({
+            "monitorStepsInstanceArray": [{
+                "id": "s2",
+                "monitorDestination": "https://cur.example/health"
+            }]
+        });
+        let synced = build_synced_monitor_steps(Some(&tpl_steps), Some(&cur_steps), "Website");
+        assert!(synced.is_ok());
+        // Duplicate step ids or empty current -> STEP_MATCH_FAILED_REFUSAL
+        assert!(build_synced_monitor_steps(
+            Some(&tpl_steps),
+            Some(&json!({"monitorStepsInstanceArray": []})),
+            "Website"
+        )
+        .is_err());
+
+        // 3. read_step_url_text, is_non_empty_destination, keep_device_target_address (URL & non-URL + errors)
+        assert!(read_step_url_text(&json!({"monitorDestination": "not-a-url"})).is_none());
+        assert_eq!(
+            read_step_url_text(
+                &json!({"monitorDestination": {"_type": "URL", "value": "https://a.example/x"}})
+            )
+            .as_deref(),
+            Some("https://a.example/x")
+        );
+        assert!(!is_non_empty_destination(&json!(123)));
+        assert!(is_non_empty_destination(&json!({"hostname": "sw-1.local"})));
+
+        let tpl_url_steps = json!({
+            "monitorStepsInstanceArray": [{
+                "monitorDestination": {"_type": "URL", "value": "https://template.example:8443/status"}
+            }]
+        });
+        let cur_url_steps = json!({
+            "monitorStepsInstanceArray": [{
+                "monitorDestination": "https://10.0.0.5:8443/old"
+            }]
+        });
+        assert!(
+            keep_device_target_address(Some(&tpl_url_steps), Some(&cur_url_steps), None).is_ok()
+        );
+        assert!(keep_device_target_address(
+            Some(&tpl_url_steps),
+            Some(&json!({"monitorStepsInstanceArray": []})),
+            Some("Website")
+        )
+        .is_err());
+        assert!(keep_device_target_address(None, Some(&cur_url_steps), Some("Website")).is_err());
+        assert!(keep_device_target_address(
+            Some(&json!({"monitorStepsInstanceArray": []})),
+            Some(&cur_url_steps),
+            Some("Website")
+        )
+        .is_err());
+
+        let tpl_ping = json!({
+            "monitorStepsInstanceArray": [{"monitorDestination": "1.1.1.1"}]
+        });
+        let cur_ping = json!({
+            "monitorStepsInstanceArray": [{"monitorDestination": {"_type": "IP", "value": "10.0.0.9"}}]
+        });
+        assert!(keep_device_target_address(Some(&tpl_ping), Some(&cur_ping), Some("Ping")).is_ok());
+        assert!(keep_device_target_address(
+            Some(&tpl_ping),
+            Some(&json!({"monitorStepsInstanceArray": []})),
+            Some("Ping")
+        )
+        .is_err());
+        assert!(keep_device_target_address(None, Some(&cur_ping), Some("Ping")).is_err());
+        assert!(keep_device_target_address(
+            Some(&json!({"monitorStepsInstanceArray": []})),
+            Some(&cur_ping),
+            Some("Ping")
+        )
+        .is_err());
+
+        // 4. retarget_device_monitor_steps & clear_monitor_criteria (missing monitorCriteria branch) & custom field helpers
+        assert!(retarget_device_monitor_steps(None, "Ping", "10.0.0.1").is_err());
+        assert!(retarget_device_monitor_steps(Some(&tpl_ping), "Ping", "  ").is_err());
+        assert!(
+            retarget_device_monitor_steps(Some(&tpl_ping), "IP", "router.example.com").is_err()
+        );
+        assert!(retarget_device_monitor_steps(Some(&tpl_ping), "Ping", "bad host!!").is_err());
+        assert!(retarget_device_monitor_steps(Some(&tpl_ping), "Ping", "10.0.0.1").is_ok());
+        assert!(
+            retarget_device_monitor_steps(Some(&tpl_ping), "Ping", "router.example.com").is_ok()
+        );
+        assert!(retarget_device_monitor_steps(
+            Some(&tpl_url_steps),
+            "Website",
+            "router.example.com"
+        )
+        .is_ok());
+
+        let cleared_missing = clear_monitor_criteria(&json!({
+            "monitorStepsInstanceArray": [{"id": "s1"}]
+        }));
+        assert!(!has_monitor_criteria(Some(&cleared_missing)));
+        assert!(is_blank_custom_field_value(&Value::Null));
+        assert!(is_blank_custom_field_value(&json!("  ")));
+        assert!(is_blank_custom_field_value(&json!([])));
+        assert!(!is_blank_custom_field_value(&json!(false)));
+        assert!(!is_blank_custom_field_value(&json!(0)));
+        assert!(!has_template_custom_field_defaults(None));
+        assert!(overlay_template_custom_fields(Some(&json!({"a": 1})), None).is_some());
+        let merged = overlay_template_custom_fields(
+            Some(&json!({"a": 1})),
+            Some(&json!({"b": "ok", "blank": " "})),
+        );
+        assert_eq!(merged.as_ref().and_then(|v| v.get("b")), Some(&json!("ok")));
+    }
 }

@@ -1903,4 +1903,43 @@ mod tests {
         assert_eq!(leg_body["isFinished"], true);
         Ok(())
     }
+
+    #[test]
+    fn welcome_checklist_policy_extraction_and_plan_coverage_push() {
+        // extract_operative_on_call_policy_ids & collect_policy_ids_from_templates & unwrap_json_object
+        assert!(extract_operative_on_call_policy_ids(&json!(null)).is_empty());
+        assert!(extract_operative_on_call_policy_ids(&json!({})).is_empty());
+        let steps = json!({
+            "value": {
+                "monitorStepsInstanceArray": [
+                    42,
+                    {
+                        "data": {
+                            "monitorCriteria": {
+                                "value": {
+                                    "monitorCriteriaInstanceArray": [
+                                        {
+                                            "value": {
+                                                "createIncidents": true,
+                                                "incidents": [
+                                                    {"onCallPolicyIds": ["pol-1", {"value": " POL-1 "}, {"value": "pol-2"}, 99]},
+                                                    {"noPolicies": true}
+                                                ],
+                                                "createAlerts": true,
+                                                "alerts": [
+                                                    {"data": {"onCallPolicyIds": ["pol-3"]}}
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        });
+        let extracted = extract_operative_on_call_policy_ids(&steps);
+        assert_eq!(extracted, vec!["pol-1", "pol-2", "pol-3"]);
+    }
 }

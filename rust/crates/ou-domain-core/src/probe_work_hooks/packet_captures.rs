@@ -709,3 +709,135 @@ impl ModelHooks for PacketCaptureHooks {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+
+    #[test]
+    fn packet_captures_capability_filter_and_limits_coverage_push() {
+        // 1. parse_capability & assert_can_capture
+        assert!(parse_capability(None).is_none());
+        assert!(assert_can_capture(None).is_err());
+        let disabled = json!({"isEnabled": false});
+        assert!(assert_can_capture(Some(&disabled)).is_err());
+        let no_tool = json!({"isEnabled": true, "isToolAvailable": false});
+        assert!(assert_can_capture(Some(&no_tool)).is_err());
+        let no_if =
+            json!({"isEnabled": true, "isToolAvailable": true, "interfaces": [{"name": "-bad"}]});
+        assert!(assert_can_capture(Some(&no_if)).is_err());
+        let ok_cap = json!({
+            "isEnabled": true,
+            "isToolAvailable": true,
+            "interfaces": [{"name": "eth0"}, {"name": "eth0"}, {"name": "lo:0"}, {"name": ""}],
+            "limits": {"maxDurationInSeconds": 300, "maxPackets": 5000, "maxFileSizeInMB": 20}
+        });
+        let cap = assert_can_capture(Some(&ok_cap));
+        assert!(cap.is_ok_and(|c| c.interfaces == vec!["eth0", "lo:0"]));
+
+        // 2. filter_error & bracket_error & normalize_filter
+        assert_eq!(filter_error(None), None);
+        assert_eq!(filter_error(Some(&Value::Null)), None);
+        assert!(filter_error(Some(&json!(42))).is_some());
+        assert!(filter_error(Some(&json!("tcp\nport 80"))).is_some());
+        assert_eq!(filter_error(Some(&json!("   "))), None);
+        assert!(filter_error(Some(&json!(
+            "a".repeat(PACKET_CAPTURE_MAX_FILTER_LENGTH + 1)
+        )))
+        .is_some());
+        assert!(filter_error(Some(&json!("tcp; rm -rf /"))).is_some());
+        assert!(filter_error(Some(&json!("-r foo"))).is_some());
+        assert!(filter_error(Some(&json!("port 80)"))).is_some());
+        assert!(filter_error(Some(&json!("tcp[0]]"))).is_some());
+        assert!(filter_error(Some(&json!("()"))).is_some());
+        assert!(filter_error(Some(&json!("(port 80"))).is_some());
+        assert!(filter_error(Some(&json!("and port 80"))).is_some());
+        assert!(filter_error(Some(&json!("port 80 or"))).is_some());
+        assert!(filter_error(Some(&json!("port 80 not"))).is_some());
+        assert_eq!(
+            filter_error(Some(&json!(
+                "tcp   and  (port 80 or port 443) and tcp[13] == 2"
+            ))),
+            None
+        );
+
+        // 3. describe_duration, with_commas, check_limits
+        assert_eq!(describe_duration(1), "1 second");
+        assert_eq!(describe_duration(60), "1 minute");
+        assert_eq!(describe_duration(125), "2 minutes 5 seconds");
+        assert_eq!(with_commas(-1234567), "-1,234,567");
+
+        let probe_caps = CaptureLimits {
+            max_duration_in_seconds: 120,
+            max_packets: 1000,
+            max_file_size_in_mb: 10,
+        };
+        let defaults = check_limits(&PgRow::new(), probe_caps);
+        assert!(defaults.is_ok());
+
+        let str_ok = PgRow::from_iter([
+            ("maxDurationInSeconds".into(), json!("60")),
+            ("maxPackets".into(), json!("500")),
+            ("maxFileSizeInMB".into(), json!("5")),
+        ]);
+        assert!(check_limits(&str_ok, probe_caps).is_ok());
+        assert!(check_limits(
+            &PgRow::from_iter([("maxDurationInSeconds".into(), json!(""))]),
+            probe_caps
+        )
+        .is_ok());
+        assert!(check_limits(
+            &PgRow::from_iter([("maxDurationInSeconds".into(), json!(true))]),
+            probe_caps
+        )
+        .is_err());
+        assert!(check_limits(
+            &PgRow::from_iter([("maxDurationInSeconds".into(), json!(1.5))]),
+            probe_caps
+        )
+        .is_err());
+        assert!(check_limits(
+            &PgRow::from_iter([("maxDurationInSeconds".into(), json!(0))]),
+            probe_caps
+        )
+        .is_err());
+        assert!(check_limits(
+            &PgRow::from_iter([("maxDurationInSeconds".into(), json!(999))]),
+            probe_caps
+        )
+        .is_err());
+        let big_caps = CaptureLimits {
+            max_duration_in_seconds: MAX_DURATION_IN_SECONDS,
+            max_packets: 1_000_000,
+            max_file_size_in_mb: 100,
+        };
+        assert!(check_limits(
+            &PgRow::from_iter([(
+                "maxDurationInSeconds".into(),
+                json!(MAX_DURATION_IN_SECONDS + 1)
+            )]),
+            big_caps
+        )
+        .is_err());
+        assert!(check_limits(
+            &PgRow::from_iter([("maxPackets".into(), json!(0))]),
+            probe_caps
+        )
+        .is_err());
+        assert!(check_limits(
+            &PgRow::from_iter([("maxPackets".into(), json!(5000))]),
+            probe_caps
+        )
+        .is_err());
+        assert!(check_limits(
+            &PgRow::from_iter([("maxFileSizeInMB".into(), json!(0))]),
+            probe_caps
+        )
+        .is_err());
+        assert!(check_limits(
+            &PgRow::from_iter([("maxFileSizeInMB".into(), json!(50))]),
+            probe_caps
+        )
+        .is_err());
+    }
+}

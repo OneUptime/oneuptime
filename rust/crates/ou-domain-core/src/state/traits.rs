@@ -1366,3 +1366,164 @@ impl<T> CoreStore for T where
         + ?Sized
 {
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::state::InMemoryCoreStore;
+
+    #[tokio::test]
+    async fn state_traits_default_methods_cover_all_fallback_implementations(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = InMemoryCoreStore::new();
+        let pid = "proj-1";
+        let uid = "user-1";
+
+        let mut proj = ProjectRecord::new(pid, "Test Project");
+        proj.in_use_products = vec!["monitors".to_string(), "incidents".to_string()];
+        store.upsert_project(proj).await?;
+
+        let user = UserRecord::new(uid, "Admin@Example.com", "Admin User");
+        store.upsert_user(user).await?;
+
+        // ProjectStore defaults
+        store
+            .update_billing_invoice_status(pid, "in_1", "void")
+            .await?;
+        let usage = store.get_project_product_usage(pid).await?;
+        assert_eq!(usage.get("monitors"), Some(&true));
+        assert!(store.get_project_product_usage("missing").await?.is_empty());
+
+        // UserStore defaults
+        assert!(store
+            .find_user_by_email("  admin@example.com ")
+            .await?
+            .is_some());
+        let _ = store.revoke_all_user_sessions(uid, "audit").await?;
+        store
+            .save_registration_token(uid, "a@b.com", "tok", 1_700_000_000_000)
+            .await?;
+        assert_eq!(store.reduce_routine_emails_for_project(pid, uid).await?, 33);
+
+        // GitHub / SettingsStore defaults
+        store
+            .bind_project_github_installation(pid, "inst-1")
+            .await?;
+        let linked = store
+            .list_project_ids_for_github_installation("inst-1")
+            .await?;
+        assert!(linked.len() <= 1);
+        assert_eq!(
+            store
+                .import_github_repositories_for_project(pid, "inst-1", &[])
+                .await?,
+            (0, 0, 0)
+        );
+        assert_eq!(
+            store
+                .remove_github_repositories_for_installation("inst-1", &[])
+                .await?,
+            0
+        );
+        assert!(store
+            .find_connected_github_repository("inst-1", "org", "repo")
+            .await?
+            .is_none());
+
+        // MonitorStore defaults
+        let props = InteractionProps::root();
+        assert!(store.list_monitor_statuses(pid).await?.is_empty());
+        assert!(
+            store
+                .check_caller_can_read_monitor_timeline(pid, "m1", &props)
+                .await?
+        );
+        assert!(store
+            .find_series_open_records(pid, "m1", "Incident", &[], &props)
+            .await?
+            .is_empty());
+        assert!(store
+            .list_monitor_probe_telemetry(pid, &[])
+            .await?
+            .is_empty());
+        assert!(store
+            .suggest_cloud_resources_for_monitor(pid, "m1", &[], &props)
+            .await?
+            .is_empty());
+        assert_eq!(
+            store.list_template_blocking_references(pid, "t1").await?,
+            (Vec::new(), Vec::new())
+        );
+        assert!(store.get_auto_import_rule(pid, "r1").await?.is_none());
+        assert!(store
+            .list_monitors_for_auto_import_rule(pid, "r1")
+            .await?
+            .is_empty());
+
+        // NetworkInventoryStore defaults (empty sites sorting, controller names, cloud streaming NotFound, metrics context)
+        let s1 = NetworkSiteRecord {
+            id: "site-b".to_string(),
+            project_id: pid.to_string(),
+            name: "Beta".to_string(),
+            parent_site_id: None,
+            latitude: None,
+            longitude: None,
+            active_maintenance_windows: 0,
+        };
+        let s2 = NetworkSiteRecord {
+            id: "site-a".to_string(),
+            project_id: pid.to_string(),
+            name: "Alpha".to_string(),
+            parent_site_id: None,
+            latitude: None,
+            longitude: None,
+            active_maintenance_windows: 0,
+        };
+        store.insert_network_site(s1);
+        store.insert_network_site(s2);
+        let empty_sites = store.list_empty_network_sites(pid).await?;
+        assert_eq!(empty_sites.len(), 2);
+        assert_eq!(empty_sites[0].1, "Alpha");
+        assert!(store
+            .list_controller_connection_names(pid)
+            .await?
+            .is_empty());
+
+        // Cloud streaming NotFound defaults
+        assert!(store
+            .rotate_cloud_stream_key(pid, "missing", "h1", 1000, None)
+            .await
+            .is_err());
+        assert!(store
+            .start_azure_cloud_streaming(pid, "missing", "sub-1", 1000)
+            .await
+            .is_err());
+        assert!(store.stop_cloud_streaming(pid, "missing").await.is_err());
+
+        // Cloud resource metrics context & collection/unreported/readers defaults
+        store
+            .set_cloud_resource_metrics(pid, "res-1", vec!["CPUUtilization".to_string()])
+            .await?;
+        let ctx = store
+            .get_cloud_resource_metrics_context_as_caller(pid, "res-1", &props)
+            .await?;
+        let added = ctx.map(|c| c.added_metrics).unwrap_or_default();
+        assert_eq!(added.len(), 1);
+        store
+            .save_cloud_connection_added_metrics(pid, None, "res-1", added)
+            .await?;
+        assert!(store
+            .get_cloud_resource_collection_target(pid, "res-1")
+            .await?
+            .is_none());
+        let _ = store
+            .get_cloud_resource_unreported_target(pid, "res-1")
+            .await?;
+        assert!(store
+            .find_cloud_added_metric_readers_as_caller(pid, "res-1", "k", &props, None, false)
+            .await
+            .is_err());
+        assert!(store.pg_pool().is_none());
+        Ok(())
+    }
+}

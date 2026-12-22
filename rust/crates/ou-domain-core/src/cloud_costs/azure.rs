@@ -1802,4 +1802,239 @@ mod tests {
         .await;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn azure_costs_coverage_push_halving_failures_and_auth_abort(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helpers: describe_writes, describe_cost_failure, halve/grow query_days, is_actual_cost_due
+        let w = Window {
+            start: day(2026, 11, 1),
+            end: day(2026, 11, 5),
+        };
+        let asked = Window {
+            start: day(2026, 11, 2),
+            end: day(2026, 11, 5),
+        };
+        let read = ReadProgress::start(w, true);
+        let one_write = vec![CostWrite {
+            window: w,
+            bases: Some(vec![CostBasis::Amortized]),
+        }];
+        let (win, bases, writes) = describe_writes(&one_write, &read, asked);
+        assert_eq!(win, Some(w));
+        assert!(bases.is_some());
+        assert!(writes.is_none());
+        let two_writes = vec![
+            CostWrite {
+                window: asked,
+                bases: Some(vec![CostBasis::Amortized]),
+            },
+            CostWrite {
+                window: w,
+                bases: Some(vec![CostBasis::Billed]),
+            },
+        ];
+        let (_, _, multi) = describe_writes(&two_writes, &read, asked);
+        assert_eq!(multi.as_ref().map(Vec::len), Some(2));
+
+        assert_eq!(
+            describe_cost_failure(&CloudError::from_status("denied", 403, String::new())).0,
+            CostState::NotAllowed
+        );
+        assert_eq!(
+            describe_cost_failure(&CloudError::from_status("missing", 404, String::new())).0,
+            CostState::Failed
+        );
+        assert_eq!(
+            describe_cost_failure(&CloudError::from_status(
+                "unsupported offer",
+                400,
+                r#"{"error":{"message":"Invalid query definition: offer type not supported"}}"#
+                    .into(),
+            ))
+            .0,
+            CostState::NotSetUp
+        );
+        assert_eq!(
+            describe_cost_failure(&CloudError::from_status("boom", 500, String::new())).0,
+            CostState::Failed
+        );
+
+        // Mock server exercising multi-day page overflow halving -> growing, 429 with second sub queued, and 401 auth error abort
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_srv = std::sync::Arc::clone(&calls);
+        let app = Router::new()
+            .route(
+                "/azure-login/{*rest}",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({"access_token": "az-tok-cov", "expires_in": 3600}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/azure/{*rest}",
+                any(move |Path(rest): Path<String>, body: axum::body::Bytes| {
+                    let calls_srv = std::sync::Arc::clone(&calls_srv);
+                    async move {
+                        if rest == "subscriptions" {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "value": [
+                                        {"subscriptionId": "sub-halve", "state": "Enabled"},
+                                        {"subscriptionId": "sub-wait-1", "state": "Enabled"},
+                                        {"subscriptionId": "sub-wait-2", "state": "Enabled"}
+                                    ]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if rest.contains("sub-auth") {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                json!({"error": {"code": "InvalidAuthenticationToken", "message": "AADSTS7000222 expired"}}).to_string(),
+                            );
+                        }
+                        if rest.contains("sub-wait-1") {
+                            return (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                json!({"error": {"code": "429", "message": "throttled"}}).to_string(),
+                            );
+                        }
+                        if rest.contains("sub-halve") {
+                            let body_s = String::from_utf8_lossy(&body);
+                            let n = calls_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            // First multi-day request overflows pages -> forces halve_query_days
+                            if body_s.contains("2026-11-10") && body_s.contains("2026-11-16") && n < 25 {
+                                return (
+                                    StatusCode::OK,
+                                    json!({
+                                        "properties": {
+                                            "nextLink": "/subscriptions/sub-halve/providers/Microsoft.CostManagement/query?api-version=2023-11-01&$skiptoken=p",
+                                            "columns": [
+                                                {"name": "PreTaxCost"},
+                                                {"name": "UsageDate"},
+                                                {"name": "ServiceName"},
+                                                {"name": "ResourceId"},
+                                                {"name": "Currency"}
+                                            ],
+                                            "rows": [[1.0, 20261115, "VM", "/subscriptions/sub-halve/vm1", "USD"]]
+                                        }
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "properties": {
+                                        "columns": [
+                                            {"name": "PreTaxCost"},
+                                            {"name": "UsageDate"},
+                                            {"name": "ServiceName"},
+                                            {"name": "ResourceId"},
+                                            {"name": "Currency"}
+                                        ],
+                                        "rows": [[5.0, 20261115, "VM", "/subscriptions/sub-halve/vm1", "USD"]]
+                                    }
+                                })
+                                .to_string(),
+                            );
+                        }
+                        (StatusCode::NOT_FOUND, String::new())
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &format!("http://{addr}"),
+            AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "SECRET".into(),
+                session_token: None,
+            },
+        )?;
+        let mut config = Map::new();
+        config.insert(
+            "tenantId".into(),
+            json!("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+        );
+        config.insert(
+            "clientId".into(),
+            json!("11111111-1111-1111-1111-111111111111"),
+        );
+        let mut secrets = Map::new();
+        secrets.insert("clientSecret".into(), json!("secret-val"));
+        let settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "azure".into(),
+            config: config.clone(),
+            secrets: secrets.clone(),
+        };
+        let now = DateTime::parse_from_rfc3339("2026-11-16T12:00:00Z")?.with_timezone(&Utc);
+        let window = Window {
+            start: day(2026, 11, 10),
+            end: day(2026, 11, 16),
+        };
+        let budget = ReadBudget::new(200, Duration::from_secs(20));
+        let res = read_costs(
+            &clouds,
+            &settings,
+            &Map::new(),
+            CostAsk {
+                window,
+                first_read_window: window,
+                pending: None,
+                known: &[],
+            },
+            now,
+            &budget,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(res.accounts.len(), 3);
+        assert!(!res.complete);
+        assert!(!res.warnings.is_empty());
+
+        // 401 auth failure bubbles up as Err(Authentication) (fresh tenant avoids previous 429 pacing)
+        let mut auth_cfg = config;
+        auth_cfg.insert(
+            "tenantId".into(),
+            json!("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+        );
+        auth_cfg.insert("subscriptionIds".into(), json!("sub-auth"));
+        let auth_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "azure".into(),
+            config: auth_cfg,
+            secrets,
+        };
+        let err = read_costs(
+            &clouds,
+            &auth_settings,
+            &Map::new(),
+            CostAsk {
+                window,
+                first_read_window: window,
+                pending: None,
+                known: &[],
+            },
+            now,
+            &budget,
+        )
+        .await;
+        assert!(err.is_err());
+
+        srv.abort();
+        Ok(())
+    }
 }

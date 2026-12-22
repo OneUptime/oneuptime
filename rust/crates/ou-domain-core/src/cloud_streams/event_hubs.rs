@@ -716,3 +716,139 @@ async fn get_json(
         ));
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::Router;
+    use parking_lot::Mutex;
+    use std::collections::VecDeque;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn event_hubs_coverage_push_helpers_tls_guard_and_get_json(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Enum Display/as_str, error classification, Debug
+        assert_eq!(EventHubsProblem::NoAccess.as_str(), "no-access");
+        assert_eq!(EventHubsProblem::Unreachable.as_str(), "unreachable");
+        assert!(DeliveryFailed("queue down".into())
+            .to_string()
+            .contains("queue down"));
+        assert_eq!(
+            describe_kafka_error(&KafkaClientError::Authentication("bad".into())),
+            EventHubsProblem::NoAccess
+        );
+        assert_eq!(
+            describe_kafka_error(&KafkaClientError::Connection("closed".into())),
+            EventHubsProblem::Unreachable
+        );
+        assert_eq!(
+            describe_kafka_error(&KafkaClientError::Protocol("bad frame".into())),
+            EventHubsProblem::Unreachable
+        );
+        assert_eq!(
+            describe_cloud_error(&CloudError::from_status("denied", 403, String::new())),
+            EventHubsProblem::NoAccess
+        );
+        assert_eq!(
+            describe_cloud_error(&CloudError::from_status("err", 500, String::new())),
+            EventHubsProblem::Unreachable
+        );
+
+        // 2. TlsKafkaConnector egress guard & unreachable
+        let tls = TlsKafkaConnector {
+            block_private: true,
+        };
+        assert!(tls
+            .connect("127.0.0.1", 9093, Duration::from_secs(2))
+            .await
+            .is_err());
+        assert!(tls
+            .connect("nonexistent.invalid", 9093, Duration::from_secs(2))
+            .await
+            .is_err());
+
+        // 3. get_json retry + 403 + unreachable + EventHubsStream Debug
+        let queue = Arc::new(Mutex::new(VecDeque::from([
+            (StatusCode::SERVICE_UNAVAILABLE, "busy".to_string()),
+            (StatusCode::OK, r#"{"value":[]}"#.to_string()),
+            (
+                StatusCode::FORBIDDEN,
+                r#"{"error":{"message":"denied"}}"#.to_string(),
+            ),
+        ])));
+        let q_srv = Arc::clone(&queue);
+        let app = Router::new().fallback(any(move || {
+            let q_srv = Arc::clone(&q_srv);
+            async move {
+                q_srv
+                    .lock()
+                    .pop_front()
+                    .unwrap_or((StatusCode::OK, "{}".to_string()))
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let clouds = Clouds::local(
+            &format!("http://{addr}"),
+            AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "sec".into(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let dead = Clouds::local(
+            "http://127.0.0.1:1",
+            AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "sec".into(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+        let settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "azure".into(),
+            config: serde_json::Map::new(),
+            secrets: serde_json::Map::new(),
+        };
+        let stream = EventHubsStream {
+            clouds: &clouds,
+            settings: &settings,
+            us_government: false,
+            connector: &tls,
+        };
+        assert!(format!("{stream:?}").contains("EventHubsStream"));
+
+        assert!(
+            get_json(&clouds, &format!("http://{addr}/ns"), "tok", "sec", "list")
+                .await
+                .is_ok()
+        );
+        assert!(
+            get_json(&clouds, &format!("http://{addr}/ns"), "tok", "sec", "list")
+                .await
+                .is_err()
+        );
+        assert!(
+            get_json(&dead, "http://127.0.0.1:1/ns", "tok", "sec", "list")
+                .await
+                .is_err()
+        );
+        assert_eq!(arm_message(r#"{"error":{"message":"hello"}}"#), "hello");
+        assert_eq!(arm_message("bad"), "");
+
+        srv.abort();
+        Ok(())
+    }
+}

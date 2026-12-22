@@ -1109,4 +1109,53 @@ mod tests {
         assert!(is_finding_due(None, at("2026-11-24T11:15:00Z"), now));
         assert!(!is_finding_due(Some(""), now, now));
     }
+
+    #[tokio::test]
+    async fn cloud_tags_watcher_pg_coverage_push() -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let aid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'TagWatch', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("tw-{pid}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "inventoryListedAt", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Prod AWS', 'aws', '123456789012', NOW(), 1, NOW(), NOW())"#,
+        )
+        .bind(aid)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let s1 = setting_of(&pool, pid).await.map_err(|e| format!("{e:?}"))?;
+        let s2 = setting_of(&pool, pid).await.map_err(|e| format!("{e:?}"))?;
+        assert_eq!(s1.id, s2.id);
+
+        let accounts = read_accounts(&pool, pid).await?;
+        assert_eq!(accounts.len(), 1);
+        assert!(account_of(&accounts, "aws", "123456789012").is_some());
+        assert!(account_of(&accounts, "gcp", "123456789012").is_none());
+
+        // Exercise run_result formatting for empty, ok, and failed reports
+        let empty_rep = RunReport::default();
+        assert!(run_result(&empty_rep).is_ok());
+        let mut ok_rep = RunReport {
+            projects: 2,
+            left_for_later: 1,
+            ..RunReport::default()
+        };
+        assert!(run_result(&ok_rep).is_ok());
+        ok_rep
+            .failed
+            .push((pid, WatchError::Settings("boom".to_string())));
+        assert!(run_result(&ok_rep).is_err());
+        Ok(())
+    }
 }

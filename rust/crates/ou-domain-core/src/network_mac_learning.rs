@@ -407,4 +407,61 @@ mod tests {
         assert_eq!(entry["method"], "arpTable");
         assert_eq!(entry["readBy"].get("name"), None);
     }
+
+    #[tokio::test]
+    async fn network_mac_learning_pg_coverage_push() -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let dev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'MacLearn', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("ml-{pid}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "slug", "hostname", "isArchived", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'dev-1', $3, '10.1.2.3', FALSE, 1, NOW(), NOW())"#,
+        )
+        .bind(dev_id)
+        .bind(pid)
+        .bind(format!("ml-d-{dev_id}"))
+        .execute(&pool)
+        .await?;
+
+        let reader = Reader::NetworkDevice {
+            id: Uuid::new_v4(),
+            name: "Core Router".to_string(),
+        };
+        let learned = learn_from_bindings(
+            &pool,
+            pid,
+            None,
+            &[(MAC.to_string(), "10.1.2.3".to_string())],
+            &reader,
+            now(),
+        )
+        .await?;
+        assert_eq!(learned, 1);
+
+        // Second call with updated MAC corrects learned MAC
+        let corrected = learn_from_bindings(
+            &pool,
+            pid,
+            None,
+            &[(OTHER.to_string(), "10.1.2.3".to_string())],
+            &Reader::NetworkController {
+                id: Uuid::new_v4(),
+                name: "Meraki".to_string(),
+            },
+            now() + Duration::hours(2),
+        )
+        .await?;
+        assert_eq!(corrected, 1);
+        Ok(())
+    }
 }

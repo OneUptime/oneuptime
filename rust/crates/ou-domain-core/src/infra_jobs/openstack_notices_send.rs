@@ -1410,4 +1410,131 @@ mod tests {
         assert_eq!(closing_event_of("Incident Opened"), "Incident Resolved");
         assert_eq!(closing_event_of("Maintenance Planned"), "Maintenance Ended");
     }
+
+    #[tokio::test]
+    async fn openstack_notices_send_states_and_ssrf_target_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. over_states & resolved_states with built-in and custom intermediate/trailing states
+        let sm_rows = vec![
+            StateListRow {
+                id: "s-sched".into(),
+                name: "Scheduled".into(),
+                order: Some(1.0),
+                created_at: None,
+                flags: vec!["isScheduledState"],
+            },
+            StateListRow {
+                id: "s-pre".into(),
+                name: "Prep".into(),
+                order: Some(2.0),
+                created_at: None,
+                flags: Vec::new(),
+            },
+            StateListRow {
+                id: "s-on".into(),
+                name: "Ongoing".into(),
+                order: Some(3.0),
+                created_at: None,
+                flags: vec!["isOngoingState"],
+            },
+            StateListRow {
+                id: "s-custom-on".into(),
+                name: "InWork".into(),
+                order: Some(4.0),
+                created_at: None,
+                flags: Vec::new(),
+            },
+            StateListRow {
+                id: "s-end".into(),
+                name: "Ended".into(),
+                order: Some(5.0),
+                created_at: None,
+                flags: vec!["isEndedState"],
+            },
+            StateListRow {
+                id: "s-post".into(),
+                name: "Archived".into(),
+                order: Some(6.0),
+                created_at: None,
+                flags: Vec::new(),
+            },
+        ];
+        let over = over_states(&sm_rows);
+        assert!(over.contains("s-end"));
+        assert!(over.contains("s-post"));
+        assert!(!over.contains("s-sched"));
+        assert!(!over.contains("s-on"));
+        assert!(!over.contains("s-custom-on"));
+
+        let inc_rows = vec![
+            StateListRow {
+                id: "i-open".into(),
+                name: "Open".into(),
+                order: Some(1.0),
+                created_at: None,
+                flags: vec!["isCreatedState"],
+            },
+            StateListRow {
+                id: "i-res".into(),
+                name: "Resolved".into(),
+                order: Some(2.0),
+                created_at: None,
+                flags: vec!["isResolvedState"],
+            },
+            StateListRow {
+                id: "i-closed".into(),
+                name: "Closed".into(),
+                order: Some(3.0),
+                created_at: None,
+                flags: Vec::new(),
+            },
+        ];
+        let resolved = resolved_states(&inc_rows);
+        assert!(resolved.contains("i-res"));
+        assert!(resolved.contains("i-closed"));
+        assert!(!resolved.contains("i-open"));
+
+        // 2. resolve_target across URL errors, schemes, private/forbidden/loopback/public IPs, domains
+        let strict = SsrfPolicy::default();
+        assert!(resolve_target(&strict, "not-a-url").await.is_err());
+        assert!(resolve_target(&strict, "ftp://example.com/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "https://10.0.0.1/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "https://127.0.0.1/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "https://[::1]/hook").await.is_err());
+        assert!(
+            resolve_target(&strict, "https://metadata.google.internal/hook")
+                .await
+                .is_err()
+        );
+        assert!(resolve_target(&strict, "https://svc.local/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "https://nonexistent.invalid/hook")
+            .await
+            .is_err());
+        assert!(resolve_target(&strict, "https://93.184.216.34/hook")
+            .await
+            .is_ok());
+
+        // 3. is_project_blocked on closed pool returns false safely, and request_error formats transport errors
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        assert!(!is_project_blocked(&closed, Uuid::new_v4()).await);
+
+        let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+            .timeout(Duration::from_millis(200))
+            .build()?;
+        if let Err(err) = client.get("http://127.0.0.1:1/hook").send().await {
+            assert!(!request_error(&err, Duration::from_secs(5)).is_empty());
+        }
+        Ok(())
+    }
 }

@@ -324,4 +324,127 @@ mod tests {
         assert_eq!(pick(&devices, probe, &unknown), Some(SeenDevice::Ambiguous));
         assert_eq!(picked(pick(&devices[..1], None, &unknown)), Some(1));
     }
+
+    #[tokio::test]
+    async fn network_import_devices_pg_coverage_push() -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let probe_a = Uuid::new_v4();
+        let probe_b = Uuid::new_v4();
+        let parent_site = Uuid::new_v4();
+        let child_site = Uuid::new_v4();
+        let dev1 = Uuid::new_v4();
+        let dev2 = Uuid::new_v4();
+        let dev_nosite = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'NetImport', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("net-import-{pid}"))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version", "createdAt", "updatedAt")
+               VALUES ($1, $3, 'P-A', $4, 'k1', '1.0.0', FALSE, 1, NOW(), NOW()),
+                      ($2, $3, 'P-B', $5, 'k2', '1.0.0', FALSE, 1, NOW(), NOW())"#,
+        )
+        .bind(probe_a)
+        .bind(probe_b)
+        .bind(pid)
+        .bind(format!("pa-{probe_a}"))
+        .bind(format!("pb-{probe_b}"))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "probeId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'HQ', $3, $4, 1, NOW(), NOW())"#,
+        )
+        .bind(parent_site)
+        .bind(pid)
+        .bind(format!("hq-{parent_site}"))
+        .bind(probe_a)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "parentSiteId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Floor2', $3, $4, 1, NOW(), NOW())"#,
+        )
+        .bind(child_site)
+        .bind(pid)
+        .bind(format!("f2-{child_site}"))
+        .bind(parent_site)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "slug", "hostname", "macAddress", "monitoringMethod", "siteId", "probeId", "isArchived", "version", "createdAt", "updatedAt")
+               VALUES ($1, $4, 'sw-1', $5, '10.0.0.1', 'aa:bb:cc:dd:ee:01', 'Monitor', $7, NULL, FALSE, 1, NOW(), NOW()),
+                      ($2, $4, 'sw-2', $6, '10.0.0.2', 'aa:bb:cc:dd:ee:02', 'Snmp', $7, $8, FALSE, 1, NOW(), NOW()),
+                      ($3, $4, 'sw-3', $9, '10.0.0.3', NULL, 'Snmp', NULL, $10, FALSE, 1, NOW(), NOW())"#,
+        )
+        .bind(dev1)
+        .bind(dev2)
+        .bind(dev_nosite)
+        .bind(pid)
+        .bind(format!("sw1-{dev1}"))
+        .bind(format!("sw2-{dev2}"))
+        .bind(child_site)
+        .bind(probe_a)
+        .bind(format!("sw3-{dev_nosite}"))
+        .bind(probe_b)
+        .execute(&pool)
+        .await?;
+
+        // devices_at: inherited site reach (dev1 via parent_site default probe_a) + direct probe_a (dev2)
+        let seen_a = devices_at(
+            &pool,
+            pid,
+            &[
+                String::new(),
+                "10.0.0.1".to_string(),
+                "10.0.0.2".to_string(),
+                "10.0.0.1".to_string(),
+            ],
+            Some(probe_a),
+        )
+        .await?;
+        assert!(
+            matches!(seen_a.get("10.0.0.1"), Some(SeenDevice::Device(d)) if d.id == dev1 && d.is_monitor_backed())
+        );
+        assert!(
+            matches!(seen_a.get("10.0.0.2"), Some(SeenDevice::Device(d)) if d.id == dev2 && !d.is_monitor_backed())
+        );
+
+        // devices_at with probe_b (in_no_site && !in_a_site) and with None probe
+        let seen_b = devices_at(&pool, pid, &["10.0.0.3".to_string()], Some(probe_b)).await?;
+        assert!(
+            matches!(seen_b.get("10.0.0.3"), Some(SeenDevice::Device(d)) if d.id == dev_nosite)
+        );
+        let seen_none = devices_at(&pool, pid, &["10.0.0.1".to_string()], None).await?;
+        assert!(seen_none.contains_key("10.0.0.1"));
+
+        // device_of_endpoint: MAC match (case-insensitive) + hostname/site fallback + not found
+        let by_mac = device_of_endpoint(&pool, pid, "192.0.2.1", "AA:BB:CC:DD:EE:01", None).await?;
+        assert_eq!(by_mac.as_ref().map(|d| d.id), Some(dev1));
+        let by_host = device_of_endpoint(&pool, pid, "10.0.0.1", "", Some(child_site)).await?;
+        assert_eq!(by_host.as_ref().map(|d| d.id), Some(dev1));
+        assert!(device_of_endpoint(&pool, pid, "10.9.9.9", "", None)
+            .await?
+            .is_none());
+
+        // device_by_id: found & missing
+        assert_eq!(
+            device_by_id(&pool, pid, dev2).await?.map(|d| d.id),
+            Some(dev2)
+        );
+        assert!(device_by_id(&pool, pid, Uuid::new_v4()).await?.is_none());
+
+        Ok(())
+    }
 }

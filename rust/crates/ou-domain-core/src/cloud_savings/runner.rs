@@ -867,4 +867,417 @@ mod tests {
         );
         assert_eq!(savings_access(None), "off");
     }
+
+    #[tokio::test]
+    async fn runner_coverage_push_engine_and_error_paths() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // 1. All HoldReason summaries + Debug on Engine
+        for reason in [
+            HoldReason::Production,
+            HoldReason::OnlyLabelsSayNonProduction,
+            HoldReason::EnvironmentNotKnown,
+        ] {
+            assert!(!stop_held_summary(reason).is_empty());
+            assert!(!rule_held_summary(reason).is_empty());
+        }
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let clouds = Clouds::local(
+            "http://127.0.0.1:1",
+            super::super::aws::AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "sec".into(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let engine = Engine::new(pool.clone(), clouds, "test-secret".into(), None, None);
+        assert!(format!("{engine:?}").contains("Engine"));
+
+        let pid = Uuid::new_v4();
+        let acc_prod = Uuid::new_v4();
+        let acc_nonprod = Uuid::new_v4();
+        let conn_disabled = Uuid::new_v4();
+        let conn_off = Uuid::new_v4();
+        let conn_cleanup = Uuid::new_v4();
+        let res_id = Uuid::new_v4();
+        let lbl_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'RunnerCov', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("runner-cov-{pid}"))
+        .execute(&pool)
+        .await?;
+
+        for (cid, name, enabled, cfg) in [
+            (
+                conn_disabled,
+                "disabled",
+                false,
+                json!({"savingsActions": "resize"}),
+            ),
+            (conn_off, "off", true, json!({"savingsActions": "off"})),
+            (
+                conn_cleanup,
+                "cleanup",
+                true,
+                json!({"savingsActions": "clean-up"}),
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "config", "secrets", "isEnabled", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, 'aws', $4, '{}', $5, 1, NOW(), NOW())"#,
+            )
+            .bind(cid)
+            .bind(pid)
+            .bind(name)
+            .bind(cfg)
+            .bind(enabled)
+            .execute(&pool)
+            .await?;
+        }
+
+        for (aid, name, acct_num, env, cid) in [
+            (
+                acc_prod,
+                "prod-acc",
+                "123456789012",
+                "Production",
+                conn_cleanup,
+            ),
+            (
+                acc_nonprod,
+                "dev-acc",
+                "999988887777",
+                "NonProduction",
+                conn_cleanup,
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "environment", "cloudConnectionId", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, 'aws', $4, $5, $6, 1, NOW(), NOW())"#,
+            )
+            .bind(aid)
+            .bind(pid)
+            .bind(name)
+            .bind(acct_num)
+            .bind(env)
+            .bind(cid)
+            .execute(&pool)
+            .await?;
+        }
+
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'staging', $3, '#000000', 1, NOW(), NOW())"#,
+        )
+        .bind(lbl_id)
+        .bind(pid)
+        .bind(format!("stg-{lbl_id}"))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" ("_id", "projectId", "name", "slug", "resourceIdentifier", "cloudProvider", "cloudResourceType", "cloudAccountId", "cloudRegion", "providerResourceId", "cloudTags", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'vm-1', $3, $3, 'aws', 'AWS::EC2::Instance', '123456789012', 'us-east-1', 'i-1', '{"env":"prod"}'::jsonb, 1, NOW(), NOW())"#,
+        )
+        .bind(res_id)
+        .bind(pid)
+        .bind(format!("res-{res_id}"))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "CloudResourceLabel" ("cloudResourceId", "labelId") VALUES ($1, $2)"#,
+        )
+        .bind(res_id)
+        .bind(lbl_id)
+        .execute(&pool)
+        .await?;
+
+        // Helper closure to insert a CloudSavingsAction
+        let insert_action = |id: Uuid,
+                             acc: Uuid,
+                             conn: Option<Uuid>,
+                             res: Option<Uuid>,
+                             kind: &'static str,
+                             status: &'static str,
+                             origin: &'static str,
+                             target: Option<Value>,
+                             undo_prog: Value| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    r#"INSERT INTO "CloudSavingsAction" ("_id", "createdAt", "updatedAt", "version",
+                           "projectId", "cloudAccountId", "cloudConnectionId", "cloudResourceId",
+                           "provider", "kind", "status", "origin", "environment", "resourceId",
+                           "resourceName", "undo", "monthlySavings", "currency", "target",
+                           "progress", "undoProgress", "nextStepAt", "appliedAt")
+                       VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'aws', $6, $7, $8,
+                               'NonProduction', 'i-1', 'vm-1', 'Undoable', 10, 'USD', $9,
+                               '{}'::jsonb, $10, NOW() - INTERVAL '1 minute', NOW() - INTERVAL '2 hours')"#,
+                )
+                .bind(id)
+                .bind(pid)
+                .bind(acc)
+                .bind(conn)
+                .bind(res)
+                .bind(kind)
+                .bind(status)
+                .bind(origin)
+                .bind(target)
+                .bind(undo_prog)
+                .execute(&pool)
+                .await
+            }
+        };
+
+        // Missing action & non-applying action
+        assert!(engine.advance(Uuid::new_v4(), now).await?.is_none());
+        let a_proposed = Uuid::new_v4();
+        insert_action(
+            a_proposed,
+            acc_nonprod,
+            Some(conn_cleanup),
+            None,
+            "StopInstance",
+            STATUS_PROPOSED,
+            ORIGIN_PERSON,
+            None,
+            json!({}),
+        )
+        .await?;
+        assert!(Engine::load_in_project(&pool, a_proposed, pid)
+            .await?
+            .is_some());
+        assert_eq!(
+            engine.status_of(a_proposed).await?.map(|s| s.0),
+            Some(STATUS_PROPOSED.to_string())
+        );
+        assert!(engine.advance(a_proposed, now).await?.is_some());
+
+        // Schedule held by Production resource + tags + labels (expires)
+        let a_sched_hold = Uuid::new_v4();
+        insert_action(
+            a_sched_hold,
+            acc_prod,
+            Some(conn_cleanup),
+            Some(res_id),
+            "StopInstance",
+            STATUS_APPLYING,
+            ORIGIN_SCHEDULE,
+            None,
+            json!({}),
+        )
+        .await?;
+        engine.advance(a_sched_hold, now).await?;
+        assert_eq!(
+            engine.status_of(a_sched_hold).await?.map(|s| s.0),
+            Some(STATUS_EXPIRED.to_string())
+        );
+
+        // Rule held by Production resource (moves to Proposed + feed)
+        let a_rule_hold = Uuid::new_v4();
+        insert_action(
+            a_rule_hold,
+            acc_prod,
+            Some(conn_cleanup),
+            Some(res_id),
+            "StopInstance",
+            STATUS_APPLYING,
+            ORIGIN_RULE,
+            None,
+            json!({}),
+        )
+        .await?;
+        engine.advance(a_rule_hold, now).await?;
+        assert_eq!(
+            engine.status_of(a_rule_hold).await?.map(|s| s.0),
+            Some(STATUS_PROPOSED.to_string())
+        );
+
+        // context() errors: no connection, disabled connection, savings off, resize not granted, missing target
+        for (conn, kind) in [
+            (None, "StopInstance"),
+            (Some(conn_disabled), "StopInstance"),
+            (Some(conn_off), "StopInstance"),
+            (Some(conn_cleanup), "ResizeInstance"),
+            (Some(conn_cleanup), "StopInstance"),
+        ] {
+            let aid = Uuid::new_v4();
+            insert_action(
+                aid,
+                acc_nonprod,
+                conn,
+                None,
+                kind,
+                STATUS_APPLYING,
+                ORIGIN_PERSON,
+                None,
+                json!({}),
+            )
+            .await?;
+            engine.advance(aid, now).await?;
+            assert_eq!(
+                engine.status_of(aid).await?.map(|s| s.0),
+                Some(STATUS_FAILED.to_string())
+            );
+        }
+
+        // Undo failure reverting to AppliedWithoutAsking & Applied
+        let a_undo_fail = Uuid::new_v4();
+        insert_action(
+            a_undo_fail,
+            acc_nonprod,
+            None,
+            None,
+            "StopInstance",
+            STATUS_UNDOING,
+            ORIGIN_SCHEDULE,
+            None,
+            json!({"from": STATUS_APPLIED_WITHOUT_ASKING}),
+        )
+        .await?;
+        engine.advance(a_undo_fail, now).await?;
+        assert_eq!(
+            engine.status_of(a_undo_fail).await?.map(|s| s.0),
+            Some(STATUS_APPLIED_WITHOUT_ASKING.to_string())
+        );
+
+        // claim_start + record_applied (schedule changed=false -> Expired, rule -> AppliedWithoutAsking) + record_undone (schedule -> Ended, person -> Undone)
+        let a_claim = Uuid::new_v4();
+        insert_action(
+            a_claim,
+            acc_nonprod,
+            Some(conn_cleanup),
+            None,
+            "StopInstance",
+            STATUS_APPLIED,
+            ORIGIN_SCHEDULE,
+            None,
+            json!({}),
+        )
+        .await?;
+        assert!(engine.claim_start(a_claim, now).await?);
+        assert!(!engine.claim_start(a_claim, now).await?);
+        let row_claim = engine.load(a_claim).await?.ok_or("missing claimed row")?;
+        engine
+            .record_undone(
+                &row_claim,
+                &StepOutcome::done(&Map::new(), true, "started"),
+                now,
+            )
+            .await?;
+        assert_eq!(
+            engine.status_of(a_claim).await?.map(|s| s.0),
+            Some(STATUS_ENDED.to_string())
+        );
+
+        let a_sched_noop = Uuid::new_v4();
+        insert_action(
+            a_sched_noop,
+            acc_nonprod,
+            Some(conn_cleanup),
+            None,
+            "StopInstance",
+            STATUS_APPLYING,
+            ORIGIN_SCHEDULE,
+            None,
+            json!({}),
+        )
+        .await?;
+        let row_noop = engine.load(a_sched_noop).await?.ok_or("missing noop")?;
+        engine
+            .record_applied(
+                &row_noop,
+                &StepOutcome::done(&Map::new(), false, "already stopped"),
+                now,
+            )
+            .await?;
+        assert_eq!(
+            engine.status_of(a_sched_noop).await?.map(|s| s.0),
+            Some(STATUS_EXPIRED.to_string())
+        );
+
+        let a_rule_ok = Uuid::new_v4();
+        insert_action(
+            a_rule_ok,
+            acc_nonprod,
+            Some(conn_cleanup),
+            None,
+            "StopInstance",
+            STATUS_APPLYING,
+            ORIGIN_RULE,
+            None,
+            json!({}),
+        )
+        .await?;
+        let row_rule = engine.load(a_rule_ok).await?.ok_or("missing rule")?;
+        engine
+            .record_applied(
+                &row_rule,
+                &StepOutcome::done(&Map::new(), false, "noop"),
+                now,
+            )
+            .await?;
+        assert_eq!(
+            engine.status_of(a_rule_ok).await?.map(|s| s.0),
+            Some(STATUS_APPLIED_WITHOUT_ASKING.to_string())
+        );
+
+        let a_person_undo = Uuid::new_v4();
+        insert_action(
+            a_person_undo,
+            acc_nonprod,
+            Some(conn_cleanup),
+            None,
+            "StopInstance",
+            STATUS_UNDOING,
+            ORIGIN_PERSON,
+            None,
+            json!({}),
+        )
+        .await?;
+        let row_pundo = engine.load(a_person_undo).await?.ok_or("missing pundo")?;
+        engine
+            .record_undone(
+                &row_pundo,
+                &StepOutcome::done(&Map::new(), true, "undone"),
+                now,
+            )
+            .await?;
+        assert_eq!(
+            engine.status_of(a_person_undo).await?.map(|s| s.0),
+            Some(STATUS_UNDONE.to_string())
+        );
+
+        // run_due with a due action and expired deadline
+        let a_due = Uuid::new_v4();
+        insert_action(
+            a_due,
+            acc_nonprod,
+            None,
+            None,
+            "StopInstance",
+            STATUS_APPLYING,
+            ORIGIN_PERSON,
+            None,
+            json!({}),
+        )
+        .await?;
+        let expired = JobDeadline::new(Some(now - ChronoDuration::seconds(1)));
+        expired.end(ou_workers::execution::DeadlineReason::Timeout(
+            "test timeout".to_string(),
+        ));
+        assert_eq!(engine.run_due(now, Some(&expired)).await?, 0);
+        assert!(engine.run_due(now, None).await? >= 1);
+
+        Ok(())
+    }
 }

@@ -1143,4 +1143,157 @@ mod tests {
         assert!(hosts.iter().any(|h| h == "api.acme.example"));
         assert!(hosts.iter().any(|h| h == "db.internal.example"));
     }
+
+    #[tokio::test]
+    async fn monitors_parity_lifecycle_resolve_records_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let mid = Uuid::new_v4();
+        let inc_created = Uuid::new_v4();
+        let inc_resolved = Uuid::new_v4();
+        let inc_id = Uuid::new_v4();
+        let alert_created = Uuid::new_v4();
+        let alert_resolved = Uuid::new_v4();
+        let alert_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'MonLife', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("mon-life-{pid}"))
+        .execute(&pool)
+        .await?;
+        let mon_status = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "isOperationalState", "priority", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Operational', $3, '#00ff00', TRUE, 1, 1, NOW(), NOW())"#,
+        )
+        .bind(mon_status)
+        .bind(pid)
+        .bind(format!("ms-{mon_status}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Web', $3, 'Website', $4, 1, NOW(), NOW())"#,
+        )
+        .bind(mid)
+        .bind(pid)
+        .bind(format!("web-{mid}"))
+        .bind(mon_status)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "order", "isCreatedState", "isResolvedState", "color", "version", "createdAt", "updatedAt")
+               VALUES ($1, $3, 'Created', $4, 1, TRUE, FALSE, '#ff0000', 1, NOW(), NOW()),
+                      ($2, $3, 'Resolved', $5, 2, FALSE, TRUE, '#00ff00', 1, NOW(), NOW())"#,
+        )
+        .bind(inc_created)
+        .bind(inc_resolved)
+        .bind(pid)
+        .bind(format!("ic-{inc_created}"))
+        .bind(format!("ir-{inc_resolved}"))
+        .execute(&pool)
+        .await?;
+        let inc_sev = Uuid::new_v4();
+        let alert_sev = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Critical', $3, '#ff0000', 1, 1, NOW(), NOW())"#,
+        )
+        .bind(inc_sev)
+        .bind(pid)
+        .bind(format!("is-{inc_sev}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "createdCriteriaId", "createdIncidentTemplateId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Down', $3, $4, $5, 'crit-1', 'tpl-1', 1, NOW(), NOW())"#,
+        )
+        .bind(inc_id)
+        .bind(pid)
+        .bind(format!("inc-{inc_id}"))
+        .bind(inc_created)
+        .bind(inc_sev)
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+            .bind(inc_id)
+            .bind(mid)
+            .execute(&pool)
+            .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "order", "isCreatedState", "isResolvedState", "color", "version", "createdAt", "updatedAt")
+               VALUES ($1, $3, 'Created', 1, TRUE, FALSE, '#ff0000', 1, NOW(), NOW()),
+                      ($2, $3, 'Resolved', 2, FALSE, TRUE, '#00ff00', 1, NOW(), NOW())"#,
+        )
+        .bind(alert_created)
+        .bind(alert_resolved)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Critical', $3, '#ff0000', 1, 1, NOW(), NOW())"#,
+        )
+        .bind(alert_sev)
+        .bind(pid)
+        .bind(format!("as-{alert_sev}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "projectId", "title", "currentAlertStateId", "alertSeverityId", "monitorId", "createdCriteriaId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Alert Down', $3, $4, $5, 'crit-1', 1, NOW(), NOW())"#,
+        )
+        .bind(alert_id)
+        .bind(pid)
+        .bind(alert_created)
+        .bind(alert_sev)
+        .bind(mid)
+        .execute(&pool)
+        .await?;
+
+        let service = PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let mut templates = AutoResolveTemplateIds::default();
+        templates
+            .incidents
+            .insert("crit-1".to_string(), vec!["tpl-1".to_string()]);
+        templates
+            .alerts
+            .insert("crit-1".to_string(), vec!["atpl-1".to_string()]);
+        resolve_monitor_records_with_causes(
+            &pool,
+            &service,
+            pid,
+            mid,
+            &templates,
+            "monitor disabled",
+            "monitor disabled",
+        )
+        .await;
+
+        let inc_timelines: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "IncidentStateTimeline" WHERE "incidentId" = $1"#,
+        )
+        .bind(inc_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(inc_timelines, 1);
+
+        let alert_timelines: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AlertStateTimeline" WHERE "alertId" = $1"#)
+                .bind(alert_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(alert_timelines, 1);
+        Ok(())
+    }
 }

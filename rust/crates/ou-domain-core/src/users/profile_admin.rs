@@ -1642,3 +1642,37 @@ pub(super) async fn admin_clear_local_sign_in(
         "sessionsEnded": person.sessions_ended,
     })))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+
+    #[test]
+    fn profile_admin_csv_import_parser_coverage_push() {
+        // Empty CSV
+        assert!(parse_user_profile_import_csv("").fatal_error.is_some());
+        // Missing email header
+        assert!(parse_user_profile_import_csv("name,phone\nAlice,123\n")
+            .fatal_error
+            .is_some());
+        // Too many rows
+        let mut big = String::from("email\n");
+        for i in 0..=MAX_BULK_USER_PROFILE_ROWS {
+            big.push_str(&format!("u{i}@example.com\n"));
+        }
+        assert!(parse_user_profile_import_csv(&big).fatal_error.is_some());
+
+        // Valid CSV with aliases, missing email row, first+last name join, phone/tz/lang
+        let parsed = parse_user_profile_import_csv(
+            "email_address,first_name,last_name,work_phone,tz,locale\n\
+             alice@example.com,Alice,Smith,+15551112222,UTC,en\n\
+             ,Missing,Email,,,\n\
+             bob@example.com,Bob,,,,fr\n",
+        );
+        assert!(parsed.fatal_error.is_none());
+        assert_eq!(parsed.rows.len(), 2);
+        assert_eq!(parsed.errors.len(), 1);
+        assert_eq!(parsed.rows[0].name.as_deref(), Some("Alice Smith"));
+        assert_eq!(parsed.rows[1].name.as_deref(), Some("Bob"));
+    }
+}

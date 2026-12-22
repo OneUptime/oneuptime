@@ -1409,4 +1409,115 @@ mod tests {
         assert!(stmt.sql.ends_with(" GROUP BY name LIMIT 500"));
         assert_eq!(stmt.sql.matches(" AND attributes[").count(), 2);
     }
+
+    #[tokio::test]
+    async fn cloud_reads_unreported_reasons_and_ch_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Exercise additional explain_unreported_with reasons: NotPublished, NeedsAgent, Condition, NotPublishedByType, Streamed, Cadence, ReadFailed
+        let now = Utc::now();
+        let metric = CloudResourceKeyMetric {
+            key: "mem".into(),
+            name: "Memory".into(),
+            group: "Memory".into(),
+            namespace: Some("agent.googleapis.com".into()),
+            stored_names: vec!["gcp_agent_memory".into()],
+            rank: 0,
+            reported_by: Some("ops-agent".into()),
+            only_when: Some("agent-installed".into()),
+            interval_seconds: Some(300),
+            read_every_seconds: Some(900),
+            cadence: Some(CloudKeyMetricCadence::FiveMinutes),
+        };
+        let conn_state = CloudUnreportedConnectionState {
+            is_enabled: true,
+            last_read_status: Some("failed".into()),
+            last_read_failure_kind: None,
+            last_read_warnings: vec!["Could not read Memory of gce_instance".into()],
+        };
+        let reasons = explain_cloud_unreported_key_metric(ExplainUnreportedInput {
+            metric: &metric,
+            resource_type: Some("gce_instance"),
+            connection: Some(&conn_state),
+            resource_failure: None,
+            not_read: Some(&MetricNotRead {
+                name: "Memory".into(),
+                kind: NotReadKind::Failed,
+                error: "denied".into(),
+                at: "2026-12-01T00:00:00Z".into(),
+                since: "2026-12-01T00:00:00Z".into(),
+                until: None,
+            }),
+            is_published: Some(false),
+            is_published_by_type: Some(false),
+            is_left_to_stream: true,
+        });
+        assert!(reasons
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::NotPublished));
+        assert!(reasons
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::NeedsAgent));
+        assert!(reasons
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::Condition));
+        assert!(reasons
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::Streamed));
+        assert!(reasons
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::Cadence));
+
+        // NotPublishedByType + MetricNotRead Failed branch when is_published != Some(false)
+        let ok_conn = CloudUnreportedConnectionState {
+            is_enabled: true,
+            last_read_status: Some("ok".into()),
+            last_read_failure_kind: None,
+            last_read_warnings: Vec::new(),
+        };
+        let reasons2 = explain_cloud_unreported_key_metric(ExplainUnreportedInput {
+            metric: &metric,
+            resource_type: Some("gce_instance"),
+            connection: Some(&ok_conn),
+            resource_failure: None,
+            not_read: Some(&MetricNotRead {
+                name: "Memory".into(),
+                kind: NotReadKind::Failed,
+                error: "err".into(),
+                at: "2026-12-01T00:00:00Z".into(),
+                since: "2026-12-01T00:00:00Z".into(),
+                until: None,
+            }),
+            is_published: None,
+            is_published_by_type: Some(false),
+            is_left_to_stream: false,
+        });
+        assert!(reasons2
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::ReadFailed));
+        assert!(reasons2
+            .iter()
+            .any(|r| r.reason == CloudUnreportedReason::NotPublishedByType));
+
+        // 2. find_last_reported empty fast path + real ClickHouse query
+        if let Some((_ch_db, ch)) =
+            ou_db_ch::testing::fresh_clickhouse_tables(&["MetricItemV3"]).await?
+        {
+            let pid = Uuid::new_v4();
+            let attrs = BTreeMap::from([("cloud.account.id".to_string(), "123".to_string())]);
+            let empty =
+                find_last_reported(&ch, pid, &attrs, &[], now - Duration::days(1), now).await?;
+            assert!(empty.is_empty());
+            let none_found = find_last_reported(
+                &ch,
+                pid,
+                &attrs,
+                &["aws_cpuutilization_average".to_string()],
+                now - Duration::days(1),
+                now,
+            )
+            .await?;
+            assert!(none_found.is_empty());
+        }
+        Ok(())
+    }
 }

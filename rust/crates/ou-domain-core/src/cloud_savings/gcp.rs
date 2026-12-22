@@ -2332,4 +2332,370 @@ mod tests {
             "a%20b%2Fc(d)"
         );
     }
+
+    #[tokio::test]
+    async fn gcp_coverage_push_error_paths_retries_and_resource_edge_cases() -> AnyResult {
+        // 1. describe fallback, GcpKey Debug, read_key missing fields & default token_uri
+        assert_eq!(describe("gcp_custom", "id-9"), "id-9");
+        let sa_json = make_sa_json()?;
+        let parsed_sa: Value = serde_json::from_str(&sa_json)?;
+        let pem = parsed_sa["private_key"].as_str().unwrap_or_default();
+        let mut settings_no_uri = gcp_settings(
+            json!({"client_email": "sa@p.iam.gserviceaccount.com", "private_key": pem}).to_string(),
+        );
+        settings_no_uri.config.clear();
+        let key_default_uri = read_key(&settings_no_uri).map_err(|e| e.message)?;
+        assert_eq!(
+            key_default_uri.token_uri,
+            "https://oauth2.googleapis.com/token"
+        );
+        assert!(format!("{key_default_uri:?}").contains("GcpKey"));
+
+        let missing_fields = gcp_settings(r#"{"client_email":"","private_key":""}"#.to_string());
+        assert!(read_key(&missing_fields).is_err());
+
+        // 2. sign_in_with_scope 400/500/empty access_token/unreachable + classify_gcp_error 403
+        let mock = Arc::new(GcpMock::default());
+        let (base, srv) = start_gcp_mock(mock.clone()).await?;
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "AKIA".to_string(),
+                secret_access_key: "sec".to_string(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let settings = gcp_settings(sa_json);
+        let key = read_key(&settings).map_err(|e| e.message)?;
+
+        mock.push(
+            StatusCode::BAD_REQUEST,
+            vec![],
+            r#"{"error_description":"revoked"}"#,
+        );
+        let e400 = sign_in_with_scope(&clouds, &settings, &key, COMPUTE_SCOPE).await;
+        assert!(e400.is_err());
+        mock.push(StatusCode::OK, vec![], r#"{"access_token":""}"#);
+        assert!(sign_in_with_scope(&clouds, &settings, &key, COMPUTE_SCOPE)
+            .await
+            .is_err());
+
+        let dead_clouds = Clouds::local(
+            "http://127.0.0.1:1",
+            AwsKeys {
+                access_key_id: "AKIA".to_string(),
+                secret_access_key: "sec".to_string(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(
+            sign_in_with_scope(&dead_clouds, &settings, &key, COMPUTE_SCOPE)
+                .await
+                .is_err()
+        );
+        assert!(request_json(
+            &dead_clouds,
+            &settings,
+            Method::GET,
+            "http://127.0.0.1:1/x",
+            None,
+            "read",
+            "Google Cloud",
+        )
+        .await
+        .is_err());
+        assert!(send_gcp_http(
+            &dead_clouds,
+            "tok",
+            Method::POST,
+            "http://127.0.0.1:1/x",
+            &[],
+            Some(b"payload"),
+            "post",
+            "compute.googleapis.com",
+            None,
+            true,
+        )
+        .await
+        .is_err());
+
+        let e403 = classify_gcp_error(
+            CloudError::from_status("denied", 403, String::new()),
+            "compute",
+        );
+        assert_eq!(e403.kind, FailureKind::Permission);
+
+        // request_json empty body & non-JSON error body + unreachable after cached cloud-platform token
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"access_token":"gcp-cp-tok","expires_in":3600}"#,
+        );
+        mock.push(StatusCode::OK, vec![], "   ");
+        assert_eq!(
+            request_json(
+                &clouds,
+                &settings,
+                Method::GET,
+                &format!("{base}/empty"),
+                None,
+                "e",
+                "G"
+            )
+            .await
+            .map_err(|e| e.message)?,
+            json!({})
+        );
+        mock.push(StatusCode::INTERNAL_SERVER_ERROR, vec![], "transient");
+        mock.push(StatusCode::BAD_REQUEST, vec![], "plain text failure");
+        assert!(request_json(
+            &clouds,
+            &settings,
+            Method::POST,
+            &format!("{base}/err"),
+            Some(&json!({"a":1})),
+            "e",
+            "G"
+        )
+        .await
+        .is_err());
+        assert!(request_json(
+            &clouds,
+            &settings,
+            Method::GET,
+            "http://127.0.0.1:1/dead",
+            None,
+            "e",
+            "G"
+        )
+        .await
+        .is_err());
+
+        // 3. open() errors: missing project, wrong resource type, unsupported action kind
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"access_token":"gcp-tok-2","expires_in":3600}"#,
+        );
+        let empty = Map::new();
+        let bad_proj_target = Target {
+            account: String::new(),
+            ..gcp_target(TYPE_INSTANCE, "vm-1", "us-central1-a", "zone")
+        };
+        let run_no_proj = Run {
+            action_id: "a-noproj",
+            kind: STOP_INSTANCE,
+            target: &bad_proj_target,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings_no_uri, &run_no_proj)
+            .await
+            .is_err());
+
+        let t_inst = gcp_target(TYPE_INSTANCE, "vm-1", "us-central1-a", "zone");
+        let t_disk = gcp_target(TYPE_VOLUME, "disk-1", "us-central1-a", "zone");
+        let t_reg_disk = gcp_target(TYPE_VOLUME, "disk-reg", "us-central1", "region");
+        let t_addr = gcp_target(TYPE_ADDRESS, "addr-1", "us-central1", "region");
+        let t_gaddr = gcp_target(TYPE_ADDRESS, "gaddr-1", "global", "global");
+        let t_img = gcp_target(TYPE_IMAGE, "img-1", "global", "global");
+
+        // Cache token for `settings`
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"access_token":"gcp-tok-3","expires_in":3600}"#,
+        );
+        // expect_type mismatch & unknown action kind
+        let run_mismatch = Run {
+            action_id: "a-mis",
+            kind: RELEASE_ADDRESS,
+            target: &t_inst,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_mismatch).await.is_err());
+        let run_unknown = Run {
+            action_id: "a-unk",
+            kind: "unknown-kind",
+            target: &t_inst,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_unknown).await.is_err());
+        assert!(undo(&clouds, &settings, &run_unknown).await.is_err());
+
+        // 4. resize_instance error paths: invalid status, 404 gone, setMachineType 403, already-resized
+        let run_resize = Run {
+            action_id: "a-res",
+            kind: RESIZE_INSTANCE,
+            target: &t_inst,
+            to: Some("e2-medium"),
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(StatusCode::OK, vec![], r#"{"status":"PROVISIONING","machineType":"zones/us-central1-a/machineTypes/e2-small"}"#);
+        assert!(apply(&clouds, &settings, &run_resize).await.is_err());
+        mock.push(StatusCode::NOT_FOUND, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_resize).await.is_err());
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"status":"TERMINATED","machineType":"zones/us-central1-a/machineTypes/e2-small"}"#,
+        );
+        mock.push(
+            StatusCode::FORBIDDEN,
+            vec![],
+            r#"{"error":{"message":"denied"}}"#,
+        );
+        assert!(apply(&clouds, &settings, &run_resize).await.is_err());
+        // Already at target machine type while stopped -> done without start
+        let mut p_stopped = Map::new();
+        p_stopped.insert("wasRunning".into(), json!(false));
+        p_stopped.insert("resized".into(), json!(true));
+        let run_resized = Run {
+            action_id: "a-res2",
+            kind: RESIZE_INSTANCE,
+            target: &t_inst,
+            to: Some("e2-medium"),
+            final_snapshot: false,
+            progress: &p_stopped,
+            applied: &empty,
+        };
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"status":"TERMINATED","machineType":"zones/us-central1-a/machineTypes/e2-medium"}"#,
+        );
+        assert!(apply(&clouds, &settings, &run_resized)
+            .await
+            .is_ok_and(|r| r.done));
+
+        // 5. delete_disk error paths: GET 403, non-READY status, snapshot create 403, snapshot GET 403, snapshot FAILED, DELETE 404 / in-use / 403
+        let run_del_snap = Run {
+            action_id: "a-dd1",
+            kind: DELETE_VOLUME,
+            target: &t_disk,
+            to: None,
+            final_snapshot: true,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_del_snap).await.is_err());
+        mock.push(StatusCode::OK, vec![], r#"{"status":"CREATING"}"#);
+        assert!(apply(&clouds, &settings, &run_del_snap).await.is_err());
+        mock.push(StatusCode::OK, vec![], r#"{"status":"READY"}"#);
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_del_snap).await.is_err());
+
+        let mut p_snap = Map::new();
+        p_snap.insert("step".into(), json!("wait-snapshot"));
+        p_snap.insert("snapshotId".into(), json!("snap-1"));
+        let run_wait_snap = Run {
+            action_id: "a-dd2",
+            kind: DELETE_VOLUME,
+            target: &t_disk,
+            to: None,
+            final_snapshot: true,
+            progress: &p_snap,
+            applied: &empty,
+        };
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_wait_snap).await.is_err());
+        mock.push(StatusCode::OK, vec![], r#"{"status":"FAILED"}"#);
+        assert!(apply(&clouds, &settings, &run_wait_snap).await.is_err());
+
+        let run_del_nosnap = Run {
+            action_id: "a-dd3",
+            kind: DELETE_VOLUME,
+            target: &t_disk,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(StatusCode::OK, vec![], r#"{"status":"READY"}"#);
+        mock.push(StatusCode::NOT_FOUND, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_del_nosnap)
+            .await
+            .is_ok_and(|r| r.done));
+        mock.push(StatusCode::OK, vec![], r#"{"status":"READY"}"#);
+        mock.push(StatusCode::BAD_REQUEST, vec![], r#"{"error":{"message":"in use","errors":[{"reason":"resourceInUseByAnotherResource"}]}}"#);
+        assert!(apply(&clouds, &settings, &run_del_nosnap).await.is_err());
+        mock.push(StatusCode::OK, vec![], r#"{"status":"READY"}"#);
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_del_nosnap).await.is_err());
+
+        // 6. restore_disk with replicaZones + create error
+        let mut applied_reg = Map::new();
+        applied_reg.insert("snapshotId".into(), json!("snap-r"));
+        applied_reg.insert(
+            "disk".into(),
+            json!({"type": "pd-balanced", "sizeGb": 50, "replicaZones": ["z1", "z2"]}),
+        );
+        let run_restore_reg = Run {
+            action_id: "a-rr",
+            kind: DELETE_VOLUME,
+            target: &t_reg_disk,
+            to: None,
+            final_snapshot: true,
+            progress: &empty,
+            applied: &applied_reg,
+        };
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(undo(&clouds, &settings, &run_restore_reg).await.is_err());
+
+        // 7. release_address (global & regional GET 403, DELETE 404 / in-use / 403) & delete_image GET/DELETE 403
+        for addr_target in [&t_addr, &t_gaddr] {
+            let run_a = Run {
+                action_id: "a-ra",
+                kind: RELEASE_ADDRESS,
+                target: addr_target,
+                to: None,
+                final_snapshot: false,
+                progress: &empty,
+                applied: &empty,
+            };
+            mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+            assert!(apply(&clouds, &settings, &run_a).await.is_err());
+            mock.push(StatusCode::OK, vec![], r#"{"status":"RESERVED"}"#);
+            mock.push(StatusCode::NOT_FOUND, vec![], "{}");
+            assert!(apply(&clouds, &settings, &run_a)
+                .await
+                .is_ok_and(|r| r.done));
+            mock.push(StatusCode::OK, vec![], r#"{"status":"RESERVED"}"#);
+            mock.push(StatusCode::BAD_REQUEST, vec![], r#"{"error":{"message":"in use","errors":[{"reason":"resourceInUseByAnotherResource"}]}}"#);
+            assert!(apply(&clouds, &settings, &run_a).await.is_err());
+            mock.push(StatusCode::OK, vec![], r#"{"status":"RESERVED"}"#);
+            mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+            assert!(apply(&clouds, &settings, &run_a).await.is_err());
+        }
+        let run_i = Run {
+            action_id: "a-di",
+            kind: DELETE_IMAGE,
+            target: &t_img,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_i).await.is_err());
+        mock.push(StatusCode::OK, vec![], r#"{"name":"img-1"}"#);
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_i).await.is_err());
+
+        srv.abort();
+        Ok(())
+    }
 }

@@ -329,4 +329,62 @@ mod tests {
             refused("SOTI MobiControl server host 10.0.0.5 is not allowed: private network address. It is on a private network.")
         );
     }
+
+    #[tokio::test]
+    async fn device_management_transport_coverage_push_helpers_and_check_allowed() {
+        let mut ans = Answer::new(201, r#"{"ok":true}"#.to_string());
+        ans.headers.insert("x-rate".to_string(), "10".to_string());
+        assert!(ans.is_success());
+        assert_eq!(ans.header("x-rate"), Some("10"));
+        assert_eq!(ans.header("missing"), None);
+        assert!(!Answer::new(404, "not found".to_string()).is_success());
+        assert_eq!(Unsent::Refused("no".into()).message(), "no");
+        assert_eq!(Unsent::Failed("err".into()).message(), "err");
+
+        let mk = |url: &str| Request {
+            method: Method::GET,
+            url: url.to_string(),
+            headers: vec![("accept", "application/json".to_string())],
+            body: None,
+            label: "Workspace ONE",
+            private_network_hint: " Private network.",
+        };
+        // Public IP allowed by check_allowed
+        assert!(Guarded::new(true)
+            .check_allowed(&mk("https://93.184.216.34/api"))
+            .await
+            .is_ok());
+        // Private IP allowed when block=false, refused when block=true
+        assert!(Guarded::new(false)
+            .check_allowed(&mk("https://10.0.0.5/api"))
+            .await
+            .is_ok());
+        assert!(Guarded::new(true)
+            .check_allowed(&mk("https://10.0.0.5/api"))
+            .await
+            .is_err());
+        // localhost DNS resolution blocked under both block=true (opaque) and block=false (detailed)
+        assert!(Guarded::new(true)
+            .check_allowed(&mk("https://localhost/api"))
+            .await
+            .is_err());
+        assert!(Guarded::new(false)
+            .check_allowed(&mk("https://localhost/api"))
+            .await
+            .is_err());
+        // Unresolvable invalid TLD fails under both block=true and block=false
+        assert!(Guarded::new(true)
+            .check_allowed(&mk("https://nonexistent.invalid/api"))
+            .await
+            .is_err());
+        assert!(Guarded::new(false)
+            .check_allowed(&mk("https://nonexistent.invalid/api"))
+            .await
+            .is_err());
+        // Guarded::send refuses non-https and invalid domain immediately
+        assert!(Guarded::new(false)
+            .send(mk("https://nonexistent.invalid/api"))
+            .await
+            .is_err());
+    }
 }

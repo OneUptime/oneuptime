@@ -2106,4 +2106,488 @@ mod tests {
             "The app's client secret has expired. Run the setup command again and paste what it prints."
         );
     }
+
+    #[tokio::test]
+    async fn azure_coverage_push_error_paths_retries_and_edge_cases() -> AnyResult {
+        // Pure helpers & error explanation paths
+        let e401 = CloudError::from_status("auth failed", 401, "AADSTS7000222 expired".into());
+        assert_eq!(
+            explain(e401, "VM x", VM_READ).kind,
+            FailureKind::Authentication
+        );
+        let e404 = CloudError::from_status("missing", 404, String::new());
+        assert_eq!(explain(e404, "VM x", VM_READ).kind, FailureKind::Settings);
+        let e409 =
+            CloudError::from_status("busy", 409, r#"{"error":{"message":"in progress"}}"#.into());
+        assert_eq!(explain(e409, "VM x", VM_READ).kind, FailureKind::Other);
+        let e500 = CloudError::from_status("boom", 500, String::new());
+        assert_eq!(explain(e500, "VM x", VM_READ).status, Some(500));
+
+        let mock = Arc::new(AzMock::default());
+        let (base, srv) = start_az_mock(mock.clone()).await?;
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "sec".into(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let dead_clouds = Clouds::local(
+            "http://127.0.0.1:1",
+            AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "sec".into(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+        // 1. arm_request validation errors, retries, 412 non-retry, empty/non-JSON 200, usgov, unreachable
+        let settings = az_settings();
+        let mut bad_t = settings.clone();
+        bad_t.config.insert("tenantId".into(), json!("bad"));
+        assert!(
+            arm_request(&clouds, &bad_t, Method::GET, "/x", None, None, "s")
+                .await
+                .is_err()
+        );
+        let mut bad_c = settings.clone();
+        bad_c.config.insert("clientId".into(), json!("bad"));
+        assert!(
+            arm_request(&clouds, &bad_c, Method::GET, "/x", None, None, "s")
+                .await
+                .is_err()
+        );
+        let mut no_s = settings.clone();
+        no_s.secrets.clear();
+        assert!(
+            arm_request(&clouds, &no_s, Method::GET, "/x", None, None, "s")
+                .await
+                .is_err()
+        );
+        let mut bad_cl = settings.clone();
+        bad_cl.config.insert("cloud".into(), json!("moon"));
+        assert!(
+            arm_request(&clouds, &bad_cl, Method::GET, "/x", None, None, "s")
+                .await
+                .is_err()
+        );
+
+        // sign_in 400/401, empty token, unreachable
+        mock.push(
+            StatusCode::BAD_REQUEST,
+            vec![],
+            r#"{"error_description":"AADSTS7000222: secret expired\nline2"}"#,
+        );
+        assert!(
+            arm_request(&clouds, &settings, Method::GET, "/x", None, None, "s")
+                .await
+                .is_err()
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"access_token":""}"#);
+        assert!(
+            arm_request(&clouds, &settings, Method::GET, "/x", None, None, "s")
+                .await
+                .is_err()
+        );
+        assert!(
+            arm_request(&dead_clouds, &settings, Method::GET, "/x", None, None, "s")
+                .await
+                .is_err()
+        );
+
+        // Valid sign_in with string expires_in, then arm_request: 200 empty, 200 non-JSON, 503 retry -> 200, 412 non-retry, 403 error, POST w/ If-Match & body
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"access_token":"az-tok-cov","expires_in":"3600"}"#,
+        );
+        mock.push(StatusCode::OK, vec![], "   ");
+        assert!(arm_request(
+            &clouds,
+            &settings,
+            Method::GET,
+            "/empty",
+            None,
+            None,
+            "empty"
+        )
+        .await
+        .is_ok());
+        mock.push(StatusCode::OK, vec![], "not json");
+        assert!(
+            arm_request(&clouds, &settings, Method::GET, "/raw", None, None, "raw")
+                .await
+                .is_ok()
+        );
+        mock.push(StatusCode::SERVICE_UNAVAILABLE, vec![], "busy");
+        mock.push(StatusCode::OK, vec![], r#"{"ok":true}"#);
+        assert!(arm_request(
+            &clouds,
+            &settings,
+            Method::PUT,
+            "/put",
+            Some(&json!({"a":1})),
+            Some("etag-1"),
+            "put"
+        )
+        .await
+        .is_ok());
+        mock.push(
+            StatusCode::PRECONDITION_FAILED,
+            vec![],
+            r#"{"error":{"message":"stale etag"}}"#,
+        );
+        assert!(arm_request(
+            &clouds,
+            &settings,
+            Method::PUT,
+            "/put",
+            Some(&json!({"a":1})),
+            Some("etag-1"),
+            "put"
+        )
+        .await
+        .is_err());
+        mock.push(StatusCode::FORBIDDEN, vec![], "plain denied");
+        assert!(arm_request(
+            &clouds,
+            &settings,
+            Method::POST,
+            "/post",
+            None,
+            None,
+            "post"
+        )
+        .await
+        .is_err());
+
+        // arm_request unreachable after cached token (GET retries & POST fails fast)
+        let cached_dead = dead_clouds.clone();
+        cached_dead.keep_token(
+            format!("azure|{}|{}", settings.project_id, settings.connection_id),
+            "cached-tok",
+            3600,
+        );
+        assert!(
+            arm_request(&cached_dead, &settings, Method::GET, "/x", None, None, "s")
+                .await
+                .is_err()
+        );
+        assert!(
+            arm_request(&cached_dead, &settings, Method::POST, "/x", None, None, "s")
+                .await
+                .is_err()
+        );
+
+        // 2. send_azure_http & send_azure_json: max_body_bytes cap, POST empty body, Retry-After 429 retry, 503 retry, 403 plain text, unreachable
+        mock.push(StatusCode::OK, vec![], "0123456789");
+        let capped = send_azure_http(
+            &clouds,
+            "az-tok-cov",
+            "sec",
+            Method::GET,
+            &format!("{base}/cap"),
+            &[("x-test", "1")],
+            None,
+            "cap",
+            Some(4),
+            true,
+        )
+        .await;
+        assert_eq!(capped.ok().as_deref(), Some(b"0123".as_slice()));
+
+        mock.push(
+            StatusCode::TOO_MANY_REQUESTS,
+            vec![("retry-after", "0")],
+            "slow",
+        );
+        mock.push(StatusCode::SERVICE_UNAVAILABLE, vec![], "busy");
+        mock.push(StatusCode::OK, vec![], r#"{"done":true}"#);
+        let j = send_azure_json(
+            &clouds,
+            "az-tok-cov",
+            "sec",
+            Method::POST,
+            &format!("{base}/json"),
+            Some(&json!({"k":"v"})),
+            "json",
+            true,
+        )
+        .await;
+        assert!(j.is_ok());
+
+        mock.push(StatusCode::OK, vec![], "   ");
+        assert!(send_azure_http(
+            &clouds,
+            "az-tok-cov",
+            "sec",
+            Method::POST,
+            &format!("{base}/post0"),
+            &[],
+            None,
+            "p0",
+            None,
+            false
+        )
+        .await
+        .is_ok());
+        mock.push(StatusCode::FORBIDDEN, vec![], "raw denied body");
+        assert!(send_azure_http(
+            &clouds,
+            "az-tok-cov",
+            "sec",
+            Method::GET,
+            &format!("{base}/403"),
+            &[],
+            None,
+            "403",
+            None,
+            false
+        )
+        .await
+        .is_err());
+        assert!(send_azure_http(
+            &dead_clouds,
+            "az-tok-cov",
+            "sec",
+            Method::GET,
+            "http://127.0.0.1:1/x",
+            &[],
+            None,
+            "dead",
+            None,
+            true
+        )
+        .await
+        .is_err());
+        assert!(send_azure_http(
+            &dead_clouds,
+            "az-tok-cov",
+            "sec",
+            Method::POST,
+            "http://127.0.0.1:1/x",
+            &[],
+            Some(b"{}"),
+            "dead",
+            None,
+            false
+        )
+        .await
+        .is_err());
+
+        // 3. Action edge cases: expect_type mismatch, stopped (still allocated) VM, read_vm 403, vm_action 403, start_vm 404/403, delete_disk/restore_disk/delete_snapshot/release_public_ip errors
+        let empty = Map::new();
+        let vm_arm = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-prod/providers/Microsoft.Compute/virtualMachines/web-1";
+        let t_vm = az_target(TYPE_INSTANCE, "web-1", vm_arm);
+        let disk_arm = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-prod/providers/Microsoft.Compute/disks/d1";
+        let t_disk = az_target(TYPE_VOLUME, "d1", disk_arm);
+        let snap_arm = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-prod/providers/Microsoft.Compute/snapshots/s1";
+        let t_snap = az_target(TYPE_SNAPSHOT, "s1", snap_arm);
+        let ip_arm = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-prod/providers/Microsoft.Network/publicIPAddresses/ip1";
+        let t_ip = az_target(TYPE_ADDRESS, "ip1", ip_arm);
+
+        // expect_type mismatch
+        let run_mis = Run {
+            action_id: "m1",
+            kind: DELETE_VOLUME,
+            target: &t_vm,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_mis).await.is_err());
+
+        // stop_vm when power_state == "stopped" (allocated), read_vm 403, vm_action 403
+        let run_stop = Run {
+            action_id: "s1",
+            kind: STOP_INSTANCE,
+            target: &t_vm,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"instanceView":{"statuses":[{"code":"PowerState/stopped"}]}}}"#,
+        );
+        mock.push(StatusCode::ACCEPTED, vec![], "");
+        assert!(apply(&clouds, &settings, &run_stop)
+            .await
+            .is_ok_and(|r| r.summary.contains("still allocated")));
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_stop).await.is_err());
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"instanceView":{"statuses":[{"code":"PowerState/running"}]}}}"#,
+        );
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_stop).await.is_err());
+        // start_vm 404 & 403
+        mock.push(StatusCode::NOT_FOUND, vec![], "{}");
+        assert!(undo(&clouds, &settings, &run_stop).await.is_err());
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"instanceView":{"statuses":[{"code":"PowerState/deallocated"}]}}}"#,
+        );
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(undo(&clouds, &settings, &run_stop).await.is_err());
+        // undo resize_vm (missing previous + 404 VM + success)
+        let run_resize = Run {
+            action_id: "r1",
+            kind: RESIZE_INSTANCE,
+            target: &t_vm,
+            to: Some("Standard_D2s_v5"),
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(undo(&clouds, &settings, &run_resize).await.is_err());
+        let mut applied_prev = Map::new();
+        applied_prev.insert("previous".into(), json!("Standard_D4s_v5"));
+        let run_resize_undo = Run {
+            applied: &applied_prev,
+            ..run_resize
+        };
+        mock.push(StatusCode::NOT_FOUND, vec![], "{}");
+        assert!(undo(&clouds, &settings, &run_resize_undo).await.is_err());
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"hardwareProfile":{"vmSize":""}}}"#,
+        );
+        mock.push(
+            StatusCode::BAD_REQUEST,
+            vec![],
+            r#"{"error":{"message":"bad sku"}}"#,
+        );
+        assert!(undo(&clouds, &settings, &run_resize_undo).await.is_err());
+
+        // delete_disk: GET 403, PUT snapshot 403, wait-snapshot 404/403/Failed, DELETE 404/409-attached/403
+        let run_disk = Run {
+            action_id: "d1",
+            kind: DELETE_VOLUME,
+            target: &t_disk,
+            to: None,
+            final_snapshot: true,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_disk).await.is_err());
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"location":"eastus","properties":{"diskState":"Unattached"}}"#,
+        );
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_disk).await.is_err());
+        let mut p_wait = Map::new();
+        p_wait.insert("step".into(), json!("wait-snapshot"));
+        p_wait.insert("snapshotId".into(), json!(snap_arm));
+        let run_wait = Run {
+            progress: &p_wait,
+            ..run_disk
+        };
+        mock.push(StatusCode::NOT_FOUND, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_wait).await.is_err());
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_wait).await.is_err());
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"provisioningState":"Failed"}}"#,
+        );
+        assert!(apply(&clouds, &settings, &run_wait).await.is_err());
+
+        let mut p_del = Map::new();
+        p_del.insert("step".into(), json!("delete"));
+        let run_del = Run {
+            progress: &p_del,
+            ..run_disk
+        };
+        mock.push(StatusCode::NOT_FOUND, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_del)
+            .await
+            .is_ok_and(|r| !r.changed));
+        mock.push(
+            StatusCode::CONFLICT,
+            vec![],
+            r#"{"error":{"message":"Disk is attached"}}"#,
+        );
+        assert!(apply(&clouds, &settings, &run_del).await.is_err());
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_del).await.is_err());
+
+        // restore_disk: empty location + PUT 403 + success
+        let mut applied_snap = Map::new();
+        applied_snap.insert("snapshotId".into(), json!(snap_arm));
+        applied_snap.insert("disk".into(), json!({"location": ""}));
+        let run_restore = Run {
+            applied: &applied_snap,
+            ..run_disk
+        };
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(undo(&clouds, &settings, &run_restore).await.is_err());
+        mock.push(StatusCode::OK, vec![], "{}");
+        assert!(undo(&clouds, &settings, &run_restore)
+            .await
+            .is_ok_and(|r| r.summary.contains("its location")));
+
+        // delete_snapshot GET 403 & DELETE 403
+        let run_snap = Run {
+            action_id: "sn1",
+            kind: DELETE_SNAPSHOT,
+            target: &t_snap,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_snap).await.is_err());
+        mock.push(StatusCode::OK, vec![], "{}");
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_snap).await.is_err());
+
+        // release_public_ip: GET 403, natGateway holder, empty ipAddress + DELETE 403
+        let run_ip = Run {
+            action_id: "ip1",
+            kind: RELEASE_ADDRESS,
+            target: &t_ip,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_ip).await.is_err());
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"natGateway":{"id":"/subscriptions/s/natGateways/nat-1"}}}"#,
+        );
+        assert!(apply(&clouds, &settings, &run_ip).await.is_err());
+        mock.push(StatusCode::OK, vec![], r#"{"properties":{}}"#);
+        mock.push(StatusCode::FORBIDDEN, vec![], "{}");
+        assert!(apply(&clouds, &settings, &run_ip).await.is_err());
+
+        // request() unreachable retry path via cached_dead
+        assert!(apply(&cached_dead, &settings, &run_ip).await.is_err());
+        // request() 503 retry -> 200
+        mock.push(StatusCode::SERVICE_UNAVAILABLE, vec![], "busy");
+        mock.push(StatusCode::OK, vec![], r#"{"properties":{}}"#);
+        mock.push(StatusCode::OK, vec![], "");
+        assert!(apply(&clouds, &settings, &run_ip).await.is_ok());
+
+        srv.abort();
+        Ok(())
+    }
 }

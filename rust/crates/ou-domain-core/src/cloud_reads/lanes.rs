@@ -280,6 +280,90 @@ mod tests {
         state.insert(INVENTORY_LISTED_AT.to_string(), Value::from("not a time"));
         assert!(is_inventory_due(&state, now));
     }
+
+    #[tokio::test]
+    async fn cloud_reads_lanes_inventory_guard_and_error_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let clouds = Clouds::local(
+            "http://127.0.0.1:1",
+            crate::cloud_savings::aws::AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "sec".into(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "unknown".into(),
+            config: Map::new(),
+            secrets: Map::new(),
+        };
+        let now = Utc::now();
+
+        // 1. Short deadline -> skipped
+        let short_ask = LaneAsk {
+            pool: &closed,
+            clouds: &clouds,
+            settings: &settings,
+            provider: "aws",
+            project_id: settings.project_id,
+            connection_id: settings.connection_id,
+            now,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        assert!(
+            !run_inventory(&short_ask, &mut Map::new())
+                .await
+                .map_err(|e| e.message)?
+                .ran
+        );
+
+        // 2. Not due -> skipped
+        let mut fresh_state =
+            Map::from_iter([(INVENTORY_LISTED_AT.to_string(), Value::from(iso(now)))]);
+        let long_ask = LaneAsk {
+            deadline: Instant::now() + Duration::from_secs(120),
+            ..short_ask
+        };
+        assert!(
+            !run_inventory(&long_ask, &mut fresh_state)
+                .await
+                .map_err(|e| e.message)?
+                .ran
+        );
+
+        // 3. Unsupported provider -> skipped
+        let unknown_ask = LaneAsk {
+            provider: "openstack",
+            ..long_ask
+        };
+        assert!(
+            !run_inventory(&unknown_ask, &mut Map::new())
+                .await
+                .map_err(|e| e.message)?
+                .ran
+        );
+
+        // 4. Non-auth settings error on azure -> ran=true with warning and inventoryListedAt updated
+        let az_ask = LaneAsk {
+            provider: "azure",
+            ..long_ask
+        };
+        let mut az_state = Map::new();
+        let az_out = run_inventory(&az_ask, &mut az_state)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(az_out.ran);
+        assert!(!az_out.warnings.is_empty());
+        assert!(az_state.contains_key(INVENTORY_LISTED_AT));
+        Ok(())
+    }
 }
 
 /// What reading the accounts' changes and health events may take, each read

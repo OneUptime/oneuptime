@@ -795,4 +795,47 @@ mod tests {
             "readBy": {"type": "discoveryScan", "id": "s"}, "readAt": "2027-01-15T07:00:00.000Z"}});
         assert!(plan_discovered_list_patch(&row(None, Some(scan)), now()).is_none());
     }
+
+    #[tokio::test]
+    async fn discovered_inventory_run_pg_coverage_push() -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let dev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'DiscInv', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("di-{pid}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "slug", "hostname", "macAddress", "isArchived", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'reg-1', $3, '10.9.0.1', 'aa:bb:cc:dd:ee:10', FALSE, 1, NOW(), NOW())"#,
+        )
+        .bind(dev_id)
+        .bind(pid)
+        .bind(format!("di-d-{dev_id}"))
+        .execute(&pool)
+        .await?;
+
+        // Normal run completes cleanly
+        let clock = || now();
+        let (summary, cursor) =
+            run(&pool, None, &clock, std::time::Duration::from_secs(30)).await?;
+        assert!(!summary.is_cut_short);
+        assert!(cursor.is_none());
+
+        // Resuming from an explicit cursor runs the resume branch for `pid`
+        let resume = Some(InventorySyncCursor {
+            project_id: pid,
+            after_device_id: None,
+        });
+        let (resumed_sum, _) =
+            run(&pool, resume, &clock, std::time::Duration::from_secs(30)).await?;
+        assert!(resumed_sum.projects >= 1);
+        Ok(())
+    }
 }

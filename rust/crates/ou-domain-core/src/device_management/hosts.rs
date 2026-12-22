@@ -1006,4 +1006,97 @@ mod tests {
             }
         );
     }
+
+    #[tokio::test]
+    async fn device_management_hosts_pg_update_and_release_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let item_delete = Uuid::new_v4();
+        let item_keep = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'MdmHosts', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(format!("mdm-h-{pid}"))
+        .execute(&pool)
+        .await?;
+
+        let mut dev1 = device(101);
+        dev1.inventory_item_id = Some(item_delete);
+        dev1.inventory_match = Some("created".to_string());
+        dev1.is_item_archived_on_removal = true;
+        dev1.last_check_in_at = Some(Utc::now());
+
+        let mut dev2 = device(102);
+        dev2.inventory_item_id = Some(item_keep);
+        dev2.inventory_match = Some("serialNumber".to_string());
+
+        for (iid, dev_id, name, src, attrs) in [
+            (
+                item_delete,
+                dev1.id,
+                "Till 1",
+                "inventory",
+                json!({"os.name": "Android"}),
+            ),
+            (
+                item_keep,
+                dev2.id,
+                "Custom Host",
+                "inventory",
+                json!({"esper.device.id": "d102", "host.arch": "arm64"}),
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "InventoryItem" ("_id", "projectId", "entityType", "entityKey", "displayName", "source", "resourceType", "resourceId", "descriptiveAttributes", "isArchived", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, 'host', $3, $4, $5, $6, $7, $8, FALSE, 1, NOW(), NOW())"#,
+            )
+            .bind(iid)
+            .bind(pid)
+            .bind(format!("id-{iid}"))
+            .bind(name)
+            .bind(src)
+            .bind(RESOURCE_TYPE)
+            .bind(dev_id)
+            .bind(attrs)
+            .execute(&pool)
+            .await?;
+        }
+
+        let items = items_by_id(&pool, &[item_delete, item_keep]).await?;
+        assert_eq!(items.len(), 2);
+
+        // Exercise update_host on item_delete (updates attributes & lastSeenAt)
+        let loaded_item1 = items
+            .iter()
+            .find(|i| i.id == item_delete)
+            .ok_or("missing item1")?;
+        let desired = BTreeMap::from([("os.name".to_string(), "Android 14".to_string())]);
+        let written = update_host(
+            &pool,
+            &dev1,
+            loaded_item1,
+            &desired,
+            &Written::default(),
+            "Till 1 Updated".to_string(),
+        )
+        .await?;
+        assert_eq!(written.display_name, "Till 1 Updated");
+        dev1.inventory_attributes = Some(written.to_json());
+
+        // Exercise release_devices (reverts to discovered) and release_host(delete_it=true)
+        release_devices(&pool, &[&dev1, &dev2]).await?;
+        let remaining = items_by_id(&pool, &[item_delete, item_keep]).await?;
+        assert!(remaining
+            .iter()
+            .any(|i| i.id == item_keep && i.source == "discovered"));
+        if let Some(to_del) = remaining.iter().find(|i| i.id == item_delete) {
+            release_host(&pool, to_del, true).await?;
+        }
+        Ok(())
+    }
 }

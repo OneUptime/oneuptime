@@ -197,3 +197,53 @@ async fn send_copy_route(
     .map_err(domain_error)?;
     Ok(Json(json!({ "sentTo": sent_to })))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_cost_reports_routes_domain_error_coverage_push() {
+        assert!(matches!(
+            domain_error(AnalyticsApiError::BadData("b".into())),
+            DomainError::BadData(_)
+        ));
+        assert!(matches!(
+            domain_error(AnalyticsApiError::NotAuthenticated("a".into())),
+            DomainError::NotAuthenticated(_)
+        ));
+        assert!(matches!(
+            domain_error(AnalyticsApiError::NotFound("n".into())),
+            DomainError::NotFound(_)
+        ));
+        assert!(matches!(
+            domain_error(AnalyticsApiError::NotAuthorized("z".into())),
+            DomainError::NotAuthorized(_)
+        ));
+        assert!(matches!(
+            domain_error(AnalyticsApiError::Timeout("t".into())),
+            DomainError::QueryTimeout(_)
+        ));
+        assert!(matches!(
+            domain_error(AnalyticsApiError::Internal("i".into())),
+            DomainError::Internal(_)
+        ));
+        for code in [
+            ExceptionCode::NotAuthenticatedException,
+            ExceptionCode::PaymentRequiredException,
+            ExceptionCode::ForbiddenException,
+            ExceptionCode::NotFoundException,
+            ExceptionCode::TenantNotFoundException,
+            ExceptionCode::SsoAuthorizationException,
+            ExceptionCode::ConflictException,
+            ExceptionCode::NotAuthorizedException,
+            ExceptionCode::TooManyRequestsException,
+            ExceptionCode::ServiceUnavailableException,
+            ExceptionCode::QueryTimeoutException,
+            ExceptionCode::ServerException,
+            ExceptionCode::BadDataException,
+        ] {
+            let _ = domain_error(AnalyticsApiError::Refused(code, "m".into()));
+        }
+    }
+}

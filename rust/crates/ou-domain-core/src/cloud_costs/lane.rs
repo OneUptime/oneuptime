@@ -1055,4 +1055,81 @@ mod tests {
         assert_eq!(resource_key("azure", " /A/B "), "/a/b");
         assert_eq!(resource_key("gcp", " //X "), "//X");
     }
+
+    #[tokio::test]
+    async fn cloud_costs_lane_coverage_push_usd_prep_and_retry_helpers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. retry / retry_soon / retry_pending_soon
+        let mut s_empty = Map::new();
+        retry(&mut s_empty, true, now());
+        assert!(!s_empty.contains_key("costsReadAt"));
+        let mut s_read = state(json!({"costsReadAt": "2026-12-15T00:00:00.000Z"}));
+        retry(&mut s_read, true, now());
+        assert!(s_read.contains_key("costsReadAt"));
+        let mut s_pend =
+            state(json!({"costsPending": {"accounts": ["a"], "at": "2026-12-16T08:00:00.000Z"}}));
+        retry(&mut s_pend, false, now());
+        assert!(s_pend["costsPending"]["at"].as_str().is_some());
+
+        // 2. prepare_costs_in_usd with AWS shortcut, real PG USD-only, real PG non-USD, and closed pool error
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+
+        let mut s_aws = state(json!({
+            "costsReadAt": "2026-12-15T00:00:00.000Z",
+            "costsVersion": CLOUD_COSTS_READ_VERSION_BEFORE_USD
+        }));
+        prepare_costs_in_usd(&closed, Uuid::new_v4(), "aws", &mut s_aws).await;
+        assert_eq!(s_aws["costsVersion"], json!(CLOUD_COSTS_READ_VERSION));
+
+        let mut s_err = state(json!({
+            "costsReadAt": "2026-12-15T00:00:00.000Z",
+            "costsVersion": CLOUD_COSTS_READ_VERSION_BEFORE_USD,
+            "azureActualCostsReadAt": {"s1": "2026-12-15T00:00:00.000Z"},
+            "azureCostReads": {"s1": {}}
+        }));
+        prepare_costs_in_usd(&closed, Uuid::new_v4(), "azure", &mut s_err).await;
+        assert!(!s_err.contains_key("azureActualCostsReadAt"));
+
+        if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+            let pid = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+                   VALUES ($1, 'LaneUsd', $2, 1, NOW(), NOW())"#,
+            )
+            .bind(pid)
+            .bind(format!("lane-usd-{pid}"))
+            .execute(&pool)
+            .await?;
+
+            // No non-USD accounts -> advances costsVersion without wiping azure state
+            let mut s_usd_only = state(json!({
+                "costsReadAt": "2026-12-15T00:00:00.000Z",
+                "costsVersion": CLOUD_COSTS_READ_VERSION_BEFORE_USD
+            }));
+            prepare_costs_in_usd(&pool, pid, "azure", &mut s_usd_only).await;
+            assert_eq!(s_usd_only["costsVersion"], json!(CLOUD_COSTS_READ_VERSION));
+
+            // Insert EUR CloudAccount -> keeps old version and removes azureCostReads
+            sqlx::query(
+                r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "costSummary", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, 'eu-sub', 'azure', 'sub-eu', '{"state":"reading","currency":"EUR"}'::jsonb, 1, NOW(), NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .execute(&pool)
+            .await?;
+            let mut s_eur = state(json!({
+                "costsReadAt": "2026-12-15T00:00:00.000Z",
+                "costsVersion": CLOUD_COSTS_READ_VERSION_BEFORE_USD,
+                "azureActualCostsReadAt": {"sub-eu": "2026-12-15T00:00:00.000Z"},
+                "azureCostReads": {"sub-eu": {}}
+            }));
+            prepare_costs_in_usd(&pool, pid, "azure", &mut s_eur).await;
+            assert!(!s_eur.contains_key("azureCostReads"));
+        }
+        Ok(())
+    }
 }

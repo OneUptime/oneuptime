@@ -1493,3 +1493,496 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
         })])
     }
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::Router;
+    use parking_lot::Mutex;
+    use sqlx::postgres::PgPoolOptions;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    type MockResp = (StatusCode, String);
+
+    #[derive(Default)]
+    struct CloudMock {
+        queue: Mutex<VecDeque<MockResp>>,
+    }
+
+    impl CloudMock {
+        fn push(&self, status: StatusCode, body: &str) {
+            self.queue.lock().push_back((status, body.to_string()));
+        }
+    }
+
+    async fn start_mock(
+        mock: Arc<CloudMock>,
+    ) -> Result<(String, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .fallback(any(|State(m): State<Arc<CloudMock>>| async move {
+                m.queue
+                    .lock()
+                    .pop_front()
+                    .unwrap_or((StatusCode::OK, "{}".to_string()))
+            }))
+            .with_state(mock);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok((format!("http://{addr}"), handle))
+    }
+
+    fn fresh_pkcs8_pem() -> Result<String, Box<dyn std::error::Error>> {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let der: Pkcs8V1Der<'static> = key.as_der()?;
+        let b64 = BASE64_STD.encode(der.as_ref());
+        Ok(format!(
+            "-----BEGIN PRIVATE KEY-----\\n{b64}\\n-----END PRIVATE KEY-----"
+        ))
+    }
+
+    #[tokio::test]
+    async fn live_cloud_client_validation_aws_azure_gcp_and_db_error_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. PEM parsing, URI/tenant validation, and validate_cloud_test_settings edge branches
+        assert!(parse_rsa_private_key_pem("not-a-pem").is_err());
+        assert!(parse_rsa_private_key_pem(
+            "-----BEGIN PRIVATE KEY-----\n***bad***\n-----END PRIVATE KEY-----"
+        )
+        .is_err());
+        assert!(parse_rsa_private_key_pem(
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"
+        )
+        .is_err());
+        assert!(parse_rsa_private_key_pem(
+            "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----"
+        )
+        .is_err());
+        let pem = fresh_pkcs8_pem()?;
+        assert!(parse_rsa_private_key_pem(&pem).is_ok());
+
+        assert!(!is_valid_gcp_token_uri("not-a-url"));
+        assert!(!is_valid_gcp_token_uri(
+            "http://oauth2.googleapis.com/token"
+        ));
+        assert!(!is_valid_gcp_token_uri("https://evil.example/token"));
+        assert!(is_valid_gcp_token_uri(
+            "https://oauth2.googleapis.com/token"
+        ));
+        assert!(is_valid_gcp_token_uri("https://sts.googleapis.com/token"));
+
+        assert!(!is_valid_azure_tenant(""));
+        assert!(!is_valid_azure_tenant("no_dot_not_uuid"));
+        assert!(is_valid_azure_tenant("contoso.onmicrosoft.com"));
+        assert!(is_valid_azure_tenant(&Uuid::new_v4().to_string()));
+
+        // validate_cloud_test_settings error arms
+        assert!(validate_cloud_test_settings("unknown", &json!({}), &json!({})).is_err());
+        assert!(
+            validate_cloud_test_settings("aws", &json!({"roleArn": "bad"}), &json!({})).is_err()
+        );
+        assert!(validate_cloud_test_settings("aws", &json!({}), &json!({})).is_err());
+        let tid = Uuid::new_v4().to_string();
+        let cid = Uuid::new_v4().to_string();
+        assert!(validate_cloud_test_settings(
+            "azure",
+            &json!({"cloud": "china", "tenantId": tid, "clientId": cid}),
+            &json!({"clientSecret": "s"})
+        )
+        .is_err());
+        assert!(validate_cloud_test_settings(
+            "azure",
+            &json!({"tenantId": "bad", "clientId": cid}),
+            &json!({"clientSecret": "s"})
+        )
+        .is_err());
+        assert!(validate_cloud_test_settings(
+            "azure",
+            &json!({"tenantId": tid, "clientId": "not-uuid"}),
+            &json!({"clientSecret": "s"})
+        )
+        .is_err());
+        assert!(validate_cloud_test_settings(
+            "azure",
+            &json!({"tenantId": tid, "clientId": cid}),
+            &json!({})
+        )
+        .is_err());
+        assert!(validate_cloud_test_settings(
+            "azure",
+            &json!({"cloud": "usgov", "tenantId": tid, "clientId": cid}),
+            &json!({"clientSecret": "s"})
+        )
+        .is_ok());
+        assert!(validate_cloud_test_settings("gcp", &json!({}), &json!({})).is_err());
+        assert!(validate_cloud_test_settings(
+            "gcp",
+            &json!({}),
+            &json!({"serviceAccountKey": "{bad"})
+        )
+        .is_err());
+        assert!(validate_cloud_test_settings(
+            "gcp",
+            &json!({}),
+            &json!({"serviceAccountKey": r#"{"client_email":"","private_key":""}"#})
+        )
+        .is_err());
+        assert!(validate_cloud_test_settings(
+            "gcp",
+            &json!({}),
+            &json!({"serviceAccountJson": r#"{"client_email":"a@b","private_key":"k","token_uri":"https://evil.example/tok"}"#})
+        )
+        .is_err());
+
+        // 2. AWS, Azure, and GCP connection test branches against local mock + dead port
+        let mock = Arc::new(CloudMock::default());
+        let (base, srv) = start_mock(mock.clone()).await?;
+        let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+            .timeout(std::time::Duration::from_secs(2))
+            .build()?;
+
+        // AWS AssumeRole: 401/403/429/500/unreachable + direct Account XML without temp creds + GetCallerIdentity failures & pass shapes
+        let role_cfg = Map::from_iter([
+            (
+                "roleArn".to_string(),
+                json!("arn:aws:iam::123456789012:role/ReadOnly"),
+            ),
+            ("regions".to_string(), json!("us-east-1, us-west-2")),
+        ]);
+        let empty_sec = Map::new();
+        for (status, body, expected_kind) in [
+            (
+                StatusCode::UNAUTHORIZED,
+                "<Error><Code>InvalidClientTokenId</Code><Message>bad</Message></Error>",
+                "authentication",
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                "<Error><Code>AccessDenied</Code><Message>denied</Message></Error>",
+                "permission",
+            ),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                "<Error><Code>Throttling</Code><Message>slow</Message></Error>",
+                "rate-limited",
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                "<Error><Code>Other</Code></Error>",
+                "permission",
+            ),
+            (StatusCode::INTERNAL_SERVER_ERROR, "", "unavailable"),
+        ] {
+            mock.push(status, body);
+            let r = test_aws_connection(
+                &http,
+                &role_cfg,
+                &empty_sec,
+                None,
+                Some(&base),
+                Instant::now(),
+            )
+            .await;
+            assert_eq!(r["failureKind"], expected_kind);
+        }
+        // Unreachable STS
+        let dead = test_aws_connection(
+            &http,
+            &role_cfg,
+            &empty_sec,
+            None,
+            Some("http://127.0.0.1:1"),
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(dead["failureKind"], "unavailable");
+        // AssumeRole returning Account directly (no temp creds)
+        mock.push(
+            StatusCode::OK,
+            "<AssumeRoleResponse><Account>123456789012</Account></AssumeRoleResponse>",
+        );
+        let direct = test_aws_connection(
+            &http,
+            &role_cfg,
+            &empty_sec,
+            None,
+            Some(&base),
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(direct["status"], "pass");
+        // GetCallerIdentity with access keys: errors + account-only + bare 200
+        let ak_sec = Map::from_iter([
+            ("accessKeyId".to_string(), json!("AKIA123")),
+            ("secretAccessKey".to_string(), json!("secret123")),
+        ]);
+        for (status, body, expected_kind) in [
+            (
+                StatusCode::FORBIDDEN,
+                "<Error><Code>AccessDenied</Code><Message>no</Message></Error>",
+                "permission",
+            ),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                "<Error><Code>ThrottlingException</Code></Error>",
+                "rate-limited",
+            ),
+            (StatusCode::UNAUTHORIZED, "", "authentication"),
+            (StatusCode::FORBIDDEN, "", "authentication"),
+            (StatusCode::INTERNAL_SERVER_ERROR, "", "unavailable"),
+        ] {
+            mock.push(status, body);
+            let r = test_aws_connection(
+                &http,
+                &Map::new(),
+                &ak_sec,
+                None,
+                Some(&base),
+                Instant::now(),
+            )
+            .await;
+            assert_eq!(r["failureKind"], expected_kind);
+        }
+        let dead_caller = test_aws_connection(
+            &http,
+            &Map::new(),
+            &ak_sec,
+            None,
+            Some("http://127.0.0.1:1"),
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(dead_caller["failureKind"], "unavailable");
+        mock.push(
+            StatusCode::OK,
+            "<GetCallerIdentityResponse><Account>999</Account></GetCallerIdentityResponse>",
+        );
+        assert_eq!(
+            test_aws_connection(
+                &http,
+                &Map::new(),
+                &ak_sec,
+                None,
+                Some(&base),
+                Instant::now()
+            )
+            .await["status"],
+            "pass"
+        );
+        mock.push(StatusCode::OK, "<GetCallerIdentityResponse/>");
+        assert_eq!(
+            test_aws_connection(
+                &http,
+                &Map::new(),
+                &ak_sec,
+                None,
+                Some(&base),
+                Instant::now()
+            )
+            .await["status"],
+            "pass"
+        );
+
+        // Azure: token errors (400/429/500/empty/unreachable), subs errors (401/403/429/500), disabled/empty subs warn, 0 resources warn, usgov
+        let az_cfg = Map::from_iter([
+            ("tenantId".to_string(), json!(tid)),
+            ("clientId".to_string(), json!(cid)),
+            ("cloud".to_string(), json!("usgov")),
+            ("subscriptionIds".to_string(), json!("sub-1")),
+        ]);
+        let az_sec = Map::from_iter([("clientSecret".to_string(), json!("az-sec"))]);
+        for (status, body, expected_kind) in [
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                r#"{"error":"rate"}"#,
+                "rate-limited",
+            ),
+            (
+                StatusCode::UNAUTHORIZED,
+                r#"{"error_description":"bad creds"}"#,
+                "authentication",
+            ),
+            (StatusCode::INTERNAL_SERVER_ERROR, r#"{}"#, "unavailable"),
+            (StatusCode::OK, r#"{"access_token":""}"#, "authentication"),
+        ] {
+            mock.push(status, body);
+            let r =
+                test_azure_connection(&http, &az_cfg, &az_sec, Some(&base), Instant::now()).await;
+            assert_eq!(r["failureKind"], expected_kind);
+        }
+        let az_dead = test_azure_connection(
+            &http,
+            &az_cfg,
+            &az_sec,
+            Some("http://127.0.0.1:1"),
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(az_dead["failureKind"], "unavailable");
+        for (status, expected_kind) in [
+            (StatusCode::UNAUTHORIZED, "authentication"),
+            (StatusCode::FORBIDDEN, "permission"),
+            (StatusCode::TOO_MANY_REQUESTS, "rate-limited"),
+            (StatusCode::INTERNAL_SERVER_ERROR, "unavailable"),
+        ] {
+            mock.push(StatusCode::OK, r#"{"access_token":"az-tok"}"#);
+            mock.push(status, "{}");
+            let r =
+                test_azure_connection(&http, &az_cfg, &az_sec, Some(&base), Instant::now()).await;
+            assert_eq!(r["failureKind"], expected_kind);
+        }
+        // Filtered/disabled subscriptions -> warn
+        mock.push(StatusCode::OK, r#"{"access_token":"az-tok"}"#);
+        mock.push(StatusCode::OK, r#"{"value":[{"subscriptionId":"sub-1","state":"Disabled"},{"subscriptionId":"sub-other","state":"Enabled"},{"subscriptionId":"","state":"Enabled"}]}"#);
+        assert_eq!(
+            test_azure_connection(&http, &az_cfg, &az_sec, Some(&base), Instant::now()).await
+                ["status"],
+            "warn"
+        );
+        // Enabled subscription with 0 resources -> warn
+        mock.push(StatusCode::OK, r#"{"access_token":"az-tok"}"#);
+        mock.push(
+            StatusCode::OK,
+            r#"{"value":[{"subscriptionId":"sub-1","displayName":"Prod","state":"Enabled"}]}"#,
+        );
+        mock.push(StatusCode::OK, r#"{"value":[]}"#);
+        assert_eq!(
+            test_azure_connection(&http, &az_cfg, &az_sec, Some(&base), Instant::now()).await
+                ["status"],
+            "warn"
+        );
+
+        // GCP: bad JSON, bad PEM, OAuth 400/429/500/empty/unreachable, no projects warn, monitoring 403/500/0 descriptors warn
+        let bad_gcp = test_gcp_connection(
+            &http,
+            &Map::new(),
+            &Map::from_iter([("serviceAccountKey".to_string(), json!("{bad"))]),
+            Some(&base),
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(bad_gcp["failureKind"], "settings");
+        let bad_pem = test_gcp_connection(
+            &http,
+            &Map::new(),
+            &Map::from_iter([(
+                "serviceAccountJson".to_string(),
+                json!(r#"{"client_email":"a@b","private_key":"nope"}"#),
+            )]),
+            Some(&base),
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(bad_pem["failureKind"], "settings");
+        let sa_json =
+            json!({"client_email": "sa@p.iam.gserviceaccount.com", "private_key": pem}).to_string();
+        let gcp_sec = Map::from_iter([("serviceAccountJson".to_string(), json!(sa_json))]);
+        for (status, body, expected_kind) in [
+            (
+                StatusCode::BAD_REQUEST,
+                r#"{"error":"invalid_grant","error_description":"revoked"}"#,
+                "authentication",
+            ),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                r#"{"error":"quota"}"#,
+                "rate-limited",
+            ),
+            (StatusCode::INTERNAL_SERVER_ERROR, r#"{}"#, "unavailable"),
+            (StatusCode::OK, r#"{"access_token":""}"#, "authentication"),
+        ] {
+            mock.push(status, body);
+            let r = test_gcp_connection(&http, &Map::new(), &gcp_sec, Some(&base), Instant::now())
+                .await;
+            assert_eq!(r["failureKind"], expected_kind);
+        }
+        let gcp_dead = test_gcp_connection(
+            &http,
+            &Map::new(),
+            &gcp_sec,
+            Some("http://127.0.0.1:1"),
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(gcp_dead["failureKind"], "unavailable");
+        // No projectIds -> warn
+        mock.push(StatusCode::OK, r#"{"access_token":"gcp-tok"}"#);
+        assert_eq!(
+            test_gcp_connection(&http, &Map::new(), &gcp_sec, Some(&base), Instant::now()).await
+                ["status"],
+            "warn"
+        );
+        // Monitoring 403 / 500 -> permission fail; 200 with 0 descriptors -> warn
+        let gcp_cfg = Map::from_iter([("projectIds".to_string(), json!("proj-a"))]);
+        for mon_status in [StatusCode::FORBIDDEN, StatusCode::INTERNAL_SERVER_ERROR] {
+            mock.push(StatusCode::OK, r#"{"access_token":"gcp-tok"}"#);
+            mock.push(mon_status, "{}");
+            assert_eq!(
+                test_gcp_connection(&http, &gcp_cfg, &gcp_sec, Some(&base), Instant::now()).await
+                    ["failureKind"],
+                "permission"
+            );
+        }
+        mock.push(StatusCode::OK, r#"{"access_token":"gcp-tok"}"#);
+        mock.push(StatusCode::OK, r#"{"metricDescriptors":[]}"#);
+        assert_eq!(
+            test_gcp_connection(&http, &gcp_cfg, &gcp_sec, Some(&base), Instant::now()).await
+                ["status"],
+            "warn"
+        );
+
+        // 3. LiveCloudConnectionClient DB-error & validation arms using closed pool
+        let closed = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let client = LiveCloudConnectionClient::new(closed)
+            .with_probe_override_url(&base)
+            .with_encryption_secrets("sec", Some("prev".to_string()));
+        assert!(client.ensure_jobs_schema().await.is_err());
+        assert!(client
+            .load_saved_cloud(Uuid::new_v4(), None, None, None)
+            .await
+            .is_err());
+        let ctx = ConnectionTestContext::default();
+        assert!(client
+            .test_connection(&ctx, &json!({"connectionId": "bad"}))
+            .await
+            .is_err());
+        assert_eq!(
+            client
+                .test_connection(&ctx, &json!({"provider": "invalid"}))
+                .await?["failureKind"],
+            "settings"
+        );
+        let pid_str = Uuid::new_v4().to_string();
+        let rid_str = Uuid::new_v4().to_string();
+        assert!(client.read_now("bad", &rid_str).await.is_err());
+        assert!(client.read_now(&pid_str, "bad").await.is_err());
+        assert!(client.read_now(&pid_str, &rid_str).await.is_err());
+        assert!(client
+            .run_ai_access_test("bad", "aws", &rid_str)
+            .await
+            .is_err());
+        assert!(client
+            .run_ai_access_test(&pid_str, "aws", "bad")
+            .await
+            .is_err());
+        assert!(client
+            .run_ai_access_test(&pid_str, "aws", &rid_str)
+            .await
+            .is_err());
+
+        srv.abort();
+        Ok(())
+    }
+}
