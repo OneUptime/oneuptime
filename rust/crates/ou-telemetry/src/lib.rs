@@ -83,15 +83,16 @@ pub use apple_crash_report::{
     AppleCrashThread,
 };
 pub use auth::{
-    authorize_before_body, authorize_budget_after_body, encode_google_rpc_status,
-    encode_retry_info, evaluate_validate_endpoint, extract_ingestion_token,
-    format_refusal_response, is_protobuf_request, resolve_telemetry_client_origin, AuthRefusal,
-    AuthorizedIngest, BatchCount, BudgetCharge, BudgetLimits, BudgetRefusal, BudgetRefusalKind,
-    BudgetScope, BudgetSignal, ChargedScope, FormattedRefusalResponse, InMemoryBudgetGate,
-    InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup,
-    KeyLookupOutcome, OriginAllowList, QueueShedder, RefusalField, RpmDecision, RpmRateLimiter,
-    TelemetryIngestSurface, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
-    TelemetryIngestionSwitch, ValidateTokenResponse,
+    authorize_before_body, authorize_budget_after_body, decode_base64_like_node,
+    encode_google_rpc_status, encode_retry_info, evaluate_validate_endpoint,
+    extract_ingestion_token, format_refusal_response, is_protobuf_request,
+    resolve_telemetry_client_origin, AuthRefusal, AuthorizedIngest, BatchCount, BudgetCharge,
+    BudgetLimits, BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal, ChargedScope,
+    FormattedRefusalResponse, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
+    InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup, KeyLookupOutcome, OriginAllowList,
+    QueueShedder, RefusalField, RpmDecision, RpmRateLimiter, TelemetryIngestSurface,
+    TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
+    ValidateTokenResponse,
 };
 pub use billing_admission::{
     shared_generation_key, shared_verdict_key, PaymentAuthorization, PgBillingProjectAdmission,

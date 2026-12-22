@@ -13,7 +13,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
-use ou_db_ch::ClickHouseClient;
+use ou_db_ch::{quote_clickhouse_string, ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_notifications::credentials_checks::{
     check_telegram, check_twilio, check_whatsapp, is_due, record_credentials_check,
     CredentialsCheckOutcome, CredentialsCheckResult, CredentialsCheckTargets,
@@ -465,12 +465,11 @@ pub fn is_daily_partition_id(partition_id: &str) -> bool {
     partition_id.len() == 8 && partition_id.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn escape_ch_string_literal(value: &str) -> String {
-    ou_db_ch::escape_clickhouse_string(value)
-}
-
-fn quote_ch_identifier(value: &str) -> String {
-    format!("`{}`", value.replace('`', "``"))
+fn readonly_ch_settings(max_execution_time_secs: u32) -> QuerySettings {
+    QuerySettings {
+        max_execution_time_secs: Some(max_execution_time_secs),
+        ..QuerySettings::default()
+    }
 }
 
 /// Selects prunable historical daily partition candidates from active `system.parts` rows.
@@ -650,18 +649,18 @@ pub fn build_drop_partition_sql(
             "Invalid ClickHouse daily partition id: {partition_id}"
         ));
     }
-    let db = quote_ch_identifier(database);
-    let table = quote_ch_identifier(table_name);
-    let pid = escape_ch_string_literal(partition_id);
+    let db = format!("`{}`", database.replace('`', "``"));
+    let table = format!("`{}`", table_name.replace('`', "``"));
+    let pid = quote_clickhouse_string(partition_id);
     match cluster.map(str::trim).filter(|c| !c.is_empty()) {
         Some(cluster_name) => {
-            let escaped_cluster = escape_ch_string_literal(cluster_name);
+            let quoted_cluster = quote_clickhouse_string(cluster_name);
             Ok(format!(
-                "ALTER TABLE {db}.{table} ON CLUSTER '{escaped_cluster}' DROP PARTITION ID '{pid}' SETTINGS max_partition_size_to_drop = 0"
+                "ALTER TABLE {db}.{table} ON CLUSTER {quoted_cluster} DROP PARTITION ID {pid} SETTINGS max_partition_size_to_drop = 0"
             ))
         }
         None => Ok(format!(
-            "ALTER TABLE {db}.{table} DROP PARTITION ID '{pid}' SETTINGS max_partition_size_to_drop = 0"
+            "ALTER TABLE {db}.{table} DROP PARTITION ID {pid} SETTINGS max_partition_size_to_drop = 0"
         )),
     }
 }
@@ -702,27 +701,30 @@ async fn query_clickhouse_disks(
     ch: &ClickHouseClient,
     cluster: &str,
 ) -> Result<(Vec<ClickhouseDiskSnapshot>, bool), String> {
-    let escaped_cluster = escape_ch_string_literal(cluster);
-    let clustered_sql = format!(
+    let quoted_cluster = quote_clickhouse_string(cluster);
+    let clustered_stmt = Statement::from_sql(format!(
         "SELECT _shard_num AS shard_num, hostName() AS host, name AS disk_name, path, \
          free_space, unreserved_space, total_space \
-         FROM clusterAllReplicas('{escaped_cluster}', system.disks) \
+         FROM clusterAllReplicas({quoted_cluster}, system.disks) \
          WHERE total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0 \
          ORDER BY shard_num ASC, host ASC, disk_name ASC"
-    );
+    ));
+    let settings = readonly_ch_settings(10);
     let (rows, is_clustered) = match ch
-        .query_readonly_json_rows::<RawDiskRow>(&clustered_sql, 10)
+        .query_statement_rows::<RawDiskRow>(&clustered_stmt, &settings)
         .await
     {
         Ok(rows) => (rows, true),
         Err(err) if is_unknown_cluster_error(&err.to_string()) => {
-            let local_sql = "SELECT 1 AS shard_num, hostName() AS host, name AS disk_name, path, \
-                             free_space, unreserved_space, total_space \
-                             FROM system.disks \
-                             WHERE total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0 \
-                             ORDER BY host ASC, disk_name ASC";
+            let local_stmt = Statement::from_sql(
+                "SELECT 1 AS shard_num, hostName() AS host, name AS disk_name, path, \
+                 free_space, unreserved_space, total_space \
+                 FROM system.disks \
+                 WHERE total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0 \
+                 ORDER BY host ASC, disk_name ASC",
+            );
             let local_rows = ch
-                .query_readonly_json_rows::<RawDiskRow>(local_sql, 10)
+                .query_statement_rows::<RawDiskRow>(&local_stmt, &settings)
                 .await
                 .map_err(|e| e.to_string())?;
             (local_rows, false)
@@ -754,35 +756,46 @@ async fn query_clickhouse_prunable_candidates(
     ch: &ClickHouseClient,
     cluster: Option<&str>,
 ) -> Result<Vec<ClickhousePartitionCandidate>, String> {
-    let db = escape_ch_string_literal(ch.database());
-    let table_list = PRUNABLE_LOCAL_TABLES
+    let tables: Vec<String> = PRUNABLE_LOCAL_TABLES
         .iter()
-        .map(|t| format!("'{}'", escape_ch_string_literal(t)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = match cluster {
+        .map(|t| (*t).to_string())
+        .collect();
+    let mut stmt = Statement::new();
+    match cluster {
         Some(cluster_name) => {
-            let escaped = escape_ch_string_literal(cluster_name);
-            format!(
+            let quoted_cluster = quote_clickhouse_string(cluster_name);
+            stmt.push_sql(&format!(
                 "SELECT _shard_num AS shard_num, hostName() AS host, disk_name, table, partition, \
                  partition_id, sum(bytes_on_disk) AS bytes \
-                 FROM clusterAllReplicas('{escaped}', system.parts) \
-                 WHERE active AND database = '{db}' AND table IN ({table_list}) \
-                 GROUP BY shard_num, host, disk_name, table, partition, partition_id \
-                 ORDER BY partition_id ASC, table ASC"
-            )
+                 FROM clusterAllReplicas({quoted_cluster}, system.parts) \
+                 WHERE active AND database = "
+            ));
+            stmt.push_param(ChParamType::String, ch.database());
+            stmt.push_sql(" AND table IN ");
+            stmt.push_text_in_list(&tables, false);
+            stmt.push_sql(
+                " GROUP BY shard_num, host, disk_name, table, partition, partition_id \
+                  ORDER BY partition_id ASC, table ASC",
+            );
         }
-        None => format!(
-            "SELECT 1 AS shard_num, hostName() AS host, disk_name, table, partition, \
-             partition_id, sum(bytes_on_disk) AS bytes \
-             FROM system.parts \
-             WHERE active AND database = '{db}' AND table IN ({table_list}) \
-             GROUP BY host, disk_name, table, partition, partition_id \
-             ORDER BY partition_id ASC, table ASC"
-        ),
-    };
+        None => {
+            stmt.push_sql(
+                "SELECT 1 AS shard_num, hostName() AS host, disk_name, table, partition, \
+                 partition_id, sum(bytes_on_disk) AS bytes \
+                 FROM system.parts \
+                 WHERE active AND database = ",
+            );
+            stmt.push_param(ChParamType::String, ch.database());
+            stmt.push_sql(" AND table IN ");
+            stmt.push_text_in_list(&tables, false);
+            stmt.push_sql(
+                " GROUP BY host, disk_name, table, partition, partition_id \
+                  ORDER BY partition_id ASC, table ASC",
+            );
+        }
+    }
     let rows = ch
-        .query_readonly_json_rows::<ClickhousePartRow>(&sql, 15)
+        .query_statement_rows::<ClickhousePartRow>(&stmt, &readonly_ch_settings(15))
         .await
         .map_err(|e| e.to_string())?;
     Ok(select_prunable_candidates(&rows))
@@ -797,7 +810,7 @@ async fn query_clickhouse_reclaim_state(
         return Ok((0, 0));
     }
     let mut seen = HashSet::new();
-    let mut tuples = Vec::new();
+    let mut unique_pairs: Vec<(&str, &str)> = Vec::new();
     for p in partitions {
         if !is_prunable_local_table(&p.table_name) {
             return Err(format!(
@@ -812,29 +825,36 @@ async fn query_clickhouse_reclaim_state(
             ));
         }
         if seen.insert((p.table_name.as_str(), p.partition_id.as_str())) {
-            tuples.push(format!(
-                "('{}', '{}')",
-                escape_ch_string_literal(&p.table_name),
-                escape_ch_string_literal(&p.partition_id)
-            ));
+            unique_pairs.push((p.table_name.as_str(), p.partition_id.as_str()));
         }
     }
-    let db = escape_ch_string_literal(ch.database());
-    let tuple_list = tuples.join(", ");
     let from_clause = match cluster {
         Some(c) => format!(
-            "clusterAllReplicas('{}', system.parts)",
-            escape_ch_string_literal(c)
+            "clusterAllReplicas({}, system.parts)",
+            quote_clickhouse_string(c)
         ),
         None => "system.parts".to_string(),
     };
-    let sql = format!(
+    let mut stmt = Statement::from_sql(format!(
         "SELECT count() AS part_count, coalesce(sum(bytes_on_disk), 0) AS bytes \
          FROM {from_clause} \
-         WHERE active = 0 AND database = '{db}' AND (table, partition_id) IN ({tuple_list})"
-    );
+         WHERE active = 0 AND database = "
+    ));
+    stmt.push_param(ChParamType::String, ch.database());
+    stmt.push_sql(" AND (table, partition_id) IN (");
+    for (idx, &(table_name, partition_id)) in unique_pairs.iter().enumerate() {
+        if idx > 0 {
+            stmt.push_sql(", ");
+        }
+        stmt.push_sql("(");
+        stmt.push_param(ChParamType::String, table_name);
+        stmt.push_sql(", ");
+        stmt.push_param(ChParamType::String, partition_id);
+        stmt.push_sql(")");
+    }
+    stmt.push_sql(")");
     let rows = ch
-        .query_readonly_json_rows::<ReclaimRow>(&sql, 10)
+        .query_statement_rows::<ReclaimRow>(&stmt, &readonly_ch_settings(10))
         .await
         .map_err(|e| e.to_string())?;
     let Some(first) = rows.first() else {

@@ -437,10 +437,10 @@ pub fn message_queue_discovery_query_settings() -> String {
     )
 }
 
-/// `buildMessagingSpanDiscoverySql`: one row per span kind and value of every attribute the
-/// span resolver reads, folded where it reads no more than a placeholder, with how many
-/// spans, how many failed and when the newest started.
-pub fn build_messaging_span_discovery_sql(window: &DiscoveryWindow) -> String {
+fn build_messaging_span_discovery_sql_with_project_expr(
+    window: &DiscoveryWindow,
+    project_expr: &str,
+) -> String {
     let keys = messaging_resolver_input_attributes();
     let columns = attribute_column_names(&keys);
     let share = messaging_discovery_column(
@@ -460,7 +460,7 @@ pub fn build_messaging_span_discovery_sql(window: &DiscoveryWindow) -> String {
           toUnixTimestamp64Milli(max(startTime)) AS lastSeenUnixMs,
           {rotation}
         FROM {SPAN_TABLE}
-        WHERE projectId = '{project}'
+        WHERE projectId = {project_expr}
           AND startTime >= {start}
           AND startTime < {end}
           AND {kind}
@@ -472,7 +472,6 @@ pub fn build_messaging_span_discovery_sql(window: &DiscoveryWindow) -> String {
         aliases = span_aliases_sql(),
         attribute_columns = span_attribute_columns_sql(&keys),
         rotation = rotation_sql(&window.start_sql, &format!("ifNull(kind, ''), {columns}")),
-        project = escape_sql(&window.project_id),
         start = window.start_sql,
         end = window.end_sql,
         kind = span_kind_sql(),
@@ -497,6 +496,25 @@ pub fn build_messaging_span_discovery_sql(window: &DiscoveryWindow) -> String {
     )
 }
 
+/// `buildMessagingSpanDiscoverySql`: one row per span kind and value of every attribute the
+/// span resolver reads, folded where it reads no more than a placeholder, with how many
+/// spans, how many failed and when the newest started.
+pub fn build_messaging_span_discovery_sql(window: &DiscoveryWindow) -> String {
+    build_messaging_span_discovery_sql_with_project_expr(window, &sql_string(&window.project_id))
+}
+
+/// Returns `(prefix, suffix)` around the `projectId = <param>` placeholder so callers
+/// backed by `ou_db_ch::Statement` can bind `projectId` as a query parameter instead of
+/// interpolating a string literal.
+pub fn build_messaging_span_discovery_sql_parts(window: &DiscoveryWindow) -> (String, String) {
+    const SENTINEL: &str = "__OU_MQ_PROJECT_PARAM__";
+    let rendered = build_messaging_span_discovery_sql_with_project_expr(window, SENTINEL);
+    rendered
+        .split_once(SENTINEL)
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .unwrap_or((rendered, String::new()))
+}
+
 /// `metricWindowSql`: the window, reaching further back for the cloud-monitoring metrics
 /// alone.
 fn metric_window_sql(start_sql: &str, end_sql: &str) -> String {
@@ -508,10 +526,10 @@ fn metric_window_sql(start_sql: &str, end_sql: &str) -> String {
     )
 }
 
-/// `buildMessagingMetricDiscoverySql`: one row per metric name and value of every attribute
-/// the datapoint resolver reads, over the window's curated broker and messaging client
-/// datapoints, with how many and when the newest was taken.
-pub fn build_messaging_metric_discovery_sql(window: &DiscoveryWindow) -> String {
+fn build_messaging_metric_discovery_sql_with_project_expr(
+    window: &DiscoveryWindow,
+    project_expr: &str,
+) -> String {
     let keys = messaging_metric_resolver_input_attributes();
     let columns = attribute_column_names(&keys);
     let grouped = format!(
@@ -523,14 +541,13 @@ pub fn build_messaging_metric_discovery_sql(window: &DiscoveryWindow) -> String 
           toUnixTimestamp64Milli(max(time)) AS lastSeenUnixMs,
           {rotation}
         FROM {METRIC_TABLE}
-        WHERE projectId = '{project}'
+        WHERE projectId = {project_expr}
           AND name IN {names}
           AND {time}
           AND {NOT_RUM_CLIENT_ROW_SQL}
         GROUP BY name, {columns}",
         attribute_columns = attribute_columns_sql(&keys),
         rotation = rotation_sql(&window.start_sql, &format!("name, {columns}")),
-        project = escape_sql(&window.project_id),
         names = sql_tuple(&message_queue_discovery_metric_names()),
         time = metric_window_sql(&window.start_sql, &window.end_sql),
     );
@@ -549,6 +566,24 @@ pub fn build_messaging_metric_discovery_sql(window: &DiscoveryWindow) -> String 
         ),
         message_queue_discovery_query_settings()
     )
+}
+
+/// `buildMessagingMetricDiscoverySql`: one row per metric name and value of every attribute
+/// the datapoint resolver reads, over the window's curated broker and messaging client
+/// datapoints, with how many and when the newest was taken.
+pub fn build_messaging_metric_discovery_sql(window: &DiscoveryWindow) -> String {
+    build_messaging_metric_discovery_sql_with_project_expr(window, &sql_string(&window.project_id))
+}
+
+/// Returns `(prefix, suffix)` around the `projectId = <param>` placeholder for
+/// parameterized `ou_db_ch::Statement` execution.
+pub fn build_messaging_metric_discovery_sql_parts(window: &DiscoveryWindow) -> (String, String) {
+    const SENTINEL: &str = "__OU_MQ_PROJECT_PARAM__";
+    let rendered = build_messaging_metric_discovery_sql_with_project_expr(window, SENTINEL);
+    rendered
+        .split_once(SENTINEL)
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .unwrap_or((rendered, String::new()))
 }
 
 /// `buildMessagingMetricProjectsSql`: the projects that sent a datapoint the metric query
@@ -593,6 +628,23 @@ mod tests {
         assert_eq!(
             merged,
             "SETTINGS max_threads = 8, timeout_overflow_mode = 'break'"
+        );
+
+        let window = DiscoveryWindow {
+            project_id: "proj-1".to_string(),
+            start_sql: "toDateTime64('2026-01-01 00:00:00.000000000', 9)".to_string(),
+            end_sql: "toDateTime64('2026-01-01 00:15:00.000000000', 9)".to_string(),
+            max_rows: 10,
+        };
+        let (span_pre, span_post) = build_messaging_span_discovery_sql_parts(&window);
+        assert_eq!(
+            format!("{span_pre}'proj-1'{span_post}"),
+            build_messaging_span_discovery_sql(&window)
+        );
+        let (metric_pre, metric_post) = build_messaging_metric_discovery_sql_parts(&window);
+        assert_eq!(
+            format!("{metric_pre}'proj-1'{metric_post}"),
+            build_messaging_metric_discovery_sql(&window)
         );
     }
 }

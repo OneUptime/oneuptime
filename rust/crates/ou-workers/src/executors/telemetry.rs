@@ -22,6 +22,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ExceptionAssignmentNotice, UserNotificationService};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_ch::{quote_clickhouse_string, ChParamType, QuerySettings, Statement};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -146,10 +147,6 @@ impl DomainJobExecutor for TelemetryExecutor {
     }
 }
 
-pub(super) fn escape_ch_lit(s: &str) -> String {
-    ou_db_ch::escape_clickhouse_string(s)
-}
-
 /// Resolves ` ON CLUSTER '<name>'` when ClickHouse has the configured cluster,
 /// or an empty string on standalone single-node ClickHouse instances.
 pub(super) async fn clickhouse_on_cluster_clause(
@@ -160,22 +157,25 @@ pub(super) async fn clickhouse_on_cluster_clause(
         .env
         .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
         .unwrap_or_else(|| DEFAULT_CLICKHOUSE_CLUSTER_NAME.to_string());
-    let escaped = escape_ch_lit(&cluster_name);
     #[derive(Debug, Deserialize)]
     struct ClusterCnt {
         cnt: u64,
     }
+    let mut stmt =
+        Statement::from_sql("SELECT count() AS cnt FROM system.clusters WHERE cluster = ");
+    stmt.push_param(ChParamType::String, &cluster_name);
+    let settings = QuerySettings {
+        max_execution_time_secs: Some(5),
+        ..QuerySettings::default()
+    };
     let has_cluster = ch
-        .query_readonly_json_rows::<ClusterCnt>(
-            &format!("SELECT count() AS cnt FROM system.clusters WHERE cluster = '{escaped}'"),
-            5,
-        )
+        .query_statement_rows::<ClusterCnt>(&stmt, &settings)
         .await
         .ok()
         .and_then(|v| v.first().map(|r| r.cnt > 0))
         .unwrap_or(false);
     if has_cluster {
-        format!(" ON CLUSTER '{escaped}'")
+        format!(" ON CLUSTER {}", quote_clickhouse_string(&cluster_name))
     } else {
         String::new()
     }
