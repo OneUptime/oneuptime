@@ -169,7 +169,8 @@ async fn recent_problems_covers_self_test_tee_subscriber_fleet_logs_and_resends(
         }
     });
     let st_tls =
-        run_connectivity_self_test(&format!("https://localhost:{tls_p}/alive"), &cas, &proxy).await;
+        run_connectivity_self_test(&format!("https://127.0.0.1:{tls_p}/alive"), &cas, &proxy).await;
+    assert_eq!(st_tls.stages[1].outcome, "passed");
     assert_eq!(st_tls.stages[2].outcome, "failed");
     assert_eq!(st_tls.stages[3].outcome, "failed");
     tls_srv.abort();
