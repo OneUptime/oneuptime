@@ -391,8 +391,10 @@ impl Collector for HostCollector {
         let active_reader = custom_reader.as_ref().unwrap_or(&self.reader);
 
         // Prime initial CPU reading and sample for 1s (matching Go cpu.go:139) so the first report
-        // carries a real CPU reading rather than ~0%.
+        // carries a real CPU reading rather than ~0% (or lifetime average on BSD).
         let _ = active_reader.read_cpu();
+        #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
+        prime_bsd_cpu_tracker();
         if !self.initial_cpu_sample_delay.is_zero() {
             tokio::select! {
                 _ = tokio::time::sleep(self.initial_cpu_sample_delay) => {}
@@ -629,12 +631,95 @@ $disks = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 
   try { @{ diskPath = $_.Name.TrimEnd('\'); total = [uint64]$_.TotalSize; free = [uint64]$_.AvailableFreeSpace; fstype = $_.DriveFormat } } catch {}
 })
 $procs = @(try {
-  Get-Process | Select-Object -First 200 | ForEach-Object {
-    $t = 1
-    try { $t = [int]$_.Threads.Count } catch {}
-    @{ pid = [int]$_.Id; name = $_.ProcessName; command = $_.ProcessName; memoryBytes = [uint64]$_.WorkingSet64; threads = $t; cpuPercent = 0.0 }
+  $cpuByPid = @{}
+  try {
+    foreach ($pp in (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop)) {
+      if ($null -ne $pp.IDProcess -and $pp.IDProcess -gt 0 -and $null -ne $pp.PercentProcessorTime) {
+        $cpuByPid[[int]$pp.IDProcess] = [double]$pp.PercentProcessorTime
+      }
+    }
+  } catch {}
+  foreach ($p in (Get-CimInstance Win32_Process -ErrorAction Stop)) {
+    $pidVal = [int]$p.ProcessId
+    if ($pidVal -le 0) { continue }
+    $pname = if ($null -ne $p.Name) { [string]$p.Name } else { '' }
+    $cmd = if (-not [string]::IsNullOrWhiteSpace([string]$p.CommandLine)) { [string]$p.CommandLine } else { $pname }
+    $mem = if ($null -ne $p.WorkingSetSize) { [uint64]$p.WorkingSetSize } else { [uint64]0 }
+    $threads = if ($null -ne $p.ThreadCount) { [int]$p.ThreadCount } else { 1 }
+    $cpuPct = if ($cpuByPid.ContainsKey($pidVal)) { [double]$cpuByPid[$pidVal] } else { 0.0 }
+    @{ pid = $pidVal; name = $pname; command = $cmd; memoryBytes = $mem; threads = $threads; cpuPercent = $cpuPct }
   }
 } catch {})
+if ($procs.Count -eq 0) {
+  $procs = @(try {
+    Get-Process | ForEach-Object {
+      $t = 1
+      try { $t = [int]$_.Threads.Count } catch {}
+      @{ pid = [int]$_.Id; name = $_.ProcessName; command = $_.ProcessName; memoryBytes = [uint64]$_.WorkingSet64; threads = $t; cpuPercent = 0.0 }
+    }
+  } catch {})
+}
+$netIfaces = @(try {
+  Get-NetAdapterStatistics -ErrorAction Stop | ForEach-Object {
+    $rxPkts = [uint64]0
+    if ($null -ne $_.ReceivedUnicastPackets) { $rxPkts += [uint64]$_.ReceivedUnicastPackets }
+    if ($null -ne $_.ReceivedBroadcastPackets) { $rxPkts += [uint64]$_.ReceivedBroadcastPackets }
+    if ($null -ne $_.ReceivedMulticastPackets) { $rxPkts += [uint64]$_.ReceivedMulticastPackets }
+    $txPkts = [uint64]0
+    if ($null -ne $_.SentUnicastPackets) { $txPkts += [uint64]$_.SentUnicastPackets }
+    if ($null -ne $_.SentBroadcastPackets) { $txPkts += [uint64]$_.SentBroadcastPackets }
+    if ($null -ne $_.SentMulticastPackets) { $txPkts += [uint64]$_.SentMulticastPackets }
+    @{
+      interfaceName = [string]$_.Name
+      bytesReceived = [uint64]$_.ReceivedBytes
+      bytesSent = [uint64]$_.SentBytes
+      packetsReceived = $rxPkts
+      packetsSent = $txPkts
+      errorsIn = [uint64]$_.InboundPacketErrors
+      errorsOut = [uint64]$_.OutboundPacketErrors
+      dropsIn = [uint64]$_.InboundDiscardedPackets
+      dropsOut = [uint64]$_.OutboundDiscardedPackets
+    }
+  }
+} catch {})
+if ($netIfaces.Count -eq 0) {
+  $netIfaces = @(try {
+    Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop | ForEach-Object {
+      @{
+        interfaceName = [string]$_.Name
+        bytesReceived = [uint64]$_.BytesReceivedPersec
+        bytesSent = [uint64]$_.BytesSentPersec
+        packetsReceived = [uint64]$_.PacketsReceivedPersec
+        packetsSent = [uint64]$_.PacketsSentPersec
+        errorsIn = [uint64]$_.PacketsReceivedErrors
+        errorsOut = [uint64]$_.PacketsOutboundErrors
+        dropsIn = [uint64]$_.PacketsReceivedDiscarded
+        dropsOut = [uint64]$_.PacketsOutboundDiscarded
+      }
+    }
+  } catch {})
+}
+$connEstab = 0
+$connListen = 0
+$connTotal = 0
+try {
+  $tcp = @(Get-NetTCPConnection -ErrorAction Stop)
+  $connTotal += $tcp.Count
+  foreach ($c in $tcp) {
+    if ($c.State -eq 'Established') { $connEstab++ }
+    elseif ($c.State -eq 'Listen') { $connListen++ }
+  }
+} catch {}
+try {
+  $udp = @(Get-NetUDPEndpoint -ErrorAction Stop)
+  $connTotal += $udp.Count
+} catch {}
+$network = @{
+  interfaces = $netIfaces
+  connectionsEstablished = $connEstab
+  connectionsListen = $connListen
+  connectionsTotal = $connTotal
+}
 $uptime = [uint64]0
 $bootTime = [uint64]0
 if ($null -ne $os -and $null -ne $os.LastBootUpTime) {
@@ -677,8 +762,10 @@ if ($memTotal -eq 0) {
   cpu = @{ percentUsed = $load; cores = $cores }
   memory = @{ total = $memTotal; free = $memFree }
   disks = $disks
+  network = $network
+  totalProcessCount = $procs.Count
   processes = $procs
-} | ConvertTo-Json -Depth 4 -Compress
+} | ConvertTo-Json -Depth 5 -Compress
 "#;
 
 /// Encodes a PowerShell script as base64 UTF-16LE for `-EncodedCommand`, avoiding Windows
@@ -711,6 +798,40 @@ pub(super) fn run_text_cmd(program: &str, args: &[&str]) -> Option<String> {
 }
 
 #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
+static BSD_CPU_TRACKER: LazyLock<BsdCpuDeltaTracker> = LazyLock::new(BsdCpuDeltaTracker::new);
+
+#[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
+fn prime_bsd_cpu_tracker() {
+    let cores = run_text_cmd("sysctl", &["-n", "hw.ncpu"])
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1);
+    if let Some(raw) = run_text_cmd("sysctl", &["-n", "kern.cp_time"]) {
+        let _ = BSD_CPU_TRACKER.sample(&raw, cores);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
+fn collect_bsd_network_metrics() -> Option<NetworkMetrics> {
+    let iface_raw = run_text_cmd("netstat", &["-ibn"]);
+    let sock_raw = run_text_cmd("netstat", &["-an"]);
+    if iface_raw.is_none() && sock_raw.is_none() {
+        return None;
+    }
+    let mut metrics = iface_raw
+        .as_deref()
+        .map(parse_bsd_netstat_interfaces)
+        .unwrap_or_default();
+    if let Some(raw) = sock_raw.as_deref() {
+        let (total, established, listen) = parse_bsd_netstat_sockets(raw);
+        metrics.connections_total = total;
+        metrics.connections_established = established;
+        metrics.connections_listen = listen;
+    }
+    Some(metrics)
+}
+
+#[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
 pub(super) fn collect_bsd_report(
     secret_key: &str,
     agent_version: &str,
@@ -727,8 +848,8 @@ pub(super) fn collect_bsd_report(
     let total_mem = run_text_cmd("sysctl", &["-n", "hw.physmem"])
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(0);
-    let cpu_metrics =
-        run_text_cmd("sysctl", &["-n", "kern.cp_time"]).and_then(|s| parse_bsd_cp_time(&s, cores));
+    let cpu_metrics = run_text_cmd("sysctl", &["-n", "kern.cp_time"])
+        .and_then(|s| BSD_CPU_TRACKER.sample(&s, cores));
     let memory_metrics = if cfg!(target_os = "freebsd") {
         let sysctl_u64 = |key: &str| {
             run_text_cmd("sysctl", &["-n", key])
@@ -817,6 +938,7 @@ pub(super) fn collect_bsd_report(
         virtualization_role: String::new(),
         num_processes: proc_count,
     });
+    let network_metrics = collect_bsd_network_metrics();
     let watched_out = if processes.is_some() {
         watched.cloned()
     } else {
@@ -828,7 +950,7 @@ pub(super) fn collect_bsd_report(
             cpu_metrics,
             memory_metrics,
             disk_metrics,
-            network_metrics: None,
+            network_metrics,
             load_metrics,
             host_metrics,
         },
@@ -912,6 +1034,7 @@ pub(super) fn collect_macos_report(
         virtualization_role: String::new(),
         num_processes: proc_count,
     });
+    let network_metrics = collect_bsd_network_metrics();
     let watched_out = if processes.is_some() {
         watched.cloned()
     } else {
@@ -923,7 +1046,7 @@ pub(super) fn collect_macos_report(
             cpu_metrics,
             memory_metrics,
             disk_metrics,
-            network_metrics: None,
+            network_metrics,
             load_metrics,
             host_metrics,
         },

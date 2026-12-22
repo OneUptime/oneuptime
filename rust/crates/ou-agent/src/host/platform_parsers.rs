@@ -112,45 +112,250 @@ pub fn parse_macos_top_cpu(content: &str, cores: usize) -> Option<CpuMetrics> {
     None
 }
 
-/// Parses FreeBSD or OpenBSD `sysctl -n kern.cp_time` output into [`CpuMetrics`].
-///
-/// FreeBSD emits 5 space-separated tick counters (`user nice sys intr idle`).
-/// OpenBSD emits 5 or 6 comma-separated tick counters (`user,nice,sys,spin,intr,idle`
-/// or `user,nice,sys,intr,idle`).
-pub fn parse_bsd_cp_time(content: &str, cores: usize) -> Option<CpuMetrics> {
+/// Raw cumulative CPU tick counters parsed from FreeBSD/OpenBSD `sysctl -n kern.cp_time`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BsdCpuTicks {
+    /// User ticks.
+    pub user: u64,
+    /// Nice ticks.
+    pub nice: u64,
+    /// System (plus OpenBSD spin) ticks.
+    pub sys: u64,
+    /// Interrupt ticks.
+    pub intr: u64,
+    /// Idle ticks.
+    pub idle: u64,
+}
+
+/// Parses FreeBSD (5 space-separated counters: `user nice sys intr idle`) or OpenBSD
+/// (5 or 6 comma-separated counters: `user,nice,sys,spin,intr,idle`) `kern.cp_time` output
+/// into [`BsdCpuTicks`].
+pub fn parse_bsd_cp_time_ticks(content: &str) -> Option<BsdCpuTicks> {
     let vals: Vec<u64> = content
         .trim()
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|s| !s.is_empty())
         .filter_map(|s| s.parse::<u64>().ok())
         .collect();
-    let (user, nice, sys, intr, idle) = match vals.as_slice() {
-        [u, n, s, i, id] => (*u, *n, *s, *i, *id),
-        [u, n, s, spin, i, id] => (*u, *n, s.saturating_add(*spin), *i, *id),
-        _ => return None,
-    };
-    let total = user
-        .saturating_add(nice)
-        .saturating_add(sys)
-        .saturating_add(intr)
-        .saturating_add(idle);
+    match vals.as_slice() {
+        [user, nice, sys, intr, idle] => Some(BsdCpuTicks {
+            user: *user,
+            nice: *nice,
+            sys: *sys,
+            intr: *intr,
+            idle: *idle,
+        }),
+        [user, nice, sys, spin, intr, idle] => Some(BsdCpuTicks {
+            user: *user,
+            nice: *nice,
+            sys: sys.saturating_add(*spin),
+            intr: *intr,
+            idle: *idle,
+        }),
+        _ => None,
+    }
+}
+
+fn bsd_cpu_metrics_from_counts(ticks: BsdCpuTicks, cores: usize) -> Option<CpuMetrics> {
+    let total = ticks
+        .user
+        .saturating_add(ticks.nice)
+        .saturating_add(ticks.sys)
+        .saturating_add(ticks.intr)
+        .saturating_add(ticks.idle);
     if total == 0 {
         return None;
     }
     let total_f = total as f64;
     let pct = |v: u64| (v as f64 / total_f) * 100.0;
-    let idle_pct = pct(idle);
+    let idle_pct = pct(ticks.idle);
     let used_pct = (100.0 - idle_pct).clamp(0.0, 100.0);
     Some(CpuMetrics {
         percent_used: used_pct,
         cores: cores.max(1),
-        time_user_percent: pct(user),
-        time_nice_percent: pct(nice),
-        time_system_percent: pct(sys),
-        time_irq_percent: pct(intr),
+        time_user_percent: pct(ticks.user),
+        time_nice_percent: pct(ticks.nice),
+        time_system_percent: pct(ticks.sys),
+        time_irq_percent: pct(ticks.intr),
         time_idle_percent: idle_pct,
         ..CpuMetrics::default()
     })
+}
+
+/// Computes interval [`CpuMetrics`] from the delta between two FreeBSD/OpenBSD
+/// `kern.cp_time` snapshots (matching Go `cpu.go:cpuTimeSharesBetween`). Returns `None`
+/// if any counter moved backwards (reset) or no ticks elapsed.
+pub fn bsd_cpu_metrics_from_delta(
+    prev: BsdCpuTicks,
+    curr: BsdCpuTicks,
+    cores: usize,
+) -> Option<CpuMetrics> {
+    let delta = BsdCpuTicks {
+        user: curr.user.checked_sub(prev.user)?,
+        nice: curr.nice.checked_sub(prev.nice)?,
+        sys: curr.sys.checked_sub(prev.sys)?,
+        intr: curr.intr.checked_sub(prev.intr)?,
+        idle: curr.idle.checked_sub(prev.idle)?,
+    };
+    bsd_cpu_metrics_from_counts(delta, cores)
+}
+
+/// Stateful delta tracker for FreeBSD/OpenBSD `sysctl -n kern.cp_time` so repeated
+/// 30s ticks report interval CPU utilization rather than lifetime since-boot averages.
+#[derive(Debug, Default)]
+pub struct BsdCpuDeltaTracker {
+    prev: Mutex<Option<BsdCpuTicks>>,
+}
+
+impl BsdCpuDeltaTracker {
+    /// Creates an unprimed delta tracker.
+    pub const fn new() -> Self {
+        Self {
+            prev: Mutex::new(None),
+        }
+    }
+
+    /// Records `content` and returns interval delta [`CpuMetrics`] when a prior monotonic
+    /// sample exists, falling back to cumulative ratios on the initial sample or counter reset.
+    pub fn sample(&self, content: &str, cores: usize) -> Option<CpuMetrics> {
+        let curr = parse_bsd_cp_time_ticks(content)?;
+        let prev = {
+            let mut guard = self.prev.lock();
+            guard.replace(curr)
+        };
+        if let Some(prev_ticks) = prev {
+            if let Some(delta_metrics) = bsd_cpu_metrics_from_delta(prev_ticks, curr, cores) {
+                return Some(delta_metrics);
+            }
+        }
+        bsd_cpu_metrics_from_counts(curr, cores)
+    }
+}
+
+/// Parses FreeBSD or OpenBSD `sysctl -n kern.cp_time` output into [`CpuMetrics`].
+///
+/// FreeBSD emits 5 space-separated tick counters (`user nice sys intr idle`).
+/// OpenBSD emits 5 or 6 comma-separated tick counters (`user,nice,sys,spin,intr,idle`
+/// or `user,nice,sys,intr,idle`).
+pub fn parse_bsd_cp_time(content: &str, cores: usize) -> Option<CpuMetrics> {
+    let ticks = parse_bsd_cp_time_ticks(content)?;
+    bsd_cpu_metrics_from_counts(ticks, cores)
+}
+
+/// Parses macOS, FreeBSD, or OpenBSD `netstat -ibn` output into [`NetworkMetrics`],
+/// reading only link-layer (`<Link#...>` / `Link`) rows, skipping virtual interfaces
+/// ([`is_virtual_interface`]) and zero-traffic interfaces (matching Go `networkMetricsFrom`).
+pub fn parse_bsd_netstat_interfaces(content: &str) -> NetworkMetrics {
+    let mut metrics = NetworkMetrics::default();
+    let mut seen = HashSet::new();
+    let mut lines = content.lines();
+    let Some(header_line) = lines.find(|l| !l.trim().is_empty()) else {
+        return metrics;
+    };
+    let headers: Vec<&str> = header_line.split_whitespace().collect();
+    let col_idx = |name: &str| headers.iter().position(|h| h.eq_ignore_ascii_case(name));
+    let ipkts_col = col_idx("Ipkts");
+    let ierrs_col = col_idx("Ierrs");
+    let idrop_col = col_idx("Idrop");
+    let ibytes_col = col_idx("Ibytes");
+    let opkts_col = col_idx("Opkts");
+    let oerrs_col = col_idx("Oerrs");
+    let obytes_col = col_idx("Obytes");
+    let drop_col = col_idx("Drop");
+    if ibytes_col.is_none() && obytes_col.is_none() {
+        return metrics;
+    }
+
+    for line in lines {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 4 {
+            continue;
+        }
+        // Only link-layer rows carry interface-wide byte/packet counters without double-counting
+        // per-IPv4/IPv6 address aliases.
+        if !fields[2].starts_with("<Link") && !fields[2].eq_ignore_ascii_case("Link") {
+            continue;
+        }
+        // When an interface has no link-layer address (e.g. utun/lo/tun), `netstat -ibn` leaves
+        // the `Address` column blank, shifting all subsequent columns left by 1.
+        let shift = if fields.len() + 1 == headers.len() {
+            1usize
+        } else {
+            0usize
+        };
+        let read_u64 = |col: Option<usize>| -> u64 {
+            col.and_then(|idx| idx.checked_sub(shift))
+                .and_then(|idx| fields.get(idx))
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+
+        let iface_name = fields[0].trim_end_matches('*');
+        if iface_name.is_empty()
+            || is_virtual_interface(iface_name)
+            || !seen.insert(iface_name.to_string())
+        {
+            continue;
+        }
+        let bytes_received = read_u64(ibytes_col);
+        let bytes_sent = read_u64(obytes_col);
+        let packets_received = read_u64(ipkts_col);
+        let packets_sent = read_u64(opkts_col);
+        if bytes_received == 0 && bytes_sent == 0 && packets_received == 0 && packets_sent == 0 {
+            continue;
+        }
+        let errors_in = read_u64(ierrs_col);
+        let errors_out = read_u64(oerrs_col);
+        let drops_in = read_u64(idrop_col);
+        let drops_out = read_u64(drop_col);
+
+        metrics.total_bytes_received = metrics.total_bytes_received.saturating_add(bytes_received);
+        metrics.total_bytes_sent = metrics.total_bytes_sent.saturating_add(bytes_sent);
+        metrics.total_packets_received = metrics
+            .total_packets_received
+            .saturating_add(packets_received);
+        metrics.total_packets_sent = metrics.total_packets_sent.saturating_add(packets_sent);
+        metrics.interfaces.push(NetworkInterfaceMetrics {
+            interface_name: iface_name.to_string(),
+            bytes_received,
+            bytes_sent,
+            packets_received,
+            packets_sent,
+            errors_in,
+            errors_out,
+            drops_in,
+            drops_out,
+        });
+    }
+    metrics
+}
+
+/// Parses macOS, FreeBSD, or OpenBSD `netstat -an` output into
+/// `(connections_total, connections_established, connections_listen)`.
+pub fn parse_bsd_netstat_sockets(content: &str) -> (i32, i32, i32) {
+    let mut total = 0i32;
+    let mut established = 0i32;
+    let mut listen = 0i32;
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let Some(proto) = fields.first() else {
+            continue;
+        };
+        let lower = proto.to_ascii_lowercase();
+        if lower.starts_with("tcp") {
+            total = total.saturating_add(1);
+            if let Some(state) = fields.last() {
+                if state.eq_ignore_ascii_case("ESTABLISHED") {
+                    established = established.saturating_add(1);
+                } else if state.eq_ignore_ascii_case("LISTEN") {
+                    listen = listen.saturating_add(1);
+                }
+            }
+        } else if lower.starts_with("udp") {
+            total = total.saturating_add(1);
+        }
+    }
+    (total, established, listen)
 }
 
 /// Parses FreeBSD or OpenBSD `sysctl -n vm.loadavg` output (e.g. `"{ 0.42 0.31 0.25 }"`
@@ -581,6 +786,82 @@ pub fn parse_windows_cim_snapshot(
                 .collect()
         })
         .unwrap_or_default();
+    let network_metrics = val.get("network").and_then(|n| {
+        if !n.is_object() {
+            return None;
+        }
+        let mut net = NetworkMetrics {
+            connections_established: n
+                .get("connectionsEstablished")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .clamp(0, i64::from(i32::MAX)) as i32,
+            connections_listen: n
+                .get("connectionsListen")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .clamp(0, i64::from(i32::MAX)) as i32,
+            connections_total: n
+                .get("connectionsTotal")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .clamp(0, i64::from(i32::MAX)) as i32,
+            ..NetworkMetrics::default()
+        };
+        if let Some(ifaces) = n.get("interfaces") {
+            for item in value_items(ifaces) {
+                let name = item
+                    .get("interfaceName")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or_default();
+                if name.is_empty() || is_virtual_interface(name) {
+                    continue;
+                }
+                let bytes_received = item
+                    .get("bytesReceived")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let bytes_sent = item.get("bytesSent").and_then(|v| v.as_u64()).unwrap_or(0);
+                let packets_received = item
+                    .get("packetsReceived")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let packets_sent = item
+                    .get("packetsSent")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if bytes_received == 0
+                    && bytes_sent == 0
+                    && packets_received == 0
+                    && packets_sent == 0
+                {
+                    continue;
+                }
+                net.total_bytes_received = net.total_bytes_received.saturating_add(bytes_received);
+                net.total_bytes_sent = net.total_bytes_sent.saturating_add(bytes_sent);
+                net.total_packets_received =
+                    net.total_packets_received.saturating_add(packets_received);
+                net.total_packets_sent = net.total_packets_sent.saturating_add(packets_sent);
+                net.interfaces.push(NetworkInterfaceMetrics {
+                    interface_name: name.to_string(),
+                    bytes_received,
+                    bytes_sent,
+                    packets_received,
+                    packets_sent,
+                    errors_in: item.get("errorsIn").and_then(|v| v.as_u64()).unwrap_or(0),
+                    errors_out: item.get("errorsOut").and_then(|v| v.as_u64()).unwrap_or(0),
+                    drops_in: item.get("dropsIn").and_then(|v| v.as_u64()).unwrap_or(0),
+                    drops_out: item.get("dropsOut").and_then(|v| v.as_u64()).unwrap_or(0),
+                });
+            }
+        }
+        Some(net)
+    });
+    let num_processes = val
+        .get("totalProcessCount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(processes.len() as u64);
     let host_metrics = Some(HostMetrics {
         platform: val
             .get("platform")
@@ -612,7 +893,7 @@ pub fn parse_windows_cim_snapshot(
             .unwrap_or_default(),
         virtualization_system: String::new(),
         virtualization_role: String::new(),
-        num_processes: processes.len() as u64,
+        num_processes,
     });
     Some((
         hostname,
@@ -620,7 +901,7 @@ pub fn parse_windows_cim_snapshot(
             cpu_metrics,
             memory_metrics,
             disk_metrics,
-            network_metrics: None,
+            network_metrics,
             load_metrics: None,
             host_metrics,
         },

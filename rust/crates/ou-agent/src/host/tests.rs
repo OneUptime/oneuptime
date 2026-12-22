@@ -1377,3 +1377,209 @@ fn non_linux_host_id_and_macos_boottime_parsers_extract_stable_identity() -> Tes
     assert_eq!(zero_metrics.host_metrics.ok_or("host_metrics")?.host_id, "");
     Ok(())
 }
+
+/// Regression tests for `#16624` (`R3-T8-15`):
+/// 1. Windows PowerShell script captures full `Win32_Process` `CommandLine` + per-PID CPU%
+///    without premature `-First 200` truncation, plus `Get-NetAdapterStatistics` & socket counts.
+/// 2. macOS, FreeBSD, and OpenBSD `netstat -ibn` & `netstat -an` parsers populate `NetworkMetrics`.
+/// 3. FreeBSD/OpenBSD `BsdCpuDeltaTracker` computes interval CPU utilization deltas rather than
+///    lifetime since-boot averages.
+#[test]
+fn non_linux_portability_windows_processes_network_and_bsd_cpu_deltas() -> TestResult {
+    // 1. Windows script invariants: real CommandLine, real CPU%, no premature -First 200 truncation,
+    //    and Windows network metrics collection.
+    assert!(WINDOWS_METRICS_PS_SCRIPT.contains("Win32_Process"));
+    assert!(WINDOWS_METRICS_PS_SCRIPT.contains("CommandLine"));
+    assert!(WINDOWS_METRICS_PS_SCRIPT.contains("Win32_PerfFormattedData_PerfProc_Process"));
+    assert!(!WINDOWS_METRICS_PS_SCRIPT.contains("Select-Object -First 200"));
+    assert!(WINDOWS_METRICS_PS_SCRIPT.contains("Get-NetAdapterStatistics"));
+    assert!(WINDOWS_METRICS_PS_SCRIPT.contains("Get-NetTCPConnection"));
+    assert!(WINDOWS_METRICS_PS_SCRIPT.contains("Get-NetUDPEndpoint"));
+
+    // Snapshot with 205 processes (watched process at index 204 with real CommandLine & CPU%) + network.
+    let mut proc_items = Vec::with_capacity(205);
+    for idx in 1..=204 {
+        proc_items.push(serde_json::json!({
+            "pid": idx,
+            "name": format!("svchost-{idx}.exe"),
+            "command": format!(r"C:\Windows\System32\svchost.exe -k grp{idx}"),
+            "memoryBytes": 1024_u64 * (205 - idx as u64),
+            "threads": 4,
+            "cpuPercent": 0.2
+        }));
+    }
+    proc_items.push(serde_json::json!({
+        "pid": 9001,
+        "name": "postgres.exe",
+        "command": r"C:\Program Files\PostgreSQL\16\bin\postgres.exe -D C:\pgdata",
+        "memoryBytes": 1024,
+        "threads": 12,
+        "cpuPercent": 17.5
+    }));
+    let snapshot = serde_json::json!({
+        "hostname": "win-db-01",
+        "platform": "windows",
+        "platformVersion": "10.0.20348",
+        "kernelVersion": "20348",
+        "uptimeSeconds": 900,
+        "totalProcessCount": 205,
+        "cpu": { "percentUsed": 22.0, "cores": 8 },
+        "memory": { "total": 16_000_000_000_u64, "free": 8_000_000_000_u64 },
+        "disks": [],
+        "network": {
+            "interfaces": [
+                {
+                    "interfaceName": "Ethernet0",
+                    "bytesReceived": 100_000_u64,
+                    "bytesSent": 50_000_u64,
+                    "packetsReceived": 900_u64,
+                    "packetsSent": 450_u64,
+                    "errorsIn": 1_u64,
+                    "errorsOut": 2_u64,
+                    "dropsIn": 3_u64,
+                    "dropsOut": 4_u64
+                },
+                {
+                    "interfaceName": "lo0",
+                    "bytesReceived": 999_999_u64,
+                    "bytesSent": 999_999_u64,
+                    "packetsReceived": 500_u64,
+                    "packetsSent": 500_u64
+                },
+                {
+                    "interfaceName": "Ethernet1",
+                    "bytesReceived": 0_u64,
+                    "bytesSent": 0_u64,
+                    "packetsReceived": 0_u64,
+                    "packetsSent": 0_u64
+                }
+            ],
+            "connectionsEstablished": 18,
+            "connectionsListen": 7,
+            "connectionsTotal": 42
+        },
+        "processes": proc_items
+    })
+    .to_string();
+
+    let (host, metrics, procs) =
+        parse_windows_cim_snapshot(&snapshot).ok_or("expected windows snapshot")?;
+    assert_eq!(host, "win-db-01");
+    assert_eq!(
+        metrics.host_metrics.as_ref().map(|h| h.num_processes),
+        Some(205)
+    );
+    assert_eq!(procs.len(), 205);
+    let watched = normalize_watched_processes(&WatchedProcesses {
+        names: Vec::new(),
+        commands: vec![r"C:\Program Files\PostgreSQL\16\bin\postgres.exe -D C:\pgdata".to_string()],
+        pids: Vec::new(),
+    });
+    let selected = select_top_and_watched_processes(procs, Some(&watched), MAX_REPORTED_PROCESSES);
+    let pg = selected
+        .iter()
+        .find(|p| p.pid == 9001)
+        .ok_or("watched process beyond index 200 must be retained by CommandLine match")?;
+    assert!(pg.command.contains(r"-D C:\pgdata"));
+    assert!((pg.cpu_percent - 17.5).abs() < 1e-6);
+
+    let win_net = metrics.network_metrics.ok_or("windows network_metrics")?;
+    assert_eq!(win_net.interfaces.len(), 1);
+    assert_eq!(win_net.interfaces[0].interface_name, "Ethernet0");
+    assert_eq!(win_net.total_bytes_received, 100_000);
+    assert_eq!(win_net.total_bytes_sent, 50_000);
+    assert_eq!(win_net.interfaces[0].errors_in, 1);
+    assert_eq!(win_net.interfaces[0].drops_out, 4);
+    assert_eq!(win_net.connections_established, 18);
+    assert_eq!(win_net.connections_listen, 7);
+    assert_eq!(win_net.connections_total, 42);
+
+    // 2. macOS `netstat -ibn` (includes blank Address row, IPv4 alias row, virtual lo0, idle en1*).
+    let macos_netstat = "\
+Name  Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
+lo0   16384 <Link#1>                        12345     0    1000000    12345     0    1000000     0
+en0   1500  <Link#6>      aa:bb:cc:dd:ee:ff 50000     2   40000000    40000     1   20000000     0
+en0   1500  192.168.1     192.168.1.10      49000     -   39000000    39000     -   19000000     -
+en1*  1500  <Link#7>      11:22:33:44:55:66     0     0          0        0     0          0     0
+utun0 1380  <Link#12>                         300     0      24000      200     0      16000     0
+";
+    let mac_net = parse_bsd_netstat_interfaces(macos_netstat);
+    assert_eq!(mac_net.interfaces.len(), 2);
+    assert_eq!(mac_net.interfaces[0].interface_name, "en0");
+    assert_eq!(mac_net.interfaces[0].bytes_received, 40_000_000);
+    assert_eq!(mac_net.interfaces[0].bytes_sent, 20_000_000);
+    assert_eq!(mac_net.interfaces[0].errors_in, 2);
+    assert_eq!(mac_net.interfaces[0].errors_out, 1);
+    assert_eq!(mac_net.interfaces[1].interface_name, "utun0");
+    assert_eq!(mac_net.interfaces[1].bytes_received, 24_000);
+    assert_eq!(mac_net.total_bytes_received, 40_024_000);
+    assert_eq!(mac_net.total_bytes_sent, 20_016_000);
+
+    // FreeBSD `netstat -ibn` (includes Idrop and Drop columns).
+    let freebsd_netstat = "\
+Name    Mtu Network       Address              Ipkts Ierrs Idrop     Ibytes    Opkts Oerrs     Obytes  Coll  Drop
+vtnet0 1500 <Link#1>      52:54:00:12:34:56     1000     3     4     500000      800     1     250000     0     2
+lo0   16384 <Link#2>                             500     0     0      50000      500     0      50000     0     0
+";
+    let fbsd_net = parse_bsd_netstat_interfaces(freebsd_netstat);
+    assert_eq!(fbsd_net.interfaces.len(), 1);
+    assert_eq!(fbsd_net.interfaces[0].interface_name, "vtnet0");
+    assert_eq!(fbsd_net.interfaces[0].drops_in, 4);
+    assert_eq!(fbsd_net.interfaces[0].drops_out, 2);
+    assert_eq!(fbsd_net.total_packets_received, 1000);
+
+    // `netstat -an` socket summary across tcp4/tcp6/udp4/udp6.
+    let netstat_an = "\
+Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
+tcp4       0      0  10.0.0.5.443           10.0.0.9.51234         ESTABLISHED
+tcp6       0      0  *.8080                 *.*                    LISTEN
+tcp4       0      0  127.0.0.1.5432         *.*                    LISTEN
+tcp4       0      0  10.0.0.5.54321         10.0.0.8.443           TIME_WAIT
+udp4       0      0  *.53                   *.*
+udp6       0      0  *.123                  *.*
+";
+    assert_eq!(parse_bsd_netstat_sockets(netstat_an), (6, 1, 2));
+
+    // 3. FreeBSD & OpenBSD delta `kern.cp_time` CPU tracking.
+    let tracker = BsdCpuDeltaTracker::new();
+    // Lifetime cumulative ticks: 10% busy since boot (1000 busy / 10000 total).
+    let first = tracker
+        .sample("700 100 150 50 9000", 4)
+        .ok_or("first bsd sample")?;
+    assert!((first.percent_used - 10.0).abs() < 1e-6);
+    // Next 30s tick: CPU spiked to 80% busy (delta: user+600, nice+0, sys+150, intr+50, idle+200 -> 800/1000).
+    let second = tracker
+        .sample("1300 100 300 100 9200", 4)
+        .ok_or("second bsd sample")?;
+    assert!(
+        (second.percent_used - 80.0).abs() < 1e-6,
+        "expected 80% interval delta, got {}",
+        second.percent_used
+    );
+    assert!((second.time_user_percent - 60.0).abs() < 1e-6);
+    assert!((second.time_system_percent - 15.0).abs() < 1e-6);
+    assert!((second.time_irq_percent - 5.0).abs() < 1e-6);
+    assert!((second.time_idle_percent - 20.0).abs() < 1e-6);
+
+    // OpenBSD 6-column format (`user,nice,sys,spin,intr,idle`) folds spin into sys.
+    let obsd_tracker = BsdCpuDeltaTracker::new();
+    let _ = obsd_tracker.sample("100,0,50,10,5,835", 2);
+    let obsd_delta = obsd_tracker
+        .sample("150,10,70,20,10,840", 2)
+        .ok_or("openbsd delta")?;
+    // Delta: user=50, nice=10, sys=(20+10)=30, intr=5, idle=5 -> total=100 -> 95% busy!
+    assert!((obsd_delta.percent_used - 95.0).abs() < 1e-6);
+    assert!((obsd_delta.time_system_percent - 30.0).abs() < 1e-6);
+
+    // Counter reset (non-monotonic) falls back cleanly instead of panicking or returning garbage.
+    let after_reset = obsd_tracker
+        .sample("25,0,25,0,0,50", 2)
+        .ok_or("reset fallback")?;
+    assert!((after_reset.percent_used - 50.0).abs() < 1e-6);
+
+    // Zero delta returns None from `bsd_cpu_metrics_from_delta`.
+    let ticks = parse_bsd_cp_time_ticks("100 0 50 0 850").ok_or("ticks")?;
+    assert!(bsd_cpu_metrics_from_delta(ticks, ticks, 2).is_none());
+    Ok(())
+}
