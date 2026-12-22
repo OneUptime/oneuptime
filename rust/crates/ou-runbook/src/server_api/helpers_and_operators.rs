@@ -23,6 +23,7 @@ use flate2::read::MultiGzDecoder;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{DbError, InteractionProps, UserType};
+use ou_db_pg::{AuditEvent, AuditUpdate};
 use ou_security::RateLimitGranularity;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
@@ -1147,7 +1148,23 @@ pub(super) async fn authorize_webhook_key_route(
     let runbook = loaded
         .filter(|rb| rb.project_id == principal.project_id)
         .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Runbook not found."))?;
-    if !principal.can_manage_webhook {
+    // Enforce per-record label, owner, block, column-update, and run-reachability RBAC
+    // matching Node's `RunbookTriggerAccess.assertMayManageWebhook` when backed by PostgreSQL.
+    if let (Some(records), Some(props)) = (&state.linked_records, &principal.props) {
+        match records
+            .check_may_manage_webhook(principal.project_id, runbook.id, props)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(json_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    RUNBOOK_WEBHOOK_URL_REFUSED_MESSAGE,
+                ));
+            }
+            Err(refused) => return Err(refusal_of(&refused)),
+        }
+    } else if !principal.can_manage_webhook {
         return Err(json_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             RUNBOOK_WEBHOOK_URL_REFUSED_MESSAGE,
@@ -1215,6 +1232,67 @@ pub(super) async fn handle_read_webhook_secret(
     }))
 }
 
+/// Records a runbook webhook secret rotation in the project's AuditLog (Node's
+/// `RunbookWebhookAPI.resetSecretKey` -> `AuditLogService.recordUpdate` with
+/// `includeColumns: ["webhookSecretKey"]`). Uses distinct redacted markers so the audit
+/// entry records that the secret changed without placing plaintext keys in audit payloads.
+async fn record_webhook_secret_reset_audit(
+    state: &RunbookServerState,
+    principal: &OperatorPrincipal,
+    runbook: &crate::engine::Runbook,
+    had_secret_before: bool,
+) {
+    let Some(audit_emitter) = state.audit_emitter() else {
+        return;
+    };
+    let (user_id, actor_type, actor_id, api_key_name, mcp_client_name, workflow_name) =
+        if let Some(ref props) = principal.props {
+            let (actor_type, actor_id) = props.actor_attribution();
+            (
+                props.user_id.clone(),
+                actor_type.to_string(),
+                actor_id,
+                props.api_key_name.clone(),
+                props.mcp_client_name.clone(),
+                props.workflow_name.clone(),
+            )
+        } else {
+            let uid = principal.person_id.map(|id| id.to_string());
+            (uid.clone(), "User".to_string(), uid, None, None, None)
+        };
+    let before_secret = if had_secret_before {
+        Value::String("[REDACTED:previous]".to_string())
+    } else {
+        Value::Null
+    };
+    let after_secret = Value::String("[REDACTED:rotated]".to_string());
+    audit_emitter
+        .record_update(AuditUpdate {
+            event: AuditEvent {
+                table_name: "Runbook".to_string(),
+                operation: "update".to_string(),
+                record_id: runbook.id.to_string(),
+                tenant_id: Some(principal.project_id.to_string()),
+                user_id,
+                actor_type,
+                actor_id,
+                api_key_name,
+                mcp_client_name,
+                workflow_name,
+            },
+            before: Map::from_iter([
+                ("name".to_string(), Value::String(runbook.name.clone())),
+                ("webhookSecretKey".to_string(), before_secret),
+            ]),
+            after: Map::from_iter([
+                ("name".to_string(), Value::String(runbook.name.clone())),
+                ("webhookSecretKey".to_string(), after_secret),
+            ]),
+            include_columns: vec!["webhookSecretKey".to_string()],
+        })
+        .await;
+}
+
 pub(super) async fn handle_reset_webhook_secret(
     State(state): State<Arc<RunbookServerState>>,
     Path(runbook_id_str): Path<String>,
@@ -1225,6 +1303,10 @@ pub(super) async fn handle_reset_webhook_secret(
         Ok(found) => found,
         Err(r) => return r,
     };
+    let had_secret_before = rb
+        .webhook_secret_key
+        .as_deref()
+        .is_some_and(|key| !key.is_empty());
     let new_key = generate_webhook_secret_key();
     if let Some(ref store) = state.pg_store {
         match store
@@ -1255,7 +1337,10 @@ pub(super) async fn handle_reset_webhook_secret(
         Some(principal.user_id),
         Utc::now(),
     ) {
-        Ok(key) => no_store_json(json!({ "secretKey": key })),
+        Ok(key) => {
+            record_webhook_secret_reset_audit(&state, &principal, &rb, had_secret_before).await;
+            no_store_json(json!({ "secretKey": key }))
+        }
         Err(err) => map_engine_error(err),
     }
 }

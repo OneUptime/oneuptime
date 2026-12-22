@@ -32,6 +32,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
 use ou_crypto::timing_safe_equal;
+use ou_db_pg::AuditEmitter;
 use ou_runtime::log_level::{RaisedLogLevel, RAISED_LOG_LEVEL_KEY_PREFIX};
 use ou_security::{
     count_rate_limit_refusal, count_rate_limit_unavailable, seconds_until_window_end,
@@ -569,6 +570,8 @@ pub struct RunbookServerState {
     /// The redaction a model is shown text with (`ToolResultSerializer.redact`), the last pass
     /// over an AI job's stored text (`crate::ai_output`): the server hands it over at start-up.
     pub(super) ai_job_text_redactor: RwLock<Option<AiJobTextRedactor>>,
+    /// Optional audit log emitter recording webhook secret rotations (`AuditLogService.recordUpdate`).
+    pub(super) audit_emitter: RwLock<Option<Arc<dyn AuditEmitter>>>,
 }
 
 /// What a Database Agent's Data Observability conversation is answered with (#11148, Node's
@@ -598,6 +601,7 @@ impl std::fmt::Debug for RunbookServerState {
             .field("has_rate_limit_store", &self.rate_limit_store.is_some())
             .field("rate_limit_prefix", &self.rate_limit_prefix)
             .field("has_raised_log_levels", &self.raised_log_levels.is_some())
+            .field("has_audit_emitter", &self.has_audit_emitter())
             .finish_non_exhaustive()
     }
 }
@@ -633,7 +637,29 @@ impl RunbookServerState {
             rate_limit_prefix: "runbook:".to_string(),
             data_observability: RwLock::new(None),
             ai_job_text_redactor: RwLock::new(None),
+            audit_emitter: RwLock::new(None),
         }
+    }
+
+    /// Attaches an [`AuditEmitter`] so webhook secret rotations are recorded in the project's
+    /// audit log (Node's `AuditLogService.recordUpdate`).
+    pub fn with_audit_emitter(self, emitter: Arc<dyn AuditEmitter>) -> Self {
+        *self.audit_emitter.write() = Some(emitter);
+        self
+    }
+
+    /// Sets the [`AuditEmitter`] recording webhook secret rotations after construction.
+    pub fn set_audit_emitter(&self, emitter: Arc<dyn AuditEmitter>) {
+        *self.audit_emitter.write() = Some(emitter);
+    }
+
+    /// Returns whether an [`AuditEmitter`] is wired on this runbook server state.
+    pub fn has_audit_emitter(&self) -> bool {
+        self.audit_emitter.read().is_some()
+    }
+
+    pub(super) fn audit_emitter(&self) -> Option<Arc<dyn AuditEmitter>> {
+        self.audit_emitter.read().clone()
     }
 
     /// Counts the different wrong Runner keys each client sends in `limit` (the counter every
