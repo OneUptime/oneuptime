@@ -5,14 +5,24 @@
 //! filters met (`isMonitorInstanceCriteriaFiltersMet`) and the root cause
 //! (`processMonitorStep` on a step holding that criteria alone).
 
+use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
 use ou_monitor::criteria::{
     convert_to_number, format_milliseconds, js_number, judge_certificate_filter, judge_criteria,
-    judge_step, redact_destination, JudgedMonitor, NotJudged, REQUEST_MONITOR_TYPES,
-    SSL_CERTIFICATE,
+    judge_step, judge_step_async, redact_destination, AsyncJudgeContext, JudgedMonitor, NotJudged,
+    REQUEST_MONITOR_TYPES, SSL_CERTIFICATE,
+};
+use ou_monitor::history::{
+    MonitorSeriesReader, MonitorStepSeriesScope, SeriesSample, WindowAggregate,
+};
+use ou_monitor::monitor_metrics::MonitorMetricPoint;
+use ou_monitor::probe_agreement::{
+    check_probe_agreement, criteria_hash_of_step, AssignedProbeRow, CompactProbeVerdict,
+    InMemoryProbeVerdictStore, ProbeAgreementInput, ProbeVerdictStore,
 };
 use serde_json::{json, Map, Value};
 use std::error::Error;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -453,5 +463,427 @@ fn judges_edge_values_as_node_does() -> TestResult {
             ))
         );
     }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FailingSeriesReader;
+
+#[async_trait]
+impl MonitorSeriesReader for FailingSeriesReader {
+    async fn read_window_aggregate(
+        &self,
+        _project_id: Uuid,
+        _monitor_id: Uuid,
+        _metric_name: &str,
+        _window_start: DateTime<Utc>,
+        _window_end: DateTime<Utc>,
+        _step_scope: Option<&MonitorStepSeriesScope>,
+        _percentile: Option<f64>,
+        _extra_attributes: &[(String, String)],
+    ) -> Result<WindowAggregate, String> {
+        Err("simulated ClickHouse aggregate timeout".to_string())
+    }
+
+    async fn read_window_samples(
+        &self,
+        _project_id: Uuid,
+        _monitor_id: Uuid,
+        _metric_name: &str,
+        _window_start: DateTime<Utc>,
+        _window_end: DateTime<Utc>,
+        _step_scope: Option<&MonitorStepSeriesScope>,
+        _extra_attributes: &[(String, String)],
+    ) -> Result<Vec<SeriesSample>, String> {
+        Err("simulated ClickHouse samples connection reset".to_string())
+    }
+
+    async fn record_match_history(
+        &self,
+        _project_id: Uuid,
+        _monitor_id: Uuid,
+        _probe_id: Option<Uuid>,
+        _step_id: Option<&str>,
+        _checks: &[(String, bool, DateTime<Utc>)],
+    ) -> Result<(), String> {
+        Err("simulated ClickHouse match-history write failure".to_string())
+    }
+
+    async fn write_monitor_metrics(&self, _points: &[MonitorMetricPoint]) -> Result<(), String> {
+        Err("simulated ClickHouse metric write failure".to_string())
+    }
+}
+
+#[tokio::test]
+async fn failing_series_reader_over_time_and_match_history_degrade_safely_without_panicking(
+) -> TestResult {
+    let now = node_ran_at()?;
+    let reader = FailingSeriesReader;
+    let project_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    let probe_id = Uuid::new_v4();
+
+    // 1. Over-time Average filter when ClickHouse aggregate query fails -> must NOT false-alert.
+    let mut avg_step = default_step("Website")?;
+    avg_step.insert(
+        "monitorCriteria".to_string(),
+        json!({
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "c-overtime-avg",
+                        "name": "High Avg Latency",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "Response Time (in ms)",
+                            "filterType": "Greater Than",
+                            "value": 500,
+                            "evaluateOverTime": true,
+                            "evaluateOverTimeOptions": {
+                                "timeValueInMinutes": 15,
+                                "evaluateOverTimeType": "Average"
+                            }
+                        }]
+                    }
+                }]
+            }
+        }),
+    );
+    let steps_wrapper = json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": avg_step }] }
+    });
+    let ctx = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: "Website",
+            now,
+        },
+        project_id,
+        monitor_id,
+        probe_id: Some(probe_id),
+        monitoring_interval: Some("* * * * *"),
+        monitor_steps: &steps_wrapper,
+        keep_response_content: true,
+        series_reader: Some(&reader),
+        criteria_in_effect: None,
+        receiving_coverage: None,
+    };
+    let (avg_verdict, avg_summary) = judge_step_async(
+        &ctx,
+        &avg_step,
+        &json!({ "isOnline": true, "responseTimeInMs": 900.0 }),
+    )
+    .await?;
+    assert!(
+        avg_verdict.first_met.is_none(),
+        "failing ClickHouse aggregate must not false-alert: {avg_verdict:?}"
+    );
+    assert_eq!(avg_summary.criteria_results.len(), 1);
+    assert!(!avg_summary.criteria_results[0].met);
+
+    // 2. Change-over-time filter when ClickHouse fails -> must NOT false-alert or panic.
+    let mut change_step = default_step("Website")?;
+    change_step.insert(
+        "monitorCriteria".to_string(),
+        json!({
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "c-change-over-time",
+                        "name": "Latency Spike",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "Response Time (in ms)",
+                            "filterType": "Increased By Percent",
+                            "value": 50,
+                            "evaluateOverTime": true,
+                            "evaluateOverTimeOptions": {
+                                "timeValueInMinutes": 15,
+                                "evaluateOverTimeType": "Average",
+                                "baselinePeriod": "PreviousPeriod"
+                            }
+                        }]
+                    }
+                }]
+            }
+        }),
+    );
+    let (change_verdict, change_summary) = judge_step_async(
+        &ctx,
+        &change_step,
+        &json!({ "isOnline": true, "responseTimeInMs": 1200.0 }),
+    )
+    .await?;
+    assert!(
+        change_verdict.first_met.is_none(),
+        "failing ClickHouse change-over-time must not false-alert: {change_verdict:?}"
+    );
+    assert_eq!(change_summary.criteria_results.len(), 1);
+    assert!(!change_summary.criteria_results[0].met);
+
+    // 3. Match-history ("For The Last") filter when both sample read & history write fail.
+    let mut history_step = default_step("Website")?;
+    history_step.insert(
+        "monitorCriteria".to_string(),
+        json!({
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "c-for-last",
+                        "name": "Sustained Offline",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "Is Online",
+                            "filterType": "False",
+                            "evaluateOverTime": true,
+                            "evaluateOverTimeOptions": {
+                                "timeValueInMinutes": 10,
+                                "evaluateOverTimeType": "All Values"
+                            }
+                        }]
+                    }
+                }]
+            }
+        }),
+    );
+    let (hist_verdict, hist_summary) = judge_step_async(
+        &ctx,
+        &history_step,
+        &json!({ "isOnline": false, "responseTimeInMs": 0.0 }),
+    )
+    .await?;
+    assert!(
+        hist_verdict.first_met.is_none(),
+        "failing ClickHouse window samples must not false-alert on All Values: {hist_verdict:?}"
+    );
+    assert_eq!(hist_summary.criteria_results.len(), 1);
+    assert!(!hist_summary.criteria_results[0].met);
+
+    assert!(reader.write_monitor_metrics(&[]).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_criteria_invalid_regex_bad_js_and_corrupted_probe_logs_fail_safely() -> TestResult
+{
+    let now = node_ran_at()?;
+    let monitor = JudgedMonitor {
+        monitor_type: "API",
+        now,
+    };
+
+    // 1. Invalid regex in Response Body filter must not panic and must not match.
+    let mut bad_regex_step = default_step("API")?;
+    bad_regex_step.insert(
+        "monitorCriteria".to_string(),
+        json!({
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "c-bad-regex",
+                        "name": "Bad Regex",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "Response Body",
+                            "filterType": "Matches Regex",
+                            "value": "[unclosed-group("
+                        }]
+                    }
+                }]
+            }
+        }),
+    );
+    let rx_verdict = judge_step(
+        monitor,
+        &bad_regex_step,
+        &json!({ "isOnline": true, "responseBody": "hello" }),
+    )?;
+    assert!(rx_verdict.first_met.is_none());
+
+    // 2. JavaScript expression with runtime exception & syntax error: sync `judge_step` returns
+    //    NotJudged, and async `judge_step_async` evaluates in sandbox and fails cleanly.
+    let project_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    for expr in ["(() => { throw new Error('boom'); })()", "@@@ syntax error"] {
+        let mut js_step = default_step("API")?;
+        js_step.insert(
+            "monitorCriteria".to_string(),
+            json!({
+                "_type": "MonitorCriteria",
+                "value": {
+                    "monitorCriteriaInstanceArray": [{
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                            "id": "c-bad-js",
+                            "name": "Bad JS",
+                            "filterCondition": "All",
+                            "filters": [{
+                                "checkOn": "JavaScript Expression",
+                                "filterType": "Evaluates To True",
+                                "value": expr
+                            }]
+                        }
+                    }]
+                }
+            }),
+        );
+        assert!(matches!(
+            judge_step(
+                monitor,
+                &js_step,
+                &json!({ "isOnline": true, "responseCode": 200 }),
+            ),
+            Err(NotJudged { .. })
+        ));
+        let steps_wrapper = json!({
+            "_type": "MonitorSteps",
+            "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": js_step }] }
+        });
+        let async_ctx = AsyncJudgeContext {
+            monitor,
+            project_id,
+            monitor_id,
+            probe_id: None,
+            monitoring_interval: Some("* * * * *"),
+            monitor_steps: &steps_wrapper,
+            keep_response_content: true,
+            series_reader: None,
+            criteria_in_effect: None,
+            receiving_coverage: None,
+        };
+        let (js_verdict, _) = judge_step_async(
+            &async_ctx,
+            &js_step,
+            &json!({ "isOnline": true, "responseCode": 200 }),
+        )
+        .await?;
+        assert!(
+            js_verdict.first_met.is_none(),
+            "bad JS expression {expr:?} must not match"
+        );
+    }
+
+    // 3. Unknown checkOn degrades cleanly to non-matching rather than panicking or false-alerting.
+    let mut unknown_step = default_step("API")?;
+    unknown_step.insert(
+        "monitorCriteria".to_string(),
+        json!({
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "c-unknown",
+                        "name": "Unknown",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "Totally Unknown Metric Check",
+                            "filterType": "Greater Than",
+                            "value": 1
+                        }]
+                    }
+                }]
+            }
+        }),
+    );
+    let unknown_verdict = judge_step(monitor, &unknown_step, &json!({ "isOnline": true }))?;
+    assert!(
+        unknown_verdict.first_met.is_none(),
+        "unknown checkOn must not false-match: {unknown_verdict:?}"
+    );
+
+    // 4. Probe agreement with stale/mismatched criteria_hash cache and malformed peer logs.
+    let mut agree_step = default_step("Website")?;
+    agree_step.insert("id".to_string(), json!("step-1"));
+    agree_step.insert(
+        "monitorCriteria".to_string(),
+        json!({
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "c-down",
+                        "name": "Down",
+                        "changeMonitorStatus": true,
+                        "monitorStatusId": "offline",
+                        "filterCondition": "All",
+                        "filters": [{ "checkOn": "Is Online", "filterType": "False" }]
+                    }
+                }]
+            }
+        }),
+    );
+    let monitor_id = Uuid::new_v4();
+    let probe_a = Uuid::new_v4();
+    let probe_b = Uuid::new_v4();
+    let store = InMemoryProbeVerdictStore::new();
+    let real_hash = criteria_hash_of_step(&agree_step);
+    store
+        .set_verdicts(&[CompactProbeVerdict {
+            probe_id: probe_b.to_string().to_ascii_lowercase(),
+            monitor_id: monitor_id.to_string().to_ascii_lowercase(),
+            step_id: "step-1".to_string(),
+            criteria_hash: format!("{real_hash}-stale-mismatch"),
+            has_result: true,
+            criteria_met_id: Some("c-down".to_string()),
+            status_criteria_id: Some("c-down".to_string()),
+            root_cause: Some("cached stale".to_string()),
+            status_root_cause: Some("cached stale".to_string()),
+            checked_at: now.timestamp_millis(),
+        }])
+        .await;
+    let current_verdict = judge_step(
+        JudgedMonitor {
+            monitor_type: "Website",
+            now,
+        },
+        &agree_step,
+        &json!({ "isOnline": false }),
+    )?;
+    let probes = vec![
+        AssignedProbeRow {
+            probe_id: probe_a,
+            probe_name: "Probe A".to_string(),
+            is_enabled: true,
+            connection_status: Some("connected".to_string()),
+            last_monitoring_log: None,
+        },
+        AssignedProbeRow {
+            probe_id: probe_b,
+            probe_name: "Probe B".to_string(),
+            is_enabled: true,
+            connection_status: Some("connected".to_string()),
+            // Malformed non-object log entry must be ignored cleanly rather than panicking.
+            last_monitoring_log: Some(json!({ "step-1": "corrupted-not-an-object" })),
+        },
+    ];
+    let agreement = check_probe_agreement(
+        &ProbeAgreementInput {
+            monitor_id,
+            monitor_type: "Website",
+            minimum_probe_agreement: Some(2),
+            step: &agree_step,
+            reporting_probe_id: probe_a,
+            current_verdict: &current_verdict,
+            assigned_probes: &probes,
+            now,
+        },
+        Some(&store),
+    )
+    .await;
+    assert!(
+        !agreement.has_agreement,
+        "mismatched hash cache + corrupted peer log must not reach agreement: {agreement:?}"
+    );
+    assert_eq!(agreement.agreement_count, 1);
     Ok(())
 }

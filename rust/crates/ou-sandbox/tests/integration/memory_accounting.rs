@@ -5,6 +5,7 @@
 use ou_sandbox::js::regexp::JsRegExp;
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::json;
+use std::sync::Arc;
 
 async fn run(code: &str) -> SandboxResult {
     SandboxRunner::new()
@@ -400,5 +401,143 @@ async fn string_replace_all_and_concat_and_buffer_concat_check_before_allocate()
     assert!(
         ran_out_of_memory(&encoded),
         "expected TextEncoder.encode / Buffer.from to fail with memory limit: {encoded:?}"
+    );
+}
+
+#[tokio::test]
+async fn adversarial_array_buffer_typed_array_and_dataview_enforce_memory_caps() {
+    let opts = || SandboxOptions {
+        script_timeout_ms: 5_000,
+        memory_limit_bytes: 4 * 1024 * 1024,
+        ..SandboxOptions::default()
+    };
+
+    // Cumulative ArrayBuffer allocations in a loop must trip MemoryLimitExceeded (R2-T8-06 / R2-T8-16).
+    let ab_loop = SandboxRunner::new()
+        .run_code(
+            "const bufs = []; for (let i = 0; i < 16; i++) bufs.push(new ArrayBuffer(512 * 1024)); return bufs.length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&ab_loop),
+        "expected cumulative ArrayBuffer loop to hit memory limit: {ab_loop:?}"
+    );
+    assert!(
+        ab_loop.peak_memory_bytes <= 5 * 1024 * 1024,
+        "peak memory must stay bounded near 4 MiB limit, got {}",
+        ab_loop.peak_memory_bytes
+    );
+
+    // Cumulative TypedArray (Float64Array = 8 bytes/element) allocations must trip MemoryLimitExceeded.
+    let ta_loop = SandboxRunner::new()
+        .run_code(
+            "const arrs = []; for (let i = 0; i < 16; i++) arrs.push(new Float64Array(64 * 1024)); return arrs.length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&ta_loop),
+        "expected cumulative Float64Array loop to hit memory limit: {ta_loop:?}"
+    );
+
+    // ArrayBuffer.prototype.slice copies bytes and must be charged against the memory cap.
+    let ab_slice = SandboxRunner::new()
+        .run_code(
+            "const base = new ArrayBuffer(1024 * 1024); const copies = []; for (let i = 0; i < 10; i++) copies.push(base.slice(0)); return copies.length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&ab_slice),
+        "expected ArrayBuffer.slice loop to hit memory limit: {ab_slice:?}"
+    );
+
+    // DataView sharing an existing ArrayBuffer does NOT double-charge, while new backing buffers do.
+    let dv_shared = SandboxRunner::new()
+        .run_code(
+            "const ab = new ArrayBuffer(512 * 1024); const views = []; for (let i = 0; i < 100; i++) { const dv = new DataView(ab); dv.setUint32(0, i); views.push(dv.getUint32(0)); } return views[views.length - 1];",
+            opts(),
+        )
+        .await;
+    assert_eq!(dv_shared.return_value, serde_json::json!(99));
+    assert!(
+        dv_shared.peak_memory_bytes >= 512 * 1024,
+        "backing ArrayBuffer must be recorded in peak_memory_bytes: {dv_shared:?}"
+    );
+}
+
+#[tokio::test]
+async fn adversarial_map_set_weakmap_nested_cycles_and_overwrites_and_fuel() {
+    // 1. Overwriting the same Map key repeatedly must NOT leak memory past the cap.
+    let overwrite = SandboxRunner::new()
+        .run_code(
+            "const m = new Map(); for (let i = 0; i < 2000; i++) m.set('same', i); return m.get('same');",
+            SandboxOptions {
+                script_timeout_ms: 5_000,
+                memory_limit_bytes: 256 * 1024,
+                fuel_limit: 2_000_000,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert_eq!(overwrite.return_value, serde_json::json!(1999));
+    assert!(overwrite.script_error.is_none());
+
+    // 2. Deeply nested cyclic graph combining Map, Set, WeakMap, WeakSet, Object, Array, and
+    //    closures holding large binary buffers must break all cycles on exit and leave zero bytes.
+    let host = Arc::new(ou_sandbox::HostRuntime::new(
+        5_000,
+        2_000_000,
+        8 * 1024 * 1024,
+        ou_http_kit::SsrfPolicy::default(),
+        None,
+        None,
+    ));
+    let cycle_res = ou_sandbox::js::execute_js(
+        "const m = new Map(); const s = new Set(); const wm = new WeakMap(); const ws = new WeakSet();\n\
+         const obj = { map: m, set: s, buf: new Uint8Array(512 * 1024) };\n\
+         const arr = [obj, m, s, new ArrayBuffer(512 * 1024)];\n\
+         obj.arr = arr; obj.fn = () => [obj, m, s, arr];\n\
+         m.set(obj, arr); m.set('self', m); m.set('set', s);\n\
+         s.add(s); s.add(m); s.add(obj); s.add(arr);\n\
+         wm.set(obj, m); wm.set(arr, s); ws.add(obj); ws.add(arr);\n\
+         return m.size + s.size + (wm.has(obj) ? 1 : 0) + (ws.has(arr) ? 1 : 0);",
+        &serde_json::json!({}),
+        Arc::clone(&host),
+    )
+    .await;
+    assert_eq!(cycle_res.ok().flatten(), Some(serde_json::json!(9)));
+    assert!(
+        host.memory.peak_bytes() >= 1024 * 1024,
+        "expected >= 1 MiB tracked peak bytes, got {}",
+        host.memory.peak_bytes()
+    );
+    assert_eq!(
+        host.memory.current_bytes(),
+        0,
+        "nested Map/Set/WeakMap/WeakSet/Object/Array/closure cycles must drop to 0 tracked bytes"
+    );
+
+    // 3. Linear-scan Map.has / Set.delete lookups must exhaust low fuel cleanly.
+    let map_has_fuel = SandboxRunner::new()
+        .run_code(
+            "const m = new Map(); for (let i = 0; i < 300; i++) m.set(i, i);\n\
+             let hits = 0; for (let j = 0; j < 400; j++) if (m.has(299)) hits++; return hits;",
+            SandboxOptions {
+                script_timeout_ms: 5_000,
+                fuel_limit: 60_000,
+                memory_limit_bytes: 8 * 1024 * 1024,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert!(
+        map_has_fuel
+            .script_error
+            .as_deref()
+            .is_some_and(|e| e.to_ascii_lowercase().contains("fuel")
+                || e.to_ascii_lowercase().contains("instruction")),
+        "expected Map.has linear scans to exhaust fuel: {map_has_fuel:?}"
     );
 }

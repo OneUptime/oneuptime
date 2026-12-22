@@ -1,18 +1,27 @@
 use super::*;
 use crate::config::ProbeConfig;
-use crate::monitors::network::SystemResolver;
+use crate::discovery::{sweep_subnet, SubnetScanParams};
+use crate::monitors::network::{HostResolver, SystemResolver};
 use crate::monitors::status_page::{
     check_external_status_page, ExternalStatusPageConfig, ONEUPTIME_IP_NOT_ALLOWED_MESSAGE,
     ONEUPTIME_PRIVATE_MESSAGE,
 };
+use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint};
 use crate::monitors::website_api::validate_target_host;
+use crate::network_device::{poll_network_device, run_network_device_diagnostic, DevicePollConfig};
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
 use crate::wire::ExternalStatusPageProviderType;
+use async_trait::async_trait;
 use ou_config::EnvSource;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -465,5 +474,462 @@ async fn monitors_b8_covers_dispatch_port_ping_localhost_and_ssrf_private_hints(
     assert!(!is_website_head_request(&json!({})));
 
     acc.abort();
+    Ok(())
+}
+
+/// Unified Global Probe SSRF & DNS-Rebinding Matrix (`#16484` / `R2-T8-15`):
+/// exercises all 14 probe execution paths under the strict global-probe policy
+/// (`allow_private_networks = false`) against RFC 1918, cloud IMDS (`169.254.169.254`),
+/// loopback (`127.0.0.1`), IPv4-mapped IPv6 (`::ffff:127.0.0.1`), AND a DNS-rebinding
+/// mock resolver (first lookup public -> second lookup IMDS/loopback).
+#[tokio::test]
+async fn global_probe_ssrf_and_dns_rebinding_matrix_blocks_all_14_probe_execution_paths(
+) -> TestResult {
+    let mut env_map = BTreeMap::new();
+    env_map.insert(
+        "PROBE_ID".to_string(),
+        "11111111-2222-3333-4444-555555555555".to_string(),
+    );
+    env_map.insert(
+        "PROBE_KEY".to_string(),
+        "k-valid-1234567890abcdef".to_string(),
+    );
+    env_map.insert(
+        "ONEUPTIME_URL".to_string(),
+        "http://127.0.0.1:9".to_string(),
+    );
+    let cfg = ProbeConfig::from_env(&EnvSource::from_pairs(env_map), None)?;
+
+    // Mock sidecar for Synthetic Monitor verifying global probe sends `allowPrivateNetworks: false`
+    // and propagates the runner's SSRF refusal as offline.
+    let runner_saw_private_false = Arc::new(AtomicBool::new(false));
+    let rspf = Arc::clone(&runner_saw_private_false);
+    let syn_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let syn_port = syn_listener.local_addr()?.port();
+    let syn_srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = syn_listener.accept().await else {
+                break;
+            };
+            let rspf = Arc::clone(&rspf);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 8192];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.contains("\"allowPrivateNetworks\":false") {
+                    rspf.store(true, Ordering::SeqCst);
+                }
+                let body = json!({
+                    "scriptError": "Navigation refused by SSRF policy: 169.254.169.254 is forbidden",
+                    "executionTimeInMS": 1.0,
+                    "logs": []
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    let mut executor = MonitorExecutor::from_config(&cfg);
+    executor.ssrf_policy = SsrfPolicy::default();
+    executor.retry_limit = 0;
+    executor.browser_runner = BrowserRunnerClient::new(
+        Some(BrowserRunnerEndpoint::Http(format!(
+            "http://127.0.0.1:{syn_port}"
+        ))),
+        1,
+        false,
+    );
+
+    let forbidden_targets = [
+        ("rfc1918", "10.0.0.1", "http://10.0.0.1/"),
+        (
+            "imds",
+            "169.254.169.254",
+            "http://169.254.169.254/latest/meta-data/",
+        ),
+        ("loopback", "127.0.0.1", "http://127.0.0.1/"),
+        (
+            "v4mapped_v6",
+            "::ffff:127.0.0.1",
+            "http://[::ffff:127.0.0.1]/",
+        ),
+    ];
+
+    for (label, host, url) in forbidden_targets {
+        // 1. Website
+        let web_mon = json!({
+            "_id": format!("m-web-{label}"),
+            "monitorType": "Website",
+            "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+                "value": {
+                    "id": "s1",
+                    "monitorDestination": { "_type": "URL", "value": url },
+                    "requestType": "GET"
+                }
+            }] } }
+        });
+        let r = executor.execute_monitor_json(&web_mon, "p-global").await;
+        assert_eq!(r.len(), 1, "Website/{label}");
+        assert_eq!(r[0].is_online, Some(false), "Website/{label}: {:?}", r[0]);
+        assert!(!r[0].failure_cause.is_empty(), "Website/{label}");
+
+        // 2. API
+        let api_mon = json!({
+            "_id": format!("m-api-{label}"),
+            "monitorType": "API",
+            "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+                "value": {
+                    "id": "s1",
+                    "monitorDestination": { "_type": "URL", "value": url },
+                    "requestType": "GET"
+                }
+            }] } }
+        });
+        let r = executor.execute_monitor_json(&api_mon, "p-global").await;
+        assert_eq!(r.len(), 1, "API/{label}");
+        assert_eq!(r[0].is_online, Some(false), "API/{label}: {:?}", r[0]);
+        assert!(!r[0].failure_cause.is_empty(), "API/{label}");
+
+        // 3. Port
+        let port_mon = json!({
+            "_id": format!("m-port-{label}"),
+            "monitorType": "Port",
+            "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+                "value": {
+                    "id": "s1",
+                    "monitorDestination": { "_type": "Hostname", "value": host },
+                    "monitorDestinationPort": { "_type": "Port", "value": 80 }
+                }
+            }] } }
+        });
+        let r = executor.execute_monitor_json(&port_mon, "p-global").await;
+        assert_eq!(r.len(), 1, "Port/{label}");
+        assert_eq!(r[0].is_online, Some(false), "Port/{label}: {:?}", r[0]);
+        assert!(
+            r[0].network_path_trace
+                .as_ref()
+                .and_then(|t| t.trace_route.as_ref())
+                .is_none_or(|tr| tr.hops.is_empty()),
+            "Port/{label} must not leak traceroute hops on refused private target"
+        );
+
+        // 4. Ping / IP
+        for mtype in ["Ping", "IP"] {
+            let ping_mon = json!({
+                "_id": format!("m-{mtype}-{label}"),
+                "monitorType": mtype,
+                "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+                    "value": {
+                        "id": "s1",
+                        "monitorDestination": { "_type": "Hostname", "value": host }
+                    }
+                }] } }
+            });
+            let r = executor.execute_monitor_json(&ping_mon, "p-global").await;
+            assert_eq!(r.len(), 1, "{mtype}/{label}");
+            assert_eq!(r[0].is_online, Some(false), "{mtype}/{label}: {:?}", r[0]);
+            assert!(
+                r[0].network_path_trace
+                    .as_ref()
+                    .and_then(|t| t.trace_route.as_ref())
+                    .is_none_or(|tr| tr.hops.is_empty()),
+                "{mtype}/{label} must not leak traceroute hops"
+            );
+        }
+
+        // 5. SSL Certificate
+        let ssl_mon = json!({
+            "_id": format!("m-ssl-{label}"),
+            "monitorType": "SSL Certificate",
+            "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+                "value": {
+                    "id": "s1",
+                    "monitorDestination": { "_type": "URL", "value": format!("https://{}/", if host.contains(':') { format!("[{host}]") } else { host.to_string() }) }
+                }
+            }] } }
+        });
+        let r = executor.execute_monitor_json(&ssl_mon, "p-global").await;
+        assert_eq!(r.len(), 1, "SSL/{label}");
+        assert_eq!(r[0].is_online, Some(false), "SSL/{label}: {:?}", r[0]);
+
+        // 6. NTP
+        let ntp_mon = json!({
+            "_id": format!("m-ntp-{label}"),
+            "monitorType": "NTP",
+            "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+                "value": {
+                    "id": "s1",
+                    "monitorDestination": { "_type": "Hostname", "value": host }
+                }
+            }] } }
+        });
+        let r = executor.execute_monitor_json(&ntp_mon, "p-global").await;
+        assert_eq!(r.len(), 1, "NTP/{label}");
+        assert_eq!(r[0].is_online, Some(false), "NTP/{label}: {:?}", r[0]);
+        assert!(
+            r[0].network_path_trace
+                .as_ref()
+                .and_then(|t| t.trace_route.as_ref())
+                .is_none_or(|tr| tr.hops.is_empty()),
+            "NTP/{label} must not leak traceroute hops"
+        );
+
+        // 7. SQL Query
+        let sql_mon = json!({
+            "_id": format!("m-sql-{label}"),
+            "monitorType": "SQL Query",
+            "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+                "value": {
+                    "id": "s1",
+                    "sqlMonitor": {
+                        "databaseType": "PostgreSQL",
+                        "host": host,
+                        "port": 5432,
+                        "database": "app",
+                        "username": "u",
+                        "password": "p",
+                        "query": "SELECT 1"
+                    }
+                }
+            }] } }
+        });
+        let r = executor.execute_monitor_json(&sql_mon, "p-global").await;
+        assert_eq!(r.len(), 1, "SQL/{label}");
+        assert_eq!(r[0].is_online, Some(false), "SQL/{label}: {:?}", r[0]);
+
+        // 8. Database
+        let db_mon = json!({
+            "_id": format!("m-db-{label}"),
+            "monitorType": "Database",
+            "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+                "value": {
+                    "id": "s1",
+                    "databaseMonitor": {
+                        "databaseType": "PostgreSQL",
+                        "host": host,
+                        "port": 5432,
+                        "database": "app",
+                        "username": "u",
+                        "password": "p"
+                    }
+                }
+            }] } }
+        });
+        let r = executor.execute_monitor_json(&db_mon, "p-global").await;
+        assert_eq!(r.len(), 1, "Database/{label}");
+        assert_eq!(r[0].is_online, Some(false), "Database/{label}: {:?}", r[0]);
+
+        // 9. SNMP
+        let snmp_mon = json!({
+            "_id": format!("m-snmp-{label}"),
+            "monitorType": "SNMP",
+            "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+                "value": {
+                    "id": "s1",
+                    "snmpMonitor": {
+                        "hostname": host,
+                        "port": 161,
+                        "snmpVersion": "v2c",
+                        "communityString": "public",
+                        "oids": [{ "oid": "1.3.6.1.2.1.1.1.0", "name": "sysDescr" }]
+                    }
+                }
+            }] } }
+        });
+        let r = executor.execute_monitor_json(&snmp_mon, "p-global").await;
+        assert_eq!(r.len(), 1, "SNMP/{label}");
+        assert_eq!(r[0].is_online, Some(false), "SNMP/{label}: {:?}", r[0]);
+
+        // 12. NetworkDevice poll
+        let dev_rep = poll_network_device(
+            &executor,
+            &DevicePollConfig {
+                network_device_id: format!("dev-{label}"),
+                project_id: Some("proj-1".into()),
+                hostname: Some(host.into()),
+                poll_mode: Some("ping".into()),
+                collect_endpoints: false,
+                collect_transceivers: false,
+                snmp_monitor: None,
+            },
+        )
+        .await
+        .ok_or("expected network device poll report")?;
+        assert!(!dev_rep.is_online, "NetworkDevice/{label}: {dev_rep:?}");
+
+        // 13. NetworkDeviceDiagnostic (Ping + Traceroute + SNMP Walk)
+        for diag_type in ["Ping", "Traceroute", "SNMP Walk"] {
+            let diag = run_network_device_diagnostic(
+                &executor,
+                &json!({
+                    "id": format!("diag-{diag_type}-{label}"),
+                    "diagnosticType": diag_type,
+                    "hostname": host,
+                    "snmpMonitor": {
+                        "hostname": host,
+                        "port": 161,
+                        "snmpVersion": "v2c",
+                        "communityString": "public"
+                    }
+                }),
+            )
+            .await
+            .ok_or("expected diagnostic report")?;
+            assert_eq!(
+                diag["status"], "Failed",
+                "NetworkDeviceDiagnostic/{diag_type}/{label}: {diag}"
+            );
+        }
+
+        // 14. NetworkDeviceDiscoveryScan
+        let scan_err = sweep_subnet(
+            &SubnetScanParams {
+                cidr: if host.contains(':') {
+                    format!("{host}/128")
+                } else {
+                    format!("{host}/32")
+                },
+                is_snmp_enabled: false,
+                snmp_configs: Vec::new(),
+                max_concurrency_override: 2,
+                snmp_timeout_ms: 500,
+                fping_bin: "fping".into(),
+                force_ping_unavailable_for_tests: true,
+                ssrf_policy: SsrfPolicy::default(),
+                private_network_hint: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .err()
+        .ok_or_else(|| format!("DiscoveryScan/{label} should refuse {host}"))?;
+        assert!(
+            !scan_err.is_empty(),
+            "DiscoveryScan/{label} refused with empty message"
+        );
+    }
+
+    // 10. CustomCode attempting to fetch IMDS via axios is blocked by SsrfPolicy!
+    let cc_mon = json!({
+        "_id": "m-cc-imds",
+        "monitorType": "Custom JavaScript Code",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "s1",
+                "customCode": "const res = await axios.get('http://169.254.169.254/latest/meta-data/'); return res.data;"
+            }
+        }] } }
+    });
+    let cc_res = executor.execute_monitor_json(&cc_mon, "p-global").await;
+    assert_eq!(cc_res.len(), 1);
+    assert_eq!(
+        cc_res[0].is_online,
+        Some(false),
+        "CustomCode: {:?}",
+        cc_res[0]
+    );
+    assert!(
+        !cc_res[0].failure_cause.is_empty(),
+        "CustomCode IMDS fetch must fail with SSRF error"
+    );
+
+    // 11. Synthetic Monitor enforces `allowPrivateNetworks: false` to browser runner!
+    let syn_mon = json!({
+        "_id": "m-syn-imds",
+        "monitorType": "Synthetic Monitor",
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+            "value": {
+                "id": "s1",
+                "customCode": "await page.goto('http://169.254.169.254/latest/meta-data/');",
+                "browserTypes": ["Chromium"],
+                "screenSizeTypes": ["Desktop"]
+            }
+        }] } }
+    });
+    let syn_res = executor.execute_monitor_json(&syn_mon, "p-global").await;
+    assert_eq!(syn_res.len(), 1);
+    assert_eq!(
+        syn_res[0].is_online,
+        Some(false),
+        "Synthetic: {:?}",
+        syn_res[0]
+    );
+    assert!(
+        runner_saw_private_false.load(Ordering::SeqCst),
+        "Synthetic Monitor must transmit allowPrivateNetworks=false on global probes"
+    );
+
+    // 15. DNS-rebinding mock HostResolver: 1st lookup returns public 93.184.216.34,
+    //     2nd lookup rebinds to IMDS 169.254.169.254, 3rd returns ::ffff:127.0.0.1!
+    #[derive(Debug)]
+    struct RebindingResolver {
+        step: AtomicUsize,
+    }
+    #[async_trait]
+    impl HostResolver for RebindingResolver {
+        async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+            let ip = match self.step.fetch_add(1, Ordering::SeqCst) {
+                0 => IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+                1 => IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+                _ => IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0x7f00, 1)),
+            };
+            Ok(vec![SocketAddr::new(ip, port)])
+        }
+    }
+    let rebinding = RebindingResolver {
+        step: AtomicUsize::new(0),
+    };
+    let global_policy = SsrfPolicy::default();
+    let first = validate_target_host(
+        "rebind.example.test",
+        443,
+        &global_policy,
+        None,
+        "Monitor target",
+        &rebinding,
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(
+        matches!(first, TargetHostCheck::Allowed(ref ips) if ips == &[IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]),
+        "first public resolution should pin exact public IP: {first:?}"
+    );
+    let second = validate_target_host(
+        "rebind.example.test",
+        443,
+        &global_policy,
+        None,
+        "Monitor target",
+        &rebinding,
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(
+        matches!(second, TargetHostCheck::Refused(_)),
+        "rebound IMDS 169.254.169.254 must be refused: {second:?}"
+    );
+    let third = validate_target_host(
+        "rebind.example.test",
+        443,
+        &global_policy,
+        None,
+        "Monitor target",
+        &rebinding,
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(
+        matches!(third, TargetHostCheck::Refused(_)),
+        "rebound ::ffff:127.0.0.1 must be refused: {third:?}"
+    );
+
+    syn_srv.abort();
     Ok(())
 }
