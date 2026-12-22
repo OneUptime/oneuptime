@@ -1,7 +1,6 @@
 use super::*;
 use crate::caller_guard::{CallerGuard, Check, Envelope, Permissions, TableRead};
 use crate::live_data_source::resolve_and_validate_url;
-use crate::oauth_state;
 use crate::slack_connect;
 use crate::slack_settings;
 use crate::state::PlatformDomainState;
@@ -19,7 +18,7 @@ use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret};
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,7 +35,7 @@ pub(super) mod workspace_callers {
     /// `CommonAPI.assertAuthenticatedProjectMember`: a person of the
     /// project. Signing in with Slack or Microsoft Teams, and the reads of
     /// the project's workspaces, teams, channels and chats.
-    pub(super) static MEMBER: CallerGuard = CallerGuard::sent(&[Check::Member]);
+    pub(crate) static MEMBER: CallerGuard = CallerGuard::sent(&[Check::Member]);
 
     /// A member who may manage the project's workspace connections
     /// (`WorkspaceOAuthState.MANAGE_CONNECTION_PERMISSIONS`), refused in
@@ -799,123 +798,6 @@ pub(super) async fn matrix_connect(
     .into_response()
 }
 
-pub(super) async fn matrix_sign_in_link(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    body: Bytes,
-) -> Response {
-    if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
-        return refused;
-    }
-    let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
-        Ok(ids) => ids,
-        Err(resp) => return resp,
-    };
-    let payload = parse_json_body(&body);
-    let Some(matrix_user_id) = payload
-        .get("matrixUserId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| s.starts_with('@') && s.contains(':'))
-    else {
-        return json_error_response(
-            StatusCode::BAD_REQUEST,
-            "A valid Matrix user ID (@user:server) is required.",
-        );
-    };
-    let mut state_payload = Map::new();
-    state_payload.insert("matrixUserId".to_owned(), json!(matrix_user_id));
-    let created = match oauth_state::create_oauth_state(
-        state.oauth_state_cache.as_ref(),
-        &state.config,
-        &headers,
-        oauth_state::WorkspaceOAuthFlow::MatrixUserSignIn,
-        &project_id.to_string(),
-        &user_id.to_string(),
-        oauth_state::ConnectStartPage::UserSettings,
-        false,
-        Some(state_payload),
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
-    };
-    let link = format!(
-        "{}/api/matrix/auth/user?state={}",
-        platform_origin(&state),
-        created.state
-    );
-    let mut resp = Json(json!({ "signInUrl": link })).into_response();
-    if let Ok(val) = HeaderValue::from_str(&created.set_cookie) {
-        resp.headers_mut().append(header::SET_COOKIE, val);
-    }
-    resp
-}
-
-pub(super) async fn matrix_auth_user(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Query(query): Query<HashMap<String, String>>,
-) -> Response {
-    let provider = oauth_state::ConnectProvider::Matrix;
-    let Some(record) = oauth_state::consume_oauth_state(
-        state.oauth_state_cache.as_ref(),
-        &headers,
-        query.get("state").map(String::as_str),
-        &[oauth_state::WorkspaceOAuthFlow::MatrixUserSignIn],
-        state.config.now(),
-    )
-    .await
-    else {
-        return oauth_state::redirect_with_error(
-            &state.config,
-            provider,
-            None,
-            oauth_state::ConnectCallbackError::LinkInvalid,
-        );
-    };
-    let matrix_uid = record
-        .payload
-        .as_ref()
-        .and_then(|p| p.get("matrixUserId"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if matrix_uid.is_empty() {
-        return oauth_state::redirect_with_error(
-            &state.config,
-            provider,
-            Some(&record),
-            oauth_state::ConnectCallbackError::CouldNotFinish,
-        );
-    }
-    if let Some(pool) = state.store.pg_pool() {
-        if let (Ok(proj_uuid), Ok(user_uuid)) = (
-            Uuid::parse_str(&record.project_id),
-            Uuid::parse_str(&record.user_id),
-        ) {
-            let _ = crate::connect_callback::save_person_link(
-                pool,
-                proj_uuid,
-                user_uuid,
-                "Matrix",
-                matrix_uid,
-                "",
-                &json!({ "userId": matrix_uid }),
-            )
-            .await;
-        }
-    }
-    let dest = oauth_state::page_url(
-        &state.config,
-        provider,
-        &record.project_id,
-        record.start_page,
-        &[],
-    );
-    oauth_state::redirect_response(&dest)
-}
-
 pub(super) async fn matrix_appservice_transaction(
     Path((_project_id, _txn_id)): Path<(String, String)>,
 ) -> Response {
@@ -1419,86 +1301,6 @@ pub(super) async fn mattermost_account_suggestion(
     Json(json!({ "suggestion": Value::Null })).into_response()
 }
 
-pub(super) async fn mattermost_sign_in_link(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    body: Bytes,
-) -> Response {
-    let payload = parse_json_body(&body);
-    if let Some(refused) = MATTERMOST_OF_A_MEMBER.refuse_caller(&headers, &payload) {
-        return refused;
-    }
-    let Some(pool) = state.store.pg_pool() else {
-        return MATTERMOST_OF_A_MEMBER.unavailable_response();
-    };
-    let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
-        Ok(ids) => ids,
-        Err(resp) => return resp,
-    };
-    let Some(mm_user_id) = payload
-        .get("mattermostUserId")
-        .and_then(Value::as_str)
-        .filter(|s| oauth_state::is_valid_mattermost_id(s))
-    else {
-        return json_error_response(
-            StatusCode::BAD_REQUEST,
-            "A valid 26-character Mattermost user ID is required.",
-        );
-    };
-    let team_id: Option<String> = sqlx::query_scalar(
-        r#"SELECT "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    let Some(team_id) = team_id else {
-        return json_error_response(
-            StatusCode::BAD_REQUEST,
-            "Mattermost is not connected for this project.",
-        );
-    };
-    let mut state_payload = Map::new();
-    state_payload.insert("mattermostUserId".to_owned(), json!(mm_user_id));
-    state_payload.insert(
-        "mattermostUsername".to_owned(),
-        json!(payload
-            .get("username")
-            .and_then(Value::as_str)
-            .unwrap_or("")),
-    );
-    state_payload.insert("teamId".to_owned(), json!(team_id));
-    let created = match oauth_state::create_oauth_state(
-        state.oauth_state_cache.as_ref(),
-        &state.config,
-        &headers,
-        oauth_state::WorkspaceOAuthFlow::MattermostUserSignIn,
-        &project_id.to_string(),
-        &user_id.to_string(),
-        oauth_state::ConnectStartPage::UserSettings,
-        false,
-        Some(state_payload),
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
-    };
-    let url = format!(
-        "{}/api/mattermost/auth/user?state={}",
-        platform_origin(&state),
-        created.state
-    );
-    let mut resp = Json(json!({ "signInUrl": url })).into_response();
-    if let Ok(val) = HeaderValue::from_str(&created.set_cookie) {
-        resp.headers_mut().append(header::SET_COOKIE, val);
-    }
-    resp
-}
-
 /// `/mattermost/interactive`: a press of a button on a OneUptime message in Mattermost.
 ///
 /// Mattermost signs nothing it POSTs here, so Node acted only on a press whose context
@@ -1543,6 +1345,10 @@ pub(super) async fn video_call_connection_test(
     let Some(pool) = state.store.pg_pool() else {
         return VIDEO_CALL_CONNECTION_TEST.unavailable_response();
     };
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
     let Some(conn_id) = payload
         .get("videoCallConnectionId")
         .or_else(|| payload.get("connectionId"))
@@ -1555,6 +1361,27 @@ pub(super) async fn video_call_connection_test(
             "videoCallConnectionId is required.",
         );
     };
+    let owns_connection: Option<Uuid> = match sqlx::query_scalar(
+        r#"SELECT "_id" FROM "VideoCallConnection"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(conn_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(row) => row,
+        Err(err) => {
+            tracing::warn!(error = %err, "Failed checking VideoCallConnection ownership.");
+            return json_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to verify video call connection.",
+            );
+        }
+    };
+    if owns_connection.is_none() {
+        return json_error_response(StatusCode::NOT_FOUND, "Video call connection not found.");
+    }
     let env = EnvSource::from_process_env().unwrap_or_default();
     let live_oauth = state
         .oauth_provider
@@ -1567,20 +1394,28 @@ pub(super) async fn video_call_connection_test(
         state.config.previous_encryption_secret.clone(),
     );
     let resolved = match store
-        .get_access_token(pool, conn_id, state.config.now())
+        .get_access_token(pool, conn_id, Some(project_id), state.config.now())
         .await
     {
         Ok(tok) => tok,
         Err(err) => {
-            let _ = sqlx::query(
+            if let Err(db_err) = sqlx::query(
                 r#"UPDATE "VideoCallConnection"
-                   SET "lastError" = $2, "lastErrorAt" = NOW(), "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
+                   SET "lastError" = $3, "lastErrorAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
             )
             .bind(conn_id)
+            .bind(project_id)
             .bind(&err)
             .execute(pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    error = %db_err,
+                    connection_id = %conn_id,
+                    "Failed recording VideoCallConnection test error."
+                );
+            }
             return json_error_response(StatusCode::BAD_REQUEST, err);
         }
     };
@@ -1617,14 +1452,22 @@ pub(super) async fn video_call_connection_test(
     .await
     {
         Ok((st, _)) if st.is_success() => {
-            let _ = sqlx::query(
+            if let Err(db_err) = sqlx::query(
                 r#"UPDATE "VideoCallConnection"
                    SET "lastError" = NULL, "lastErrorAt" = NULL, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
             )
             .bind(conn_id)
+            .bind(project_id)
             .execute(pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    error = %db_err,
+                    connection_id = %conn_id,
+                    "Failed clearing VideoCallConnection test error."
+                );
+            }
             Json(json!({
                 "ok": true,
                 "provider": resolved.provider.db_value(),
@@ -1707,12 +1550,13 @@ mod tests {
     use crate::{build_router, PlatformAuth};
     use axum::body::Body;
     use axum::http::Request;
-    use axum::routing::{get, post};
+    use axum::routing::{get, post, put};
     use axum::Router;
     use http_body_util::BodyExt as _;
     use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
     use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
     use ou_http_kit::ssrf::AllowlistEntry;
+    use parking_lot::Mutex;
     use tower::ServiceExt as _;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -1826,6 +1670,11 @@ mod tests {
         let _allow_priv = EnvVarGuard::set("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true");
         let _allow_list = EnvVarGuard::set("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1");
 
+        let matrix_dms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let matrix_dms_hook = Arc::clone(&matrix_dms);
+        let mattermost_posts: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let mattermost_posts_hook = Arc::clone(&mattermost_posts);
+
         // Mock upstream HTTP server emulating Matrix, Mattermost, Microsoft Teams Graph/Bot, and Zoom APIs.
         let mock_app = Router::new()
             .route(
@@ -1845,6 +1694,26 @@ mod tests {
                             StatusCode::UNAUTHORIZED,
                             Json(json!({ "error": "bad token" })),
                         )
+                    }
+                }),
+            )
+            .route(
+                "/_matrix/client/v3/profile/{user_id}/displayname",
+                get(|| async { Json(json!({ "displayname": "Alice Matrix" })) }),
+            )
+            .route(
+                "/_matrix/client/v3/createRoom",
+                post(|| async { Json(json!({ "room_id": "!dm-room:matrix.test" })) }),
+            )
+            .route(
+                "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn_id}",
+                put(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&matrix_dms_hook);
+                    async move {
+                        if let Some(msg) = body.get("body").and_then(Value::as_str) {
+                            sink.lock().push(msg.to_owned());
+                        }
+                        Json(json!({ "event_id": "$evt-1" }))
                     }
                 }),
             )
@@ -1883,8 +1752,38 @@ mod tests {
                 }),
             )
             .route(
+                "/api/v4/channels/direct",
+                post(|| async { Json(json!({ "id": "mm-dm-chan-1" })) }),
+            )
+            .route(
                 "/api/v4/posts",
-                post(|| async { Json(json!({ "id": "post-123" })) }),
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&mattermost_posts_hook);
+                    async move {
+                        sink.lock().push(body);
+                        Json(json!({ "id": "post-123" }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v4/users/{user_id}",
+                get(|Path(uid): Path<String>| async move {
+                    Json(json!({
+                        "id": uid,
+                        "username": "alice",
+                        "is_bot": false
+                    }))
+                }),
+            )
+            .route(
+                "/api/v4/users/username/{username}",
+                get(|Path(uname): Path<String>| async move {
+                    Json(json!({
+                        "id": "abcdefghijklmnopqrstuvwxyz",
+                        "username": uname,
+                        "is_bot": false
+                    }))
+                }),
             )
             .route(
                 "/api/v4/users/email/{email}",
@@ -1892,7 +1791,8 @@ mod tests {
                     Json(json!({
                         "id": "abcdefghijklmnopqrstuvwxyz",
                         "username": "alice",
-                        "email": "alice@acme.test"
+                        "email": "alice@acme.test",
+                        "is_bot": false
                     }))
                 }),
             )
@@ -1938,6 +1838,7 @@ mod tests {
 
         let project_id = Uuid::new_v4();
         let user_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
                VALUES ($1, 1, 'Ws Routes Co', $2)"#,
@@ -1952,6 +1853,25 @@ mod tests {
         )
         .bind(user_id)
         .bind(format!("alice-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, 'Owners', $3)"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .bind(format!("owners-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(user_id)
         .execute(&pool)
         .await?;
 
@@ -2271,12 +2191,23 @@ mod tests {
         )
         .await?;
         assert_eq!(st, StatusCode::OK, "{j}");
-        let sign_in_url = j["signInUrl"].as_str().ok_or("signInUrl")?;
-        let state_param = url::Url::parse(sign_in_url)?
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .map(|(_, v)| v.to_string())
-            .ok_or("state param")?;
+        assert!(
+            j.get("signInUrl").is_none(),
+            "Matrix sign-in link must never be returned in HTTP response: {j}"
+        );
+        assert_eq!(j["matrixUserId"], json!("@alice:matrix.test"));
+        assert_eq!(j["displayName"], json!("Alice Matrix"));
+        let dm_text = matrix_dms
+            .lock()
+            .last()
+            .cloned()
+            .ok_or("expected Matrix DM containing verification link")?;
+        let state_param = dm_text
+            .split("/api/matrix/auth/user?state=")
+            .nth(1)
+            .and_then(|tail| tail.split_whitespace().next())
+            .map(str::to_owned)
+            .ok_or("state param in Matrix DM")?;
         let cookie_hdr = rh
             .get(header::SET_COOKIE)
             .and_then(|v| v.to_str().ok())
@@ -2293,7 +2224,7 @@ mod tests {
         )
         .await?;
         assert_eq!(st, StatusCode::FOUND);
-        let (st, _, _) = call_route(
+        let (st, cb_hdrs, _) = call_route(
             &app,
             Method::GET,
             &format!("/api/matrix/auth/user?state={state_param}"),
@@ -2302,6 +2233,11 @@ mod tests {
         )
         .await?;
         assert_eq!(st, StatusCode::FOUND);
+        let loc = cb_hdrs
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(!loc.contains("error="), "unexpected error redirect: {loc}");
         let (st, _, j) = call_route(
             &app,
             Method::PUT,
@@ -2457,7 +2393,18 @@ mod tests {
         )
         .await?;
         assert_eq!(st, StatusCode::OK, "{j}");
-        assert!(j["signInUrl"]
+        assert!(
+            j.get("signInUrl").is_none(),
+            "Mattermost sign-in link must never be returned in HTTP response: {j}"
+        );
+        assert_eq!(j["username"], json!("alice"));
+        let mm_dm = mattermost_posts
+            .lock()
+            .last()
+            .cloned()
+            .ok_or("expected Mattermost DM post")?;
+        assert_eq!(mm_dm["channel_id"], json!("mm-dm-chan-1"));
+        assert!(mm_dm["message"]
             .as_str()
             .is_some_and(|s| s.contains("/api/mattermost/auth/user?state=")));
         let (st, _, _) = call_route(
@@ -2507,7 +2454,7 @@ mod tests {
             Some(json!({"videoCallConnectionId": Uuid::new_v4().to_string()})),
         )
         .await?;
-        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(st, StatusCode::NOT_FOUND);
 
         let future_exp = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
         let ok_zoom_id = Uuid::new_v4();

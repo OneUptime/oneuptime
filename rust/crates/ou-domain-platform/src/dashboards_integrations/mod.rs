@@ -10,12 +10,14 @@ mod home_overview;
 mod public_dashboard;
 mod video_and_ai_query;
 mod workspaces;
+mod workspaces_sign_in;
 
 pub(crate) use header_counts::*;
 use home_overview::*;
 use public_dashboard::*;
 pub(crate) use video_and_ai_query::*;
 pub use workspaces::*;
+use workspaces_sign_in::*;
 
 use crate::state::{DashboardRecord, PlatformDomainState};
 use crate::status_pages_forms::{
