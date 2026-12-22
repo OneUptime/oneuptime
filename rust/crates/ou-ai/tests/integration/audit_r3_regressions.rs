@@ -1917,3 +1917,460 @@ async fn r3_t5_07_profile_tools_hydrate_frameless_samples_from_profile_stack_v1(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn r3_t5_08_investigation_thread_prompt_and_viewer_scoped_command_tools() -> TestResult {
+    let (_db_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let db = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let project_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let scoped_id = Uuid::new_v4();
+    let restricted_id = Uuid::new_v4();
+    let allowed_label = Uuid::new_v4();
+    let hidden_label = Uuid::new_v4();
+    let inc_state = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    let cluster_allowed = Uuid::new_v4();
+    let cluster_hidden = Uuid::new_v4();
+    let host_allowed = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId", "enableAi")
+           VALUES ($1, 1, 'R3T508', $2, 'enterprise', TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(format!("r3t508-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    for (uid, tag) in [
+        (owner_id, "owner"),
+        (scoped_id, "scoped"),
+        (restricted_id, "restricted"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(uid)
+        .bind(format!("{tag}-{}@example.com", uid.simple()))
+        .bind(format!("User {tag}"))
+        .bind(format!("{tag}-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $3, 'Allowed', $4, '#00ff00'),
+                  ($2, 1, $3, 'Hidden', $5, '#ff0000')"#,
+    )
+    .bind(allowed_label)
+    .bind(hidden_label)
+    .bind(project_id)
+    .bind(format!("al-{}", allowed_label.simple()))
+    .bind(format!("hd-{}", hidden_label.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState")
+           VALUES ($1, 1, $2, 'Created', 'created', '#ff0000', 1, TRUE)"#,
+    )
+    .bind(inc_state)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" (
+               "_id", "version", "projectId", "title", "slug",
+               "currentIncidentStateId", "incidentSeverityId", "incidentNumber"
+           ) VALUES ($1, 1, $2, 'Pods OOMKilled', 'pods-oomkilled', $3, $4, 8)"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(inc_state)
+    .bind(inc_sev)
+    .execute(&pool)
+    .await?;
+
+    // Seed two connected Kubernetes clusters (one Allowed, one Hidden) and one connected Host (Allowed).
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
+           VALUES ($1, 1, $3, 'prod-allowed', $4, $4),
+                  ($2, 1, $3, 'prod-hidden', $5, $5)"#,
+    )
+    .bind(cluster_allowed)
+    .bind(cluster_hidden)
+    .bind(project_id)
+    .bind(format!("ka-{}", cluster_allowed.simple()))
+    .bind(format!("kh-{}", cluster_hidden.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesClusterLabel" ("kubernetesClusterId", "labelId")
+           VALUES ($1, $2), ($3, $4)"#,
+    )
+    .bind(cluster_allowed)
+    .bind(allowed_label)
+    .bind(cluster_hidden)
+    .bind(hidden_label)
+    .execute(&pool)
+    .await?;
+    for cid in [cluster_allowed, cluster_hidden] {
+        let aid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "KubernetesAiAgent" (
+                   "_id", "version", "projectId", "kubernetesClusterId",
+                   "connectionStatus", "lastAliveAt", "posture"
+               ) VALUES ($1, 1, $2, $3, 'connected', NOW(), '{"inCluster":true}'::jsonb)"#,
+        )
+        .bind(aid)
+        .bind(project_id)
+        .bind(cid)
+        .execute(&pool)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier")
+           VALUES ($1, 1, $2, 'web-host-1', $3, $3)"#,
+    )
+    .bind(host_allowed)
+    .bind(project_id)
+    .bind(format!("host-{}", host_allowed.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "HostLabel" ("hostId", "labelId") VALUES ($1, $2)"#)
+        .bind(host_allowed)
+        .bind(allowed_label)
+        .execute(&pool)
+        .await?;
+    let host_agent_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ResourceAiAgent" (
+               "_id", "version", "projectId", "resourceType", "resourceId",
+               "resourceIdentifier", "connectionStatus", "lastAliveAt", "posture"
+           ) VALUES ($1, 1, $2, 'Host', $3, 'web-host-1', 'connected', NOW(), '{"reachable":true}'::jsonb)"#,
+    )
+    .bind(host_agent_id)
+    .bind(project_id)
+    .bind(host_allowed)
+    .execute(&pool)
+    .await?;
+
+    #[derive(Debug, Default)]
+    struct CapturingLlm {
+        seen: Mutex<Vec<AiLogRequest>>,
+    }
+    #[async_trait]
+    impl ProjectLlm for CapturingLlm {
+        async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn execute_with_logging(
+            &self,
+            request: AiLogRequest,
+        ) -> Result<AiLogResponse, DbError> {
+            self.seen.lock().push(request.clone());
+            let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
+            log.total_tokens = 20;
+            Ok(AiLogResponse {
+                content: "Checked.".to_string(),
+                tool_calls: None,
+                stop_reason: Some(StopReason::Stop),
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log: log,
+            })
+        }
+    }
+
+    let captured = Arc::new(CapturingLlm::default());
+    let auth = Arc::new(InMemoryAuthResolver::new("r3-t5-08-secret"));
+    auth.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    auth.set_user_tenant_permissions(
+        owner_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let mut scoped_perms = UserTenantAccessPermission {
+        permissions: vec![
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission {
+                permission: "ReadKubernetesCluster".to_string(),
+                label_ids: vec![allowed_label.to_string()],
+                is_block_permission: false,
+                scope: None,
+                team_id: None,
+                team_name: None,
+            },
+            UserPermission {
+                permission: "ReadHost".to_string(),
+                label_ids: vec![allowed_label.to_string()],
+                is_block_permission: false,
+                scope: None,
+                team_id: None,
+                team_name: None,
+            },
+        ],
+        is_sso_sign_in_awaited: false,
+    };
+    auth.set_user_tenant_permissions(
+        scoped_id.to_string(),
+        project_id.to_string(),
+        scoped_perms.clone(),
+        Vec::new(),
+    );
+    auth.set_user_tenant_permissions(
+        restricted_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ReadProjectIncident")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+
+    let default_cfg = LLMProviderConfig {
+        llm_type: LlmType::OpenAI,
+        api_key: Some("k".to_string()),
+        base_url: None,
+        model_name: Some("gpt-4o".to_string()),
+        is_global_provider: true,
+        azure_api_version: None,
+        request_timeout_in_seconds: None,
+    };
+    let ai_billing = Arc::new(AIBillingService::new(
+        Arc::new(LocalCacheBackend::new(64)),
+        Arc::new(AlwaysSucceedCharger),
+    ));
+    let pg_store = Arc::new(PgAiPipelinesStore::with_service(
+        pool.clone(),
+        Arc::clone(&db),
+    ));
+    let state = Arc::new(
+        AiState::with_pipeline_store(
+            default_cfg,
+            ai_billing,
+            Arc::new(CountingOkLlm {
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            pg_store,
+        )
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_project_llm(Arc::clone(&captured) as Arc<dyn ProjectLlm>),
+    );
+    let router = build_app_pipelines_router(state);
+
+    let send_msg = |uid: Uuid, text: &'static str| {
+        let auth = Arc::clone(&auth);
+        let router = router.clone();
+        let pool = pool.clone();
+        async move {
+            let tok = auth.sign_user_jwt(&UserSessionClaims {
+                user_id: uid.to_string(),
+                session_id: None,
+                is_master_admin: false,
+                exp: None,
+            })?;
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/api/ai-investigation/conversation/send-message")
+                .header("content-type", "application/json")
+                .header("tenantid", project_id.to_string())
+                .header("authorization", format!("Bearer {tok}"))
+                .body(Body::from(
+                    json!({
+                        "subjectType": "incident",
+                        "subjectId": incident_id.to_string(),
+                        "content": text,
+                    })
+                    .to_string(),
+                ))?;
+            let resp = router.oneshot(req).await?;
+            let st = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await?;
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            assert_eq!(st, StatusCode::OK, "thread send-message failed: {body}");
+            let msg_id = Uuid::parse_str(
+                body["assistantMessageId"]
+                    .as_str()
+                    .ok_or("missing assistantMessageId")?,
+            )?;
+            for _ in 0..100 {
+                let status: String = sqlx::query_scalar(
+                    r#"SELECT "status" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+                )
+                .bind(msg_id)
+                .fetch_one(&pool)
+                .await?;
+                if status != "InProgress" {
+                    assert_eq!(status, "Completed");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+            Ok::<(), Box<dyn std::error::Error>>(())
+        }
+    };
+
+    // 1. Owner turn: aligned operational-action prompt + all 3 read-only command tools offered!
+    send_msg(owner_id, "Acknowledge this incident and check pods").await?;
+    let owner_req = captured
+        .seen
+        .lock()
+        .last()
+        .cloned()
+        .ok_or("owner LLM request missing")?;
+    let owner_sys = owner_req
+        .messages
+        .first()
+        .map(|m| m.content.as_str())
+        .unwrap_or_default();
+    assert!(owner_sys.contains("use the matching tool"));
+    assert!(!owner_sys.contains("OneUptime AI cannot do it on this server yet"));
+    assert!(!owner_sys.contains("You cannot open a terminal"));
+    assert!(owner_sys.contains("run_kubectl"));
+    assert!(owner_sys.contains("run_infrastructure_command"));
+    assert!(!owner_sys.contains("Infrastructure out of view"));
+    let owner_tools: Vec<String> = owner_req
+        .tools
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    for expected in [
+        "list_command_targets",
+        "run_kubectl",
+        "run_infrastructure_command",
+        "acknowledge_incident",
+    ] {
+        assert!(
+            owner_tools.contains(&expected.to_string()),
+            "owner thread missing {expected}: {owner_tools:?}"
+        );
+    }
+
+    // 2. Label-scoped viewer: gets command tools AND Infrastructure-out-of-view notice!
+    send_msg(scoped_id, "List cluster pods").await?;
+    let scoped_req = captured
+        .seen
+        .lock()
+        .last()
+        .cloned()
+        .ok_or("scoped LLM request missing")?;
+    let scoped_sys = scoped_req
+        .messages
+        .first()
+        .map(|m| m.content.as_str())
+        .unwrap_or_default();
+    assert!(scoped_sys.contains("Infrastructure out of view"));
+    let scoped_tools: Vec<String> = scoped_req
+        .tools
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert!(scoped_tools.contains(&"list_command_targets".to_string()));
+    assert!(scoped_tools.contains(&"run_kubectl".to_string()));
+    assert!(scoped_tools.contains(&"run_infrastructure_command".to_string()));
+
+    // 3. Viewer-scoped executor enforces RBAC on list_command_targets & run_kubectl directly!
+    let mut scoped_props = InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(scoped_id.to_string()),
+        user_type: UserType::User,
+        ..InteractionProps::default()
+    };
+    scoped_props
+        .user_tenant_access_permission
+        .insert(project_id.to_string(), std::mem::take(&mut scoped_perms));
+    let scoped_exec = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: Some(scoped_id),
+            ai_run_id: None,
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    )
+    .with_viewer_resource_access(Arc::clone(&db), scoped_props);
+
+    let targets_out = scoped_exec
+        .execute_observability_tool(&project_id.to_string(), "list_command_targets", &Map::new())
+        .await?;
+    let targets: Value = serde_json::from_str(&targets_out.text)?;
+    let cluster_ids: Vec<&str> = targets["kubernetesClusters"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x["clusterId"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(cluster_ids.contains(&cluster_allowed.to_string().as_str()));
+    assert!(
+        !cluster_ids.contains(&cluster_hidden.to_string().as_str()),
+        "hidden cluster must be omitted from list_command_targets: {targets}"
+    );
+    let denied_kubectl = scoped_exec
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "run_kubectl",
+            json!({
+                "clusterId": cluster_hidden.to_string(),
+                "command": "kubectl get pods"
+            })
+            .as_object()
+            .ok_or("args")?,
+        )
+        .await;
+    assert!(
+        denied_kubectl.is_err(),
+        "run_kubectl against hidden cluster must be denied"
+    );
+
+    // 4. Restricted viewer (no cluster/host read perms): NO command tools offered!
+    send_msg(restricted_id, "Can you run kubectl?").await?;
+    let restricted_req = captured
+        .seen
+        .lock()
+        .last()
+        .cloned()
+        .ok_or("restricted LLM request missing")?;
+    let restricted_sys = restricted_req
+        .messages
+        .first()
+        .map(|m| m.content.as_str())
+        .unwrap_or_default();
+    assert!(restricted_sys.contains("Infrastructure out of view"));
+    let restricted_tools: Vec<String> = restricted_req
+        .tools
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert!(!restricted_tools.contains(&"list_command_targets".to_string()));
+    assert!(!restricted_tools.contains(&"run_kubectl".to_string()));
+    assert!(!restricted_tools.contains(&"run_infrastructure_command".to_string()));
+
+    Ok(())
+}

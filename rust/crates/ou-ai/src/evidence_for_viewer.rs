@@ -644,6 +644,7 @@ pub(crate) struct ViewerScopedToolExecutor {
     telemetry_read_scopes: Option<Arc<dyn TelemetryReadScopes>>,
     viewer: InteractionProps,
     project_id: Uuid,
+    ai_run_id: Option<Uuid>,
 }
 
 impl std::fmt::Debug for ViewerScopedToolExecutor {
@@ -651,6 +652,7 @@ impl std::fmt::Debug for ViewerScopedToolExecutor {
         f.debug_struct("ViewerScopedToolExecutor")
             .field("project_id", &self.project_id)
             .field("user_id", &self.viewer.user_id)
+            .field("ai_run_id", &self.ai_run_id)
             .finish_non_exhaustive()
     }
 }
@@ -673,8 +675,23 @@ impl ViewerScopedToolExecutor {
             telemetry_read_scopes,
             viewer,
             project_id,
+            ai_run_id: None,
         }
     }
+
+    /// Associates the active `AIRun` ID with read-only command tool calls (`run_kubectl`,
+    /// `run_infrastructure_command`).
+    pub(crate) fn with_ai_run_id(mut self, ai_run_id: Option<Uuid>) -> Self {
+        self.ai_run_id = ai_run_id;
+        self
+    }
+}
+
+fn is_read_only_command_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "list_command_targets" | "run_kubectl" | "run_infrastructure_command"
+    )
 }
 
 #[async_trait]
@@ -685,6 +702,32 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
         tool_name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<ToolExecutionOutcome, String> {
+        if is_read_only_command_tool(tool_name) {
+            let mut executor = PgClickHouseToolExecutor::new(
+                self.pool.clone(),
+                self.clickhouse.clone(),
+                ToolCallerContext {
+                    project_id: self.project_id,
+                    user_id: self
+                        .viewer
+                        .user_id
+                        .as_deref()
+                        .and_then(|id| Uuid::parse_str(id).ok()),
+                    ai_run_id: self.ai_run_id,
+                    allow_mutations: false,
+                    shared_report_of: None,
+                },
+            );
+            if !sees_everything(&self.viewer) {
+                let mut scoped_viewer = self.viewer.clone();
+                scoped_viewer.tenant_id = Some(self.project_id.to_string());
+                executor =
+                    executor.with_viewer_resource_access(Arc::clone(&self.service), scoped_viewer);
+            }
+            return executor
+                .execute_observability_tool(&self.project_id.to_string(), tool_name, arguments)
+                .await;
+        }
         let Some(holding) = holding(tool_name)
             .or_else(|| (tool_name == "get_ai_investigation").then_some(&AI_INVESTIGATION_HOLDING))
         else {

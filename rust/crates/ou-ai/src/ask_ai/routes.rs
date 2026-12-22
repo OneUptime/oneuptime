@@ -89,20 +89,35 @@ pub(crate) fn turn_deps(
     llm: Arc<dyn ProjectLlm>,
     (reader, project_id): (&InteractionProps, Uuid),
 ) -> TurnDeps {
+    turn_deps_for_run(state, store, llm, (reader, project_id), None)
+}
+
+/// Same as [`turn_deps`], binding an active `AIRun` ID to the viewer-scoped read-only command
+/// tools (`run_kubectl`, `run_infrastructure_command`).
+pub(crate) fn turn_deps_for_run(
+    state: &AiState,
+    store: AskAiStore,
+    llm: Arc<dyn ProjectLlm>,
+    (reader, project_id): (&InteractionProps, Uuid),
+    ai_run_id: Option<Uuid>,
+) -> TurnDeps {
     let tools: Arc<dyn crate::agentic::ObservabilityToolExecutor> =
         if state.observability_executor.is_live_toolbox() {
             if let (Some(pool), Some(service)) = (
                 state.pipeline_store.pg_pool(),
                 state.pipeline_store.pg_service(),
             ) {
-                Arc::new(crate::evidence_for_viewer::ViewerScopedToolExecutor::new(
-                    pool.clone(),
-                    service,
-                    state.clickhouse_client.clone(),
-                    state.telemetry_read_scopes().cloned(),
-                    reader.clone(),
-                    project_id,
-                ))
+                Arc::new(
+                    crate::evidence_for_viewer::ViewerScopedToolExecutor::new(
+                        pool.clone(),
+                        service,
+                        state.clickhouse_client.clone(),
+                        state.telemetry_read_scopes().cloned(),
+                        reader.clone(),
+                        project_id,
+                    )
+                    .with_ai_run_id(ai_run_id),
+                )
             } else {
                 crate::telemetry_read_scope::reads_company_ai_chats(reader, project_id)
                     .then(|| state.observability_executor.for_company_ai_chat_readers())
