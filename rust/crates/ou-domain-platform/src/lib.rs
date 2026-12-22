@@ -57,6 +57,8 @@ pub mod privacy_erasure;
 pub mod production_review;
 pub mod public_dashboard;
 pub mod public_dashboard_lists;
+pub mod public_dashboard_metrics;
+pub mod public_dashboard_promql;
 pub mod public_form;
 pub mod receiving_gaps;
 pub mod refused_telemetry;

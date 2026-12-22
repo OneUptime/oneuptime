@@ -779,7 +779,7 @@ pub(super) fn required_time_range(
 /// resource's telemetry, on the resource attributes as stored (`resource.<key>`) - the kind's
 /// identity is not empty, and each attribute that rules a row out of the kind is. None for a
 /// kind this server does not know.
-pub(super) fn resource_scope_attributes(scope: &str) -> Vec<(String, Value)> {
+pub(crate) fn resource_scope_attributes(scope: &str) -> Vec<(String, Value)> {
     let (identity, excluded): (&str, &[&str]) = match scope {
         "KubernetesCluster" => ("k8s.cluster.name", &[]),
         "Host" => ("host.name", NOT_A_HOST_RESOURCE_ATTRIBUTE_KEYS),

@@ -248,13 +248,13 @@ pub(super) fn read_drawn_variable(entry: Map<String, Value>, id: String) -> Map<
 
 /// A visitor's pick for one variable, as sent.
 #[derive(Debug, Clone, Default)]
-pub(super) struct RequestedSelection {
-    pub(super) selected_value: Option<String>,
-    pub(super) selected_values: Option<Vec<String>>,
+pub(crate) struct RequestedSelection {
+    pub(crate) selected_value: Option<String>,
+    pub(crate) selected_values: Option<Vec<String>>,
 }
 
 /// `validateRequestedVariableSelections`: the request's picks, bounded, keyed by variable id.
-pub(super) fn validate_requested_variable_selections(
+pub(crate) fn validate_requested_variable_selections(
     requested: Option<&Value>,
 ) -> Result<HashMap<String, RequestedSelection>, PlatformError> {
     let mut selections: HashMap<String, RequestedSelection> = HashMap::new();
@@ -483,7 +483,7 @@ pub(super) fn label_variable_options(
 }
 
 /// `ObjectID.isValidUUID`: a hyphenated UUID.
-pub(super) fn is_valid_uuid(text: &str) -> bool {
+pub(crate) fn is_valid_uuid(text: &str) -> bool {
     text.len() == 36
         && text
             .char_indices()
