@@ -367,7 +367,7 @@ describe("test jobs pull Docker Hub images through mirror.gcr.io", () => {
       read("Scripts/Install/BackupOffsite.sh"),
     );
     const pinnedInRust = /pub const RCLONE_IMAGE: &str = "([^"]+)";/.exec(
-      read("rust/crates/ou-ops/src/offsite.rs"),
+      read("rust/crates/ou-ops/src/offsite/mod.rs"),
     );
     expect(pinned).not.toBeNull();
     expect(pinnedInRust).not.toBeNull();
