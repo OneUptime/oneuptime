@@ -104,7 +104,7 @@ async fn pg_record_approval_decision_covers_unscoped_message_run_lookup_and_cros
     assert!(rec2.message_updated);
     assert_eq!(rec2.event_type, "ActionDenied");
 
-    // 3. Lookup by ai_run_id WITHOUT project_id (lines 798-808)
+    // 3. Lookup by ai_run_id WITHOUT project_id when AIRun exists (resolves project from AIRun)
     let rec3 = store
         .record_approval_decision(ApprovalDecisionInput {
             approval_id: "appr-3".to_string(),
@@ -117,6 +117,58 @@ async fn pg_record_approval_decision_covers_unscoped_message_run_lookup_and_cros
         })
         .await?;
     assert!(rec3.message_updated);
+
+    // 3b. Lookup by ai_run_id WITHOUT project_id when AIRun is absent (exercises unscoped fallback query)
+    let orphan_run = Uuid::new_v4();
+    let rec_orphan = store
+        .record_approval_decision(ApprovalDecisionInput {
+            approval_id: "appr-3b".to_string(),
+            decision: "approve".to_string(),
+            project_id: None,
+            ai_run_id: Some(orphan_run.to_string()),
+            message_id: None,
+            tool_name: None,
+            user_id: None,
+        })
+        .await?;
+    assert!(!rec_orphan.message_updated);
+    assert!(rec_orphan.event_id.is_none());
+
+    // 3c. Message in project_a whose linked aiRunId belongs to project_b -> cross-tenant Forbidden on run check
+    let run_b = Uuid::new_v4();
+    let cross_msg = Uuid::new_v4();
+    store
+        .create_run(AiRunRecord::new(
+            run_b.to_string(),
+            project_b.to_string(),
+            "Chat",
+            "Running",
+        ))
+        .await?;
+    store
+        .create_conversation_message(CreateConversationMessageInput {
+            id: Some(cross_msg.to_string()),
+            project_id: project_a.to_string(),
+            conversation_id: conv_id.to_string(),
+            role: "Assistant".to_string(),
+            status: "Completed".to_string(),
+            ai_run_id: Some(run_b.to_string()),
+            tool_actions: Some(json!([])),
+            ..CreateConversationMessageInput::default()
+        })
+        .await?;
+    let cross_run_err = store
+        .record_approval_decision(ApprovalDecisionInput {
+            approval_id: "appr-3c".to_string(),
+            decision: "approve".to_string(),
+            project_id: None,
+            ai_run_id: None,
+            message_id: Some(cross_msg.to_string()),
+            tool_name: None,
+            user_id: None,
+        })
+        .await;
+    assert!(matches!(cross_run_err, Err(DbError::Forbidden(_))));
 
     // 4. Cross-tenant message_id under project_b -> Forbidden (lines 761-766)
     let err = store

@@ -108,6 +108,11 @@ async fn query_traces_validation_and_find_production_exceptions_pg_paths(
     let out_g = run_query_traces(&stores, project_id, &scoped, &bad_g).await?;
     assert!(out_g.text.contains("Invalid groupBy: badGroup"));
 
+    let mut bad_time = Map::new();
+    bad_time.insert("startTime".to_string(), json!("not-a-timestamp"));
+    let out_time = run_query_traces(&stores, project_id, &scoped, &bad_time).await?;
+    assert!(out_time.text.contains("Tool error:"));
+
     for metric in [
         "count",
         "errorCount",
@@ -122,11 +127,26 @@ async fn query_traces_validation_and_find_production_exceptions_pg_paths(
         let mut ok_args = Map::new();
         ok_args.insert("metric".to_string(), json!(metric));
         ok_args.insert("groupBy".to_string(), json!("name"));
+        ok_args.insert("nameSearchText".to_string(), json!("pay"));
+        ok_args.insert("hasException".to_string(), json!(true));
+        ok_args.insert("rootOnly".to_string(), json!(true));
         let out_ok = run_query_traces(&stores, project_id, &scoped, &ok_args).await?;
         assert!(out_ok.text.contains("POST /pay"), "metric={metric}");
     }
 
-    // run_find_production_exceptions: empty terms + function-only term + release enrichment path
+    // Seed a TelemetrySourceMap row so run_find_production_exceptions exercises paths + mapped_services!
+    sqlx::query(
+        r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId",
+               "serviceVersion", "bundlePath", "content", "sizeInBytes")
+           VALUES ($1, 1, $2, $3, '1.1.0', 'dist/pay.js', '{}', 2)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(svc_id)
+    .execute(&pool)
+    .await?;
+
+    // run_find_production_exceptions: empty terms + function-only term + paths + source-map enrichment
     let scope = CodeAgentScope {
         project_id,
         ai_run_id: Uuid::new_v4(),
@@ -159,5 +179,18 @@ async fn query_traces_validation_and_find_production_exceptions_pg_paths(
     )
     .await?;
     assert!(res_fn.text.contains("NullPointerException"));
+
+    let paths = vec!["src/pay.ts".to_string(), "src/pay.ts".to_string()];
+    let res_paths = run_find_production_exceptions(
+        &stores,
+        &scope,
+        std::slice::from_ref(&scoped),
+        &paths,
+        None,
+        7,
+        10,
+    )
+    .await?;
+    assert!(res_paths.text.contains("NullPointerException"));
     Ok(())
 }

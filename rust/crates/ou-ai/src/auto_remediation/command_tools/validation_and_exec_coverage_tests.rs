@@ -713,5 +713,83 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
     assert!(!out_brk_res.success);
     assert!(out_brk_res.text.contains("breaker tripped"));
 
+    // 7. Real Bash Runner record_and_run: Succeeded with oversized output (> MAX_LLM_OUTPUT_CHARS)
+    //    AND Failed (Ran::ToItsEnd) with background RunnerJob completion poller!
+    let live_runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key")
+           VALUES ($1, 1, $2, 'LiveBashRunner', $3, 'live-key')"#,
+    )
+    .bind(live_runner_id)
+    .bind(project_id)
+    .bind(format!("lbr-{}", live_runner_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let mut bash_ok = base_cmd(CommandStepType::Bash, None, None, None);
+    bash_ok.runner_id = live_runner_id.to_string();
+    bash_ok.command = "echo ok".to_string();
+
+    let poller_pool = pool.clone();
+    let ok_poller = tokio::spawn(async move {
+        let big_output = "line-ok\n".repeat(4_000);
+        for _ in 0..100 {
+            let res = sqlx::query(
+                r#"UPDATE "RunnerJob"
+                   SET "status" = 'Succeeded', "exitCode" = 0, "output" = $2,
+                       "startedAt" = now(), "completedAt" = now()
+                   WHERE "projectId" = $1 AND "status" = 'Pending'"#,
+            )
+            .bind(project_id)
+            .bind(&big_output)
+            .execute(&poller_pool)
+            .await;
+            if res.is_ok_and(|r| r.rows_affected() > 0) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    });
+    let out_ok = toolkit.record_and_run(bash_ok.clone(), None).await;
+    let _ = ok_poller.await;
+    assert!(out_ok.success, "expected Bash success: {}", out_ok.text);
+    assert!(out_ok.text.contains("SUCCEEDED"));
+    assert!(out_ok.text.contains("[truncated]"));
+
+    // Failed Bash command (Ran::ToItsEnd, non-zero exit code)
+    let mut bash_fail = bash_ok.clone();
+    bash_fail.command = "exit 2".to_string();
+    let fail_pool = pool.clone();
+    let fail_poller = tokio::spawn(async move {
+        for _ in 0..100 {
+            let res = sqlx::query(
+                r#"UPDATE "RunnerJob"
+                   SET "status" = 'Failed', "exitCode" = 2, "output" = 'boom',
+                       "errorMessage" = 'command exited 2', "startedAt" = now(), "completedAt" = now()
+                   WHERE "projectId" = $1 AND "status" = 'Pending'"#,
+            )
+            .bind(project_id)
+            .execute(&fail_pool)
+            .await;
+            if res.is_ok_and(|r| r.rows_affected() > 0) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    });
+    let out_fail = toolkit.record_and_run(bash_fail, None).await;
+    let _ = fail_poller.await;
+    assert!(!out_fail.success);
+    assert!(out_fail.text.contains("FAILED"));
+    assert!(out_fail.text.contains("non-zero status"));
+
+    // 8. Pre-enqueue persist_executed_plan failure (dropped AutoRemediationSuggestion -> rolls back in-memory push)
+    sqlx::query(r#"DROP TABLE "AutoRemediationSuggestion" CASCADE"#)
+        .execute(&pool)
+        .await?;
+    let out_drop = toolkit.record_and_run(bash_ok, None).await;
+    assert!(!out_drop.success);
+    assert!(out_drop.text.contains("Could not persist command plan"));
+
     Ok(())
 }

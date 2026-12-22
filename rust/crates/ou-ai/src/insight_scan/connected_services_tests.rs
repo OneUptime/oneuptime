@@ -16,14 +16,16 @@ async fn connected_services_covers_empty_isolated_multi_hop_and_dedupe_graphs() 
     .execute(&pool)
     .await?;
 
-    // 1. Empty and invalid UUID inputs return empty maps
+    // Use a single concrete slice type (&[String]) across every call so all branches
+    // accumulate in one monomorphization of read_service_graph.
+    let invalid_ids = vec![String::new(), "not-a-uuid".to_string()];
     assert!(
-        read_blast_radius_by_service_id(&pool, project_id, ["", "not-a-uuid"])
+        read_blast_radius_by_service_id(&pool, project_id, invalid_ids.as_slice())
             .await?
             .is_empty()
     );
     assert!(
-        read_adjacent_service_ids_by_service_id(&pool, project_id, ["not-a-uuid"])
+        read_adjacent_service_ids_by_service_id(&pool, project_id, invalid_ids.as_slice())
             .await?
             .is_empty()
     );
@@ -31,10 +33,11 @@ async fn connected_services_covers_empty_isolated_multi_hop_and_dedupe_graphs() 
     let svc_a = Uuid::new_v4();
     let svc_b = Uuid::new_v4();
     let svc_c = Uuid::new_v4();
+    let only_a = vec![svc_a.to_string()];
 
     // 2. Services with no inventory items -> empty
     assert!(
-        read_blast_radius_by_service_id(&pool, project_id, [svc_a.to_string()])
+        read_blast_radius_by_service_id(&pool, project_id, only_a.as_slice())
             .await?
             .is_empty()
     );
@@ -62,17 +65,19 @@ async fn connected_services_covers_empty_isolated_multi_hop_and_dedupe_graphs() 
 
     // Items present but NO relationships -> empty
     assert!(
-        read_blast_radius_by_service_id(&pool, project_id, [svc_a.to_string()])
+        read_blast_radius_by_service_id(&pool, project_id, only_a.as_slice())
             .await?
             .is_empty()
     );
 
-    // 4. Relationships: A -> B, C -> B, B -> db:main (ignored non-Service), B -> B (self ignored)
+    // 4. Relationships: A -> B, C -> B, B -> db:main (ignored non-Service),
+    //    B -> B (self ignored), and empty-key edge (ignored).
     for (from_k, to_k) in [
         ("svc:a", "svc:b"),
         ("svc:c", "svc:b"),
         ("svc:b", "db:main"),
         ("svc:b", "svc:b"),
+        ("", "svc:b"),
     ] {
         sqlx::query(
             r#"INSERT INTO "InventoryItemRelationship" (
@@ -91,13 +96,9 @@ async fn connected_services_covers_empty_isolated_multi_hop_and_dedupe_graphs() 
     let b_key = svc_b.to_string().to_lowercase();
     let c_key = svc_c.to_string().to_lowercase();
 
-    // Query only B (forces neighbour_keys lookup for A and C!)
-    let blast = read_blast_radius_by_service_id(
-        &pool,
-        project_id,
-        [svc_b.to_string().to_uppercase(), svc_b.to_string()],
-    )
-    .await?;
+    // Query only B (forces neighbour_keys lookup for A and C + duplicate dedupe!)
+    let b_dup = vec![svc_b.to_string().to_uppercase(), svc_b.to_string()];
+    let blast = read_blast_radius_by_service_id(&pool, project_id, b_dup.as_slice()).await?;
     assert_eq!(
         blast.get(&b_key),
         Some(&ServiceBlastRadius {
@@ -106,12 +107,9 @@ async fn connected_services_covers_empty_isolated_multi_hop_and_dedupe_graphs() 
         })
     );
 
-    let adj = read_adjacent_service_ids_by_service_id(
-        &pool,
-        project_id,
-        [svc_a.to_string(), svc_b.to_string()],
-    )
-    .await?;
+    let a_and_b = vec![svc_a.to_string(), svc_b.to_string()];
+    let adj =
+        read_adjacent_service_ids_by_service_id(&pool, project_id, a_and_b.as_slice()).await?;
     assert!(adj
         .get(&a_key)
         .is_some_and(|s| s.contains(&b_key) && s.len() == 1));

@@ -36,6 +36,10 @@ const MERGE_SHA: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
 #[derive(Debug)]
 struct MockGitLabTransport {
     collide_first_branch: bool,
+    collide_all_branches: bool,
+    missing_base_branch: bool,
+    missing_parent_file: bool,
+    missing_base_file: bool,
     diverge_file_content: bool,
     diverge_blob_sha: bool,
     recreate_removed_file: bool,
@@ -49,6 +53,10 @@ impl Default for MockGitLabTransport {
     fn default() -> Self {
         Self {
             collide_first_branch: false,
+            collide_all_branches: false,
+            missing_base_branch: false,
+            missing_parent_file: false,
+            missing_base_file: false,
             diverge_file_content: false,
             diverge_blob_sha: false,
             recreate_removed_file: false,
@@ -127,7 +135,16 @@ impl CodeHostTransport for MockGitLabTransport {
         }
         if method == "GET" && url.contains("/repository/branches/") {
             if url.ends_with("/main") {
+                if self.missing_base_branch {
+                    return not_found();
+                }
                 return ok(json!({ "name": "main", "commit": { "id": MERGE_SHA } }));
+            }
+            if self.collide_all_branches {
+                return ok(json!({
+                    "name": "collides",
+                    "commit": { "id": MERGE_SHA }
+                }));
             }
             // First revert branch collides if configured!
             if self.collide_first_branch && url.ends_with("oneuptime-revert-pr-42-1a2b3c4") {
@@ -145,6 +162,12 @@ impl CodeHostTransport for MockGitLabTransport {
             let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
             let is_parent = url.contains("~1") || url.contains("%7E1");
             let is_main = url.contains("ref=main");
+            if is_parent && self.missing_parent_file {
+                return not_found();
+            }
+            if is_main && self.missing_base_file {
+                return not_found();
+            }
             if self.removed_status && is_main && !self.recreate_removed_file {
                 return not_found();
             }
@@ -544,6 +567,22 @@ async fn covers_direct_revert_collision_divergence_runner_fallback_privacy_and_l
             empty_files: true,
             ..MockGitLabTransport::default()
         },
+        MockGitLabTransport {
+            missing_base_branch: true,
+            ..MockGitLabTransport::default()
+        },
+        MockGitLabTransport {
+            missing_parent_file: true,
+            ..MockGitLabTransport::default()
+        },
+        MockGitLabTransport {
+            missing_base_file: true,
+            ..MockGitLabTransport::default()
+        },
+        MockGitLabTransport {
+            collide_all_branches: true,
+            ..MockGitLabTransport::default()
+        },
     ] {
         let st = build_state(
             pool.clone(),
@@ -557,6 +596,21 @@ async fn covers_direct_revert_collision_divergence_runner_fallback_privacy_and_l
                 .is_err()
         );
     }
+
+    // Plain Git provider cannot direct-revert (L1505-1508)
+    let mut git_repo_access = repo_access.clone();
+    git_repo_access.repository_hosted_at = Some("Git".to_string());
+    assert!(try_direct_revert(
+        &state_direct,
+        project_id,
+        &git_repo_access,
+        &fix,
+        MERGE_SHA,
+        None,
+        false
+    )
+    .await
+    .is_err());
 
     // Runner fallback: PR #43 where direct revert fails (diverged content) -> queues a Runner CodeFix task!
     let pr_runner_id = Uuid::new_v4();

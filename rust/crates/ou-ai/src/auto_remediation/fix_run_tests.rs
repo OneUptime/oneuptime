@@ -18,6 +18,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[derive(Debug)]
 struct ScriptedLlm {
     mode: &'static str,
+    drop_pool: Option<sqlx::PgPool>,
 }
 
 #[async_trait]
@@ -40,6 +41,32 @@ impl ProjectLlm for ScriptedLlm {
                 llm_log_id: Uuid::new_v4(),
                 llm_log: log,
             }),
+            "limit" => {
+                log.total_tokens = 50_000_000;
+                Ok(AiLogResponse {
+                    content: "Hit token budget while mitigating.".to_string(),
+                    tool_calls: None,
+                    stop_reason: Some(StopReason::Stop),
+                    reasoning: None,
+                    llm_log_id: Uuid::new_v4(),
+                    llm_log: log,
+                })
+            }
+            "drop_run" => {
+                if let Some(pool) = &self.drop_pool {
+                    let _ = sqlx::query(r#"DROP TABLE "AIRun" CASCADE"#)
+                        .execute(pool)
+                        .await;
+                }
+                Ok(AiLogResponse {
+                    content: "Mitigation complete before DB failure.".to_string(),
+                    tool_calls: None,
+                    stop_reason: Some(StopReason::Stop),
+                    reasoning: None,
+                    llm_log_id: Uuid::new_v4(),
+                    llm_log: log,
+                })
+            }
             "empty" => Ok(AiLogResponse {
                 content: "   ".to_string(),
                 tool_calls: None,
@@ -75,13 +102,35 @@ fn make_services(pool: &sqlx::PgPool, mode: &'static str) -> QueuedRunServices {
     QueuedRunServices {
         pool: pool.clone(),
         clickhouse: None,
-        project_llm: Arc::new(ScriptedLlm { mode }),
+        project_llm: Arc::new(ScriptedLlm {
+            mode,
+            drop_pool: (mode == "drop_run").then(|| pool.clone()),
+        }),
         run_limits: Arc::new(PgAiRunLimitsReader::new(pool.clone())),
         external_mcp: None,
         model_service: None,
         remediation: None,
         recording_sample_percent: 0,
     }
+}
+
+/// Calls `run_fix` through ONE closure type so every completion/settle/error branch
+/// accumulates in a single monomorphization of `run_fix` and `complete_and_settle_fix_run`.
+async fn run_fix_case(
+    services: &QueuedRunServices,
+    run: FixRun,
+    attempt: Attempt,
+    fail_settle: bool,
+) -> FixRunEnd {
+    run_fix(services, run, attempt, move |analysis| async move {
+        if fail_settle {
+            Err("settle failed".to_string())
+        } else {
+            assert!(!analysis.is_empty());
+            Ok(())
+        }
+    })
+    .await
 }
 
 fn make_fix_run(project_id: Uuid, run_id: Uuid, subject: Subject, brief: &str) -> FixRun {
@@ -146,14 +195,11 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
     let r1 = seed_run(&pool, project_id, 1).await?;
     let a1 = Attempt::load(&pool, r1).await?;
     let embedded = format!("See image: data:image/png;base64,{}", "A".repeat(400));
-    let end1 = run_fix(
+    let end1 = run_fix_case(
         &make_services(&pool, "ok"),
         make_fix_run(project_id, r1, Subject::Incident(incident_id), &embedded),
         a1,
-        |analysis| async move {
-            assert!(analysis.contains("Root cause identified"));
-            Ok(())
-        },
+        false,
     )
     .await;
     assert!(matches!(
@@ -167,11 +213,11 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
     // 2. Settle fails (Alert subject) -> run still Completed, logs RunFailed activity
     let r2 = seed_run(&pool, project_id, 1).await?;
     let a2 = Attempt::load(&pool, r2).await?;
-    let end2 = run_fix(
+    let end2 = run_fix_case(
         &make_services(&pool, "ok"),
         make_fix_run(project_id, r2, Subject::Alert(alert_id), "Alert brief"),
         a2,
-        |_| async move { Err("settle failed".to_string()) },
+        true,
     )
     .await;
     assert!(matches!(
@@ -185,11 +231,11 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
     // 3. Empty answer -> Completed with analysis: None
     let r3 = seed_run(&pool, project_id, 1).await?;
     let a3 = Attempt::load(&pool, r3).await?;
-    let end3 = run_fix(
+    let end3 = run_fix_case(
         &make_services(&pool, "empty"),
         make_fix_run(project_id, r3, Subject::Incident(incident_id), "Brief"),
         a3,
-        |_| async move { Ok(()) },
+        false,
     )
     .await;
     assert!(matches!(end3, FixRunEnd::Completed { analysis: None, .. }));
@@ -197,11 +243,11 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
     // 4. LLM failure -> Ended
     let r4 = seed_run(&pool, project_id, 1).await?;
     let a4 = Attempt::load(&pool, r4).await?;
-    let end4 = run_fix(
+    let end4 = run_fix_case(
         &make_services(&pool, "err"),
         make_fix_run(project_id, r4, Subject::Incident(incident_id), "Brief"),
         a4,
-        |_| async move { Ok(()) },
+        false,
     )
     .await;
     assert!(matches!(end4, FixRunEnd::Ended(_)));
@@ -213,14 +259,38 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
         .bind(r5)
         .execute(&pool)
         .await?;
-    let end5 = run_fix(
+    let end5 = run_fix_case(
         &make_services(&pool, "ok"),
         make_fix_run(project_id, r5, Subject::Incident(incident_id), "Brief"),
         a5,
-        |_| async move { Ok(()) },
+        false,
     )
     .await;
     assert_eq!(end5, FixRunEnd::Ended(ATTEMPT_SUPERSEDED.to_string()));
+
+    // 6. Token-budget limit reached -> emits ProgressLog stop_note_text warning and settles
+    let r6 = seed_run(&pool, project_id, 1).await?;
+    let a6 = Attempt::load(&pool, r6).await?;
+    let end6 = run_fix_case(
+        &make_services(&pool, "limit"),
+        make_fix_run(project_id, r6, Subject::Incident(incident_id), "Brief"),
+        a6,
+        false,
+    )
+    .await;
+    assert!(matches!(end6, FixRunEnd::Completed { .. }));
+
+    // 7. DB failure during completion UPDATE -> Ended("could not complete the run: ...")
+    let r7 = seed_run(&pool, project_id, 1).await?;
+    let a7 = Attempt::load(&pool, r7).await?;
+    let end7 = run_fix_case(
+        &make_services(&pool, "drop_run"),
+        make_fix_run(project_id, r7, Subject::Incident(incident_id), "Brief"),
+        a7,
+        false,
+    )
+    .await;
+    assert!(matches!(end7, FixRunEnd::Ended(ref msg) if msg.contains("could not complete")));
 
     Ok(())
 }

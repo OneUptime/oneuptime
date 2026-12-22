@@ -241,7 +241,7 @@ async fn cost_target_and_measure_cpu_throttling_safe_cover_all_branches() -> Tes
     });
     let v_period = FixProductionVerifier::new(
         pool.clone(),
-        db,
+        Arc::clone(&db),
         ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr2}")))?,
     );
     let got_period = v_period
@@ -250,5 +250,128 @@ async fn cost_target_and_measure_cpu_throttling_safe_cover_all_branches() -> Tes
     assert_eq!(got_period, Some((20.0, 8.0)));
     srv2.abort();
 
+    // 9. verify_cost_optimization_fix:
+    //    (a) thin baseline -> settles Unverifiable (L387-395)
+    //    (b) first-day early OOMKill check on minute 00 -> settles Regressed (L442-462)
+    //    (c) past-first-day off-due-minute -> returns early without querying (L412)
+    let oom_app = Router::new().route(
+        "/",
+        post(|| async {
+            (
+                StatusCode::OK,
+                "{\"oomTotal\":3,\"oomLogs\":2,\"sampleCount\":0,\"monthlyCostUsd\":0,\"cpuRequestCores\":0,\"memoryRequestBytes\":0}\n",
+            )
+        }),
+    );
+    let listener3 = TcpListener::bind("127.0.0.1:0").await?;
+    let addr3 = listener3.local_addr()?;
+    let srv3 = tokio::spawn(async move {
+        let _ = axum::serve(listener3, oom_app).await;
+    });
+    let v_oom = FixProductionVerifier::new(
+        pool.clone(),
+        db,
+        ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr3}")))?,
+    );
+
+    let insert_pr = |id: Uuid,
+                     run_id: Option<Uuid>,
+                     deployed_at: Option<chrono::DateTime<Utc>>,
+                     baseline: Map<String, serde_json::Value>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "AIAgentTaskPullRequest" (
+                       "_id", "version", "projectId", "aiRunId", "title", "pullRequestNumber",
+                       "pullRequestState", "productionCheck", "productionStatus", "mergedAt",
+                       "deployedAt", "productionBaseline"
+                   ) VALUES ($1, 1, $2, $3, 'Right-size worker', 17, 'merged', 'CostOptimization', 'Watching', $4, $5, $6)"#,
+            )
+            .bind(id)
+            .bind(project_id)
+            .bind(run_id)
+            .bind(now - Duration::days(3))
+            .bind(deployed_at)
+            .bind(serde_json::Value::Object(baseline))
+            .execute(&pool)
+            .await?;
+            Ok::<(), sqlx::Error>(())
+        }
+    };
+
+    // (a) thin baseline from mock CH (0 cost samples -> Unverifiable)
+    let mut thin_fix = cost_fix(project_id, Some(r_k8s));
+    thin_fix.merged_at = Some(now - Duration::days(3));
+    insert_pr(thin_fix.id, Some(r_k8s), None, Map::new()).await?;
+    v_oom
+        .verify_cost_fix(&mut thin_fix, &mut super::super::VerifierRun::new(now))
+        .await?;
+
+    // (b) first-day early OOMKill check (watched = 3h, now.minute() = 1 < CHECK_EVERY_MINUTES)
+    let on_the_hour = chrono::DateTime::from_timestamp(1_760_000_460, 0).unwrap_or(now);
+    let deployed_early = on_the_hour - Duration::hours(3);
+    let mut base_map = Map::new();
+    base_map.insert(
+        "costOptimization".to_string(),
+        json!(CostOptimizationFixBaseline {
+            kind: CostOptimizationBaselineKind::KubernetesWorkload,
+            target_name: "billing-worker".to_string(),
+            kubernetes_cluster_id: None,
+            cluster_name: None,
+            namespace: Some("prod".to_string()),
+            controller_kind: Some("Deployment".to_string()),
+            controller_name: Some("billing-worker".to_string()),
+            container_name: None,
+            cloud_account_id: None,
+            cloud_resource_id: None,
+            resource_id: None,
+            service_id: Some(svc_id.to_string()),
+            service_name: Some("billing-worker".to_string()),
+            expected_savings_percent: 25.0,
+            baseline_cpu_request_cores: Some(2.0),
+            baseline_memory_request_bytes: Some(2_000_000_000.0),
+            baseline_monthly_cost_usd: Some(200.0),
+            cost_sample_count: 50.0,
+            baseline_oom_kill_count: 0.0,
+            baseline_cpu_throttling_percent: Some(1.0),
+            baseline_cpu_throttling_samples: Some(10.0),
+            baseline_p99_latency_ms: Some(50.0),
+            baseline_latency_span_count: Some(100.0),
+            from: super::super::to_iso(on_the_hour - Duration::days(10)),
+            to: super::super::to_iso(on_the_hour - Duration::days(3)),
+        }),
+    );
+    let mut early_fix = cost_fix(project_id, Some(r_k8s));
+    early_fix.deployed_at = Some(deployed_early);
+    early_fix.production_baseline = base_map.clone();
+    insert_pr(
+        early_fix.id,
+        Some(r_k8s),
+        Some(deployed_early),
+        base_map.clone(),
+    )
+    .await?;
+    v_oom
+        .verify_cost_fix(
+            &mut early_fix,
+            &mut super::super::VerifierRun::new(on_the_hour),
+        )
+        .await?;
+
+    // (c) past first day, off due minute (watched = 25h 37m -> not due -> early return L412)
+    let off_due_now = on_the_hour + Duration::minutes(37);
+    let deployed_old = on_the_hour - Duration::hours(26);
+    let mut not_due_fix = cost_fix(project_id, Some(r_k8s));
+    not_due_fix.deployed_at = Some(deployed_old);
+    not_due_fix.production_baseline = base_map.clone();
+    insert_pr(not_due_fix.id, Some(r_k8s), Some(deployed_old), base_map).await?;
+    v_oom
+        .verify_cost_fix(
+            &mut not_due_fix,
+            &mut super::super::VerifierRun::new(off_due_now),
+        )
+        .await?;
+
+    srv3.abort();
     Ok(())
 }

@@ -61,5 +61,14 @@ async fn pg_list_open_insights_via_service_and_encryption_keys(
     assert_eq!(rows[0].id, insight_id.to_string());
     assert_eq!(rows[0].title, "Elevated 500s on API");
     assert_eq!(rows[0].occurrence_count, Some(12));
+
+    // Also exercise the raw-SQL path when caller is None
+    let raw_rows = store
+        .list_open_insights(&project_id.to_string(), None, 10)
+        .await?;
+    assert_eq!(raw_rows.len(), 1);
+    assert_eq!(raw_rows[0].id, insight_id.to_string());
+    assert_eq!(raw_rows[0].title, "Elevated 500s on API");
+    assert_eq!(raw_rows[0].occurrence_count, Some(12));
     Ok(())
 }

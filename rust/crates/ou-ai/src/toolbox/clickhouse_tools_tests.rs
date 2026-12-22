@@ -45,7 +45,7 @@ async fn read_feature_flag_service_names_uses_viewer_resource_access_and_handles
         allow_mutations: false,
         shared_report_of: None,
     };
-    let executor = PgClickHouseToolExecutor::new(pool, None, caller)
+    let executor = PgClickHouseToolExecutor::new(pool.clone(), None, caller)
         .with_viewer_resource_access(db, InteractionProps::root());
 
     // Invalid/empty IDs return empty map cleanly
@@ -64,5 +64,35 @@ async fn read_feature_flag_service_names_uses_viewer_resource_access_and_handles
             .map(String::as_str),
         Some("Checkout API")
     );
+
+    // Direct SQL path when viewer_resource_access is None (both happy path and DB error)
+    let raw_executor = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    );
+    let raw_names = raw_executor
+        .read_feature_flag_service_names(&[svc_id.to_string()])
+        .await;
+    assert_eq!(
+        raw_names
+            .get(&svc_id.to_string().to_lowercase())
+            .map(String::as_str),
+        Some("Checkout API")
+    );
+
+    sqlx::query(r#"DROP TABLE "Service" CASCADE"#)
+        .execute(&pool)
+        .await?;
+    assert!(raw_executor
+        .read_feature_flag_service_names(&[svc_id.to_string()])
+        .await
+        .is_empty());
     Ok(())
 }

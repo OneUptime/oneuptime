@@ -87,6 +87,47 @@ fn telemetry_sinks_metrics_attributes_and_all_error_types_are_covered() {
     assert!(req_attrs.contains_key("gen_ai.input.messages"));
     assert!(req_attrs.contains_key("gen_ai.request.max_tokens"));
 
+    // Oversized message array forces binary-search truncation AND suffix-dropping in to_bounded_json
+    let many_long_msgs: Vec<LLMMessage> = (0..220)
+        .map(|idx| LLMMessage {
+            role: MessageRole::User,
+            content: format!("msg-{idx}: {}", "x".repeat(400)),
+            tool_call_id: None,
+            tool_calls: None,
+        })
+        .collect();
+    let bounded_attrs = LlmCallTelemetry::get_request_attributes(&GenAiRequestAttributesInput {
+        llm_type: LlmType::OpenAI,
+        model_name: Some("gpt-4o"),
+        feature: Some("ask-ai"),
+        conversation_id: None,
+        max_tokens: None,
+        temperature: None,
+        messages: &many_long_msgs,
+        record_content: true,
+    });
+    assert!(bounded_attrs.contains_key("gen_ai.input.messages"));
+    // Also exercise binary search (fits shortest, exceeds max) with moderate count of very long messages
+    let medium_long_msgs: Vec<LLMMessage> = (0..4)
+        .map(|idx| LLMMessage {
+            role: MessageRole::User,
+            content: format!("med-{idx}: {}", "y".repeat(20_000)),
+            tool_call_id: None,
+            tool_calls: None,
+        })
+        .collect();
+    let binsearch_attrs = LlmCallTelemetry::get_request_attributes(&GenAiRequestAttributesInput {
+        llm_type: LlmType::OpenAI,
+        model_name: Some("gpt-4o"),
+        feature: Some("ask-ai"),
+        conversation_id: None,
+        max_tokens: None,
+        temperature: None,
+        messages: &medium_long_msgs,
+        record_content: true,
+    });
+    assert!(binsearch_attrs.contains_key("gen_ai.input.messages"));
+
     let resp = LLMCompletionResponse {
         content: "Hello!".to_string(),
         usage: Some(usage.clone()),

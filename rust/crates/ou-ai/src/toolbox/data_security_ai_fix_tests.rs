@@ -313,5 +313,101 @@ async fn tool_fix_data_security_issue_with_ai_delegates_to_code_tasks_and_handle
         .await?;
     assert!(req_out.text.contains("CodeRequest"));
 
+    // 6. Service-kind telemetry store (Logs -> resolves Service name) + fallback enqueue path
+    //    WITHOUT code_tasks (both enableAi = FALSE refusal and enableAi = TRUE direct AIRun create)
+    let svc_id = Uuid::new_v4();
+    let log_store_id = Uuid::new_v4();
+    let log_issue_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Billing API', $3)"#,
+    )
+    .bind(svc_id)
+    .bind(project_id)
+    .bind(format!("svc-{}", svc_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "kind", "serviceId", "storeKey")
+           VALUES ($1, 1, $2, 'Billing Logs', 'Logs', $3, 'logs:billing')"#,
+    )
+    .bind(log_store_id)
+    .bind(project_id)
+    .bind(svc_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId", "issueKey", "checkId", "title", "severity", "status")
+           VALUES ($1, 1, $2, $3, 'ik-svc-log', 'secrets-in-telemetry', 'Token in billing logs', 'Critical', 'Open')"#,
+    )
+    .bind(log_issue_id)
+    .bind(project_id)
+    .bind(log_store_id)
+    .execute(&pool)
+    .await?;
+
+    let fallback_exec = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: Some(user_id),
+            ai_run_id: None,
+            allow_mutations: true,
+            shared_report_of: None,
+        },
+    )
+    .with_record_writer(Arc::clone(&service), owner_props(project_id, user_id));
+
+    // Missing/bad dataSecurityIssueId validation
+    assert!(fallback_exec
+        .tool_fix_data_security_issue_with_ai(&json!({}))
+        .await
+        .is_err());
+    assert!(fallback_exec
+        .tool_fix_data_security_issue_with_ai(&json!({
+            "dataSecurityIssueId": Uuid::new_v4().to_string()
+        }))
+        .await
+        .is_err());
+
+    // enableAi = FALSE -> refuses before creating AIRun
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let disabled_err = fallback_exec
+        .tool_fix_data_security_issue_with_ai(&json!({
+            "dataSecurityIssueId": log_issue_id.to_string(),
+            "codeRepositoryId": repo_id.to_string()
+        }))
+        .await;
+    assert!(disabled_err
+        .err()
+        .is_some_and(|e| e.contains("OneUptime AI is disabled")));
+
+    // enableAi = TRUE -> resolves Service telemetry owner & creates AIRun directly via PgService
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = TRUE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let fallback_out = fallback_exec
+        .tool_fix_data_security_issue_with_ai(&json!({
+            "dataSecurityIssueId": log_issue_id.to_string(),
+            "codeRepositoryId": repo_id.to_string()
+        }))
+        .await?;
+    assert!(fallback_out.text.contains("FixSensitiveDataInTelemetry"));
+    assert!(fallback_out.text.contains("Queued"));
+
+    // Repeat call on same issue hits direct triggeredByDataSecurityIssueId dedupe
+    let dup_direct = fallback_exec
+        .tool_fix_data_security_issue_with_ai(&json!({
+            "dataSecurityIssueId": log_issue_id.to_string(),
+            "codeRepositoryId": repo_id.to_string()
+        }))
+        .await?;
+    assert!(dup_direct.text.contains("AlreadyQueued"));
+
     Ok(())
 }

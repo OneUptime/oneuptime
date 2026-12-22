@@ -136,5 +136,38 @@ async fn run_query_metric_values_covers_all_aggregations_and_error_branches(
     bad_gb.insert("groupBy".to_string(), json!("bad"));
     let err_gb = run_query_metric_values(&stores, pid, &service, "http.duration", &bad_gb).await?;
     assert!(err_gb.text.contains("Tool error:"));
+
+    let mut bad_time = Map::new();
+    bad_time.insert("startTime".to_string(), json!("not-a-timestamp"));
+    let err_time =
+        run_query_metric_values(&stores, pid, &service, "http.duration", &bad_time).await?;
+    assert!(err_time.text.contains("Tool error:"));
+
+    // Attributes filter + groupBy query formatting + row projection
+    let ch_grouped: Arc<dyn ClickHouseQueryClient> = Arc::new(StubChClient(vec![json!({
+        "g0": "web-01",
+        "aggVal": 12.5,
+        "sampleCount": 10,
+        "minVal": 5.0,
+        "maxVal": 25.0
+    })]));
+    let grouped_stores = TelemetryToolStores {
+        pool: None,
+        db: None,
+        clickhouse: Some(ch_grouped),
+    };
+    let mut grouped_args = Map::new();
+    grouped_args.insert("attributes".to_string(), json!({ "env": "prod" }));
+    grouped_args.insert("groupBy".to_string(), json!(["host"]));
+    let grouped_out = run_query_metric_values(
+        &grouped_stores,
+        pid,
+        &service,
+        "http.duration",
+        &grouped_args,
+    )
+    .await?;
+    assert!(grouped_out.text.contains("web-01"));
+    assert!(grouped_out.text.contains("http.duration"));
     Ok(())
 }
