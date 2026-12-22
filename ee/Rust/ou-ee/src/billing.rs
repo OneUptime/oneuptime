@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
 pub use crate::pg_billing::*;
 pub use crate::stripe_api::{
@@ -236,19 +237,26 @@ impl StripeBillingProvider {
     }
 
     /// Creates, finalizes, and pays a prepaid Stripe invoice, returning its Stripe invoice ID.
+    ///
+    /// When Stripe settles the invoice during finalization (for example, from a customer credit
+    /// balance) with no unexpected discount applied, the invoice is already `paid` and no
+    /// separate `/invoices/{id}/pay` call is made.
     pub async fn create_and_pay_prepaid_invoice(
         &self,
         charge: InvoiceCharge<'_>,
     ) -> Result<String, BillingError> {
-        let invoice_id = self
+        let finalized = self
             .api()
             .create_and_finalize_prepaid_invoice(charge)
             .await?;
-        if let Err(err) = self.pay_invoice(&invoice_id).await {
-            let _ = self.api().void_invoice(&invoice_id).await;
+        if finalized.is_paid {
+            return Ok(finalized.id);
+        }
+        if let Err(err) = self.pay_invoice(&finalized.id).await {
+            let _ = self.api().void_invoice(&finalized.id).await;
             return Err(err);
         }
-        Ok(invoice_id)
+        Ok(finalized.id)
     }
 
     /// Ends a subscription now and settles it on one final invoice: the metered usage it
@@ -426,6 +434,7 @@ impl StripeBillingProvider {
         form: &[(&str, String)],
     ) -> Result<serde_json::Value, BillingError> {
         let url = format!("{}{path}", self.api_base);
+        let idempotency_key = format!("stripe-node-retry-{}", Uuid::new_v4());
         let mut attempt = 0;
         loop {
             let req = self
@@ -433,6 +442,7 @@ impl StripeBillingProvider {
                 .post(&url)
                 .bearer_auth(&self.secret_key)
                 .header("Stripe-Version", PINNED_STRIPE_VERSION)
+                .header("Idempotency-Key", &idempotency_key)
                 .form(form);
             // A 5xx or a transport failure is retried; any other refusal is final.
             let (err, retryable) = match req.send().await {
@@ -895,9 +905,11 @@ fn parse_subscription_json(val: serde_json::Value) -> BillingSubscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderMap;
     use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use axum::Router;
+    use parking_lot::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::net::TcpListener;
@@ -986,8 +998,10 @@ mod tests {
     async fn stripe_provider_retries_429_and_5xx_and_maps_sca_and_transport_errors() -> TestResult {
         let get_calls = Arc::new(AtomicUsize::new(0));
         let post_calls = Arc::new(AtomicUsize::new(0));
+        let post_idem_keys: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
         let get_calls_route = Arc::clone(&get_calls);
         let post_calls_route = Arc::clone(&post_calls);
+        let post_idem_keys_route = Arc::clone(&post_idem_keys);
 
         let app = Router::new()
             .route(
@@ -1010,8 +1024,13 @@ mod tests {
             )
             .route(
                 "/retry-500",
-                post(move || {
+                post(move |headers: HeaderMap| {
                     let count = post_calls_route.fetch_add(1, Ordering::SeqCst);
+                    let key = headers
+                        .get("idempotency-key")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    post_idem_keys_route.lock().push(key);
                     async move {
                         if count == 0 {
                             (
@@ -1074,6 +1093,13 @@ mod tests {
         let post_res = provider.post_form_with_retries("/retry-500", &[]).await?;
         assert_eq!(post_res["id"], serde_json::json!("in_1"));
         assert_eq!(post_calls.load(Ordering::SeqCst), 2);
+        let idem_keys = post_idem_keys.lock().clone();
+        assert_eq!(idem_keys.len(), 2);
+        let first_key = idem_keys[0]
+            .as_deref()
+            .ok_or("expected Idempotency-Key header on first attempt")?;
+        assert!(first_key.starts_with("stripe-node-retry-"));
+        assert_eq!(idem_keys[1].as_deref(), Some(first_key));
 
         let sca_err = provider
             .post_form_with_retries("/sca", &[])
