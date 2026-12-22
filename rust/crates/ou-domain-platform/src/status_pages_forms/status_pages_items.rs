@@ -1,4 +1,5 @@
 use super::*;
+use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::file_response::attachment_response;
 use crate::node_rows::object_id;
 use crate::pg_store::{failed, id_of};
@@ -1040,6 +1041,35 @@ pub(super) async fn record_attachment(
     }
     if !is_uuid(&holder_id) || !is_uuid(&file_id) {
         return Err(attachment_not_found());
+    }
+    // On PostgreSQL, enforce row-level, parent-label (`ScheduledMaintenance`
+    // `@AccessControlColumn("labels")`), and `@OwnedThrough` RBAC through the
+    // caller's `PgService` (matching Node's `this.service.findOneBy({ props })`).
+    if let Some(pool) = state.store.pg_pool() {
+        let holder_uuid = Uuid::parse_str(&holder_id).map_err(|_| attachment_not_found())?;
+        let table_desc = ou_db_pg::find_table(table).ok_or_else(attachment_not_found)?;
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
+        let props = headers.props()?;
+        let mut select = Map::new();
+        select.insert("_id".to_string(), json!(true));
+        select.insert("projectId".to_string(), json!(true));
+        let authorized = match service
+            .find_one_by_id(table_desc, holder_uuid, Some(&select), props)
+            .await
+        {
+            Ok(Some(row)) => row
+                .get("projectId")
+                .and_then(Value::as_str)
+                .is_some_and(|pid| pid.eq_ignore_ascii_case(&project_id)),
+            Ok(None) | Err(ou_db_pg::DbError::NotAuthorized(_)) => false,
+            Err(err) => return Err(map_db_error(err)),
+        };
+        if !authorized {
+            return Err(attachment_not_found());
+        }
     }
     let holder = state
         .store

@@ -6,11 +6,13 @@
 
 mod embedded_and_maintenance;
 mod form_submit_and_follow_up;
+mod staff_follow_up;
 mod status_pages;
 mod status_pages_items;
 
 pub use embedded_and_maintenance::*;
 use form_submit_and_follow_up::*;
+use staff_follow_up::*;
 pub use status_pages::*;
 pub use status_pages_items::*;
 

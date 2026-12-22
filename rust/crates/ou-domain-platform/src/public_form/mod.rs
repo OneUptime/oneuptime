@@ -13,6 +13,7 @@ mod validation;
 
 pub use builder::*;
 pub use submission::*;
+pub(crate) use targets::{pg_create_target_internal_note, TargetInternalNoteInput};
 pub use validation::*;
 
 use serde_json::{json, Map, Value};

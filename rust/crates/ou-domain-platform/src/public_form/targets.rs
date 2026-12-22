@@ -7,13 +7,606 @@ use super::submission::{
 };
 use super::validation::parse_datetime_answer;
 use super::*;
-use crate::pg_store::{failed, SYSTEM_ACTOR};
+use crate::dashboards_integrations::map_db_error;
+use crate::pg_store::{failed, id_of, SYSTEM_ACTOR};
 use crate::state::FormRecord;
 use crate::PlatformError;
 use chrono::{DateTime, Utc};
-use serde_json::{Map, Value};
+use ou_db_pg::{find_table, CreateBy, InteractionProps, PgRow, PgService};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
+
+fn insert_non_empty_stubs(data: &mut PgRow, field: &str, ids: &[Uuid]) {
+    if !ids.is_empty() {
+        let stubs: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({ "_id": id.to_string() }))
+            .collect();
+        data.insert(field.to_string(), Value::Array(stubs));
+    }
+}
+
+fn attach_owner_misc(
+    create_by: &mut CreateBy,
+    owner_users: &[Uuid],
+    owner_teams: &[Uuid],
+    notify_owners: bool,
+) {
+    if !owner_users.is_empty() {
+        create_by.misc_data_props.insert(
+            "ownerUsers".to_string(),
+            Value::Array(owner_users.iter().map(|u| json!(u.to_string())).collect()),
+        );
+    }
+    if !owner_teams.is_empty() {
+        create_by.misc_data_props.insert(
+            "ownerTeams".to_string(),
+            Value::Array(owner_teams.iter().map(|t| json!(t.to_string())).collect()),
+        );
+    }
+    if notify_owners && (!owner_users.is_empty() || !owner_teams.is_empty()) {
+        create_by
+            .misc_data_props
+            .insert("notifyOwners".to_string(), Value::Bool(true));
+    }
+}
+
+fn extract_created_target_info(
+    created: &PgRow,
+    prefix_col: &str,
+    number_col: &str,
+    fallback_title: &str,
+) -> Result<(Uuid, Option<String>, String), PlatformError> {
+    let id = created
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(id_of)
+        .ok_or_else(|| {
+            PlatformError::Internal(
+                "The target record was created without an id, so its submission could not be linked to it."
+                    .to_string(),
+            )
+        })?;
+    let reference = created
+        .get(prefix_col)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            created
+                .get(number_col)
+                .and_then(Value::as_i64)
+                .map(|n| format!("#{n}"))
+        });
+    let title = created
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_title)
+        .to_string();
+    Ok((id, reference, title))
+}
+
+/// Inputs for [`pg_create_target_internal_note`].
+pub(crate) struct TargetInternalNoteInput<'a> {
+    pub(crate) table_name: &'a str,
+    pub(crate) fk_column: &'a str,
+    pub(crate) join_table: &'a str,
+    pub(crate) join_fk_column: &'a str,
+    pub(crate) project_uuid: Uuid,
+    pub(crate) target_uuid: Uuid,
+    pub(crate) note_body: &'a str,
+    pub(crate) attachment_file_ids: &'a [Uuid],
+    pub(crate) props: InteractionProps,
+}
+
+/// Creates a private internal note on an `Incident`, `Alert`, or `ScheduledMaintenance`
+/// through `PgService::create_with` (so internal-note hooks execute), falling back to raw SQL
+/// only when no hooked `PgService` is attached.
+pub(crate) async fn pg_create_target_internal_note(
+    pool: &PgPool,
+    service: Option<&PgService>,
+    input: TargetInternalNoteInput<'_>,
+) -> Result<Uuid, PlatformError> {
+    let TargetInternalNoteInput {
+        table_name,
+        fk_column,
+        join_table,
+        join_fk_column,
+        project_uuid,
+        target_uuid,
+        note_body,
+        attachment_file_ids,
+        props,
+    } = input;
+    if let Some(pg_service) = service {
+        let note_table = find_table(table_name)
+            .ok_or_else(|| PlatformError::Internal(format!("Unknown table: {table_name}")))?;
+        let mut data = PgRow::new();
+        data.insert("projectId".to_string(), json!(project_uuid.to_string()));
+        data.insert(fk_column.to_string(), json!(target_uuid.to_string()));
+        data.insert("note".to_string(), json!(note_body));
+        data.insert("postedAt".to_string(), json!(Utc::now().to_rfc3339()));
+        insert_non_empty_stubs(&mut data, "attachments", attachment_file_ids);
+        let created = pg_service
+            .create_with(note_table, CreateBy::new(data, props))
+            .await
+            .map_err(map_db_error)?;
+        let note_uuid = created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .and_then(id_of)
+            .unwrap_or_else(Uuid::new_v4);
+        return Ok(note_uuid);
+    }
+
+    let note_uuid = Uuid::new_v4();
+    let created_by = props.user_id.as_deref().and_then(id_of);
+    let insert_sql = format!(
+        r#"INSERT INTO "{table_name}" (
+               "_id", "projectId", "{fk_column}", "createdByUserId", "note",
+               "postedAt", "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, $3, $4, $5, NOW(), 1, $6, NOW(), NOW())"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
+        .bind(note_uuid)
+        .bind(project_uuid)
+        .bind(target_uuid)
+        .bind(created_by)
+        .bind(note_body)
+        .bind(SYSTEM_ACTOR)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+
+    let attach_sql = format!(
+        r#"INSERT INTO "{join_table}" ("{join_fk_column}", "fileId")
+           VALUES ($1, $2) ON CONFLICT DO NOTHING"#
+    );
+    for file_id in attachment_file_ids {
+        sqlx::query(sqlx::AssertSqlSafe(attach_sql.as_str()))
+            .bind(note_uuid)
+            .bind(*file_id)
+            .execute(pool)
+            .await
+            .map_err(failed)?;
+    }
+
+    Ok(note_uuid)
+}
+
+struct IncidentServiceCreate<'a> {
+    project_uuid: Uuid,
+    settings: Option<&'a Value>,
+    sorted: &'a SortedFormAnswers,
+    tpl: &'a IncidentTemplateDefaults,
+    title: &'a str,
+    description: Option<&'a str>,
+    state_id: Uuid,
+    severity_id: Uuid,
+    valid_change_monitor_status: Option<Uuid>,
+    impact_started_at: Option<DateTime<Utc>>,
+    merged_custom_fields: Map<String, Value>,
+    final_status_pages: &'a [Uuid],
+    is_scoped_to_status_pages: bool,
+    note_body: &'a str,
+}
+
+async fn pg_create_incident_via_service(
+    pool: &PgPool,
+    pg_service: &PgService,
+    input: IncidentServiceCreate<'_>,
+) -> Result<(Uuid, Option<String>, String), PlatformError> {
+    let IncidentServiceCreate {
+        project_uuid,
+        settings,
+        sorted,
+        tpl,
+        title,
+        description,
+        state_id,
+        severity_id,
+        valid_change_monitor_status,
+        impact_started_at,
+        merged_custom_fields,
+        final_status_pages,
+        is_scoped_to_status_pages,
+        note_body,
+    } = input;
+    let incident_table = find_table("Incident")
+        .ok_or_else(|| PlatformError::Internal("Unknown table: Incident".to_string()))?;
+    let all_monitors = resolve_template_fallback_ids(
+        merge_uuids(
+            answer_uuids(sorted.target_fields.get("monitors")),
+            target_setting_uuids(settings, "monitorIds"),
+        ),
+        tpl.monitor_ids.clone(),
+    );
+    let monitors = pg_filter_project_ids(pool, "Monitor", project_uuid, &all_monitors).await?;
+    let all_labels = resolve_template_fallback_ids(
+        merge_uuids(
+            answer_uuids(sorted.target_fields.get("labels")),
+            target_setting_uuids(settings, "labelIds"),
+        ),
+        tpl.label_ids.clone(),
+    );
+    let labels = pg_filter_project_ids(pool, "Label", project_uuid, &all_labels).await?;
+    let all_policies = resolve_template_fallback_ids(
+        target_setting_uuids(settings, "onCallDutyPolicyIds"),
+        tpl.policy_ids.clone(),
+    );
+    let policies =
+        pg_filter_project_ids(pool, "OnCallDutyPolicy", project_uuid, &all_policies).await?;
+    let hosts = pg_filter_project_ids(pool, "Host", project_uuid, &tpl.host_ids).await?;
+    let k8s = pg_filter_project_ids(pool, "KubernetesCluster", project_uuid, &tpl.k8s_ids).await?;
+    let docker = pg_filter_project_ids(pool, "DockerHost", project_uuid, &tpl.docker_ids).await?;
+    let podman = pg_filter_project_ids(pool, "PodmanHost", project_uuid, &tpl.podman_ids).await?;
+    let services = pg_filter_project_ids(pool, "Service", project_uuid, &tpl.service_ids).await?;
+    let owner_users = pg_filter_project_owner_users(
+        pool,
+        project_uuid,
+        &merge_uuids(
+            target_setting_uuids(settings, "ownerUserIds"),
+            tpl.owner_users.clone(),
+        ),
+    )
+    .await?;
+    let owner_teams = pg_filter_project_ids(
+        pool,
+        "Team",
+        project_uuid,
+        &merge_uuids(
+            target_setting_uuids(settings, "ownerTeamIds"),
+            tpl.owner_teams.clone(),
+        ),
+    )
+    .await?;
+
+    let mut data = PgRow::new();
+    data.insert("projectId".to_string(), json!(project_uuid.to_string()));
+    data.insert("title".to_string(), json!(title));
+    data.insert("slug".to_string(), json!(slug_of(title, "incident")));
+    if let Some(desc) = description {
+        data.insert("description".to_string(), json!(desc));
+    }
+    data.insert(
+        "currentIncidentStateId".to_string(),
+        json!(state_id.to_string()),
+    );
+    data.insert(
+        "incidentSeverityId".to_string(),
+        json!(severity_id.to_string()),
+    );
+    if let Some(ms) = valid_change_monitor_status {
+        data.insert("changeMonitorStatusToId".to_string(), json!(ms.to_string()));
+    }
+    if let Some(tid) = tpl.template_id {
+        data.insert(
+            "createdIncidentTemplateId".to_string(),
+            json!(tid.to_string()),
+        );
+    }
+    if let Some(ts) = impact_started_at {
+        data.insert("impactStartedAt".to_string(), json!(ts.to_rfc3339()));
+    }
+    data.insert(
+        "customFields".to_string(),
+        Value::Object(merged_custom_fields),
+    );
+    data.insert("isVisibleOnStatusPage".to_string(), json!(false));
+    data.insert(
+        "isScopedToStatusPages".to_string(),
+        json!(is_scoped_to_status_pages),
+    );
+    data.insert(
+        "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated".to_string(),
+        json!(false),
+    );
+    data.insert(
+        "subscriberNotificationStatusOnIncidentCreated".to_string(),
+        json!("Skipped"),
+    );
+    data.insert("isPrivate".to_string(), json!(false));
+    data.insert("declaredAt".to_string(), json!(Utc::now().to_rfc3339()));
+    insert_non_empty_stubs(&mut data, "monitors", &monitors);
+    insert_non_empty_stubs(&mut data, "labels", &labels);
+    insert_non_empty_stubs(&mut data, "onCallDutyPolicies", &policies);
+    insert_non_empty_stubs(&mut data, "statusPages", final_status_pages);
+    insert_non_empty_stubs(&mut data, "hosts", &hosts);
+    insert_non_empty_stubs(&mut data, "kubernetesClusters", &k8s);
+    insert_non_empty_stubs(&mut data, "dockerHosts", &docker);
+    insert_non_empty_stubs(&mut data, "podmanHosts", &podman);
+    insert_non_empty_stubs(&mut data, "services", &services);
+
+    let mut create_by = CreateBy::new(data, InteractionProps::root());
+    attach_owner_misc(&mut create_by, &owner_users, &owner_teams, true);
+    let created = pg_service
+        .create_with(incident_table, create_by)
+        .await
+        .map_err(map_db_error)?;
+    let (incident_uuid, reference, created_title) = extract_created_target_info(
+        &created.record,
+        "incidentNumberWithPrefix",
+        "incidentNumber",
+        title,
+    )?;
+    pg_create_target_internal_note(
+        pool,
+        Some(pg_service),
+        TargetInternalNoteInput {
+            table_name: "IncidentInternalNote",
+            fk_column: "incidentId",
+            join_table: "IncidentInternalNoteFile",
+            join_fk_column: "incidentInternalNoteId",
+            project_uuid,
+            target_uuid: incident_uuid,
+            note_body,
+            attachment_file_ids: &sorted.note_attachment_file_ids,
+            props: InteractionProps::root(),
+        },
+    )
+    .await?;
+    Ok((incident_uuid, reference, created_title))
+}
+
+struct MaintenanceServiceCreate<'a> {
+    project_uuid: Uuid,
+    settings: Option<&'a Value>,
+    sorted: &'a SortedFormAnswers,
+    title: &'a str,
+    description: Option<&'a str>,
+    state_id: Uuid,
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+    is_visible: bool,
+    notify_subscribers: bool,
+    notif_status: &'a str,
+    note_body: &'a str,
+}
+
+async fn pg_create_scheduled_maintenance_via_service(
+    pool: &PgPool,
+    pg_service: &PgService,
+    input: MaintenanceServiceCreate<'_>,
+) -> Result<(Uuid, Option<String>, String), PlatformError> {
+    let MaintenanceServiceCreate {
+        project_uuid,
+        settings,
+        sorted,
+        title,
+        description,
+        state_id,
+        starts_at,
+        ends_at,
+        is_visible,
+        notify_subscribers,
+        notif_status,
+        note_body,
+    } = input;
+    let sm_table = find_table("ScheduledMaintenance").ok_or_else(|| {
+        PlatformError::Internal("Unknown table: ScheduledMaintenance".to_string())
+    })?;
+    let all_monitors = merge_uuids(
+        answer_uuids(sorted.target_fields.get("monitors")),
+        target_setting_uuids(settings, "monitorIds"),
+    );
+    let monitors = pg_filter_project_ids(pool, "Monitor", project_uuid, &all_monitors).await?;
+    let all_pages = merge_uuids(
+        answer_uuids(sorted.target_fields.get("statusPages")),
+        target_setting_uuids(settings, "statusPageIds"),
+    );
+    let pages = pg_filter_project_ids(pool, "StatusPage", project_uuid, &all_pages).await?;
+    let all_labels = merge_uuids(
+        answer_uuids(sorted.target_fields.get("labels")),
+        target_setting_uuids(settings, "labelIds"),
+    );
+    let labels = pg_filter_project_ids(pool, "Label", project_uuid, &all_labels).await?;
+    let owner_users = pg_filter_project_owner_users(
+        pool,
+        project_uuid,
+        &target_setting_uuids(settings, "ownerUserIds"),
+    )
+    .await?;
+    let owner_teams = pg_filter_project_ids(
+        pool,
+        "Team",
+        project_uuid,
+        &target_setting_uuids(settings, "ownerTeamIds"),
+    )
+    .await?;
+
+    let mut data = PgRow::new();
+    data.insert("projectId".to_string(), json!(project_uuid.to_string()));
+    data.insert("title".to_string(), json!(title));
+    data.insert(
+        "slug".to_string(),
+        json!(slug_of(title, "scheduled-maintenance")),
+    );
+    if let Some(desc) = description {
+        data.insert("description".to_string(), json!(desc));
+    }
+    data.insert(
+        "currentScheduledMaintenanceStateId".to_string(),
+        json!(state_id.to_string()),
+    );
+    data.insert("startsAt".to_string(), json!(starts_at.to_rfc3339()));
+    data.insert("endsAt".to_string(), json!(ends_at.to_rfc3339()));
+    data.insert(
+        "shouldStatusPageSubscribersBeNotifiedOnEventCreated".to_string(),
+        json!(notify_subscribers),
+    );
+    data.insert(
+        "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing".to_string(),
+        json!(notify_subscribers),
+    );
+    data.insert(
+        "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded".to_string(),
+        json!(notify_subscribers),
+    );
+    data.insert(
+        "subscriberNotificationStatusOnEventScheduled".to_string(),
+        json!(notif_status),
+    );
+    data.insert(
+        "customFields".to_string(),
+        Value::Object(sorted.custom_fields.clone()),
+    );
+    data.insert("isVisibleOnStatusPage".to_string(), json!(is_visible));
+    insert_non_empty_stubs(&mut data, "monitors", &monitors);
+    insert_non_empty_stubs(&mut data, "statusPages", &pages);
+    insert_non_empty_stubs(&mut data, "labels", &labels);
+
+    let mut create_by = CreateBy::new(data, InteractionProps::root());
+    attach_owner_misc(&mut create_by, &owner_users, &owner_teams, false);
+    let created = pg_service
+        .create_with(sm_table, create_by)
+        .await
+        .map_err(map_db_error)?;
+    let (sm_uuid, reference, created_title) = extract_created_target_info(
+        &created.record,
+        "scheduledMaintenanceNumberWithPrefix",
+        "scheduledMaintenanceNumber",
+        title,
+    )?;
+    pg_create_target_internal_note(
+        pool,
+        Some(pg_service),
+        TargetInternalNoteInput {
+            table_name: "ScheduledMaintenanceInternalNote",
+            fk_column: "scheduledMaintenanceId",
+            join_table: "ScheduledMaintenanceInternalNoteFile",
+            join_fk_column: "scheduledMaintenanceInternalNoteId",
+            project_uuid,
+            target_uuid: sm_uuid,
+            note_body,
+            attachment_file_ids: &sorted.note_attachment_file_ids,
+            props: InteractionProps::root(),
+        },
+    )
+    .await?;
+    Ok((sm_uuid, reference, created_title))
+}
+
+struct AlertServiceCreate<'a> {
+    project_uuid: Uuid,
+    settings: Option<&'a Value>,
+    sorted: &'a SortedFormAnswers,
+    title: &'a str,
+    description: Option<&'a str>,
+    valid_monitor_id: Option<Uuid>,
+    state_id: Uuid,
+    severity_id: Uuid,
+    impact_started_at: Option<DateTime<Utc>>,
+    note_body: &'a str,
+}
+
+async fn pg_create_alert_via_service(
+    pool: &PgPool,
+    pg_service: &PgService,
+    input: AlertServiceCreate<'_>,
+) -> Result<(Uuid, Option<String>, String), PlatformError> {
+    let AlertServiceCreate {
+        project_uuid,
+        settings,
+        sorted,
+        title,
+        description,
+        valid_monitor_id,
+        state_id,
+        severity_id,
+        impact_started_at,
+        note_body,
+    } = input;
+    let alert_table = find_table("Alert")
+        .ok_or_else(|| PlatformError::Internal("Unknown table: Alert".to_string()))?;
+    let all_labels = merge_uuids(
+        answer_uuids(sorted.target_fields.get("labels")),
+        target_setting_uuids(settings, "labelIds"),
+    );
+    let labels = pg_filter_project_ids(pool, "Label", project_uuid, &all_labels).await?;
+    let policies = pg_filter_project_ids(
+        pool,
+        "OnCallDutyPolicy",
+        project_uuid,
+        &target_setting_uuids(settings, "onCallDutyPolicyIds"),
+    )
+    .await?;
+    let owner_users = pg_filter_project_owner_users(
+        pool,
+        project_uuid,
+        &target_setting_uuids(settings, "ownerUserIds"),
+    )
+    .await?;
+    let owner_teams = pg_filter_project_ids(
+        pool,
+        "Team",
+        project_uuid,
+        &target_setting_uuids(settings, "ownerTeamIds"),
+    )
+    .await?;
+
+    let mut data = PgRow::new();
+    data.insert("projectId".to_string(), json!(project_uuid.to_string()));
+    data.insert("title".to_string(), json!(title));
+    if let Some(desc) = description {
+        data.insert("description".to_string(), json!(desc));
+    }
+    if let Some(mid) = valid_monitor_id {
+        data.insert("monitorId".to_string(), json!(mid.to_string()));
+    }
+    data.insert(
+        "currentAlertStateId".to_string(),
+        json!(state_id.to_string()),
+    );
+    data.insert(
+        "alertSeverityId".to_string(),
+        json!(severity_id.to_string()),
+    );
+    data.insert(
+        "customFields".to_string(),
+        Value::Object(sorted.custom_fields.clone()),
+    );
+    data.insert("isPrivate".to_string(), json!(false));
+    if let Some(ts) = impact_started_at {
+        data.insert("impactStartedAt".to_string(), json!(ts.to_rfc3339()));
+    }
+    insert_non_empty_stubs(&mut data, "labels", &labels);
+    insert_non_empty_stubs(&mut data, "onCallDutyPolicies", &policies);
+
+    let mut create_by = CreateBy::new(data, InteractionProps::root());
+    attach_owner_misc(&mut create_by, &owner_users, &owner_teams, false);
+    let created = pg_service
+        .create_with(alert_table, create_by)
+        .await
+        .map_err(map_db_error)?;
+    let (alert_uuid, reference, created_title) = extract_created_target_info(
+        &created.record,
+        "alertNumberWithPrefix",
+        "alertNumber",
+        title,
+    )?;
+    pg_create_target_internal_note(
+        pool,
+        Some(pg_service),
+        TargetInternalNoteInput {
+            table_name: "AlertInternalNote",
+            fk_column: "alertId",
+            join_table: "AlertInternalNoteFile",
+            join_fk_column: "alertInternalNoteId",
+            project_uuid,
+            target_uuid: alert_uuid,
+            note_body,
+            attachment_file_ids: &sorted.note_attachment_file_ids,
+            props: InteractionProps::root(),
+        },
+    )
+    .await?;
+    Ok((alert_uuid, reference, created_title))
+}
 
 #[derive(Default)]
 struct IncidentTemplateDefaults {
@@ -425,6 +1018,7 @@ async fn pg_insert_incident_note(
 
 pub(super) async fn pg_create_incident(
     pool: &PgPool,
+    service: Option<&PgService>,
     project_uuid: Uuid,
     form: &FormRecord,
     sorted: &SortedFormAnswers,
@@ -506,7 +1100,42 @@ pub(super) async fn pg_create_incident(
         .and_then(Value::as_str)
         .and_then(parse_datetime_answer);
 
-    // Atomically take next incident number.
+    let valid_change_monitor_status = match tpl.change_monitor_status {
+        Some(ms) => pg_filter_project_ids(pool, "MonitorStatus", project_uuid, &[ms])
+            .await?
+            .into_iter()
+            .next(),
+        None => None,
+    };
+    let final_status_pages =
+        pg_filter_project_ids(pool, "StatusPage", project_uuid, &tpl.status_page_ids).await?;
+    let is_scoped_to_status_pages = !final_status_pages.is_empty() || tpl.is_scoped_to_status_pages;
+
+    if let Some(pg_service) = service {
+        return pg_create_incident_via_service(
+            pool,
+            pg_service,
+            IncidentServiceCreate {
+                project_uuid,
+                settings,
+                sorted,
+                tpl: &tpl,
+                title: &title,
+                description: description.as_deref(),
+                state_id,
+                severity_id,
+                valid_change_monitor_status,
+                impact_started_at,
+                merged_custom_fields,
+                final_status_pages: &final_status_pages,
+                is_scoped_to_status_pages,
+                note_body,
+            },
+        )
+        .await;
+    }
+
+    // Atomically take next incident number (fallback when no hooked PgService is wired).
     let counter_row: Option<(i32, Option<String>)> = sqlx::query_as(
         r#"UPDATE "Project"
            SET "incidentCounter" = CASE
@@ -525,17 +1154,6 @@ pub(super) async fn pg_create_incident(
     .map_err(failed)?;
     let (incident_number, prefix) = counter_row.unwrap_or((1, None));
     let number_with_prefix = format_number_with_prefix(prefix.as_deref(), incident_number);
-
-    let valid_change_monitor_status = match tpl.change_monitor_status {
-        Some(ms) => pg_filter_project_ids(pool, "MonitorStatus", project_uuid, &[ms])
-            .await?
-            .into_iter()
-            .next(),
-        None => None,
-    };
-    let final_status_pages =
-        pg_filter_project_ids(pool, "StatusPage", project_uuid, &tpl.status_page_ids).await?;
-    let is_scoped_to_status_pages = !final_status_pages.is_empty() || tpl.is_scoped_to_status_pages;
 
     let incident_uuid = Uuid::new_v4();
     sqlx::query(
@@ -623,15 +1241,16 @@ pub(super) async fn pg_create_incident(
 
 pub(super) async fn pg_create_scheduled_maintenance(
     pool: &PgPool,
+    service: Option<&PgService>,
     project_uuid: Uuid,
     form: &FormRecord,
     sorted: &SortedFormAnswers,
-    starts_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
+    (starts_at, ends_at): (DateTime<Utc>, DateTime<Utc>),
     note_body: &str,
 ) -> Result<(Uuid, Option<String>, String), PlatformError> {
     let settings = form.target_settings.as_ref();
-    let is_visible = target_setting_bool(settings, "isVisibleOnStatusPage");
+    let is_visible = target_setting_bool(settings, "isVisibleOnStatusPage")
+        || target_setting_bool(settings, "showOnStatusPages");
     let notify_subscribers = target_setting_bool(settings, "notifySubscribers");
 
     let state_id = sqlx::query_scalar::<_, Uuid>(
@@ -660,6 +1279,33 @@ pub(super) async fn pg_create_scheduled_maintenance(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(String::from);
+    let notif_status = if notify_subscribers {
+        "Pending"
+    } else {
+        "Skipped"
+    };
+
+    if let Some(pg_service) = service {
+        return pg_create_scheduled_maintenance_via_service(
+            pool,
+            pg_service,
+            MaintenanceServiceCreate {
+                project_uuid,
+                settings,
+                sorted,
+                title: &title,
+                description: description.as_deref(),
+                state_id,
+                starts_at,
+                ends_at,
+                is_visible,
+                notify_subscribers,
+                notif_status,
+                note_body,
+            },
+        )
+        .await;
+    }
 
     let counter_row: Option<(i32, Option<String>)> = sqlx::query_as(
         r#"UPDATE "Project"
@@ -679,11 +1325,6 @@ pub(super) async fn pg_create_scheduled_maintenance(
     .map_err(failed)?;
     let (sm_number, prefix) = counter_row.unwrap_or((1, None));
     let number_with_prefix = format_number_with_prefix(prefix.as_deref(), sm_number);
-    let notif_status = if notify_subscribers {
-        "Pending"
-    } else {
-        "Skipped"
-    };
 
     let sm_uuid = Uuid::new_v4();
     sqlx::query(
@@ -874,6 +1515,7 @@ pub(super) async fn pg_create_scheduled_maintenance(
 
 pub(super) async fn pg_create_alert(
     pool: &PgPool,
+    service: Option<&PgService>,
     project_uuid: Uuid,
     form: &FormRecord,
     sorted: &SortedFormAnswers,
@@ -894,19 +1536,29 @@ pub(super) async fn pg_create_alert(
         .or(settings_sev)
         .ok_or_else(|| PlatformError::BadData(FORM_NO_ALERT_SEVERITY_MESSAGE.to_string()))?;
 
-    let state_id = sqlx::query_scalar::<_, Uuid>(
-        r#"SELECT "_id" FROM "AlertState"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "isCreatedState" DESC, "order" ASC, "createdAt" ASC
-           LIMIT 1"#,
-    )
-    .bind(project_uuid)
-    .fetch_optional(pool)
-    .await
-    .map_err(failed)?
-    .ok_or_else(|| {
-        PlatformError::BadData("This project has no alert state configured.".to_string())
-    })?;
+    let settings_state = match target_setting_uuid(settings, "alertStateId") {
+        Some(st) => pg_filter_project_ids(pool, "AlertState", project_uuid, &[st])
+            .await?
+            .into_iter()
+            .next(),
+        None => None,
+    };
+    let state_id = match settings_state {
+        Some(st) => st,
+        None => sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT "_id" FROM "AlertState"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "isCreatedState" DESC, "order" ASC, "createdAt" ASC
+               LIMIT 1"#,
+        )
+        .bind(project_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| {
+            PlatformError::BadData("This project has no alert state configured.".to_string())
+        })?,
+    };
 
     let title = resolve_submission_title(
         sorted.target_fields.get("title"),
@@ -936,6 +1588,26 @@ pub(super) async fn pg_create_alert(
         .get("impactStartedAt")
         .and_then(Value::as_str)
         .and_then(parse_datetime_answer);
+
+    if let Some(pg_service) = service {
+        return pg_create_alert_via_service(
+            pool,
+            pg_service,
+            AlertServiceCreate {
+                project_uuid,
+                settings,
+                sorted,
+                title: &title,
+                description: description.as_deref(),
+                valid_monitor_id,
+                state_id,
+                severity_id,
+                impact_started_at,
+                note_body,
+            },
+        )
+        .await;
+    }
 
     let counter_row: Option<(i32, Option<String>)> = sqlx::query_as(
         r#"UPDATE "Project"

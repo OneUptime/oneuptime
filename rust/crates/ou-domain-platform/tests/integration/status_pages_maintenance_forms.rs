@@ -9,6 +9,14 @@ use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
+use ou_base_api::ProjectAuthState;
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::{
+    ModelEventEmitters, PermissionScope, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission,
+};
+use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
     AttachmentHolder, AttachmentOwner, FormRecord, PlatformConfig, PlatformDomainState,
     PlatformStore, ScheduledMaintenanceRecord, StatusPageContent, StatusPageDomainRecord,
@@ -1004,31 +1012,39 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
         }
     }
 
-    // Staff FormFollowUpRecordAPI
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            &format!("/api/form-follow-up/incident/{record_id}"),
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/form-follow-up/incident/{record_id}/reply"),
-            &auth,
-            &json!({ "message": "We are on it" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
+    // Staff FormFollowUpRecordAPI returns Node's FormFollowUpRecordView across all 4 routes.
+    let get_view = send(
+        &router,
+        Method::GET,
+        &format!("/api/form-follow-up/incident/{record_id}"),
+        &auth,
+        None,
+    )
+    .await?;
+    assert_eq!(get_view.status, StatusCode::OK);
+    let get_json = get_view.json()?;
+    assert!(get_json["submissionId"].as_str().is_some());
+    assert_eq!(get_json["formId"], form_id);
+    assert_eq!(get_json["formName"], "Support Intake");
+    assert_eq!(get_json["isFollowUpOn"], true);
+    assert_eq!(get_json["canReply"], true);
+    assert!(get_json["people"].is_array());
+    assert!(get_json["messages"].is_array());
+
+    let reply_view = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/form-follow-up/incident/{record_id}/reply"),
+        &auth,
+        &json!({ "message": "We are on it" }),
+    )
+    .await?;
+    assert_eq!(reply_view.status, StatusCode::OK);
+    let reply_json = reply_view.json()?;
+    assert_eq!(reply_json["messages"].as_array().map(Vec::len), Some(1));
+    assert_eq!(reply_json["messages"][0]["author"], "Team");
+    assert_eq!(reply_json["messages"][0]["text"], "We are on it");
+
     let added = send_json(
         &router,
         Method::POST,
@@ -1038,22 +1054,30 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
     )
     .await?;
     assert_eq!(added.status, StatusCode::OK);
-    let fid = added.json()?["followerId"]
-        .as_str()
-        .ok_or("missing followerId")?
+    let added_json = added.json()?;
+    let fid = added_json["people"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|p| p["email"] == "mgr@acme.test")
+                .and_then(|p| p["id"].as_str())
+        })
+        .ok_or("missing added follower id in people")?
         .to_string();
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            &format!("/api/form-follow-up/incident/{record_id}/people/{fid}/remove"),
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
+    let removed = send(
+        &router,
+        Method::POST,
+        &format!("/api/form-follow-up/incident/{record_id}/people/{fid}/remove"),
+        &auth,
+        None,
+    )
+    .await?;
+    assert_eq!(removed.status, StatusCode::OK);
+    assert!(!removed.json()?["people"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .any(|p| p["id"] == fid));
 
     Ok(())
 }
@@ -3209,6 +3233,323 @@ async fn status_page_public_api_shapes_caching_and_badge_parity() -> TestResult 
         .status,
         StatusCode::BAD_REQUEST
     );
+
+    Ok(())
+}
+
+/// Regression test for `#16562` (`R3-T3-02`): scheduled-maintenance public and
+/// internal note attachment downloads must enforce `ScheduledMaintenance`
+/// `@AccessControlColumn("labels")` and `@OwnedThrough` RBAC via caller `PgService`.
+#[tokio::test]
+async fn maintenance_note_attachments_enforce_label_and_owned_through_rbac_pg() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+    let project_id = Uuid::new_v4();
+    let label_a = Uuid::new_v4();
+    let label_b = Uuid::new_v4();
+    let state_id = Uuid::new_v4();
+    let maint_a = Uuid::new_v4();
+    let maint_b = Uuid::new_v4();
+    let pub_note_a = Uuid::new_v4();
+    let pub_note_b = Uuid::new_v4();
+    let int_note_a = Uuid::new_v4();
+    let int_note_b = Uuid::new_v4();
+    let file_a = Uuid::new_v4();
+    let file_b = Uuid::new_v4();
+    let owner_user = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Maint Att RBAC', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("maint-att-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'owner@acme.test', 'Owner', $2, NOW(), NOW())"#,
+    )
+    .bind(owner_user)
+    .bind(format!("u-{}", owner_user.simple()))
+    .execute(&pool)
+    .await?;
+
+    for (lid, name) in [(label_a, "Label A"), (label_b, "Label B")] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, '#2563eb', NOW(), NOW())"#,
+        )
+        .bind(lid)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("lbl-{}", lid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState"
+           ("_id", "version", "projectId", "name", "slug", "color", "order", "isScheduledState", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Scheduled', 'scheduled', '#2563eb', 1, true, NOW(), NOW())"#,
+    )
+    .bind(state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    for (mid, num, title, lid) in [
+        (maint_a, 1_i32, "Maint A", label_a),
+        (maint_b, 2_i32, "Maint B", label_b),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance"
+               ("_id", "version", "projectId", "title", "slug", "startsAt", "endsAt",
+                "currentScheduledMaintenanceStateId", "scheduledMaintenanceNumber",
+                "scheduledMaintenanceNumberWithPrefix", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, NOW(), NOW() + INTERVAL '1 hour', $5, $6, $7, NOW(), NOW())"#,
+        )
+        .bind(mid)
+        .bind(project_id)
+        .bind(title)
+        .bind(format!("sm-{}", mid.simple()))
+        .bind(state_id)
+        .bind(num)
+        .bind(format!("SM-{num}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceLabel" ("scheduledMaintenanceId", "labelId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(mid)
+        .bind(lid)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Make `owner_user` an owner ONLY of `maint_a` (not `maint_b`).
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceOwnerUser"
+           ("_id", "version", "projectId", "scheduledMaintenanceId", "userId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(maint_a)
+    .bind(owner_user)
+    .execute(&pool)
+    .await?;
+
+    for (fid, name, bytes) in [
+        (file_a, "a.txt", b"secret-a".as_slice()),
+        (file_b, "b.txt", b"secret-b".as_slice()),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "File"
+               ("_id", "version", "projectId", "name", "fileType", "file", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'text/plain', $4, $5, NOW(), NOW())"#,
+        )
+        .bind(fid)
+        .bind(project_id)
+        .bind(name)
+        .bind(bytes)
+        .bind(format!("f-{}", fid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+
+    for (nid, mid, fid) in [(pub_note_a, maint_a, file_a), (pub_note_b, maint_b, file_b)] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenancePublicNote"
+               ("_id", "version", "projectId", "scheduledMaintenanceId", "note", "postedAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'public note', NOW(), NOW(), NOW())"#,
+        )
+        .bind(nid)
+        .bind(project_id)
+        .bind(mid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenancePublicNoteFile" ("scheduledMaintenancePublicNoteId", "fileId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(nid)
+        .bind(fid)
+        .execute(&pool)
+        .await?;
+    }
+
+    for (nid, mid, fid) in [(int_note_a, maint_a, file_a), (int_note_b, maint_b, file_b)] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceInternalNote"
+               ("_id", "version", "projectId", "scheduledMaintenanceId", "note", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'internal note', NOW(), NOW())"#,
+        )
+        .bind(nid)
+        .bind(project_id)
+        .bind(mid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceInternalNoteFile" ("scheduledMaintenanceInternalNoteId", "fileId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(nid)
+        .bind(fid)
+        .execute(&pool)
+        .await?;
+    }
+
+    let config = PlatformConfig::default();
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let state = Arc::new(
+        PlatformDomainState::for_server(
+            config,
+            store,
+            Arc::new(InMemoryRateLimitStore::new()),
+            Arc::new(LocalCacheBackend::new(64)),
+            ModelEventEmitters::recording(),
+            &EnvSource::default(),
+        )
+        .with_hooked_service(service),
+    );
+    let router = common::router(state);
+    let pid = project_id.to_string();
+
+    // 1. Label-A-restricted caller: allowed on maint_a notes, denied (404) on maint_b notes!
+    let label_a_user = Uuid::new_v4().to_string();
+    let label_a_headers = common::member_with_grants(
+        &label_a_user,
+        &pid,
+        &[
+            ("ReadProjectScheduledMaintenance", &[label_a.to_string()]),
+            ("ReadScheduledMaintenancePublicNote", &[]),
+            ("ReadScheduledMaintenanceInternalNote", &[]),
+        ],
+    );
+    for (route, note_ok, file_ok, note_denied, file_denied) in [
+        (
+            "scheduled-maintenance-public-note",
+            pub_note_a,
+            file_a,
+            pub_note_b,
+            file_b,
+        ),
+        (
+            "scheduled-maintenance-internal-note",
+            int_note_a,
+            file_a,
+            int_note_b,
+            file_b,
+        ),
+    ] {
+        let ok = send(
+            &router,
+            Method::GET,
+            &format!("/api/{route}/attachment/{pid}/{note_ok}/{file_ok}"),
+            &label_a_headers,
+            None,
+        )
+        .await?;
+        assert_eq!(ok.status, StatusCode::OK, "label-A allowed on {route}");
+        assert_eq!(ok.body, b"secret-a");
+
+        let denied = send(
+            &router,
+            Method::GET,
+            &format!("/api/{route}/attachment/{pid}/{note_denied}/{file_denied}"),
+            &label_a_headers,
+            None,
+        )
+        .await?;
+        assert_eq!(
+            denied.status,
+            StatusCode::NOT_FOUND,
+            "label-A MUST NOT read label-B attachment on {route}"
+        );
+        assert_eq!(denied.json()?["message"], "Attachment not found");
+    }
+
+    // 2. Owned-scoped caller (`owner_user`): owns maint_a, does NOT own maint_b!
+    let owner_uid = owner_user.to_string();
+    common::auth_resolver().add_project(ProjectAuthState {
+        project_id: pid.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    common::auth_resolver().set_user_tenant_permissions(
+        &owner_uid,
+        &pid,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission {
+                    scope: Some(PermissionScope::Owned),
+                    ..UserPermission::allow("ReadProjectScheduledMaintenance")
+                },
+                UserPermission {
+                    scope: Some(PermissionScope::Owned),
+                    ..UserPermission::allow("ReadScheduledMaintenancePublicNote")
+                },
+                UserPermission {
+                    scope: Some(PermissionScope::Owned),
+                    ..UserPermission::allow("ReadScheduledMaintenanceInternalNote")
+                },
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let owned_headers = vec![
+        ("authorization", common::bearer(&owner_uid)),
+        ("tenantid", pid.as_str()),
+    ];
+    for (route, note_ok, file_ok, note_denied, file_denied) in [
+        (
+            "scheduled-maintenance-public-note",
+            pub_note_a,
+            file_a,
+            pub_note_b,
+            file_b,
+        ),
+        (
+            "scheduled-maintenance-internal-note",
+            int_note_a,
+            file_a,
+            int_note_b,
+            file_b,
+        ),
+    ] {
+        let ok = send(
+            &router,
+            Method::GET,
+            &format!("/api/{route}/attachment/{pid}/{note_ok}/{file_ok}"),
+            &owned_headers,
+            None,
+        )
+        .await?;
+        assert_eq!(ok.status, StatusCode::OK, "owner allowed on {route}");
+
+        let denied = send(
+            &router,
+            Method::GET,
+            &format!("/api/{route}/attachment/{pid}/{note_denied}/{file_denied}"),
+            &owned_headers,
+            None,
+        )
+        .await?;
+        assert_eq!(
+            denied.status,
+            StatusCode::NOT_FOUND,
+            "owned-scoped caller MUST NOT read unowned maintenance attachment on {route}"
+        );
+    }
 
     Ok(())
 }

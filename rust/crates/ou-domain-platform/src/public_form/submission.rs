@@ -9,7 +9,7 @@ use crate::state::FormRecord;
 use crate::PlatformError;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
-use ou_db_pg::Slug;
+use ou_db_pg::{PgService, Slug};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -367,7 +367,7 @@ pub fn resolve_template_fallback_ids(explicit: Vec<Uuid>, template: Vec<Uuid>) -
     }
 }
 
-pub(super) async fn pg_delete_stored_files(pool: &PgPool, project_uuid: Uuid, file_ids: &[Uuid]) {
+pub(crate) async fn pg_delete_stored_files(pool: &PgPool, project_uuid: Uuid, file_ids: &[Uuid]) {
     if file_ids.is_empty() {
         return;
     }
@@ -378,7 +378,7 @@ pub(super) async fn pg_delete_stored_files(pool: &PgPool, project_uuid: Uuid, fi
         .await;
 }
 
-pub(super) async fn pg_store_one_submission_file(
+pub(crate) async fn pg_store_one_submission_file(
     pool: &PgPool,
     project_uuid: Uuid,
     entry: &Value,
@@ -810,6 +810,54 @@ pub async fn create_form_target_and_submission(
     template_name: Option<&str>,
     status_page_id: Option<&str>,
 ) -> Result<CreatedFormSubmission, PlatformError> {
+    create_form_target_and_submission_with_service(
+        pool,
+        None,
+        FormTargetSubmissionInput {
+            form,
+            built,
+            answers,
+            sorted,
+            template_name,
+            status_page_id,
+        },
+    )
+    .await
+}
+
+/// Inputs for [`create_form_target_and_submission_with_service`].
+#[derive(Debug)]
+pub struct FormTargetSubmissionInput<'a> {
+    /// Form definition being submitted.
+    pub form: &'a FormRecord,
+    /// Built public form schema.
+    pub built: &'a BuiltPublicForm,
+    /// Validated submission answers.
+    pub answers: &'a Map<String, Value>,
+    /// Sorted submission answers by target/custom/submitter/note destination.
+    pub sorted: &'a SortedFormAnswers,
+    /// Selected form template display name, if any.
+    pub template_name: Option<&'a str>,
+    /// Status page ID when submitted through an embedded status page form.
+    pub status_page_id: Option<&'a str>,
+}
+
+/// Same as [`create_form_target_and_submission`], routing target record and initial
+/// internal note creation through `service` (`PgService::create_with`) when present so
+/// all `Incident`, `Alert`, and `ScheduledMaintenance` model hooks execute (`#16561`).
+pub async fn create_form_target_and_submission_with_service(
+    pool: Option<&PgPool>,
+    service: Option<&PgService>,
+    input: FormTargetSubmissionInput<'_>,
+) -> Result<CreatedFormSubmission, PlatformError> {
+    let FormTargetSubmissionInput {
+        form,
+        built,
+        answers,
+        sorted,
+        template_name,
+        status_page_id,
+    } = input;
     let target_type = FormTargetType::from_stored(&form.target_type);
     let settings = form.target_settings.as_ref();
 
@@ -896,10 +944,10 @@ pub async fn create_form_target_and_submission(
 
     let created_res = match target_type {
         FormTargetType::Incident => {
-            pg_create_incident(pool, project_uuid, form, active_sorted, &note_body).await
+            pg_create_incident(pool, service, project_uuid, form, active_sorted, &note_body).await
         }
         FormTargetType::ScheduledMaintenance => {
-            let (starts_at, ends_at) = match sm_window {
+            let sm_bounds = match sm_window {
                 Some(w) => w,
                 None => {
                     pg_delete_stored_files(pool, project_uuid, &stored_file_ids).await;
@@ -910,17 +958,17 @@ pub async fn create_form_target_and_submission(
             };
             pg_create_scheduled_maintenance(
                 pool,
+                service,
                 project_uuid,
                 form,
                 active_sorted,
-                starts_at,
-                ends_at,
+                sm_bounds,
                 &note_body,
             )
             .await
         }
         FormTargetType::Alert => {
-            pg_create_alert(pool, project_uuid, form, active_sorted, &note_body).await
+            pg_create_alert(pool, service, project_uuid, form, active_sorted, &note_body).await
         }
     };
     let (record_uuid, reference, title) = match created_res {

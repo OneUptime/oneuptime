@@ -1,27 +1,24 @@
 use super::*;
-use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
-use crate::pg_forms_security::{canonical_follow_up_type, follow_up_target_table_and_column};
+use crate::pg_forms_security::canonical_follow_up_type;
 use crate::pg_store::{failed, id_of, SYSTEM_ACTOR};
 use crate::public_form::{
-    build_public_form, create_form_target_and_submission, get_form_questions_for_template,
-    pg_load_form_build_inputs, read_form_fields, resolve_hidden_template_answers,
-    sort_form_answers, validate_form_submission, CreatedFormSubmission, FormTargetType,
-    SortedFormAnswers, FORM_SUBMISSION_BODY_MESSAGE,
+    build_public_form, create_form_target_and_submission_with_service,
+    get_form_questions_for_template, pg_create_target_internal_note, pg_delete_stored_files,
+    pg_load_form_build_inputs, pg_store_one_submission_file, read_form_fields,
+    resolve_hidden_template_answers, sort_form_answers, validate_form_submission,
+    CreatedFormSubmission, FormTargetSubmissionInput, FormTargetType, SortedFormAnswers,
+    TargetInternalNoteInput, FORM_SUBMISSION_BODY_MESSAGE,
 };
 use crate::state::{
     FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
     PlatformDomainState,
 };
-use crate::{
-    assert_authenticated_project_principal, assert_can_write, PlatformError, RequestHeaders,
-};
+use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
-use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use axum::Json;
 use ou_crypto::encrypt;
-use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{find_table, AuditEvent, DatabaseRequestType, WorkflowTriggerEvent};
+use ou_db_pg::{AuditEvent, InteractionProps, WorkflowTriggerEvent};
 use ou_domain_core::message_limits::MessageKind;
 use ou_domain_core::MessageLimitError;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
@@ -31,7 +28,6 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_security::{sanitize_key_segment, RateLimitDecision};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
 use uuid::Uuid;
 
 pub(super) async fn send_form_follow_up_email(
@@ -449,14 +445,17 @@ async fn submit_structured_form(
 
     reserve_per_form_hourly_submission(state, form).await?;
 
-    let created = create_form_target_and_submission(
+    let created = create_form_target_and_submission_with_service(
         state.store.pg_pool(),
-        form,
-        &built,
-        &answers,
-        &sorted,
-        matched_template.map(|t| t.name.as_str()),
-        status_page_id,
+        state.hooked_service.as_deref(),
+        FormTargetSubmissionInput {
+            form,
+            built: &built,
+            answers: &answers,
+            sorted: &sorted,
+            template_name: matched_template.map(|t| t.name.as_str()),
+            status_page_id,
+        },
     )
     .await?;
 
@@ -871,6 +870,116 @@ pub(super) async fn handle_public_follow_up_get(
     Ok(Json(build_public_follow_up_view(form, &reader)))
 }
 
+const FORM_FOLLOW_UP_MAX_REPLY_FILES: usize = 5;
+pub(super) const FORM_FOLLOW_UP_NAME_MAX_LENGTH: usize = 100;
+pub(super) const FORM_FOLLOW_UP_OFF_MESSAGE: &str =
+    "Follow-ups are turned off on this form, so new replies and followers cannot be added.";
+
+pub(super) fn internal_note_spec(
+    record_type: &str,
+) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
+    match canonical_follow_up_type(record_type).as_str() {
+        "Incident" => Some((
+            "IncidentInternalNote",
+            "incidentId",
+            "IncidentInternalNoteFile",
+            "incidentInternalNoteId",
+        )),
+        "Alert" => Some((
+            "AlertInternalNote",
+            "alertId",
+            "AlertInternalNoteFile",
+            "alertInternalNoteId",
+        )),
+        "ScheduledMaintenance" => Some((
+            "ScheduledMaintenanceInternalNote",
+            "scheduledMaintenanceId",
+            "ScheduledMaintenanceInternalNoteFile",
+            "scheduledMaintenanceInternalNoteId",
+        )),
+        _ => None,
+    }
+}
+
+fn format_follow_up_visitor_note(
+    form_name: &str,
+    author_name: Option<&str>,
+    author_email: &str,
+    message: &str,
+) -> String {
+    let clean_form = form_name.trim();
+    let form_part = if clean_form.is_empty() {
+        "a form".to_string()
+    } else {
+        format!("the form **{clean_form}**")
+    };
+    let name = author_name.map(str::trim).filter(|s| !s.is_empty());
+    let email = author_email.trim();
+    let sentence = match (name, email.is_empty()) {
+        (Some(n), false) => format!("{n} (<{email}>) wrote on this request through {form_part}:"),
+        (Some(n), true) => format!("{n} wrote on this request through {form_part}:"),
+        (None, false) => format!("<{email}> wrote on this request through {form_part}:"),
+        (None, true) => format!("Somebody following this request wrote through {form_part}:"),
+    };
+    let body = message.trim();
+    if body.is_empty() {
+        format!("{sentence}\n\nThey sent the attached files.")
+    } else {
+        format!("{sentence}\n\n{body}")
+    }
+}
+
+pub(super) fn format_follow_up_reply_note(message: &str) -> String {
+    format!(
+        "**Sent to the people following this request:**\n\n{}",
+        message.trim()
+    )
+}
+
+fn extract_reply_files(payload: &Value) -> Vec<&Value> {
+    let raw = payload
+        .get("answers")
+        .and_then(|a| a.get("files"))
+        .or_else(|| payload.get("files"));
+    match raw {
+        Some(Value::Array(items)) => items.iter().filter(|v| v.is_object()).collect(),
+        Some(obj @ Value::Object(_)) => vec![obj],
+        _ => Vec::new(),
+    }
+}
+
+pub(super) fn normalize_follow_up_file_entry(val: &Value) -> Option<Value> {
+    let obj = val.as_object()?;
+    let file_id = obj
+        .get("fileId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("attachment");
+    let file_type = obj
+        .get("fileType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("application/octet-stream");
+    let size = obj
+        .get("size")
+        .or_else(|| obj.get("sizeInBytes"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Some(json!({
+        "fileId": file_id,
+        "name": name,
+        "fileType": file_type,
+        "size": size,
+    }))
+}
+
 pub(super) async fn handle_public_follow_up_reply(
     state: &PlatformDomainState,
     form: &FormRecord,
@@ -886,15 +995,76 @@ pub(super) async fn handle_public_follow_up_reply(
         .or_else(|| payload.get("message").and_then(Value::as_str))
         .map(str::trim)
         .unwrap_or("");
-    if raw_message.is_empty() {
+    let raw_files = extract_reply_files(payload);
+    if raw_message.is_empty() && raw_files.is_empty() {
         return Err(PlatformError::BadData(
-            "Write a message or attach a file before sending.".to_string(),
+            "Write a message, or attach a file.".to_string(),
         ));
     }
     if raw_message.chars().count() > FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH {
         return Err(PlatformError::BadData(format!(
             "Message must be at most {FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH} characters."
         )));
+    }
+    if raw_files.len() > FORM_FOLLOW_UP_MAX_REPLY_FILES {
+        return Err(PlatformError::BadData(format!(
+            "Attach at most {FORM_FOLLOW_UP_MAX_REPLY_FILES} files per message."
+        )));
+    }
+
+    // Store uploaded reply files into `"File"` on PostgreSQL (or keep metadata in memory).
+    let mut stored_files: Vec<Value> = Vec::new();
+    let mut stored_file_ids: Vec<Uuid> = Vec::new();
+    let mut file_names: Vec<String> = Vec::new();
+    if let (Some(pool), Some(project_uuid)) = (state.store.pg_pool(), id_of(&form.project_id)) {
+        for item in raw_files {
+            match pg_store_one_submission_file(pool, project_uuid, item).await {
+                Ok(Some((val, fid))) => {
+                    if let Some(name) = val.get("name").and_then(Value::as_str) {
+                        file_names.push(name.to_string());
+                    }
+                    stored_file_ids.push(fid);
+                    stored_files.push(normalize_follow_up_file_entry(&val).unwrap_or(val));
+                }
+                Ok(None) => {
+                    if let Some(norm) = normalize_follow_up_file_entry(item) {
+                        if let Some(name) = norm.get("name").and_then(Value::as_str) {
+                            file_names.push(name.to_string());
+                        }
+                        if let Some(fid) =
+                            norm.get("fileId").and_then(Value::as_str).and_then(id_of)
+                        {
+                            stored_file_ids.push(fid);
+                        }
+                        stored_files.push(norm);
+                    }
+                }
+                Err(err) => {
+                    pg_delete_stored_files(pool, project_uuid, &stored_file_ids).await;
+                    return Err(err);
+                }
+            }
+        }
+    } else {
+        for item in raw_files {
+            if let Some(name) = item
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                file_names.push(name.trim().to_string());
+            }
+            if let Some(norm) = normalize_follow_up_file_entry(item) {
+                stored_files.push(norm);
+            } else if let Some(name) = item.get("name").and_then(Value::as_str) {
+                stored_files.push(json!({
+                    "fileId": Uuid::new_v4().to_string(),
+                    "name": name,
+                    "fileType": item.get("fileType").and_then(Value::as_str).unwrap_or("application/octet-stream"),
+                    "size": item.get("size").or_else(|| item.get("sizeInBytes")).and_then(Value::as_u64).unwrap_or(0),
+                }));
+            }
+        }
     }
 
     // Auto-follow signed-in visitor replying under `allowSignedInVisitorsToSeeAllRequests`
@@ -933,11 +1103,13 @@ pub(super) async fn handle_public_follow_up_reply(
         .map(|f| f.email.clone())
         .or_else(|| reader.signed_in_as.clone())
         .unwrap_or_default();
-    let author_name = reader
+    let follower_name = reader
         .follower
         .as_ref()
         .and_then(|f| f.name.clone())
-        .filter(|n| !n.trim().is_empty())
+        .filter(|n| !n.trim().is_empty());
+    let author_name = follower_name
+        .clone()
         .unwrap_or_else(|| author_email.clone());
 
     reader.detail.record.replies.push(json!({
@@ -946,14 +1118,60 @@ pub(super) async fn handle_public_follow_up_reply(
         "authorName": author_name,
         "authorEmail": author_email,
         "message": raw_message,
+        "files": stored_files,
         "createdAt": state.config.now().to_rfc3339(),
     }));
-    state
+    if let Err(err) = state
         .store
         .upsert_follow_up(reader.detail.record.clone())
-        .await?;
+        .await
+    {
+        if let (Some(pool), Some(project_uuid)) = (state.store.pg_pool(), id_of(&form.project_id)) {
+            pg_delete_stored_files(pool, project_uuid, &stored_file_ids).await;
+        }
+        return Err(err);
+    }
     if let Some((fid, tok)) = newly_minted {
         state.store.set_follow_up_follower_token(&fid, &tok).await?;
+    }
+
+    // Write a private internal note on the target record with attachments so responders and
+    // record hooks (owner notifications, workspace threads) receive the visitor's reply.
+    if let (Some(pool), Some(project_uuid), Some(target_uuid), Some((nt, fk, jt, jfk))) = (
+        state.store.pg_pool(),
+        id_of(&form.project_id),
+        id_of(&reader.detail.record.record_id),
+        internal_note_spec(&reader.detail.record.record_type),
+    ) {
+        let note_body = format_follow_up_visitor_note(
+            &form.title,
+            follower_name.as_deref(),
+            &author_email,
+            raw_message,
+        );
+        if let Err(err) = pg_create_target_internal_note(
+            pool,
+            state.hooked_service.as_deref(),
+            TargetInternalNoteInput {
+                table_name: nt,
+                fk_column: fk,
+                join_table: jt,
+                join_fk_column: jfk,
+                project_uuid,
+                target_uuid,
+                note_body: &note_body,
+                attachment_file_ids: &stored_file_ids,
+                props: InteractionProps::root(),
+            },
+        )
+        .await
+        {
+            tracing::error!(
+                submission_id = %reader.detail.submission_id,
+                error = %err,
+                "FormFollowUp: could not write visitor follow-up reply note on target record"
+            );
+        }
     }
 
     // Email every other follower on the submission (`FormFollowUpMessage.hbs`).
@@ -962,6 +1180,7 @@ pub(super) async fn handle_public_follow_up_reply(
     } else {
         form.title.clone()
     };
+    let joined_file_names = file_names.join(", ");
     for person in &reader.detail.followers {
         if person.email.eq_ignore_ascii_case(&author_email) {
             continue;
@@ -981,7 +1200,7 @@ pub(super) async fn handle_public_follow_up_reply(
         vars.insert("requestTitle".to_string(), json!(request_title));
         vars.insert("authorName".to_string(), json!(author_name));
         vars.insert("message".to_string(), json!(escape_xml(raw_message)));
-        vars.insert("fileNames".to_string(), json!(""));
+        vars.insert("fileNames".to_string(), json!(joined_file_names));
         vars.insert("requestUrl".to_string(), json!(request_url));
         vars.insert(
             "isSignInRequired".to_string(),
@@ -1237,234 +1456,31 @@ pub(super) async fn requests_of_visitor(
     Ok(items)
 }
 
-pub(super) fn follow_up_record_not_found() -> PlatformError {
-    PlatformError::NotFound("Follow-up record not found.".to_string())
-}
-
-/// What a caller does with the follow-up of a record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FollowUpUse {
-    /// Reads who sent the request, who follows it and what they wrote.
-    Read,
-    /// Replies, or changes who follows it.
-    Change,
-}
-
-/// The follow-up of the incident, alert or scheduled maintenance a form's submission created,
-/// for somebody who may use it so (`FormFollowUp.getForRecord`, `getRecordForChange`): its
-/// record is read with the caller's own permissions, so a record their labels or its privacy
-/// keep from them is not found. Reading takes reading the record's private notes too, and a
-/// change a person who may edit the record.
-pub(super) async fn staff_follow_up_record(
-    state: &PlatformDomainState,
-    headers: &RequestHeaders,
-    record_type: &str,
-    record_id: &str,
-    usage: FollowUpUse,
-) -> Result<FormFollowUpRecord, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(headers)?;
-    let (record_table, notes_column) =
-        follow_up_target_table_and_column(&canonical_follow_up_type(record_type))
-            .ok_or_else(follow_up_record_not_found)?;
-    let notes_table = format!("{record_table}InternalNote");
-    let may_not_edit = || PlatformError::NotAuthorized(MAY_NOT_EDIT_FOLLOWED_RECORD.to_string());
-    if let Some(pool) = state.store.pg_pool() {
-        let (Some(id), Some(record_model), Some(notes_model)) = (
-            id_of(record_id),
-            find_table(record_table),
-            find_table(&notes_table),
-        ) else {
-            return Err(follow_up_record_not_found());
-        };
-        let props = headers.props()?;
-        let service = dashboard_pg_service(pool, state);
-        let only_id = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-        service
-            .find_one_by_id(record_model, id, Some(&only_id), props)
-            .await
-            .map_err(map_db_error)?
-            .ok_or_else(follow_up_record_not_found)?;
-        if usage == FollowUpUse::Read {
-            let of_record = Map::from_iter([(notes_column.to_string(), json!(id.to_string()))]);
-            service
-                .find_by(
-                    notes_model,
-                    of_record,
-                    Some(&only_id),
-                    None,
-                    0,
-                    1,
-                    props,
-                    false,
-                )
-                .await
-                .map_err(map_db_error)?;
-        } else {
-            let may_edit = principal.user_id.is_some()
-                && service
-                    .find_one_updatable_by_id(record_model, id, &only_id, props)
-                    .await
-                    .is_ok_and(|found| found.is_some());
-            if !may_edit {
-                return Err(may_not_edit());
-            }
-        }
-    } else if !principal.may(record_table, DatabaseRequestType::Read) {
-        return Err(follow_up_record_not_found());
-    } else if usage == FollowUpUse::Change
-        && !principal.may(record_table, DatabaseRequestType::Update)
-    {
-        return Err(may_not_edit());
-    }
-    state
-        .store
-        .get_follow_up(record_type, record_id)
-        .await?
-        .filter(|record| record.project_id == project_id)
-        .ok_or_else(follow_up_record_not_found)
-}
-
-pub(super) async fn staff_follow_up_get(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Path((record_type, record_id)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let rec = staff_follow_up_record(
-        &state,
-        &headers,
-        &record_type,
-        &record_id,
-        FollowUpUse::Read,
-    )
-    .await?;
-    Ok(Json(json!({ "followUp": rec })))
-}
-
-/// `ProductsOfRequest.formFollowUpRecord`: Forms, plus the product of the
-/// record type in the path (`Incident`, `Alert`, or `ScheduledMaintenance`).
-pub(super) fn form_follow_up_record_products(record_type: &str) -> Vec<ProductKey> {
-    let mut products = vec![ProductKey::Forms];
-    match record_type.trim() {
-        "Incident" | "incident" => products.push(ProductKey::Incidents),
-        "Alert" | "alert" => products.push(ProductKey::Alerts),
-        "ScheduledMaintenance" | "scheduled-maintenance" | "scheduled_maintenance" => {
-            products.push(ProductKey::ScheduledMaintenance);
-        }
-        _ => {}
-    }
-    products
-}
-
-pub(super) async fn staff_follow_up_reply(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Path((record_type, record_id)): Path<(String, String)>,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, _) = assert_authenticated_project_principal(&headers)?;
-    state
-        .assert_products_on(&form_follow_up_record_products(&record_type))
-        .await?;
-    assert_can_write(&principal)?;
-    let message = body
-        .get("message")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("message is required.".to_string()))?;
-    let mut rec = staff_follow_up_record(
-        &state,
-        &headers,
-        &record_type,
-        &record_id,
-        FollowUpUse::Change,
-    )
-    .await?;
-    rec.replies.push(json!({
-        "id": Uuid::new_v4().to_string(),
-        "staffUserId": principal.user_id,
-        "message": message,
-        "createdAt": state.config.now().to_rfc3339(),
-    }));
-    state.store.upsert_follow_up(rec.clone()).await?;
-    Ok(Json(
-        json!({ "replied": true, "replyCount": rec.replies.len() }),
-    ))
-}
-
-pub(super) async fn staff_follow_up_add_person(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Path((record_type, record_id)): Path<(String, String)>,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, _) = assert_authenticated_project_principal(&headers)?;
-    state
-        .assert_products_on(&form_follow_up_record_products(&record_type))
-        .await?;
-    assert_can_write(&principal)?;
-    let email = body
-        .get("email")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| s.contains('@'))
-        .ok_or_else(|| PlatformError::BadData("Valid email is required.".to_string()))?;
-    let mut rec = staff_follow_up_record(
-        &state,
-        &headers,
-        &record_type,
-        &record_id,
-        FollowUpUse::Change,
-    )
-    .await?;
-    let follower_id = Uuid::new_v4().to_string();
-    let access_token = ou_crypto::generate_password_salt();
-    rec.followers.insert(follower_id.clone(), email.to_string());
-    state.store.upsert_follow_up(rec).await?;
-    state
-        .store
-        .set_follow_up_follower_token(&follower_id, &access_token)
-        .await?;
-    Ok(Json(json!({ "followerId": follower_id, "email": email })))
-}
-
-pub(super) async fn staff_follow_up_remove_person(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Path((record_type, record_id, follower_id)): Path<(String, String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, _) = assert_authenticated_project_principal(&headers)?;
-    state
-        .assert_products_on(&form_follow_up_record_products(&record_type))
-        .await?;
-    assert_can_write(&principal)?;
-    let mut rec = staff_follow_up_record(
-        &state,
-        &headers,
-        &record_type,
-        &record_id,
-        FollowUpUse::Change,
-    )
-    .await?;
-    let removed = rec.followers.remove(&follower_id).is_some();
-    state.store.upsert_follow_up(rec).await?;
-    Ok(Json(
-        json!({ "removed": removed, "followerId": follower_id }),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::caller::PlatformAuth;
-    use crate::state::{FormSecuritySettings, InMemoryPlatformStore, PlatformDomainState};
+    use crate::pg_store::PgPlatformStore;
+    use crate::state::{
+        FormSecuritySettings, InMemoryPlatformStore, PlatformConfig, PlatformDomainState,
+    };
     use async_trait::async_trait;
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{Request, StatusCode};
     use axum::routing::get;
     use axum::Router;
-    use ou_base_api::{AuthResolver, InMemoryAuthResolver};
-    use ou_db_pg::{AuditEmitter, DbError, PgRow, WorkflowTriggerEmitter};
+    use base64::engine::general_purpose::STANDARD as BASE64_STD;
+    use base64::Engine as _;
+    use http_body_util::BodyExt as _;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_cache::LocalCacheBackend;
+    use ou_config::EnvSource;
+    use ou_db_pg::server_products::ProductKey;
+    use ou_db_pg::{
+        AuditEmitter, CreateBy, DbError, HookContext, ModelEventEmitters, ModelHooks, OnCreate,
+        PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+        UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter,
+    };
     use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
     use ou_notifications::email_log::EmailLogRow;
     use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -1479,6 +1495,7 @@ mod tests {
         RateLimitStore, RateLimitStoreError,
     };
     use parking_lot::Mutex;
+    use std::sync::Arc;
     use std::time::Duration;
     use tower::ServiceExt;
 
@@ -2176,6 +2193,613 @@ mod tests {
             .await,
             Err(PlatformError::ServiceUnavailable { .. })
         ));
+
+        Ok(())
+    }
+
+    type RecordedCreates = Arc<Mutex<Vec<(String, Map<String, Value>)>>>;
+
+    #[derive(Debug, Default)]
+    struct SpyCreateHooks {
+        created_tables: RecordedCreates,
+    }
+
+    #[async_trait]
+    impl ModelHooks for SpyCreateHooks {
+        async fn on_before_create(
+            &self,
+            ctx: HookContext<'_>,
+            create_by: CreateBy,
+        ) -> Result<OnCreate, DbError> {
+            self.created_tables.lock().push((
+                ctx.table.table_name.to_string(),
+                create_by.misc_data_props.clone(),
+            ));
+            Ok(OnCreate::new(create_by))
+        }
+    }
+
+    async fn seed_form_test_project(
+        pool: &sqlx::PgPool,
+    ) -> Result<(Uuid, Uuid, Uuid, Uuid, Uuid, Uuid, Uuid), Box<dyn std::error::Error + Send + Sync>>
+    {
+        let project = Uuid::new_v4();
+        let owner_user = Uuid::new_v4();
+        let inc_sev = Uuid::new_v4();
+        let inc_state = Uuid::new_v4();
+        let alert_sev = Uuid::new_v4();
+        let alert_state = Uuid::new_v4();
+        let sm_state = Uuid::new_v4();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId", "createdAt", "updatedAt") VALUES ($1, 1, 'Forms Lab', $2, 'growth-plan', NOW(), NOW())"#)
+            .bind(project)
+            .bind(format!("forms-lab-{}", project.simple()))
+            .execute(pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "createdAt", "updatedAt") VALUES ($1, 1, 'staff@acme.test', 'Staff Alice', $2, NOW(), NOW())"#)
+            .bind(owner_user)
+            .bind(format!("staff-{}", owner_user.simple()))
+            .execute(pool)
+            .await?;
+        let team_id = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt") VALUES ($1, 1, $2, 'Ops', $3, NOW(), NOW())"#)
+            .bind(team_id)
+            .bind(project)
+            .bind(format!("team-{}", team_id.simple()))
+            .execute(pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt") VALUES ($1, 1, $2, $3, $4, true, NOW(), NOW())"#)
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(team_id)
+            .bind(owner_user)
+            .execute(pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt") VALUES ($1, 1, $2, 'High', 'high', '#ef4444', 1, NOW(), NOW())"#)
+            .bind(inc_sev)
+            .bind(project)
+            .execute(pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "createdAt", "updatedAt") VALUES ($1, 1, $2, 'Created', 'created', '#ef4444', 1, true, NOW(), NOW())"#)
+            .bind(inc_state)
+            .bind(project)
+            .execute(pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt") VALUES ($1, 1, $2, 'High', 'high', '#ef4444', 1, NOW(), NOW())"#)
+            .bind(alert_sev)
+            .bind(project)
+            .execute(pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "createdAt", "updatedAt") VALUES ($1, 1, $2, 'Created', '#ef4444', 1, true, NOW(), NOW())"#)
+            .bind(alert_state)
+            .bind(project)
+            .execute(pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isScheduledState", "createdAt", "updatedAt") VALUES ($1, 1, $2, 'Scheduled', 'scheduled', '#2563eb', 1, true, NOW(), NOW())"#)
+            .bind(sm_state)
+            .bind(project)
+            .execute(pool)
+            .await?;
+        Ok((
+            project,
+            owner_user,
+            inc_sev,
+            inc_state,
+            alert_sev,
+            alert_state,
+            sm_state,
+        ))
+    }
+
+    /// Regression test for `#16561` (`R3-T3-01`): submitting public Forms targeting `Incident`,
+    /// `Alert`, and `ScheduledMaintenance` routes target & initial internal-note creation through
+    /// `PgService::create_with` (`state.hooked_service`) so ALL model hooks execute!
+    #[tokio::test]
+    async fn public_form_submissions_execute_model_hooks_for_incident_alert_and_maintenance_pg(
+    ) -> TestResult {
+        let Some((_pg, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let (project, owner_user, inc_sev, _inc_state, alert_sev, _alert_state, _sm_state) =
+            seed_form_test_project(&pool).await?;
+
+        let spy = Arc::new(SpyCreateHooks::default());
+        let mut hooks = PgHookRegistry::new();
+        for table in [
+            "Incident",
+            "IncidentInternalNote",
+            "Alert",
+            "AlertInternalNote",
+            "ScheduledMaintenance",
+            "ScheduledMaintenanceInternalNote",
+        ] {
+            hooks.register(table, Arc::clone(&spy) as Arc<dyn ModelHooks>)?;
+        }
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        ));
+
+        let config = PlatformConfig::default();
+        let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+        let state = Arc::new(
+            PlatformDomainState::for_server(
+                config,
+                store,
+                Arc::new(InMemoryRateLimitStore::new()),
+                Arc::new(LocalCacheBackend::new(64)),
+                ModelEventEmitters::recording(),
+                &EnvSource::default(),
+            )
+            .with_hooked_service(pg_service),
+        );
+        let headers = anonymous_request_headers(Arc::clone(&state)).await?;
+        let sec = FormSecuritySettings {
+            enable_follow_ups: true,
+            ..FormSecuritySettings::default()
+        };
+
+        // 1. Incident form
+        let inc_form_id = Uuid::new_v4();
+        let inc_share = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Form" ("_id", "version", "projectId", "name", "shareKey", "targetType", "isEnabled", "enableFollowUps", "fields", "targetSettings", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Report Incident', $3, 'Incident', true, true, $4, $5, NOW(), NOW())"#,
+        )
+        .bind(inc_form_id)
+        .bind(project)
+        .bind(inc_share)
+        .bind(json!([
+            { "id": "f_title", "source": "TargetField", "label": "Title", "targetField": "title", "isRequired": true },
+            { "id": "f_details", "source": "Question", "label": "Details", "type": "Text", "isRequired": false }
+        ]))
+        .bind(json!({ "incidentSeverityId": inc_sev.to_string(), "ownerUserIds": [owner_user.to_string()] }))
+        .execute(&pool)
+        .await?;
+        let inc_form = state
+            .store
+            .get_form(&inc_form_id.to_string())
+            .await?
+            .ok_or("incident form missing")?;
+        let _ = submit_structured_form(
+            &state,
+            &inc_form,
+            StructuredFormSubmissionInput {
+                headers: &headers,
+                payload: &json!({ "data": { "answers": { "f_title": "Checkout down", "f_details": "500 on /pay" } } }),
+                captcha_token: None,
+                settings: sec,
+                verified_email: Some("reporter@acme.test"),
+                status_page_id: None,
+            },
+        )
+        .await?;
+
+        // 2. Alert form
+        let alert_form_id = Uuid::new_v4();
+        let alert_share = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Form" ("_id", "version", "projectId", "name", "shareKey", "targetType", "isEnabled", "enableFollowUps", "fields", "targetSettings", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Report Alert', $3, 'Alert', true, true, $4, $5, NOW(), NOW())"#,
+        )
+        .bind(alert_form_id)
+        .bind(project)
+        .bind(alert_share)
+        .bind(json!([
+            { "id": "f_title", "source": "TargetField", "label": "Title", "targetField": "title", "isRequired": true },
+            { "id": "f_details", "source": "Question", "label": "Details", "type": "Text", "isRequired": false }
+        ]))
+        .bind(json!({ "alertSeverityId": alert_sev.to_string(), "ownerUserIds": [owner_user.to_string()] }))
+        .execute(&pool)
+        .await?;
+        let alert_form = state
+            .store
+            .get_form(&alert_form_id.to_string())
+            .await?
+            .ok_or("alert form missing")?;
+        let _ = submit_structured_form(
+            &state,
+            &alert_form,
+            StructuredFormSubmissionInput {
+                headers: &headers,
+                payload: &json!({ "data": { "answers": { "f_title": "High latency", "f_details": "p99 > 2s" } } }),
+                captcha_token: None,
+                settings: sec,
+                verified_email: Some("reporter@acme.test"),
+                status_page_id: None,
+            },
+        )
+        .await?;
+
+        // 3. ScheduledMaintenance form
+        let sm_form_id = Uuid::new_v4();
+        let sm_share = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Form" ("_id", "version", "projectId", "name", "shareKey", "targetType", "isEnabled", "enableFollowUps", "fields", "targetSettings", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Request Maint', $3, 'ScheduledMaintenance', true, true, $4, $5, NOW(), NOW())"#,
+        )
+        .bind(sm_form_id)
+        .bind(project)
+        .bind(sm_share)
+        .bind(json!([
+            { "id": "f_title", "source": "TargetField", "label": "Title", "targetField": "title", "isRequired": true },
+            { "id": "f_start", "source": "TargetField", "label": "Starts At", "targetField": "startsAt", "isRequired": true },
+            { "id": "f_end", "source": "TargetField", "label": "Ends At", "targetField": "endsAt", "isRequired": true },
+            { "id": "f_details", "source": "Question", "label": "Details", "type": "Text", "isRequired": false }
+        ]))
+        .bind(json!({ "ownerUserIds": [owner_user.to_string()] }))
+        .execute(&pool)
+        .await?;
+        let sm_form = state
+            .store
+            .get_form(&sm_form_id.to_string())
+            .await?
+            .ok_or("sm form missing")?;
+        let _ = submit_structured_form(
+            &state,
+            &sm_form,
+            StructuredFormSubmissionInput {
+                headers: &headers,
+                payload: &json!({
+                    "data": {
+                        "answers": {
+                            "f_title": "DB Upgrade",
+                            "f_start": "2026-06-01T01:00:00Z",
+                            "f_end": "2026-06-01T02:00:00Z",
+                            "f_details": "Minor version patch"
+                        }
+                    }
+                }),
+                captcha_token: None,
+                settings: sec,
+                verified_email: Some("reporter@acme.test"),
+                status_page_id: None,
+            },
+        )
+        .await?;
+
+        let captured = spy.created_tables.lock().clone();
+        let tables: Vec<&str> = captured.iter().map(|(t, _)| t.as_str()).collect();
+        for expected in [
+            "Incident",
+            "IncidentInternalNote",
+            "Alert",
+            "AlertInternalNote",
+            "ScheduledMaintenance",
+            "ScheduledMaintenanceInternalNote",
+        ] {
+            assert!(
+                tables.contains(&expected),
+                "expected PgService::create_with hook to execute for {expected}, saw {tables:?}"
+            );
+        }
+        let inc_misc = captured
+            .iter()
+            .find(|(t, _)| t == "Incident")
+            .map(|(_, m)| m)
+            .ok_or("incident hook missing")?;
+        assert_eq!(inc_misc.get("notifyOwners"), Some(&json!(true)));
+        assert_eq!(
+            inc_misc.get("ownerUsers"),
+            Some(&json!([owner_user.to_string()]))
+        );
+        Ok(())
+    }
+
+    /// Regression test for `#16566` (`R3-T3-06`):
+    /// - All 4 `FormFollowUpRecordAPI` routes emit Node's exact `FormFollowUpRecordView` (and `{}`
+    ///   when a readable PG record has no `FormSubmission`).
+    /// - Staff replies write private internal notes via caller `PgService` and email followers.
+    /// - Staff invites enforce limits/dedup and email invited followers.
+    /// - Public visitor replies write private internal notes and store/attach reply files.
+    #[tokio::test]
+    async fn staff_and_public_follow_up_contract_notes_emails_and_attachments_pg() -> TestResult {
+        let Some((_pg, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let (project, staff_user, inc_sev, inc_state, _alert_sev, _alert_state, _sm_state) =
+            seed_form_test_project(&pool).await?;
+
+        let sent_emails = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let mail = Arc::new(MailService::new(
+            Arc::new(MockEmailStore),
+            Arc::new(MockTransports {
+                fail: false,
+                sent: Arc::clone(&sent_emails),
+            }),
+            ServerEmailEnvironmentReading::default(),
+            EmailRenderSettings::default(),
+            "https://oneuptime.com/admin".to_string(),
+        ));
+        let note_spy = Arc::new(SpyCreateHooks::default());
+        let mut hooks = PgHookRegistry::new();
+        hooks.register(
+            "IncidentInternalNote",
+            Arc::clone(&note_spy) as Arc<dyn ModelHooks>,
+        )?;
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        ));
+
+        let config = PlatformConfig::default();
+        let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+        let mut state = PlatformDomainState::for_server(
+            config,
+            store,
+            Arc::new(InMemoryRateLimitStore::new()),
+            Arc::new(LocalCacheBackend::new(64)),
+            ModelEventEmitters::recording(),
+            &EnvSource::default(),
+        )
+        .with_hooked_service(pg_service);
+        state.mail_service = Some(mail);
+        let state = Arc::new(state);
+
+        // Seed a non-form Incident to verify GET returns `{}` (empty object, 200 OK).
+        let plain_inc = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "declaredAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Manual Inc', $3, $4, $5, NOW(), NOW(), NOW())"#,
+        )
+        .bind(plain_inc)
+        .bind(project)
+        .bind(format!("inc-{}", plain_inc.simple()))
+        .bind(inc_state)
+        .bind(inc_sev)
+        .execute(&pool)
+        .await?;
+
+        // Seed a Form with follow-ups enabled and submit it to create an Incident + follower.
+        let form_id = Uuid::new_v4();
+        let share_key = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Form" ("_id", "version", "projectId", "name", "shareKey", "targetType", "isEnabled", "enableFollowUps", "fields", "targetSettings", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Bug Intake', $3, 'Incident', true, true, $4, $5, NOW(), NOW())"#,
+        )
+        .bind(form_id)
+        .bind(project)
+        .bind(share_key)
+        .bind(json!([
+            { "id": "f_title", "source": "TargetField", "label": "Title", "targetField": "title", "isRequired": true },
+            { "id": "f_email", "source": "Submitter", "label": "Email", "submitterField": "Email", "isRequired": true }
+        ]))
+        .bind(json!({ "incidentSeverityId": inc_sev.to_string() }))
+        .execute(&pool)
+        .await?;
+        let form = state
+            .store
+            .get_form(&form_id.to_string())
+            .await?
+            .ok_or("form missing")?;
+        let anon_hdrs = anonymous_request_headers(Arc::clone(&state)).await?;
+        let sub_json = submit_structured_form(
+            &state,
+            &form,
+            StructuredFormSubmissionInput {
+                headers: &anon_hdrs,
+                payload: &json!({
+                    "data": { "answers": { "f_title": "Login fails", "f_email": "customer@acme.test" } }
+                }),
+                captcha_token: None,
+                settings: FormSecuritySettings {
+                    enable_follow_ups: true,
+                    ..FormSecuritySettings::default()
+                },
+                verified_email: None,
+                status_page_id: None,
+            },
+        )
+        .await?
+        .0;
+        let inc_uuid: Uuid = sqlx::query_scalar(
+            r#"SELECT "incidentId" FROM "FormSubmission" WHERE "formId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
+        )
+        .bind(form_id)
+        .fetch_one(&pool)
+        .await?;
+        let inc_id = inc_uuid.to_string();
+        let credential = sub_json["followUp"]["credential"]
+            .as_str()
+            .ok_or("credential missing")?
+            .to_string();
+
+        // Build authenticated staff router.
+        let resolver = Arc::new(InMemoryAuthResolver::default());
+        let pid = project.to_string();
+        let uid = staff_user.to_string();
+        resolver.add_project(ProjectAuthState {
+            project_id: pid.clone(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_tenant_permissions(
+            &uid,
+            &pid,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.clone(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let bearer = format!("Bearer {token}");
+        let router = crate::build_router(
+            Arc::clone(&state),
+            PlatformAuth::new(Arc::clone(&resolver) as Arc<dyn AuthResolver>),
+        );
+
+        // 1. Plain Incident with no FormSubmission returns 200 `{}`.
+        let plain_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("/api/form-follow-up/Incident/{plain_inc}"))
+                    .header("authorization", &bearer)
+                    .header("tenantid", &pid)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(plain_resp.status(), StatusCode::OK);
+        let plain_val: Value =
+            serde_json::from_slice(&plain_resp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(plain_val, json!({}));
+
+        // 2. Staff adds a follower -> returns FormFollowUpRecordView + sends invite email.
+        sent_emails.lock().clear();
+        let add_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/form-follow-up/Incident/{inc_id}/people"))
+                    .header("authorization", &bearer)
+                    .header("tenantid", &pid)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "email": "teammate@acme.test", "name": "Teammate" }).to_string(),
+                    ))?,
+            )
+            .await?;
+        assert_eq!(add_resp.status(), StatusCode::OK);
+        let add_view: Value =
+            serde_json::from_slice(&add_resp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(add_view["formName"], "Bug Intake");
+        assert_eq!(add_view["isFollowUpOn"], true);
+        assert_eq!(add_view["canReply"], true);
+        assert_eq!(add_view["people"].as_array().map(Vec::len), Some(2));
+        let teammate_id = add_view["people"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|p| p["email"] == "teammate@acme.test")
+                    .and_then(|p| p["id"].as_str())
+            })
+            .ok_or("teammate missing from people")?
+            .to_string();
+        assert!(
+            sent_emails
+                .lock()
+                .iter()
+                .any(|(to, subj)| to == "teammate@acme.test" && subj.contains("added")),
+            "expected invite email to teammate@acme.test, got {:?}",
+            sent_emails.lock()
+        );
+
+        // 3. Staff replies -> writes private internal note + emails BOTH followers + returns view.
+        sent_emails.lock().clear();
+        let notes_before = note_spy.created_tables.lock().len();
+        let reply_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/form-follow-up/Incident/{inc_id}/reply"))
+                    .header("authorization", &bearer)
+                    .header("tenantid", &pid)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "message": "Investigating now" }).to_string(),
+                    ))?,
+            )
+            .await?;
+        assert_eq!(reply_resp.status(), StatusCode::OK);
+        let reply_view: Value =
+            serde_json::from_slice(&reply_resp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(reply_view["messages"][0]["author"], "Team");
+        assert_eq!(reply_view["messages"][0]["authorName"], "Staff Alice");
+        assert_eq!(reply_view["messages"][0]["text"], "Investigating now");
+        assert_eq!(note_spy.created_tables.lock().len(), notes_before + 1);
+        let reply_recipients: Vec<String> = sent_emails
+            .lock()
+            .iter()
+            .map(|(to, _)| to.clone())
+            .collect();
+        assert!(reply_recipients.iter().any(|r| r == "customer@acme.test"));
+        assert!(reply_recipients.iter().any(|r| r == "teammate@acme.test"));
+
+        // 4. Public visitor replies WITH file attachment -> writes internal note + stores File +
+        //    links IncidentInternalNoteFile + surfaces file in staff view!
+        let encoded_file = BASE64_STD.encode(b"stack trace line 1");
+        let _pub_reply = handle_public_follow_up_reply(
+            &state,
+            &form,
+            &HeaderMap::new(),
+            &json!({
+                "access": { "credential": credential },
+                "answers": {
+                    "message": "Attached logs",
+                    "files": [{
+                        "name": "error.log",
+                        "fileType": "text/plain",
+                        "data": encoded_file
+                    }]
+                }
+            }),
+            FormPage::Own,
+        )
+        .await?;
+        assert_eq!(note_spy.created_tables.lock().len(), notes_before + 2);
+        let attached_count: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*)::bigint FROM "IncidentInternalNoteFile""#)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            attached_count, 1,
+            "visitor reply file must be attached to IncidentInternalNote"
+        );
+
+        // Staff GET view now surfaces both messages including the visitor's attached file.
+        let final_get = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("/api/form-follow-up/Incident/{inc_id}"))
+                    .header("authorization", &bearer)
+                    .header("tenantid", &pid)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(final_get.status(), StatusCode::OK);
+        let final_view: Value =
+            serde_json::from_slice(&final_get.into_body().collect().await?.to_bytes())?;
+        assert_eq!(final_view["messages"].as_array().map(Vec::len), Some(2));
+        assert_eq!(final_view["messages"][1]["author"], "Requester");
+        assert_eq!(final_view["messages"][1]["text"], "Attached logs");
+        assert_eq!(final_view["messages"][1]["files"][0]["name"], "error.log");
+
+        // 5. Staff removes follower -> returns updated view without removed follower.
+        let rem_resp = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!(
+                        "/api/form-follow-up/Incident/{inc_id}/people/{teammate_id}/remove"
+                    ))
+                    .header("authorization", &bearer)
+                    .header("tenantid", &pid)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(rem_resp.status(), StatusCode::OK);
+        let rem_view: Value =
+            serde_json::from_slice(&rem_resp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(rem_view["people"].as_array().map(Vec::len), Some(1));
 
         Ok(())
     }
