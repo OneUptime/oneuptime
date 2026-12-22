@@ -358,6 +358,15 @@ pub(super) async fn answer_chunk(
 
     let parsed = match SessionReplayEnvelopeParser::parse(&body, app_id) {
         Ok(ok) => ok,
+        // Aggregate decompressed payload past 32 MiB across frames -> 413 Payload Too Large.
+        Err(err) if err.error.status_code() == StatusCode::PAYLOAD_TOO_LARGE => {
+            let response = (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "error": err.error.as_code(), "message": err.message })),
+            )
+                .into_response();
+            return with_gate_reason(response, err.error.as_code(), None);
+        }
         // One chunk too big, or placed past any session: the next is fine.
         Err(err) if err.error.status_code() == StatusCode::UNPROCESSABLE_ENTITY => {
             let response = (

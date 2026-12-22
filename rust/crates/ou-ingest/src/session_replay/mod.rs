@@ -101,6 +101,9 @@ pub const MAX_SESSION_REPLAY_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST: usize = 8;
 /// Maximum decompressed payload bytes per frame (8 MiB).
 pub const MAX_SESSION_REPLAY_DECOMPRESSED_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum aggregate decompressed payload bytes across all frames in one
+/// HTTP request (32 MiB, matching Node `MAX_DECOMPRESSED_JOB_BYTES`).
+pub const MAX_SESSION_REPLAY_DECOMPRESSED_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum stored chunks per session.
 pub const MAX_SESSION_REPLAY_CHUNKS_PER_SESSION: u32 = 480;
 /// Maximum plausible chunk index accepted by the envelope parser.
@@ -166,6 +169,8 @@ pub enum SessionReplayEnvelopeError {
     TooManyFrames,
     /// Single frame payload (wire or decompressed) exceeded cap (HTTP 422).
     SnapshotTooLarge,
+    /// Aggregate decompressed payload across all frames in one request exceeded 32 MiB (HTTP 413).
+    PayloadTooLarge,
     /// Envelope `appIdentifier` disagreed with `x-oneuptime-app-identifier`.
     AppIdentifierMismatch,
     /// `chunkIndex` missing, negative, or past ceiling.
@@ -186,15 +191,18 @@ impl SessionReplayEnvelopeError {
             Self::TruncatedPayload => "truncated-payload",
             Self::TooManyFrames => "too-many-frames",
             Self::SnapshotTooLarge => "snapshot-too-large",
+            Self::PayloadTooLarge => "payload-too-large",
             Self::AppIdentifierMismatch => "app-identifier-mismatch",
             Self::ChunkIndexMalformed => "chunk-index-malformed",
             Self::ChunkOffsetOutOfBounds => "chunk-offset-out-of-bounds",
         }
     }
 
-    /// HTTP status code for this parse error (`422` for per-chunk fidelity caps, `400` otherwise).
+    /// HTTP status code for this parse error (`413` for aggregate decompressed
+    /// budget overflow, `422` for per-chunk fidelity caps, `400` otherwise).
     pub fn status_code(self) -> StatusCode {
         match self {
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::SnapshotTooLarge | Self::ChunkOffsetOutOfBounds => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
@@ -347,6 +355,9 @@ pub struct ParsedSessionReplayFrame {
     pub envelope: SessionReplayChunkEnvelope,
     /// Exact raw payload bytes (gzip or identity).
     pub payload: Vec<u8>,
+    /// Already-decompressed payload bytes populated during `SessionReplayEnvelopeParser::parse`
+    /// for gzipped frames so downstream storage never decompresses the same frame twice.
+    pub decompressed_payload: Option<Vec<u8>>,
 }
 
 /// Frame excluded due to out-of-bounds chunk offsets while sibling frames survive.
@@ -405,6 +416,7 @@ impl SessionReplayEnvelopeParser {
         let mut refused_frames = Vec::new();
         let mut offset = 0usize;
         let mut total_payload_bytes = 0usize;
+        let mut remaining_decompressed_bytes = MAX_SESSION_REPLAY_DECOMPRESSED_REQUEST_BYTES;
 
         while offset < body.len() {
             if frames.len() + refused_frames.len() >= MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST {
@@ -542,125 +554,27 @@ impl SessionReplayEnvelopeParser {
                 _ => "gzip".to_string(),
             };
             let payload_slice = &body[payload_start..payload_end];
-            if payload_encoding == "gzip" && !payload_slice.is_empty() {
-                match gunzip_bounded(payload_slice, MAX_SESSION_REPLAY_DECOMPRESSED_BYTES) {
-                    Ok(_) => {}
-                    Err(WireCodecError::TooLarge { .. }) => {
-                        return Err(SessionReplayParseErr {
-                            error: SessionReplayEnvelopeError::SnapshotTooLarge,
-                            message: format!(
-                                "Decompressed frame exceeds {MAX_SESSION_REPLAY_DECOMPRESSED_BYTES} bytes."
-                            ),
-                        });
-                    }
-                    Err(_) => {
-                        return Err(SessionReplayParseErr {
-                            error: SessionReplayEnvelopeError::MalformedEnvelope,
-                            message: "Frame gzip payload could not be decompressed.".to_string(),
-                        });
-                    }
-                }
-            }
+            let decompressed_payload = decode_replay_frame_payload(
+                &payload_encoding,
+                payload_slice,
+                &mut remaining_decompressed_bytes,
+            )?;
 
-            let recorder_kind = match obj.get("recorderKind").and_then(Value::as_str) {
-                Some("rn-view-tree") => "rn-view-tree".to_string(),
-                _ => "dom".to_string(),
-            };
-            let consent_state = match obj.get("consentState").and_then(Value::as_str) {
-                Some("Granted") => "Granted".to_string(),
-                Some("NotRequired") => "NotRequired".to_string(),
-                _ => "Unknown".to_string(),
-            };
-            // `readTriggerReason`: anything else was sampled.
-            let trigger_reason = obj
-                .get("triggerReason")
-                .and_then(Value::as_str)
-                .filter(|reason| {
-                    matches!(*reason, "error" | "frustration" | "manual" | "performance")
-                })
-                .unwrap_or("sampled")
-                .to_string();
-
-            let masking_mode = match obj.get("maskingMode").and_then(Value::as_str) {
-                Some("MaskAllText") => "MaskAllText".to_string(),
-                Some("MaskAllInputs") => "MaskAllInputs".to_string(),
-                Some("MaskSensitiveInputsOnly") => "MaskSensitiveInputsOnly".to_string(),
-                _ => "MaskSensitiveInputsOnly".to_string(),
-            };
-            let snapshot_part = obj.get("snapshotPart").and_then(Value::as_object);
-            let snapshot_part_index = snapshot_part
-                .and_then(|p| p.get("index"))
-                .and_then(Value::as_u64)
-                .and_then(|v| u8::try_from(v).ok())
-                .unwrap_or(0);
-            let snapshot_part_total = snapshot_part
-                .and_then(|p| p.get("total"))
-                .and_then(Value::as_u64)
-                .and_then(|v| u8::try_from(v).ok())
-                .unwrap_or(0);
-
-            let signals = parse_signal_counts(obj.get("signals"));
-            let meta = parse_chunk_meta(obj.get("meta"));
-
-            let envelope = SessionReplayChunkEnvelope {
-                v: wire_v as u32,
-                app_identifier: app_id,
+            let envelope = build_replay_chunk_envelope(
+                obj,
+                wire_v as u32,
+                app_id,
                 session_id,
                 tab_id,
                 chunk_index,
-                session_start_unix_ms: obj
-                    .get("sessionStartUnixMs")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-                client_send_unix_ms: obj
-                    .get("clientSendUnixMs")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-                chunk_start_offset_ms: obj
-                    .get("chunkStartOffsetMs")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-                chunk_end_offset_ms: obj
-                    .get("chunkEndOffsetMs")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-                event_count: obj
-                    .get("eventCount")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
-                    .unwrap_or(0),
-                has_full_snapshot: obj
-                    .get("hasFullSnapshot")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                is_final: obj.get("isFinal").and_then(Value::as_bool).unwrap_or(false),
-                recorder_kind,
-                schema_version: obj
-                    .get("schemaVersion")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
-                    .unwrap_or(1),
-                consent_state,
-                trigger_reason,
                 payload_encoding,
-                payload_bytes: declared_bytes,
-                url: read_trimmed_str(obj.get("url"), 2048),
-                routes: read_string_array(obj.get("routes"), 64, 2048),
-                trace_ids: read_string_array(obj.get("traceIds"), 64, 64),
-                fidelity_notices: read_string_array(obj.get("fidelityNotices"), 32, 128),
-                capabilities: read_string_array(obj.get("capabilities"), 32, 64),
-                masking_mode,
-                recorder_version: read_trimmed_str(obj.get("recorderVersion"), 32),
-                rrweb_version: read_trimmed_str(obj.get("rrwebVersion"), 32),
-                snapshot_part_index,
-                snapshot_part_total,
-                signals,
-                meta,
-            };
+                declared_bytes,
+            );
 
             frames.push(ParsedSessionReplayFrame {
                 envelope,
                 payload: payload_slice.to_vec(),
+                decompressed_payload,
             });
             total_payload_bytes = total_payload_bytes.saturating_add(declared_bytes);
             offset = payload_end;
@@ -680,6 +594,161 @@ impl SessionReplayEnvelopeParser {
             refused_frames,
             total_payload_bytes,
         })
+    }
+}
+
+fn decode_replay_frame_payload(
+    payload_encoding: &str,
+    payload_slice: &[u8],
+    remaining_decompressed_bytes: &mut usize,
+) -> Result<Option<Vec<u8>>, SessionReplayParseErr> {
+    if payload_encoding == "gzip" && !payload_slice.is_empty() {
+        let frame_cap = MAX_SESSION_REPLAY_DECOMPRESSED_BYTES.min(*remaining_decompressed_bytes);
+        match gunzip_bounded(payload_slice, frame_cap) {
+            Ok(decoded) => {
+                *remaining_decompressed_bytes =
+                    remaining_decompressed_bytes.saturating_sub(decoded.len());
+                Ok(Some(decoded))
+            }
+            Err(WireCodecError::TooLarge { .. }) => {
+                if frame_cap < MAX_SESSION_REPLAY_DECOMPRESSED_BYTES {
+                    return Err(SessionReplayParseErr {
+                        error: SessionReplayEnvelopeError::PayloadTooLarge,
+                        message: format!(
+                            "Aggregate decompressed replay request exceeds {MAX_SESSION_REPLAY_DECOMPRESSED_REQUEST_BYTES} bytes."
+                        ),
+                    });
+                }
+                Err(SessionReplayParseErr {
+                    error: SessionReplayEnvelopeError::SnapshotTooLarge,
+                    message: format!(
+                        "Decompressed frame exceeds {MAX_SESSION_REPLAY_DECOMPRESSED_BYTES} bytes."
+                    ),
+                })
+            }
+            Err(_) => Err(SessionReplayParseErr {
+                error: SessionReplayEnvelopeError::MalformedEnvelope,
+                message: "Frame gzip payload could not be decompressed.".to_string(),
+            }),
+        }
+    } else {
+        if payload_slice.len() > *remaining_decompressed_bytes {
+            return Err(SessionReplayParseErr {
+                error: SessionReplayEnvelopeError::PayloadTooLarge,
+                message: format!(
+                    "Aggregate decompressed replay request exceeds {MAX_SESSION_REPLAY_DECOMPRESSED_REQUEST_BYTES} bytes."
+                ),
+            });
+        }
+        *remaining_decompressed_bytes =
+            remaining_decompressed_bytes.saturating_sub(payload_slice.len());
+        Ok(None)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_replay_chunk_envelope(
+    obj: &Map<String, Value>,
+    v: u32,
+    app_identifier: String,
+    session_id: String,
+    tab_id: String,
+    chunk_index: u32,
+    payload_encoding: String,
+    payload_bytes: usize,
+) -> SessionReplayChunkEnvelope {
+    let recorder_kind = match obj.get("recorderKind").and_then(Value::as_str) {
+        Some("rn-view-tree") => "rn-view-tree".to_string(),
+        _ => "dom".to_string(),
+    };
+    let consent_state = match obj.get("consentState").and_then(Value::as_str) {
+        Some("Granted") => "Granted".to_string(),
+        Some("NotRequired") => "NotRequired".to_string(),
+        _ => "Unknown".to_string(),
+    };
+    // `readTriggerReason`: anything else was sampled.
+    let trigger_reason = obj
+        .get("triggerReason")
+        .and_then(Value::as_str)
+        .filter(|reason| matches!(*reason, "error" | "frustration" | "manual" | "performance"))
+        .unwrap_or("sampled")
+        .to_string();
+
+    let masking_mode = match obj.get("maskingMode").and_then(Value::as_str) {
+        Some("MaskAllText") => "MaskAllText".to_string(),
+        Some("MaskAllInputs") => "MaskAllInputs".to_string(),
+        Some("MaskSensitiveInputsOnly") => "MaskSensitiveInputsOnly".to_string(),
+        _ => "MaskSensitiveInputsOnly".to_string(),
+    };
+    let snapshot_part = obj.get("snapshotPart").and_then(Value::as_object);
+    let snapshot_part_index = snapshot_part
+        .and_then(|p| p.get("index"))
+        .and_then(Value::as_u64)
+        .and_then(|v| u8::try_from(v).ok())
+        .unwrap_or(0);
+    let snapshot_part_total = snapshot_part
+        .and_then(|p| p.get("total"))
+        .and_then(Value::as_u64)
+        .and_then(|v| u8::try_from(v).ok())
+        .unwrap_or(0);
+
+    let signals = parse_signal_counts(obj.get("signals"));
+    let meta = parse_chunk_meta(obj.get("meta"));
+
+    SessionReplayChunkEnvelope {
+        v,
+        app_identifier,
+        session_id,
+        tab_id,
+        chunk_index,
+        session_start_unix_ms: obj
+            .get("sessionStartUnixMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        client_send_unix_ms: obj
+            .get("clientSendUnixMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        chunk_start_offset_ms: obj
+            .get("chunkStartOffsetMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        chunk_end_offset_ms: obj
+            .get("chunkEndOffsetMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        event_count: obj
+            .get("eventCount")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0),
+        has_full_snapshot: obj
+            .get("hasFullSnapshot")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        is_final: obj.get("isFinal").and_then(Value::as_bool).unwrap_or(false),
+        recorder_kind,
+        schema_version: obj
+            .get("schemaVersion")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(1),
+        consent_state,
+        trigger_reason,
+        payload_encoding,
+        payload_bytes,
+        url: read_trimmed_str(obj.get("url"), 2048),
+        routes: read_string_array(obj.get("routes"), 64, 2048),
+        trace_ids: read_string_array(obj.get("traceIds"), 64, 64),
+        fidelity_notices: read_string_array(obj.get("fidelityNotices"), 32, 128),
+        capabilities: read_string_array(obj.get("capabilities"), 32, 64),
+        masking_mode,
+        recorder_version: read_trimmed_str(obj.get("recorderVersion"), 32),
+        rrweb_version: read_trimmed_str(obj.get("rrwebVersion"), 32),
+        snapshot_part_index,
+        snapshot_part_total,
+        signals,
+        meta,
     }
 }
 
@@ -1283,4 +1352,160 @@ pub(super) fn with_gate_reason(
         detail,
     });
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Method;
+    use axum::response::IntoResponse;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write as _;
+
+    fn frame(header: Value, payload: &[u8]) -> Vec<u8> {
+        let mut out = header.to_string().into_bytes();
+        out.push(b'\n');
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn parser_helpers_caps_and_metrics_cover_all_edge_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Single gzipped frame > 8 MiB -> SnapshotTooLarge (422)
+        let over_8m = vec![b'x'; MAX_SESSION_REPLAY_DECOMPRESSED_BYTES + 1];
+        let mut gz_over = GzEncoder::new(Vec::new(), Compression::fast());
+        gz_over.write_all(&over_8m)?;
+        let gz_over_bytes = gz_over.finish()?;
+        let body_big = frame(
+            json!({
+                "v": 1, "appIdentifier": "app-1", "sessionId": "s1", "tabId": "t1",
+                "chunkIndex": 0, "payloadEncoding": "gzip", "payloadBytes": gz_over_bytes.len()
+            }),
+            &gz_over_bytes,
+        );
+        let err = SessionReplayEnvelopeParser::parse(&body_big, "app-1")
+            .err()
+            .ok_or("expected SnapshotTooLarge")?;
+        assert_eq!(err.error, SessionReplayEnvelopeError::SnapshotTooLarge);
+
+        // 2. Corrupted gzip frame -> MalformedEnvelope (400)
+        let body_bad_gz = frame(
+            json!({
+                "v": 1, "appIdentifier": "app-1", "sessionId": "s1", "tabId": "t1",
+                "chunkIndex": 0, "payloadEncoding": "gzip", "payloadBytes": 8
+            }),
+            b"not-gzip",
+        );
+        let err_gz = SessionReplayEnvelopeParser::parse(&body_bad_gz, "app-1")
+            .err()
+            .ok_or("expected MalformedEnvelope")?;
+        assert_eq!(err_gz.error, SessionReplayEnvelopeError::MalformedEnvelope);
+
+        // 3. Mixed gzip + identity aggregate > 32 MiB -> PayloadTooLarge (413):
+        //    4 gzipped frames of 8 MiB exact (= 32 MiB) + 1 identity frame ("[]") -> 0 remaining budget!
+        let eight_mib = vec![b'a'; MAX_SESSION_REPLAY_DECOMPRESSED_BYTES];
+        let mut gz_8m = GzEncoder::new(Vec::new(), Compression::fast());
+        gz_8m.write_all(&eight_mib)?;
+        let gz_8m_bytes = gz_8m.finish()?;
+        let mut mixed_over = Vec::new();
+        for idx in 0..4u32 {
+            mixed_over.extend_from_slice(&frame(
+                json!({
+                    "v": 1, "appIdentifier": "app-1", "sessionId": "s1", "tabId": "t1",
+                    "chunkIndex": idx, "payloadEncoding": "gzip", "payloadBytes": gz_8m_bytes.len()
+                }),
+                &gz_8m_bytes,
+            ));
+        }
+        mixed_over.extend_from_slice(&frame(
+            json!({
+                "v": 1, "appIdentifier": "app-1", "sessionId": "s1", "tabId": "t1",
+                "chunkIndex": 4, "payloadEncoding": "identity", "payloadBytes": 2
+            }),
+            b"[]",
+        ));
+        let err_agg = SessionReplayEnvelopeParser::parse(&mixed_over, "app-1")
+            .err()
+            .ok_or("expected PayloadTooLarge")?;
+        assert_eq!(err_agg.error, SessionReplayEnvelopeError::PayloadTooLarge);
+
+        // 4. All optional enum variants & meta/signal edge cases
+        let rich = frame(
+            json!({
+                "v": 1, "appIdentifier": "app-1", "sessionId": "s2", "tabId": "t1",
+                "chunkIndex": 0, "payloadEncoding": "identity", "payloadBytes": 2,
+                "recorderKind": "rn-view-tree",
+                "consentState": "Other",
+                "triggerReason": "frustration",
+                "maskingMode": "MaskAllInputs",
+                "snapshotPart": { "index": 1, "total": 2 },
+                "signals": {
+                    "errorCount": 2.9,
+                    "customSignals": [
+                        "not-an-object",
+                        { "name": "  ", "count": 1 },
+                        { "name": "checkout_drop", "count": 0 },
+                        { "name": "checkout_drop", "count": 3, "isFrustration": true },
+                        { "name": "checkout_drop", "count": 1, "isFrustration": false }
+                    ]
+                },
+                "meta": {
+                    "identifiedUserRef": "user-123",
+                    "visitorId": "0123456789abcdef0123456789abcdef",
+                    "appVersion": "1.2.3",
+                    "tags": { " ": "skip", "num": 42, "flag": true, "null": null, "str": "ok" }
+                }
+            }),
+            b"[]",
+        );
+        let parsed = SessionReplayEnvelopeParser::parse(&rich, "app-1")
+            .map_err(|e| format!("unexpected parse err: {e:?}"))?;
+        let env = &parsed.frames[0].envelope;
+        assert_eq!(env.recorder_kind, "rn-view-tree");
+        assert_eq!(env.consent_state, "Unknown");
+        assert_eq!(env.trigger_reason, "frustration");
+        assert_eq!(env.masking_mode, "MaskAllInputs");
+        assert_eq!((env.snapshot_part_index, env.snapshot_part_total), (1, 2));
+        assert_eq!(env.signals.error_count, 2);
+        assert_eq!(env.signals.custom_signal_count, 4);
+        assert_eq!(env.signals.custom_signal_frustration_count, 3);
+        assert_eq!(env.signals.custom_signal_names, vec!["checkout_drop"]);
+        let meta = env.meta.as_ref().ok_or("expected meta")?;
+        assert_eq!(meta.app_version.as_deref(), Some("1.2.3"));
+        assert_eq!(meta.tags.get("num").map(String::as_str), Some("42"));
+        assert_eq!(meta.tags.get("flag").map(String::as_str), Some("true"));
+
+        // Helpers: array cap, map cap, non-neg i32, invalid visitor/version, metrics
+        assert_eq!(
+            read_string_array(Some(&json!(["a", "", "b", "c"])), 2, 16),
+            vec!["a", "b"]
+        );
+        assert_eq!(read_non_neg_i32(Some(&json!(-5))), 0);
+        assert_eq!(read_non_neg_i32(Some(&json!(12.7))), 12);
+        assert_eq!(
+            read_sanitized_string_map(Some(&json!({"a": "1", "b": "2", "c": "3"})), 2, 8, 8).len(),
+            2
+        );
+        assert!(parse_chunk_meta(Some(
+            &json!({"appVersion": "bad\nver", "visitorId": "short"})
+        ))
+        .and_then(|m| m.app_version)
+        .is_none());
+        assert_eq!(replay_outcome(StatusCode::ACCEPTED), "accepted");
+        assert_eq!(replay_outcome(StatusCode::NO_CONTENT), "refused");
+        assert_eq!(replay_outcome(StatusCode::BAD_REQUEST), "rejected");
+        assert_eq!(replay_outcome(StatusCode::INTERNAL_SERVER_ERROR), "error");
+        assert_eq!(replay_outcome(StatusCode::FOUND), "other");
+        assert!(session_replay_ingest_route(&Method::GET, "/session-replay/v1/events").is_none());
+        assert!(session_replay_ingest_route(&Method::POST, "/session-replay/v1/events").is_some());
+        let resp = with_gate_reason(
+            StatusCode::NO_CONTENT.into_response(),
+            "not-enabled",
+            Some("project-disabled"),
+        );
+        record_replay_answer(&resp, Instant::now());
+        Ok(())
+    }
 }

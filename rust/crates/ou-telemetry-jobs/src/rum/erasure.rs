@@ -54,7 +54,20 @@ use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
+use std::time::Duration;
 use uuid::Uuid;
+
+/// Minimum HTTP request timeout for erasure `ALTER TABLE ... ON CLUSTER ... DELETE`
+/// mutations (30-minute floor matching Node's `migrationRequestTimeoutInMs`).
+pub const ERASURE_DDL_REQUEST_TIMEOUT_FLOOR: Duration = Duration::from_secs(30 * 60);
+
+/// Default `distributed_ddl_task_timeout` (seconds) when
+/// `CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS` is unset.
+pub const DEFAULT_ERASURE_DDL_TASK_TIMEOUT_SECS: i64 = 180;
+
+/// Extra client-side HTTP slack added above `distributed_ddl_task_timeout`
+/// (matching Node's `+ 120s`).
+const ERASURE_DDL_TIMEOUT_SLACK_SECS: u64 = 120;
 
 /// The job's name (`SESSION_REPLAY_ERASURE_JOB_NAME`).
 pub const PROCESS_SESSION_ERASURE_REQUESTS: &str = "Rum:ProcessSessionErasureRequests";
@@ -267,11 +280,55 @@ fn is_owned_by_batch(value: Option<&Value>) -> bool {
     }
 }
 
+/// Computes `(http_request_timeout, distributed_ddl_task_timeout_setting)` for
+/// erasure `ALTER TABLE ... ON CLUSTER ... DELETE` mutations from `env`, matching
+/// Node's `migrationRequestTimeoutInMs` (`ClickhouseConfig.ts`).
+pub(crate) fn erasure_ddl_timeouts(env: &EnvSource) -> (Duration, Option<u64>) {
+    let mut warnings = Vec::new();
+    let ddl_secs = env.parse_int(
+        "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS",
+        DEFAULT_ERASURE_DDL_TASK_TIMEOUT_SECS,
+        None,
+        None,
+        &mut warnings,
+    );
+    for warning in warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let request_timeout = if ddl_secs > 0 {
+        let with_slack = u64::try_from(ddl_secs)
+            .unwrap_or(180)
+            .saturating_add(ERASURE_DDL_TIMEOUT_SLACK_SECS);
+        Duration::from_secs(with_slack).max(ERASURE_DDL_REQUEST_TIMEOUT_FLOOR)
+    } else {
+        ERASURE_DDL_REQUEST_TIMEOUT_FLOOR
+    };
+    let setting_secs = u64::try_from(ddl_secs).ok();
+    (request_timeout, setting_secs)
+}
+
+/// Builds `(primary_read_client, ddl_mutation_client, distributed_ddl_task_timeout)`
+/// so erasure discovery reads never hit a lagging ClickHouse read replica and
+/// `ALTER TABLE ... DELETE` mutations never time out at the 58-second app ceiling.
+pub(crate) fn build_erasure_clickhouse_clients(
+    base: &ClickHouseClient,
+    env: &EnvSource,
+) -> Result<(ClickHouseClient, ClickHouseClient, Option<u64>), String> {
+    let primary = base.reading_from_primary();
+    let (ddl_timeout, ddl_setting) = erasure_ddl_timeouts(env);
+    let ddl = primary
+        .with_request_timeout(ddl_timeout)
+        .map_err(|error| error.to_string())?;
+    Ok((primary, ddl, ddl_setting))
+}
+
 /// The erasure's stores.
 #[derive(Debug, Clone, Copy)]
 struct ErasureStore<'a> {
     pool: &'a PgPool,
     clickhouse: &'a ClickHouseClient,
+    ddl_clickhouse: &'a ClickHouseClient,
+    ddl_task_timeout_secs: Option<u64>,
     valkey: Option<&'a ValkeyCacheBackend>,
     blob_store: Option<&'a BlobStore>,
     env: &'a EnvSource,
@@ -337,10 +394,16 @@ impl ErasureStore<'_> {
             .map_or(0, |count| count as u64))
     }
 
-    /// Queues a mutation: it returns once ClickHouse accepted it.
+    /// Queues a mutation on the DDL client with an extended HTTP request timeout
+    /// and `distributed_ddl_task_timeout`: it returns once ClickHouse accepted it.
     async fn submit(&self, statement: &Statement, settings: &QuerySettings) -> Result<(), String> {
-        self.clickhouse
-            .execute_statement(statement, settings)
+        let mut effective = settings.clone();
+        if let Some(ddl_secs) = self.ddl_task_timeout_secs {
+            effective = effective
+                .with_additional("distributed_ddl_task_timeout", SettingValue::Int(ddl_secs));
+        }
+        self.ddl_clickhouse
+            .execute_statement(statement, &effective)
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())
@@ -1058,10 +1121,14 @@ pub async fn process_pending_erasure_requests(
             "CLICKHOUSE_CLUSTER_NAME must be letters, digits, '_', '-' and '.', not {cluster:?}"
         ));
     }
+    let (primary_clickhouse, ddl_clickhouse, ddl_task_timeout_secs) =
+        build_erasure_clickhouse_clients(clickhouse, &deps.env)?;
     let blob_store = deps.effective_blob_store()?;
     let store = ErasureStore {
         pool: &deps.pool,
-        clickhouse,
+        clickhouse: &primary_clickhouse,
+        ddl_clickhouse: &ddl_clickhouse,
+        ddl_task_timeout_secs,
         valkey: deps.valkey.as_deref(),
         blob_store: blob_store.as_ref(),
         env: &deps.env,
@@ -1161,6 +1228,186 @@ impl DomainJobExecutor for ProcessSessionErasureRequests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fred::interfaces::KeysInterface;
+    use ou_cache::LocalCacheBackend;
+    use ou_config::ClickHouseReadEndpoint;
+    use ou_db_ch::ClickHouseConfig;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_workers::catalog::find_job_spec;
+    use ou_workers::execution::JobDeadline;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::Mutex as TokioMutex;
+
+    async fn start_recording_ch_server() -> Result<
+        (
+            String,
+            Arc<TokioMutex<Vec<String>>>,
+            tokio::task::JoinHandle<()>,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let requests = Arc::new(TokioMutex::new(Vec::<String>::new()));
+        let reqs_clone = Arc::clone(&requests);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let reqs = Arc::clone(&reqs_clone);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let mut content_len: Option<usize> = None;
+                    let mut header_end: Option<usize> = None;
+                    loop {
+                        let Ok(n) = sock.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                for line in String::from_utf8_lossy(&buf[..pos]).lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.trim().eq_ignore_ascii_case("content-length") {
+                                            content_len = v.trim().parse().ok();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(hend) = header_end {
+                            if buf.len() >= hend + content_len.unwrap_or(0) {
+                                break;
+                            }
+                        }
+                    }
+                    reqs.lock()
+                        .await
+                        .push(String::from_utf8_lossy(&buf).into_owned());
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        Ok((format!("http://{addr}"), requests, handle))
+    }
+
+    #[test]
+    fn erasure_ddl_timeouts_scale_with_env_and_hold_floor() {
+        assert_eq!(
+            erasure_ddl_timeouts(&EnvSource::from_pairs(Vec::<(&str, &str)>::new())),
+            (ERASURE_DDL_REQUEST_TIMEOUT_FLOOR, Some(180))
+        );
+        assert_eq!(
+            erasure_ddl_timeouts(&EnvSource::from_pairs([(
+                "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS",
+                "600",
+            )])),
+            (ERASURE_DDL_REQUEST_TIMEOUT_FLOOR, Some(600))
+        );
+        assert_eq!(
+            erasure_ddl_timeouts(&EnvSource::from_pairs([(
+                "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS",
+                "3600",
+            )])),
+            (Duration::from_secs(3720), Some(3600))
+        );
+        assert_eq!(
+            erasure_ddl_timeouts(&EnvSource::from_pairs([(
+                "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS",
+                "0",
+            )])),
+            (ERASURE_DDL_REQUEST_TIMEOUT_FLOOR, Some(0))
+        );
+        assert_eq!(
+            erasure_ddl_timeouts(&EnvSource::from_pairs([(
+                "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS",
+                "-1",
+            )])),
+            (ERASURE_DDL_REQUEST_TIMEOUT_FLOOR, None)
+        );
+        assert_eq!(
+            erasure_ddl_timeouts(&EnvSource::from_pairs([(
+                "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS",
+                "not-a-number",
+            )])),
+            (ERASURE_DDL_REQUEST_TIMEOUT_FLOOR, Some(180))
+        );
+    }
+
+    #[tokio::test]
+    async fn erasure_clients_read_from_primary_and_attach_ddl_timeout_on_mutations(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (primary_url, primary_reqs, primary_handle) = start_recording_ch_server().await?;
+        let (replica_url, replica_reqs, replica_handle) = start_recording_ch_server().await?;
+
+        let mut cfg = ClickHouseConfig::new(primary_url);
+        cfg.read_endpoint = Some(ClickHouseReadEndpoint {
+            url: replica_url,
+            username: "reader".to_string(),
+            password: String::new(),
+        });
+        let base = ClickHouseClient::new(cfg)?;
+        assert!(base.reads_elsewhere());
+
+        let env =
+            EnvSource::from_pairs([("CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS", "600")]);
+        let (primary, ddl, ddl_setting) = build_erasure_clickhouse_clients(&base, &env)?;
+        assert!(!primary.reads_elsewhere());
+        assert!(!ddl.reads_elsewhere());
+        assert_eq!(ddl_setting, Some(600));
+
+        // Discovery SELECT must hit primary (not read replica).
+        let sel = Statement::from_sql("SELECT sessionId FROM oneuptime.RumSessionV1 LIMIT 1");
+        let _ = primary
+            .query_statement_json_values(&sel, &QuerySettings::default())
+            .await?;
+        assert_eq!(replica_reqs.lock().await.len(), 0);
+        assert_eq!(primary_reqs.lock().await.len(), 1);
+
+        // Mutation ALTER TABLE must carry distributed_ddl_task_timeout and max_query_size.
+        let mut settings = QuerySettings::default().with_additional(
+            "max_query_size",
+            SettingValue::Int(TRACE_DELETE_MAX_QUERY_SIZE),
+        );
+        if let Some(secs) = ddl_setting {
+            settings =
+                settings.with_additional("distributed_ddl_task_timeout", SettingValue::Int(secs));
+        }
+        let del = Statement::from_sql(
+            "ALTER TABLE oneuptime.SpanItemV3Local ON CLUSTER 'oneuptime' DELETE WHERE projectId = 'p'",
+        );
+        ddl.execute_statement(&del, &settings).await?;
+
+        let recorded = primary_reqs.lock().await;
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(replica_reqs.lock().await.len(), 0);
+        assert!(
+            recorded[1].contains("distributed_ddl_task_timeout = 600"),
+            "missing distributed_ddl_task_timeout in DDL statement: {}",
+            recorded[1]
+        );
+        assert!(
+            recorded[1].contains("max_query_size = 1048576"),
+            "missing max_query_size in trace DDL statement: {}",
+            recorded[1]
+        );
+
+        primary_handle.abort();
+        replica_handle.abort();
+        Ok(())
+    }
 
     #[test]
     fn trace_ids_are_chunked_by_count_and_by_url_bytes() {
@@ -1194,5 +1441,347 @@ mod tests {
         let emoji = format!("{}😀", "a".repeat(499));
         assert_eq!(truncate_to_length(&emoji, 500), "a".repeat(499));
         assert_eq!(truncate_to_length("short", 500), "short");
+    }
+
+    type ChResponder = Arc<dyn Fn(&str) -> (u16, String) + Send + Sync>;
+
+    async fn start_scripted_ch_server(
+        responder: ChResponder,
+    ) -> Result<(String, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let responder_c = Arc::clone(&responder);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let mut content_len: Option<usize> = None;
+                    let mut header_end: Option<usize> = None;
+                    loop {
+                        let Ok(n) = sock.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                for line in String::from_utf8_lossy(&buf[..pos]).lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.trim().eq_ignore_ascii_case("content-length") {
+                                            content_len = v.trim().parse().ok();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(hend) = header_end {
+                            if buf.len() >= hend + content_len.unwrap_or(0) {
+                                break;
+                            }
+                        }
+                    }
+                    let req_text = String::from_utf8_lossy(&buf).into_owned();
+                    let (status, body) = responder_c(&req_text);
+                    let reason = if status == 200 { "OK" } else { "Error" };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        Ok((format!("http://{addr}"), handle))
+    }
+
+    #[tokio::test]
+    async fn erasure_edge_paths_cover_requeue_stale_reclaim_trace_splitting_and_owner_notify(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+            return Ok(());
+        };
+        let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let cache = Arc::new(LocalCacheBackend::new(1_000));
+        let base_deps = ExecutorDeps::new(pool.clone(), service, cache);
+
+        // 1. Missing ClickHouse returns error via ProcessSessionErasureRequests::execute.
+        let spec = find_job_spec(PROCESS_SESSION_ERASURE_REQUESTS, false)
+            .ok_or("missing ProcessSessionErasureRequests spec")?;
+        let ctx = WorkerJobContext::new(
+            PROCESS_SESSION_ERASURE_REQUESTS,
+            spec.queue,
+            json!({}),
+            JobDeadline::none(),
+        );
+        let no_ch_job = ProcessSessionErasureRequests::new(base_deps.clone());
+        assert!(no_ch_job.execute(spec, &ctx).await.is_err());
+
+        // 2. Scripted ClickHouse server returning trace ids (all-zero, duplicate, shared/unowned,
+        //    owned), a full 1,000-row session page for ByRumApplication (triggering `more_may_remain`
+        //    + `RequestOutcome::Requeued` + `already_erased > 0`), and numeric strings.
+        let full_page_sessions = Arc::new({
+            let mut body = String::from("{\"sessionId\":\"already-gone\"}\n");
+            for i in 1..MAX_SESSION_IDS_PER_REQUEST_PER_RUN {
+                body.push_str(&format!("{{\"sessionId\":\"s-{i}\"}}\n"));
+            }
+            body
+        });
+        let full_page_clone = Arc::clone(&full_page_sessions);
+        let (ok_ch_url, ok_handle) = start_scripted_ch_server(Arc::new(move |req| {
+            if req.contains("AS chunkCount") {
+                (200, "{\"chunkCount\":\"4\"}\n".to_string())
+            } else if req.contains("AS ownedByBatch") {
+                let body = concat!(
+                    "{\"traceId\":\"00000000000000000000000000000000\",\"ownedByBatch\":1}\n",
+                    "{\"traceId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ownedByBatch\":1}\n",
+                    "{\"traceId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ownedByBatch\":1}\n",
+                    "{\"traceId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"ownedByBatch\":0}\n",
+                );
+                (200, body.to_string())
+            } else if req.contains("AS paRows") {
+                (200, "{\"paRows\":2}\n".to_string())
+            } else if req.contains("AS subjectLabel") {
+                (
+                    200,
+                    "{\"subjectLabel\":\"alice@example.com\"}\n".to_string(),
+                )
+            } else if req.contains("AS subjectKey") {
+                (200, "{\"subjectKey\":\"extra-key-2\"}\n".to_string())
+            } else if req.contains("SELECT DISTINCT sessionId AS sessionId")
+                && req.contains("rumApplicationId =")
+            {
+                (200, (*full_page_clone).clone())
+            } else {
+                (200, String::new())
+            }
+        }))
+        .await?;
+        let ok_ch = ClickHouseClient::new(ClickHouseConfig::new(ok_ch_url))?;
+
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", version, name, slug)
+               VALUES ($1, NOW(), NOW(), 1, 'ErasureEdge', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("erasure-edge-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Seed two project owners: one with valid email (no SMTP server configured -> send_email
+        // returns sent=false exercising the error log), one with blank email (skipped).
+        let team_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", version, "projectId", name, slug)
+               VALUES ($1, 1, $2, 'Owners', $3)"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .bind(format!("owners-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" (version, "projectId", "teamId", permission)
+               VALUES (1, $1, $2, 'ProjectOwner')"#,
+        )
+        .bind(project_id)
+        .bind(team_id)
+        .execute(&pool)
+        .await?;
+        for (email, slug_prefix) in [("owner@example.com", "own1"), ("   ", "own2")] {
+            let uid = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", version, email, slug, name)
+                   VALUES ($1, 1, $2, $3, 'Owner')"#,
+            )
+            .bind(uid)
+            .bind(email)
+            .bind(format!("{slug_prefix}-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+                   VALUES (1, $1, $2, $3, TRUE)"#,
+            )
+            .bind(project_id)
+            .bind(team_id)
+            .bind(uid)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Pre-tombstone one session so `targets.already_erased > 0` logs cleanly.
+        let tomb_key = crate::rum::tombstone::erased_sessions_key(&project_id.to_string());
+        write_erasure_tombstones(
+            Some(&valkey),
+            &project_id.to_string(),
+            &["already-gone".to_string()],
+        )
+        .await?;
+
+        // Seed a ByRumApplication request whose mock CH returns MAX_SESSION_IDS_PER_REQUEST_PER_RUN
+        // rows (1 already tombstoned + 999 new) -> `more_may_remain == true` -> `RequestOutcome::Requeued`!
+        let req_requeue = Uuid::new_v4();
+        let target_app_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "RumSessionErasureRequest"
+               ("_id", version, "projectId", "requestType", "targetValue", status, "requestedAt")
+               VALUES ($1, 1, $2, 'ByRumApplication', $3, 'Pending', NOW() - INTERVAL '5 minutes')"#,
+        )
+        .bind(req_requeue)
+        .bind(project_id)
+        .bind(target_app_id.to_string())
+        .execute(&pool)
+        .await?;
+
+        // Seed a stale InProgress ByDateRange request missing start/end dates -> reclaimed + fails retry.
+        let req_stale_bad_dates = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "RumSessionErasureRequest"
+               ("_id", version, "projectId", "requestType", status, "requestedAt", "updatedAt")
+               VALUES ($1, 1, $2, 'ByDateRange', 'InProgress', NOW() - INTERVAL '4 minutes', NOW() - INTERVAL '3 hours')"#,
+        )
+        .bind(req_stale_bad_dates)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        // Seed an unsupported requestType on its final attempt -> marks Failed + runs tell_owners_erasure_failed!
+        let req_unsupported = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "RumSessionErasureRequest"
+               ("_id", version, "projectId", "requestType", status, attempts, "requestedAt")
+               VALUES ($1, 1, $2, 'BogusType', 'Pending', $3, NOW() - INTERVAL '3 minutes')"#,
+        )
+        .bind(req_unsupported)
+        .bind(project_id)
+        .bind(MAX_ERASURE_ATTEMPTS - 1)
+        .execute(&pool)
+        .await?;
+
+        // Seed a ByIdentifiedUserKey request on final attempt with failing CH -> forgets user keys & notifies owners.
+        let req_user_ok = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "RumSessionErasureRequest"
+               ("_id", version, "projectId", "requestType", "targetValue", status, "requestedAt")
+               VALUES ($1, 1, $2, 'ByIdentifiedUserKey', 'user-key-1', 'Pending', NOW() - INTERVAL '2 minutes')"#,
+        )
+        .bind(req_user_ok)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let ok_deps = base_deps
+            .clone()
+            .with_clickhouse(ok_ch.clone())
+            .with_valkey(Arc::clone(&valkey));
+        let ok_job = ProcessSessionErasureRequests::new(ok_deps.clone());
+        let exec_res = ok_job.execute(spec, &ctx).await?;
+        assert_eq!(exec_res.records_processed, 4);
+        assert!(exec_res.summary.contains("1 with more to erase next run"));
+        assert!(exec_res.summary.contains("1 completed"));
+        assert!(exec_res.summary.contains("2 failed"));
+
+        // Verify requeued request stayed Pending with sessionsDeleted = MAX_SESSION_IDS_PER_REQUEST_PER_RUN - 1
+        // (1 of the 1,000 matched rows was already tombstoned).
+        let (req_status, req_deleted): (String, i32) = sqlx::query_as(
+            r#"SELECT status, "sessionsDeleted" FROM "RumSessionErasureRequest" WHERE "_id" = $1"#,
+        )
+        .bind(req_requeue)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(req_status, "Pending");
+        assert_eq!(
+            usize::try_from(req_deleted).unwrap_or(0),
+            MAX_SESSION_IDS_PER_REQUEST_PER_RUN - 1
+        );
+
+        // Exercise multi-parameter `erase_trace_rows` (>2,500 trace IDs -> multiple `OR traceId IN ...` clauses)
+        // and empty `erase_trace_rows`.
+        let store = ErasureStore {
+            pool: &pool,
+            clickhouse: &ok_ch,
+            ddl_clickhouse: &ok_ch,
+            ddl_task_timeout_secs: Some(180),
+            valkey: Some(&valkey),
+            blob_store: None,
+            env: &ok_deps.env,
+            cluster: DEFAULT_CLICKHOUSE_CLUSTER_NAME,
+        };
+        let trace_batch: Vec<String> = (0..3_000).map(|i| format!("{i:032x}")).collect();
+        store.erase_trace_rows(project_id, &trace_batch).await?;
+        store.erase_trace_rows(project_id, &[]).await?;
+        // Exercise `number` fallback when ClickHouse returns empty/non-numeric response.
+        assert_eq!(
+            store
+                .number(&Statement::from_sql("SELECT 1"), "missingCol")
+                .await?,
+            0
+        );
+        // Exercise `erase_product_analytics_subject` with unknown request type.
+        let bogus_req = ErasureRequest {
+            id: Uuid::new_v4(),
+            project_id,
+            rum_application_id: None,
+            request_type: "Unknown".to_string(),
+            target_value: None,
+            start_date: None,
+            end_date: None,
+            attempts: 0,
+            sessions_deleted: 0,
+            chunks_deleted: 0,
+            product_analytics_rows_deleted: 0,
+        };
+        assert!(store
+            .erase_product_analytics_subject(&bogus_req, &[], None)
+            .await
+            .is_err());
+
+        // Exercise ByIdentifiedUserKey permanent failure path (forgets remembered user keys on fail).
+        let (fail_ch_url, fail_handle) =
+            start_scripted_ch_server(Arc::new(|_| (500, "boom".to_string()))).await?;
+        let fail_ch = ClickHouseClient::new(ClickHouseConfig::new(fail_ch_url))?;
+        let req_user_fail = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "RumSessionErasureRequest"
+               ("_id", version, "projectId", "requestType", "targetValue", status, attempts, "requestedAt")
+               VALUES ($1, 1, $2, 'ByIdentifiedUserKey', 'user-key-fail', 'Pending', $3, NOW())"#,
+        )
+        .bind(req_user_fail)
+        .bind(project_id)
+        .bind(MAX_ERASURE_ATTEMPTS - 1)
+        .execute(&pool)
+        .await?;
+        // Complete earlier pending ones so only req_user_fail runs against failing CH.
+        sqlx::query(
+            r#"UPDATE "RumSessionErasureRequest" SET status = 'Completed' WHERE "_id" <> $1"#,
+        )
+        .bind(req_user_fail)
+        .execute(&pool)
+        .await?;
+        let fail_deps = base_deps
+            .with_clickhouse(fail_ch)
+            .with_valkey(Arc::clone(&valkey));
+        let fail_summary = process_pending_erasure_requests(&fail_deps, Utc::now()).await?;
+        assert_eq!(fail_summary.failed, 1);
+
+        let user_key_cache = crate::rum::tombstone::erasure_user_keys_key(&req_user_ok.to_string());
+        let _: i64 = valkey.client().del(vec![tomb_key, user_key_cache]).await?;
+        ok_handle.abort();
+        fail_handle.abort();
+        Ok(())
     }
 }

@@ -11,11 +11,12 @@ use ou_db_pg::testing::fresh_pool;
 use ou_ingest::auth::{KeyType, TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::dsym::{
     count_stored_apple_symbols, decode_apple_symbols, encode_apple_symbols, lookup_apple_symbol,
-    normalize_apple_debug_id, read_symbol_files_from_json, AppleSymbolMatch, AppleSymbolTable,
-    DsymStore, DsymStoreBackend, DsymStoreError, DsymUploadWorker, PgDsymStore,
-    StoredAppleSymbolFile, DSYM_UPLOAD_BUSY_RETRY_AFTER_SECS, INVALID_JSON_MESSAGE,
-    MAX_APPLE_SYMBOLS, MAX_DSYM_FILES_PER_REQUEST, MAX_DSYM_SYMBOLS_SIZE_IN_BYTES,
-    NO_SYMBOL_FILES_MESSAGE, PINNED_KEY_DSYM_REFUSAL,
+    normalize_apple_debug_id, read_symbol_files_from_json, upload_dsyms, upload_dsyms_async,
+    AppleSymbolMatch, AppleSymbolTable, DsymStore, DsymStoreBackend, DsymStoreError, DsymUpload,
+    DsymUploadWorker, PgDsymStore, StoredAppleSymbolFile, TelemetryDsym, UploadedDsymPart,
+    DSYM_UPLOAD_BUSY_RETRY_AFTER_SECS, INVALID_JSON_MESSAGE, MAX_APPLE_SYMBOLS,
+    MAX_DSYM_FILES_PER_REQUEST, MAX_DSYM_SYMBOLS_SIZE_IN_BYTES, NO_SYMBOL_FILES_MESSAGE,
+    PINNED_KEY_DSYM_REFUSAL,
 };
 use ou_ingest::dsym_zip::{
     ZipLimits, DSYM_UPLOAD_MAX_ZIP_ENTRY_BYTES, DSYM_UPLOAD_MAX_ZIP_TOTAL_BYTES,
@@ -1077,5 +1078,131 @@ async fn multipart_zip_limits_and_pg_dsym_64_mib_cap_are_enforced() -> TestResul
         .find(&project_id.to_string(), FRAMEWORK_UUID)
         .await?
         .is_none());
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FailingDsymStore {
+    bad_data: bool,
+}
+
+#[async_trait::async_trait]
+impl DsymStoreBackend for FailingDsymStore {
+    async fn replace_symbol_file(
+        &self,
+        _project_id: &str,
+        _file: &StoredAppleSymbolFile,
+        _app_name: Option<&str>,
+    ) -> Result<TelemetryDsym, DsymStoreError> {
+        if self.bad_data {
+            Err(DsymStoreError::BadData("too big".to_string()))
+        } else {
+            Err(DsymStoreError::Database("pg down".to_string()))
+        }
+    }
+
+    async fn find(
+        &self,
+        _project_id: &str,
+        _debug_id: &str,
+    ) -> Result<Option<TelemetryDsym>, DsymStoreError> {
+        Ok(None)
+    }
+
+    async fn find_symbol_tables(
+        &self,
+        _project_id: &str,
+        _debug_ids: &[&str],
+    ) -> Result<std::collections::HashMap<String, AppleSymbolTable>, DsymStoreError> {
+        Ok(std::collections::HashMap::new())
+    }
+}
+
+#[tokio::test]
+async fn upload_dsyms_sync_and_async_cover_json_parts_pinned_and_store_errors() -> TestResult {
+    let store = DsymStore::default();
+    let key = TelemetryKeyPolicy::server("k-ds", "proj-ds", "sec-ds");
+    let mut pinned = key.clone();
+    pinned.pinned_service_name = Some("ios-svc".to_string());
+
+    // 1. Sync `upload_dsyms`: pinned key -> 422, valid JSON -> 200, valid Parts -> 200, bad JSON -> 400
+    let pin_err = upload_dsyms(&store, &pinned, &DsymUpload::Json(json!({})))
+        .err()
+        .ok_or("expected pinned refusal")?;
+    assert_eq!(pin_err.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let json_ok = upload_dsyms(
+        &store,
+        &key,
+        &DsymUpload::Json(json!({
+            "appName": "  MyIosApp  ",
+            "symbolFiles": [cli_file(APP_UUID, "MyApp")]
+        })),
+    )
+    .map_err(|e| format!("unexpected upload_dsyms err: {e:?}"))?;
+    assert_eq!(json_ok["appName"], "MyIosApp");
+    assert_eq!(json_ok["dsyms"][0]["debugId"], APP_UUID);
+
+    // Sync `upload_dsyms` with Parts (bad zip part -> 400)
+    let bad_parts = upload_dsyms(
+        &store,
+        &key,
+        &DsymUpload::Parts {
+            app_name: "MyIosApp".to_string(),
+            parts: vec![UploadedDsymPart {
+                field_name: "file".to_string(),
+                file_name: "empty.dSYM.zip".to_string(),
+                bytes: b"not-a-zip".to_vec(),
+            }],
+        },
+    );
+    assert_eq!(
+        bad_parts.err().map(|e| e.status),
+        Some(StatusCode::BAD_REQUEST)
+    );
+
+    // Sync `upload_dsyms` rejects missing symbolFiles JSON with 400 BadData
+    let missing_files = upload_dsyms(
+        &store,
+        &key,
+        &DsymUpload::Json(json!({ "appName": "Empty" })),
+    );
+    assert_eq!(
+        missing_files.err().map(|e| e.status),
+        Some(StatusCode::BAD_REQUEST)
+    );
+
+    // 2. Async `upload_dsyms_async`: pinned key -> 422, BadData -> 400, Database -> 500
+    let payload = DsymUpload::Json(json!({
+        "appName": "AsyncApp",
+        "symbolFiles": [cli_file(APP_UUID, "MyApp")]
+    }));
+    assert_eq!(
+        upload_dsyms_async(&store, &pinned, &payload)
+            .await
+            .err()
+            .map(|e| e.status),
+        Some(StatusCode::UNPROCESSABLE_ENTITY)
+    );
+    assert_eq!(
+        upload_dsyms_async(&FailingDsymStore { bad_data: true }, &key, &payload)
+            .await
+            .err()
+            .map(|e| e.status),
+        Some(StatusCode::BAD_REQUEST)
+    );
+    assert_eq!(
+        upload_dsyms_async(&FailingDsymStore { bad_data: false }, &key, &payload)
+            .await
+            .err()
+            .map(|e| e.status),
+        Some(StatusCode::INTERNAL_SERVER_ERROR)
+    );
+
+    // 3. `upload_dsyms_async` happy path into in-memory DsymStore
+    let async_ok = upload_dsyms_async(&store, &key, &payload)
+        .await
+        .map_err(|e| format!("unexpected async err: {e:?}"))?;
+    assert_eq!(async_ok["appName"], "AsyncApp");
     Ok(())
 }

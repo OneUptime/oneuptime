@@ -273,25 +273,34 @@ async fn telemetry_usage_metrics_fails_without_clickhouse_and_counts_failed_page
     let service = seed_service(&pool, project).await?;
     let bad_ch = unreachable_clickhouse()?;
     let now = Utc::now();
-    let bucket_time = now - Duration::minutes(10);
+    let buckets = [
+        now - Duration::minutes(10),
+        now - Duration::minutes(15),
+        now - Duration::minutes(20),
+    ];
     let gate = PgValkeyBudgetGate::new(pool.clone(), Some(valkey.client().clone()));
-    count_batch(
-        &gate,
-        project,
-        BudgetSignal::Logs,
-        bucket_time,
-        &[("OpenTelemetry", service, "checkout", 256)],
-    )
-    .await?;
+    for bucket_time in buckets {
+        count_batch(
+            &gate,
+            project,
+            BudgetSignal::Logs,
+            bucket_time,
+            &[("OpenTelemetry", service, "checkout", 256)],
+        )
+        .await?;
+    }
 
     let stores = deps(&pool).with_valkey(Arc::clone(&valkey));
     let summary = publish_all(&stores, &bad_ch, now, &|| true).await?;
-    delete_usage(
-        valkey.client(),
-        usage_bucket_id(bucket_time),
-        &[project.to_string()],
-    )
-    .await?;
-    assert!(summary.pages_failed >= 1, "{summary:?}");
+    for bucket_time in buckets {
+        delete_usage(
+            valkey.client(),
+            usage_bucket_id(bucket_time),
+            &[project.to_string()],
+        )
+        .await?;
+    }
+    assert_eq!(summary.stop_reason, "too-many-failed-pages");
+    assert_eq!(summary.pages_failed, 3);
     Ok(())
 }

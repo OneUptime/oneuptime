@@ -4670,3 +4670,214 @@ async fn pyroscope_decompression_bombs_return_413_without_oom_or_partial_ingest(
     assert_eq!(MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES, 64 * 1024 * 1024);
     Ok(())
 }
+
+#[tokio::test]
+async fn secondary_feeds_edge_and_error_paths_cover_pyroscope_change_events_opamp_fivetran_and_android(
+) -> TestResult {
+    let (_logged, _guard) = crate::logged::Logged::start();
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "k-edge",
+        "proj-edge",
+        "edge-key",
+    ));
+    let mut pinned = TelemetryKeyPolicy::server("k-pin", "proj-edge", "pin-key");
+    pinned.pinned_service_name = Some("payments".to_string());
+    store.upsert_key(pinned);
+    let empty_secret =
+        TelemetryKeyPolicy::server("11111111-1111-4111-8111-111111111111", "proj-edge", "");
+    store.upsert_key(empty_secret);
+    let app = secondary::router(state.clone());
+
+    // 1. Pyroscope push JSON with valid + invalid samples, plus raw gzipped PushRequest without Content-Encoding!
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(b"main;work 5\n")?;
+    let gz_folded = gz.finish()?;
+    let json_push = json!({
+        "series": [
+            {
+                "labels": [{ "name": "service_name", "value": "web" }],
+                "samples": [
+                    { "rawProfile": "" },
+                    { "rawProfile": BASE64_STD.encode(b"\xff\xfe\xfdnot-valid-profile") },
+                    { "rawProfile": BASE64_STD.encode(&gz_folded) }
+                ]
+            }
+        ]
+    });
+    let (st_json, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/push.v1.PusherService/Push")
+            .header("x-oneuptime-token", "edge-key")
+            .header("content-type", "application/json")
+            .body(Body::from(json_push.to_string()))?,
+    )
+    .await?;
+    assert_eq!(st_json, StatusCode::OK);
+    assert_eq!(buffer.rows_for_table("ProfileItemV3").len(), 1);
+
+    // Raw gzipped PushRequest envelope sent WITHOUT Content-Encoding header
+    let mut sample_pw = ProtoWriter::new();
+    sample_pw.write_bytes_field(1, &gz_folded);
+    let mut lbl_pw = ProtoWriter::new();
+    lbl_pw.write_string_field(1, "service_name");
+    lbl_pw.write_string_field(2, "raw-gz-svc");
+    let mut series_pw = ProtoWriter::new();
+    series_pw.write_bytes_field(1, &lbl_pw.into_bytes());
+    series_pw.write_bytes_field(2, &sample_pw.into_bytes());
+    let mut push_pw = ProtoWriter::new();
+    push_pw.write_bytes_field(1, &series_pw.into_bytes());
+    let mut env_gz = GzEncoder::new(Vec::new(), Compression::fast());
+    env_gz.write_all(&push_pw.into_bytes())?;
+    let raw_gz_push = env_gz.finish()?;
+    let (st_raw_gz, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/push.v1.PusherService/Push")
+            .header("x-oneuptime-token", "edge-key")
+            .header("content-type", "application/proto")
+            .body(Body::from(raw_gz_push))?,
+    )
+    .await?;
+    assert_eq!(st_raw_gz, StatusCode::OK);
+    assert_eq!(buffer.rows_for_table("ProfileItemV3").len(), 2);
+
+    // 2. Change events: empty array -> 400; invalid entries -> 400; valid + skipped serviceless -> 200;
+    //    service-named event without otlp_service -> 500.
+    for payload in [r#"{"events":[]}"#, r#"{"events":[{"title":"   "}]}"#] {
+        let (st, _, _) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry/change-events/v1/ingest")
+                .header("x-oneuptime-token", "edge-key")
+                .header("content-type", "application/json")
+                .body(Body::from(payload))?,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{payload}");
+    }
+    let (st_ce, _, body_ce) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/telemetry/change-events/v1/ingest")
+            .header("x-oneuptime-token", "edge-key")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"events":[{"title":"Deploy v2"},{"title":""}]}"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st_ce, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body_ce)?,
+        json!({"ingested": 1, "skipped": 1})
+    );
+    let (st_ce_svc, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/telemetry/change-events/v1/ingest")
+            .header("x-oneuptime-token", "pin-key")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"events":[{"title":"Deploy payments"}]}"#))?,
+    )
+    .await?;
+    assert_eq!(st_ce_svc, StatusCode::INTERNAL_SERVER_ERROR);
+
+    // 3. Fivetran with empty secret_key -> 403; wrong HMAC -> 403.
+    let (st_ft_empty, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/fivetran/v1/webhook/11111111-1111-4111-8111-111111111111")
+            .header("x-fivetran-signature-256", "deadbeef")
+            .body(Body::from("{}"))?,
+    )
+    .await?;
+    assert_eq!(st_ft_empty, StatusCode::FORBIDDEN);
+
+    // 4. OpAMP: pinned service -> 422; wrong content-type -> 415; invalid protobuf -> 400.
+    let (st_op_pin, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/opamp/v1")
+            .header("x-oneuptime-token", "pin-key")
+            .header("content-type", "application/x-protobuf")
+            .body(Body::from(vec![0x0a, 0x04, 1, 2, 3, 4]))?,
+    )
+    .await?;
+    assert_eq!(st_op_pin, StatusCode::UNPROCESSABLE_ENTITY);
+    let (st_op_ct, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/opamp/v1")
+            .header("x-oneuptime-token", "edge-key")
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?,
+    )
+    .await?;
+    assert_eq!(st_op_ct, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let (st_op_bad, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/opamp/v1")
+            .header("x-oneuptime-token", "edge-key")
+            .header("content-type", "application/x-protobuf")
+            .body(Body::from(vec![0xff, 0xff, 0xff, 0xff]))?,
+    )
+    .await?;
+    assert_eq!(st_op_bad, StatusCode::BAD_REQUEST);
+
+    // 5. Android log sessions: missing hostName -> 400; valid -> 200.
+    let (st_and_bad, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/android-agent/v1/log-sessions")
+            .header("x-oneuptime-token", "edge-key")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"hostName":"   "}"#))?,
+    )
+    .await?;
+    assert_eq!(st_and_bad, StatusCode::BAD_REQUEST);
+    let (st_and_ok, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/android-agent/v1/log-sessions")
+            .header("x-oneuptime-token", "edge-key")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"hostName":"pixel-9"}"#))?,
+    )
+    .await?;
+    assert_eq!(st_and_ok, StatusCode::OK);
+
+    // 6. Ingestion disabled switch -> 200 OK on Pyroscope JSON/proto and Airbyte!
+    state.shedding.set_ingestion_disabled(true);
+    for (uri, ct) in [
+        ("/pyroscope/push.v1.PusherService/Push", "application/json"),
+        ("/pyroscope/push.v1.PusherService/Push", "application/proto"),
+        ("/airbyte/v1/webhook/edge-key", "application/json"),
+    ] {
+        let (st, _, _) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header("content-type", ct)
+                .body(Body::from("{}"))?,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{uri}");
+    }
+
+    Ok(())
+}

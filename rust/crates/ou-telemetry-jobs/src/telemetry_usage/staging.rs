@@ -1031,6 +1031,7 @@ pub fn session_replay_retention_in_days(application_days: Option<i64>) -> i64 {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn the_window_is_the_week_before_today_oldest_first() {
@@ -1119,5 +1120,127 @@ mod tests {
         assert_eq!(fallback_row_bytes(UsageProduct::Profiles), 1024.0);
         assert_eq!(fallback_row_bytes(UsageProduct::SessionReplay), 49152.0);
         assert_eq!(fallback_row_bytes(UsageProduct::SecurityEvents), 2048.0);
+    }
+
+    #[test]
+    fn staging_error_display_and_json_number_edge_cases() {
+        let ch_err = StagingError::ClickHouse("timeout".to_string());
+        assert!(ch_err.to_string().contains("ClickHouse: timeout"));
+        let pg_err = StagingError::from(sqlx::Error::RowNotFound);
+        assert!(pg_err.to_string().contains("PostgreSQL:"));
+        let bad_res = StagingError::BadResource("not-a-uuid".to_string());
+        assert!(bad_res.to_string().contains("not-a-uuid"));
+        assert_eq!(json_number(Some(&Value::Bool(true))), 0.0);
+        assert_eq!(json_number(Some(&serde_json::json!(-5))), 0.0);
+        assert_eq!(json_number(Some(&serde_json::json!(42))), 42.0);
+    }
+
+    #[tokio::test]
+    async fn staging_edge_paths_cover_empty_window_fallback_bytes_bad_resource_and_partial_day_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", version, name, slug)
+               VALUES ($1, NOW(), NOW(), 1, 'StagingEdge', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("staging-edge-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Mock ClickHouse HTTP server:
+        // - day discovery returns 2026-03-01 and 2026-02-28
+        // - scan for 2026-02-28 returns a non-UUID primaryEntityId -> StagingError::BadResource
+        // - scan for 2026-03-01 returns estimatedBytes = 0 with rowCount = 4 -> fallback_row_bytes!
+        let valid_entity = Uuid::new_v4();
+        let valid_entity_str = valid_entity.to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let valid_id = valid_entity_str.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body = if req.contains("SELECT day FROM") {
+                        "{\"day\":\"2026-02-28\"}\n{\"day\":\"2026-03-01\"}\n".to_string()
+                    } else if req.contains("2026-02-28") {
+                        "{\"primaryEntityId\":\"not-a-uuid\",\"primaryEntityType\":\"Service\",\"rowCount\":2,\"estimatedBytes\":0}\n".to_string()
+                    } else {
+                        format!(
+                            "{{\"primaryEntityId\":\"{valid_id}\",\"primaryEntityType\":\"\",\"rowCount\":4,\"estimatedBytes\":0}}\n"
+                        )
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let ch = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(format!("http://{addr}")))?;
+        let staging = UsageStaging {
+            pool: &pool,
+            clickhouse: &ch,
+        };
+        let now = Utc
+            .with_ymd_and_hms(2026, 3, 2, 12, 0, 0)
+            .single()
+            .ok_or("bad date")?;
+
+        // 1. earliest_day after yesterday -> usage_days.is_empty() returns Ok(0).
+        let empty = staging
+            .stage_unstaged_days(
+                project_id,
+                UsageProduct::SecurityEvents,
+                Some(now),
+                UsageCost::Free,
+                now,
+            )
+            .await?;
+        assert_eq!(empty, 0);
+
+        // 2. 2026-02-28 fails with BadResource, while 2026-03-01 still stages using fallback_row_bytes!
+        let res = staging
+            .stage_unstaged_days(
+                project_id,
+                UsageProduct::SecurityEvents,
+                None,
+                UsageCost::Free,
+                now,
+            )
+            .await;
+        assert!(matches!(res, Err(StagingError::BadResource(_))));
+
+        // 2026-03-01 row WAS written despite 2026-02-28 failing!
+        let staged_rows: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "TelemetryUsageBilling" WHERE "projectId" = $1 AND "day" = 'Mar 01, 2026'"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(staged_rows, 1);
+
+        // 3. Re-running with earliest_day = 2026-03-01 finds all days already staged -> Ok(0).
+        let march_1 = start_of_day(NaiveDate::from_ymd_opt(2026, 3, 1).ok_or("bad date")?);
+        let already = staging
+            .stage_unstaged_days(
+                project_id,
+                UsageProduct::SecurityEvents,
+                Some(march_1),
+                UsageCost::Free,
+                now,
+            )
+            .await?;
+        assert_eq!(already, 0);
+
+        handle.abort();
+        Ok(())
     }
 }

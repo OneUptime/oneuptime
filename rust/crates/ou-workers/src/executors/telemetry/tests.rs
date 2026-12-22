@@ -13,10 +13,14 @@ use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use fred::interfaces::KeysInterface;
 use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
 use ou_cache::ValkeyCacheBackend;
-use ou_config::EnvSource;
+use ou_config::{ClickHouseReadEndpoint, EnvSource};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 #[test]
@@ -1459,5 +1463,69 @@ async fn pinned_sessions_never_resurrect_gdpr_erased_data_and_retention_cleans_b
         .client()
         .del(vec![erased_key, marker_unpinned, marker_lapsed])
         .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn finalize_rum_sessions_reads_exclusively_from_clickhouse_primary(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+    async fn spawn_ch_stub(
+    ) -> Result<(String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>>
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits_c = Arc::clone(&hits_clone);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    hits_c.fetch_add(1, Ordering::SeqCst);
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        Ok((format!("http://{addr}"), hits, handle))
+    }
+
+    let (primary_url, primary_hits, primary_handle) = spawn_ch_stub().await?;
+    let (replica_url, replica_hits, replica_handle) = spawn_ch_stub().await?;
+
+    let mut ch_cfg = ClickHouseConfig::new(primary_url);
+    ch_cfg.read_endpoint = Some(ClickHouseReadEndpoint {
+        url: replica_url,
+        username: "reader".to_string(),
+        password: String::new(),
+    });
+    let ch = ClickHouseClient::new(ch_cfg)?;
+    assert!(ch.reads_elsewhere());
+
+    let deps = test_deps(pool).with_clickhouse(ch);
+    let finalized =
+        finalize_rum_sessions(&deps, FinalizeMode::IdleTimeout, &JobDeadline::none()).await?;
+    assert_eq!(finalized, 0);
+    assert!(
+        primary_hits.load(Ordering::SeqCst) >= 1,
+        "expected finalize_rum_sessions to query ClickHouse primary"
+    );
+    assert_eq!(
+        replica_hits.load(Ordering::SeqCst),
+        0,
+        "finalize_rum_sessions must never read from lagging ClickHouse read replica"
+    );
+
+    primary_handle.abort();
+    replica_handle.abort();
     Ok(())
 }

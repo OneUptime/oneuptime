@@ -415,5 +415,44 @@ async fn backfill_missing_telemetry_exceptions_inserts_from_clickhouse_idempoten
     )
     .await?;
     assert_eq!(worked, 0);
+
+    // Backfill with unreachable ClickHouse returns explicit error.
+    let bad_ch_deps =
+        crate::common::deps(&pool).with_clickhouse(crate::common::unreachable_clickhouse()?);
+    assert!(
+        ou_telemetry_jobs::measurement_backfill::backfill_missing_telemetry_exceptions(
+            &bad_ch_deps,
+            Some(Utc::now() - chrono::Duration::hours(1)),
+        )
+        .await
+        .is_err()
+    );
+
+    // Backfill with invalid UUIDs skips them cleanly without error.
+    let bad_rows = [json!({
+        "projectId": "not-a-uuid",
+        "primaryEntityId": "not-a-uuid",
+        "fingerprint": "fp-bad-uuid",
+        "time": "2026-03-01 00:00:00.000000000",
+        "retentionDate": "2099-01-01 00:00:00",
+        "message": "bad",
+        "exceptionType": "Err",
+        "stackTrace": "",
+        "release": "",
+        "environment": ""
+    })];
+    let mut bad_body = String::new();
+    for r in &bad_rows {
+        bad_body.push_str(&r.to_string());
+        bad_body.push('\n');
+    }
+    ch.insert_json_each_row_bytes("ExceptionItemV3", bad_body.as_bytes())
+        .await?;
+    let skipped = ou_telemetry_jobs::measurement_backfill::backfill_missing_telemetry_exceptions(
+        &deps,
+        Some(Utc::now() - chrono::Duration::days(3650)),
+    )
+    .await?;
+    assert_eq!(skipped, 0);
     Ok(())
 }

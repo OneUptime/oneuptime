@@ -264,3 +264,103 @@ impl DomainJobExecutor for MeterTelemetryUsage {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_ch::ClickHouseConfig;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_workers::catalog::find_job_spec;
+    use ou_workers::execution::{DeadlineReason, JobDeadline};
+    use serde_json::json;
+    use sqlx::postgres::PgPoolOptions;
+
+    fn make_deps(pool: PgPool) -> ExecutorDeps {
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(64)))
+    }
+
+    #[tokio::test]
+    async fn meter_telemetry_usage_covers_stop_reasons_billing_skip_no_ch_and_failures(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(MeterStopReason::Done.as_str(), "done");
+        assert_eq!(MeterStopReason::Deadline.as_str(), "deadline");
+        assert_eq!(MeterStopReason::LostLock.as_str(), "lost-lock");
+
+        let spec =
+            find_job_spec(METER_TELEMETRY_USAGE, false).ok_or("missing METER_TELEMETRY_USAGE")?;
+        let ctx = WorkerJobContext::new(
+            METER_TELEMETRY_USAGE,
+            spec.queue,
+            json!({}),
+            JobDeadline::none(),
+        );
+
+        let lazy_pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(150))
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/postgres")?;
+
+        // 1. Billing enabled -> skips immediately.
+        let mut billing_deps = make_deps(lazy_pool.clone());
+        billing_deps.billing_enabled = true;
+        let res_billing = MeterTelemetryUsage::from_deps(&billing_deps)
+            .execute(spec, &ctx)
+            .await?;
+        assert_eq!(res_billing.records_processed, 0);
+        assert!(res_billing.summary.contains("billing is on"));
+
+        // 2. Missing ClickHouse -> explicit HandlerError::Failed.
+        let no_ch_deps = make_deps(lazy_pool.clone());
+        let err_no_ch = MeterTelemetryUsage::from_deps(&no_ch_deps)
+            .execute(spec, &ctx)
+            .await
+            .err()
+            .ok_or("expected missing ClickHouse error")?;
+        assert!(err_no_ch.to_string().contains("needs ClickHouse"));
+
+        // 3. Unreachable PG fails reading projects cleanly.
+        let bad_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        let bad_pg_deps = make_deps(lazy_pool).with_clickhouse(bad_ch.clone());
+        let err_pg = MeterTelemetryUsage::from_deps(&bad_pg_deps)
+            .execute(spec, &ctx)
+            .await
+            .err()
+            .ok_or("expected PG read error")?;
+        assert!(err_pg.to_string().contains("reading the projects"));
+
+        // 4. Live PG with unreachable CH records per-product failures without aborting;
+        //    expired deadline stops cleanly with `deadline` stop reason.
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", version, name, slug)
+               VALUES ($1, NOW(), NOW(), 1, 'MeterEdge', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("meter-edge-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let live_deps = make_deps(pool.clone()).with_clickhouse(bad_ch);
+        let res_fail = MeterTelemetryUsage::from_deps(&live_deps)
+            .execute(spec, &ctx)
+            .await?;
+        assert!(res_fail
+            .summary
+            .contains("failure(s) left for the next run"));
+
+        let expired_dl = JobDeadline::none();
+        expired_dl.end(DeadlineReason::Timeout("expired".to_string()));
+        let expired_ctx =
+            WorkerJobContext::new(METER_TELEMETRY_USAGE, spec.queue, json!({}), expired_dl);
+        let res_dl = MeterTelemetryUsage::from_deps(&live_deps)
+            .execute(spec, &expired_ctx)
+            .await?;
+        assert!(res_dl.summary.contains("deadline"));
+        Ok(())
+    }
+}

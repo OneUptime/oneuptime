@@ -563,5 +563,52 @@ async fn message_queue_discovery_handles_unreachable_clickhouse_and_postgres_cle
     insert(&ch, "SpanItemV3", &written).await?;
     let d_bad = deps(&bad_pool).with_clickhouse(ch.clone());
     assert_eq!(run(&d_bad, &ch, project, now, &SETTINGS).await, 0);
+
+    // BEFORE INSERT trigger on MessageQueue forces row creation error without panicking.
+    let live_project = seed_project(&pool).await?;
+    insert(
+        &ch,
+        "SpanItemV3",
+        &spans(
+            live_project,
+            now - Duration::minutes(1),
+            5,
+            "SPAN_KIND_PRODUCER",
+            &kafka("orders-trig"),
+        ),
+    )
+    .await?;
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION fail_mq_insert() RETURNS trigger AS $$
+           BEGIN RAISE EXCEPTION 'forced mq insert error'; END;
+           $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER trig_fail_mq_insert
+           BEFORE INSERT ON "MessageQueue"
+           FOR EACH ROW EXECUTE FUNCTION fail_mq_insert()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let d_ok = deps(&pool).with_clickhouse(ch.clone());
+    assert_eq!(run(&d_ok, &ch, live_project, now, &SETTINGS).await, 0);
+    sqlx::query(r#"DROP TRIGGER trig_fail_mq_insert ON "MessageQueue""#)
+        .execute(&pool)
+        .await?;
+
+    // Exercise messaging_metric_projects with a real MetricItemV3 broker metric row!
+    let pts = datapoints(
+        live_project,
+        now - Duration::minutes(1),
+        2,
+        "activemq.message.queue.size",
+        &[("messaging.destination.name", "orders-lag")],
+    );
+    insert(&ch, "MetricItemV3", &pts).await?;
+    let found_projects =
+        messaging_metric_projects(&ch, now - Duration::minutes(15), now, 100).await;
+    assert!(found_projects.contains(&live_project));
     Ok(())
 }

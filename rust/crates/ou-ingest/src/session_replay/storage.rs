@@ -1,6 +1,7 @@
 //! Blob offload and ClickHouse persistence for session replay chunks.
 
 use super::*;
+use std::borrow::Cow;
 
 // ============================================================================
 // 2. `ou-blob` Chunk Offload & Real ClickHouse Persistence Storage
@@ -234,12 +235,18 @@ impl SessionReplayChunkStorage {
             secret: encryption_secret,
         };
 
-        // 1. Decompress wire payload if gzipped, then scrub rrweb JSON events.
-        let raw_bytes: Vec<u8> = if env.payload_encoding == "gzip" && !frame.payload.is_empty() {
-            gunzip_bounded(&frame.payload, MAX_SESSION_REPLAY_DECOMPRESSED_BYTES)
-                .map_err(|e| format!("chunk gunzip failed: {e}"))?
+        // 1. Reuse bytes already decompressed by `SessionReplayEnvelopeParser::parse`
+        //    (avoiding double decompression), falling back to bounded gunzip only when
+        //    a caller constructs `ParsedSessionReplayFrame` directly without parsing.
+        let raw_bytes: Cow<'_, [u8]> = if let Some(ref decoded) = frame.decompressed_payload {
+            Cow::Borrowed(decoded.as_slice())
+        } else if env.payload_encoding == "gzip" && !frame.payload.is_empty() {
+            Cow::Owned(
+                gunzip_bounded(&frame.payload, MAX_SESSION_REPLAY_DECOMPRESSED_BYTES)
+                    .map_err(|e| format!("chunk gunzip failed: {e}"))?,
+            )
         } else {
-            frame.payload.clone()
+            Cow::Borrowed(frame.payload.as_slice())
         };
 
         let form_key = format!("{project_id}:{}", env.session_id);
@@ -247,12 +254,7 @@ impl SessionReplayChunkStorage {
             Ok(Value::Array(mut events)) => {
                 {
                     let mut guard = self.memo.lock();
-                    if guard.form_fields.len() >= MAX_IN_PROCESS_SESSIONS
-                        && !guard.form_fields.contains_key(&form_key)
-                    {
-                        guard.form_fields.clear();
-                    }
-                    let sensitive = guard.form_fields.entry(form_key.clone()).or_default();
+                    let sensitive = guard.form_fields.get_or_insert_default(form_key.clone());
                     scrub_rrweb_events(&mut events, masking_mode, sensitive);
                 }
                 if !rules.is_empty()
@@ -283,8 +285,8 @@ impl SessionReplayChunkStorage {
                 return Ok(None);
             }
             Ok(other) => other.to_string(),
-            Err(_) => String::from_utf8(raw_bytes.clone())
-                .unwrap_or_else(|_| BASE64_STD.encode(&raw_bytes)),
+            Err(_) => String::from_utf8(raw_bytes.as_ref().to_vec())
+                .unwrap_or_else(|_| BASE64_STD.encode(raw_bytes.as_ref())),
         };
 
         // 2. Tab-scoped ou-blob offload when over threshold or offload_all_chunks: ALWAYS
@@ -521,9 +523,6 @@ impl SessionReplayChunkStorage {
         };
         *events = walked_events;
         let mut guard = self.memo.lock();
-        if guard.rule_form_fields.len() >= MAX_IN_PROCESS_SESSIONS {
-            guard.rule_form_fields.clear();
-        }
         guard.rule_form_fields.insert(form_key.to_string(), fields);
         result.is_complete
     }
@@ -551,12 +550,7 @@ impl SessionReplayChunkStorage {
         let carry_key = format!("{project_id}:{rum_application_id}:{}", env.session_id);
         let carry = {
             let mut guard = self.memo.lock();
-            if guard.carries.len() >= MAX_IN_PROCESS_SESSIONS
-                && !guard.carries.contains_key(&carry_key)
-            {
-                guard.carries.clear();
-            }
-            let c = guard.carries.entry(carry_key).or_default();
+            let c = guard.carries.get_or_insert_default(carry_key);
             if c.session_start.is_none() {
                 c.session_start = Some(session_start_dt);
             }
@@ -1410,6 +1404,7 @@ mod tests {
                     meta: None,
                 },
                 payload,
+                decompressed_payload: None,
             }
         };
 
@@ -1480,6 +1475,199 @@ mod tests {
         assert!(key_unsafe.starts_with("session-replay/p1/_enc_"));
         assert_eq!(key_unsafe.split('/').count(), 5);
         assert_eq!(blob.get(key_unsafe).await?.as_ref(), b"[]");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lru_eviction_preserves_active_session_masking_and_single_pass_32mib_cap_enforced(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. BoundedLruMap evicts only oldest idle entries (never global clear).
+        let mut lru: BoundedLruMap<HashSet<i64>> = BoundedLruMap::with_capacity(10);
+        for i in 0..10 {
+            lru.get_or_insert_default(format!("sess-{i}")).insert(i);
+        }
+        // Touch sess-0 so it becomes most-recently-used while sess-1 is now oldest.
+        assert!(lru.get_or_insert_default("sess-0".to_string()).contains(&0));
+        // Inserting sess-10 triggers 10% eviction (1 entry -> sess-1), NOT sess-0!
+        lru.get_or_insert_default("sess-10".to_string()).insert(10);
+        assert!(lru.contains_key("sess-0"));
+        assert!(!lru.contains_key("sess-1"));
+        assert!(lru.contains_key("sess-10"));
+        assert_eq!(lru.len(), 10);
+
+        // 2. End-to-end storage LRU: active session retains sensitive DOM input masking
+        //    after MAX_IN_PROCESS_SESSIONS (2,000) other sessions arrive.
+        let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+        let buffer = Arc::new(MemoryIngestBuffer::default());
+        let storage = SessionReplayChunkStorage::new(blob.clone(), buffer.clone(), true);
+        let policy = base_policy();
+        let now = Utc::now();
+        let make_frame =
+            |session_id: &str, chunk_index: u32, payload: Vec<u8>| ParsedSessionReplayFrame {
+                envelope: SessionReplayChunkEnvelope {
+                    v: 1,
+                    schema_version: 1,
+                    app_identifier: "app-1".to_string(),
+                    session_id: session_id.to_string(),
+                    tab_id: "tab-1".to_string(),
+                    chunk_index,
+                    session_start_unix_ms: u64::try_from(now.timestamp_millis()).unwrap_or(0),
+                    client_send_unix_ms: u64::try_from(now.timestamp_millis()).unwrap_or(0),
+                    chunk_start_offset_ms: 0,
+                    chunk_end_offset_ms: 1000,
+                    event_count: 1,
+                    has_full_snapshot: chunk_index == 0,
+                    is_final: false,
+                    url: "https://app.example/login".to_string(),
+                    routes: vec!["/login".to_string()],
+                    trigger_reason: "sampled".to_string(),
+                    payload_encoding: "identity".to_string(),
+                    payload_bytes: payload.len(),
+                    masking_mode: "MaskSensitiveInputsOnly".to_string(),
+                    consent_state: "NotRequired".to_string(),
+                    recorder_kind: "dom".to_string(),
+                    recorder_version: "1.0.0".to_string(),
+                    rrweb_version: "2.0.0".to_string(),
+                    snapshot_part_index: 0,
+                    snapshot_part_total: 0,
+                    capabilities: Vec::new(),
+                    trace_ids: Vec::new(),
+                    fidelity_notices: Vec::new(),
+                    signals: SessionReplaySignalCounts::default(),
+                    meta: None,
+                },
+                payload,
+                decompressed_payload: None,
+            };
+
+        // Pre-fill 1,999 idle sessions, then ingest chunk 0 for our active session (with password input id=10).
+        {
+            let mut guard = storage.memo.lock();
+            for i in 0..(MAX_IN_PROCESS_SESSIONS - 1) {
+                guard
+                    .form_fields
+                    .get_or_insert_default(format!("p1:idle-{i}"))
+                    .insert(99);
+            }
+        }
+        let snapshot = serde_json::to_vec(&json!([
+            {
+                "type": 2,
+                "timestamp": 1777629600000i64,
+                "data": {
+                    "node": {
+                        "type": 2,
+                        "tagName": "input",
+                        "id": 10,
+                        "attributes": { "type": "password", "value": "InitialSecret!" }
+                    }
+                }
+            }
+        ]))?;
+        storage
+            .store_frame_with_policy(
+                "p1",
+                &policy,
+                "secret",
+                "",
+                &make_frame("sess-active", 0, snapshot),
+            )
+            .await?;
+
+        // Push 5 more sessions over the 2,000 cap -> triggers 10% eviction of oldest idle sessions,
+        // NOT our active session!
+        for i in 0..5 {
+            storage
+                .store_frame_with_policy(
+                    "p1",
+                    &policy,
+                    "secret",
+                    "",
+                    &make_frame(&format!("sess-new-{i}"), 0, b"[]".to_vec()),
+                )
+                .await?;
+        }
+        // Incremental input mutation (type=3, source=5) for id=10 on sess-active MUST still be masked!
+        let mutation = serde_json::to_vec(&json!([
+            {
+                "type": 3,
+                "timestamp": 1777629605000i64,
+                "data": { "source": 5, "id": 10, "text": "TypedAfterEvictionSecret!" }
+            }
+        ]))?;
+        let rec = storage
+            .store_frame_with_policy(
+                "p1",
+                &policy,
+                "secret",
+                "",
+                &make_frame("sess-active", 1, mutation),
+            )
+            .await?;
+        let key = rec.blob_key.as_deref().ok_or("expected blob key")?;
+        let stored = String::from_utf8(blob.get(key).await?.to_vec())?;
+        assert!(
+            !stored.contains("TypedAfterEvictionSecret!"),
+            "active session lost password masking after LRU eviction: {stored}"
+        );
+        assert!(stored.contains("****"));
+
+        // 3. Multi-frame aggregate > 32 MiB decompressed cap rejected with PayloadTooLarge (413),
+        //    and single-pass decompression populates `decompressed_payload` without re-gunzipping.
+        let seven_mib = vec![b'a'; 7 * 1024 * 1024];
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(&seven_mib)?;
+        let gz_7mib = gz.finish()?;
+        assert!(gz_7mib.len() < 64 * 1024);
+
+        let build_stream =
+            |count: usize, payload: &[u8]| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+                let mut body = Vec::new();
+                for idx in 0..count {
+                    let header = serde_json::to_vec(&json!({
+                        "v": 1,
+                        "appIdentifier": "app-1",
+                        "sessionId": "sess-bomb",
+                        "tabId": "tab-1",
+                        "chunkIndex": idx,
+                        "payloadEncoding": "gzip",
+                        "payloadBytes": payload.len()
+                    }))?;
+                    body.extend_from_slice(&header);
+                    body.push(b'\n');
+                    body.extend_from_slice(payload);
+                }
+                Ok(body)
+            };
+
+        // 5 * 7 MiB = 35 MiB > 32 MiB -> PayloadTooLarge (HTTP 413), even though each frame < 8 MiB!
+        let over_budget_body = build_stream(5, &gz_7mib)?;
+        let err = SessionReplayEnvelopeParser::parse(&over_budget_body, "app-1")
+            .err()
+            .ok_or("expected 32 MiB aggregate cap error")?;
+        assert_eq!(err.error, SessionReplayEnvelopeError::PayloadTooLarge);
+        assert_eq!(err.error.status_code(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Single-pass decompression: parse gzipped frame, corrupt raw `payload`, and prove
+        // `store_frame_with_policy` succeeds using cached `decompressed_payload` without re-gunzipping!
+        let mut small_gz = GzEncoder::new(Vec::new(), Compression::fast());
+        small_gz.write_all(br#"[{"type":4,"timestamp":1777629600000,"data":{}}]"#)?;
+        let small_gz_bytes = small_gz.finish()?;
+        let ok_body = build_stream(1, &small_gz_bytes)?;
+        let mut parsed = SessionReplayEnvelopeParser::parse(&ok_body, "app-1")
+            .map_err(|e| format!("unexpected parse err: {e:?}"))?;
+        assert!(parsed.frames[0].decompressed_payload.is_some());
+        parsed.frames[0].payload = b"not-valid-gzip-proving-no-second-gunzip".to_vec();
+        let rec_single_pass = storage
+            .store_frame_with_policy("p1", &policy, "secret", "", &parsed.frames[0])
+            .await?;
+        let key_sp = rec_single_pass
+            .blob_key
+            .as_deref()
+            .ok_or("expected blob key")?;
+        let stored_sp = String::from_utf8(blob.get(key_sp).await?.to_vec())?;
+        assert!(stored_sp.contains("\"type\":4"));
+
         Ok(())
     }
 }

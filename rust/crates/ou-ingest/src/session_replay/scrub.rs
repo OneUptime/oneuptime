@@ -603,13 +603,99 @@ pub(super) struct SessionHeaderCarry {
     pub(super) session_start: Option<DateTime<Utc>>,
 }
 
+/// Bounded LRU cache keyed by session identifier. When capacity is reached on a
+/// new key, evicts only the oldest 10% (at least 1) idle entries by last-touch
+/// sequence number so active sessions never lose their tracked DOM form-field
+/// masking indexes or header carry state.
+#[derive(Debug)]
+pub(super) struct BoundedLruMap<V> {
+    entries: HashMap<String, (u64, V)>,
+    clock: u64,
+    capacity: usize,
+}
+
+impl<V> Default for BoundedLruMap<V> {
+    fn default() -> Self {
+        Self::with_capacity(MAX_IN_PROCESS_SESSIONS)
+    }
+}
+
+impl<V> BoundedLruMap<V> {
+    pub(super) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            clock: 0,
+            capacity: capacity.max(1),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.saturating_add(1);
+        self.clock
+    }
+
+    fn evict_oldest(&mut self) {
+        if self.entries.len() < self.capacity {
+            return;
+        }
+        let evict_count = (self.capacity / 10).max(1).min(self.entries.len());
+        let mut by_age: Vec<(u64, String)> = self
+            .entries
+            .iter()
+            .map(|(k, (ts, _))| (*ts, k.clone()))
+            .collect();
+        by_age.sort_unstable_by_key(|(ts, _)| *ts);
+        for (_, key) in by_age.into_iter().take(evict_count) {
+            self.entries.remove(&key);
+        }
+    }
+
+    pub(super) fn get_or_insert_default(&mut self, key: String) -> &mut V
+    where
+        V: Default,
+    {
+        let tick = self.next_tick();
+        if !self.entries.contains_key(&key) {
+            self.evict_oldest();
+        }
+        let entry = self
+            .entries
+            .entry(key)
+            .or_insert_with(|| (tick, V::default()));
+        entry.0 = tick;
+        &mut entry.1
+    }
+
+    pub(super) fn insert(&mut self, key: String, value: V) {
+        let tick = self.next_tick();
+        if !self.entries.contains_key(&key) {
+            self.evict_oldest();
+        }
+        self.entries.insert(key, (tick, value));
+    }
+
+    pub(super) fn remove(&mut self, key: &str) -> Option<V> {
+        self.entries.remove(key).map(|(_, v)| v)
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains_key(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct SessionReplayRuntimeMemo {
-    pub(super) carries: HashMap<String, SessionHeaderCarry>,
-    pub(super) form_fields: HashMap<String, HashSet<i64>>,
+    pub(super) carries: BoundedLruMap<SessionHeaderCarry>,
+    pub(super) form_fields: BoundedLruMap<HashSet<i64>>,
     /// Each session's form fields and the names their values are read under by the project's
     /// scrub rules (`SessionReplayFormFields`, #11563).
-    pub(super) rule_form_fields: HashMap<String, ReplayFormFieldNames>,
+    pub(super) rule_form_fields: BoundedLruMap<ReplayFormFieldNames>,
 }
 
 #[cfg(test)]

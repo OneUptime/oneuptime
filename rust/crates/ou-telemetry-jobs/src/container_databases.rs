@@ -1975,6 +1975,12 @@ pub async fn discover_container_databases(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use chrono::Duration as ChronoDuration;
+    use ou_cache::{CacheBackend, CacheError};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_workers::execution::{DeadlineReason, JobDeadline};
+    use std::sync::Arc;
 
     fn parent(
         platform: DiscoveryPlatform,
@@ -2276,5 +2282,184 @@ mod tests {
         let ws = workload_settings(&env);
         assert!(ws.collector_silence_minutes >= MIN_COLLECTOR_STALE_MINUTES);
         assert!(ws.auto_archive_days >= MIN_AUTO_ARCHIVE_DAYS);
+    }
+
+    #[derive(Debug)]
+    struct FailingCursorCache;
+
+    #[async_trait]
+    impl CacheBackend for FailingCursorCache {
+        async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+            Err(CacheError::Backend("cursor read failed".to_string()))
+        }
+
+        async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), CacheError> {
+            Err(CacheError::Backend("cursor write failed".to_string()))
+        }
+
+        async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn container_database_discovery_edge_paths_cover_stale_empty_dupes_budget_and_cursor_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+
+        // 1. Empty DB -> 0 parents visited.
+        let empty_deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&service),
+            Arc::new(ou_cache::LocalCacheBackend::new(64)),
+        );
+        let report_empty = CronRunReport::new();
+        assert_eq!(
+            discover_container_databases(&empty_deps, &JobDeadline::none(), &report_empty).await,
+            0
+        );
+
+        let project_id = Uuid::new_v4();
+        let project_id_2 = Uuid::new_v4();
+        for (pid, slug_prefix) in [
+            (project_id, "container-edge"),
+            (project_id_2, "container-dup"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", version, name, slug)
+                   VALUES ($1, NOW(), NOW(), 1, 'ContainerEdge', $2)"#,
+            )
+            .bind(pid)
+            .bind(format!("{slug_prefix}-{}", pid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+
+        // 2. Seed:
+        //    - Duplicate DockerHost sharing identifier `dup-docker` across two projects (older one skipped!)
+        //    - Blank-identifier DockerHost (skipped during listing)
+        //    - Empty DockerHost (0 containers -> rows.is_empty() early return)
+        //    - Stale DockerHost (containers lastSeenAt > 30 min ago -> STALE_HOST_INVENTORY_MS skip)
+        //    - PodmanHost with 2 distinct database containers under auto-create budget=1 -> over_budget > 0!
+        let insert_docker = |pid: Uuid, name: &str, ident: &str, seen_mins_ago: i64| {
+            let pool = pool.clone();
+            let name = name.to_string();
+            let ident = ident.to_string();
+            async move {
+                let id = Uuid::new_v4();
+                sqlx::query(
+                    r#"INSERT INTO "DockerHost"
+                       ("_id", "createdAt", "updatedAt", version, "projectId", name, slug,
+                        "hostIdentifier", "otelCollectorStatus", "lastSeenAt")
+                       VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'connected', $6)"#,
+                )
+                .bind(id)
+                .bind(pid)
+                .bind(&name)
+                .bind(format!("{name}-{}", &id.simple().to_string()[..8]))
+                .bind(&ident)
+                .bind(Utc::now() - ChronoDuration::minutes(seen_mins_ago))
+                .execute(&pool)
+                .await?;
+                Ok::<Uuid, sqlx::Error>(id)
+            }
+        };
+
+        let _blank_ident = insert_docker(project_id, "blank-host", "   ", 0).await?;
+        let _dup_old = insert_docker(project_id, "dup-old", " dup-docker ", 5).await?;
+        let _dup_new = insert_docker(project_id, "dup-new", "dup-docker", 0).await?;
+        let stale_host = insert_docker(project_id, "stale-host", "stale-docker", 0).await?;
+
+        // Stale container (> 30 min old lastSeenAt) on stale_host.
+        sqlx::query(
+            r#"INSERT INTO "DockerResource"
+               ("_id", "createdAt", "updatedAt", version, "projectId", "dockerHostId",
+                kind, name, "containerId", "imageName", state, labels, "lastSeenAt", "resourceCreationTimestamp")
+               VALUES ($1, NOW() - INTERVAL '1 hour', NOW(), 1, $2, $3,
+                'Container', 'old-pg', 'cid-old', 'postgres:16', 'running', '{}'::jsonb,
+                NOW() - INTERVAL '30 minutes', NOW() - INTERVAL '1 hour')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(stale_host)
+        .execute(&pool)
+        .await?;
+
+        // Connected PodmanHost with 2 distinct database containers (postgres + redis).
+        let podman_host = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "PodmanHost"
+               ("_id", "createdAt", "updatedAt", version, "projectId", name, slug,
+                "hostIdentifier", "otelCollectorStatus", "lastSeenAt")
+               VALUES ($1, NOW(), NOW(), 1, $2, 'podman-a', $3, 'podman-host-a', 'connected', NOW())"#,
+        )
+        .bind(podman_host)
+        .bind(project_id)
+        .bind(format!("podman-a-{}", &podman_host.simple().to_string()[..8]))
+        .execute(&pool)
+        .await?;
+        for (cname, cid, img) in [
+            ("orders-pg", "pm-cid-1", "postgres:16.2"),
+            ("cache-redis", "pm-cid-2", "redis:7.2"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "PodmanResource"
+                   ("_id", "createdAt", "updatedAt", version, "projectId", "podmanHostId",
+                    kind, name, "containerId", "imageName", state, labels, "lastSeenAt", "resourceCreationTimestamp")
+                   VALUES ($1, NOW() - INTERVAL '30 minutes', NOW(), 1, $2, $3,
+                    'Container', $4, $5, $6, 'running', '{}'::jsonb,
+                    NOW(), NOW() - INTERVAL '30 minutes')"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(podman_host)
+            .bind(cname)
+            .bind(cid)
+            .bind(img)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Run with FailingCursorCache AND DATABASE_SERVER_AUTO_CREATE_BUDGET=1:
+        // exercises cursor get failure, cursor set failure (twice, exercising cursor_writable toggle),
+        // duplicate host warning, empty host, stale host, Podman discovery, and over_budget warning!
+        let mut budget_env = ou_config::EnvSource::new();
+        budget_env.set("DATABASE_SERVER_AUTO_CREATE_BUDGET", "1");
+        let deps_failing_cache = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&service),
+            Arc::new(FailingCursorCache),
+        )
+        .with_env(budget_env);
+        let report_live = CronRunReport::new();
+        let visited =
+            discover_container_databases(&deps_failing_cache, &JobDeadline::none(), &report_live)
+                .await;
+        assert_eq!(visited, 3);
+        FailingCursorCache.delete("noop").await?;
+
+        // Verify exactly 1 DatabaseServer was created due to budget=1 (and 1 deferred over budget).
+        let created_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "DatabaseServer" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(created_count, 1);
+
+        // 3. Passed deadline logs stopped_at_deadline warning and visits 0 parents.
+        let passed = JobDeadline::none();
+        passed.end(DeadlineReason::Timeout("deadline passed".to_string()));
+        let report_dl = CronRunReport::new();
+        assert_eq!(
+            discover_container_databases(&empty_deps, &passed, &report_dl).await,
+            0
+        );
+
+        Ok(())
     }
 }

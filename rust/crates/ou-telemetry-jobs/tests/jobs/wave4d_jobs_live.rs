@@ -9,12 +9,13 @@
 //! - `MessageQueue:CleanupStaleResources` (`traces`/`broker-metrics` auto-archive, preserving `manual`)
 //! - `Rum:CleanupStaleResources` (`'disconnected'` without touching `updatedAt` + `ReceivingCoverage` gap skipping)
 
-use crate::common::{deps, run_job, write_unchecked, TestResult};
+use crate::common::{deps, run_job, unreachable_pool, write_unchecked, AnyError, TestResult};
 use chrono::{DateTime, Duration, Utc};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::entity_jobs::{
-    compute_entity_key, entity_key_for_inventory_row, COMPUTE_SERVICE_DEPENDENCIES_JOB,
-    PRUNE_STALE_ENTITIES_JOB, SYNC_INVENTORY_ENTITIES_JOB,
+    compute_entity_key, compute_service_dependencies, entity_key_for_inventory_row,
+    COMPUTE_SERVICE_DEPENDENCIES_JOB, PRUNE_STALE_ENTITIES_JOB, SYNC_INVENTORY_ENTITIES_JOB,
 };
 use ou_telemetry_jobs::liveness_sweeps::{
     compute_receiving_silence_cutoff, link_apps_to_their_cloud_resources, prune_unseen_apps,
@@ -26,6 +27,9 @@ use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::execution::JobDeadline;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 async fn seed_project(pool: &PgPool) -> Result<Uuid, Box<dyn std::error::Error>> {
@@ -883,5 +887,80 @@ async fn the_migration_files_found_databases_under_nodes_sources() -> TestResult
         );
     }
     assert_eq!(source_of(unsourced).await?, None);
+    Ok(())
+}
+
+async fn spawn_mock_clickhouse<F>(
+    responder: F,
+) -> Result<(ClickHouseClient, tokio::task::JoinHandle<()>), AnyError>
+where
+    F: Fn(&str) -> (u16, String) + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let responder = Arc::new(responder);
+    let handle = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let responder = Arc::clone(&responder);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 64 * 1024];
+                if let Ok(n) = sock.read(&mut buf).await {
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let (status, body) = responder(&req);
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+        }
+    });
+    let mut cfg = ClickHouseConfig::new(format!("http://{addr}"));
+    cfg.request_timeout = std::time::Duration::from_secs(2);
+    Ok((ClickHouseClient::new(cfg)?, handle))
+}
+
+#[tokio::test]
+async fn executors_reject_unexpected_specs_and_service_dependencies_handles_pg_failure(
+) -> TestResult {
+    let bad_pool = unreachable_pool()?;
+    let base = deps(&bad_pool);
+    let mut reg = DomainExecutorRegistry::ported_only();
+    register_executors(&mut reg, &base);
+
+    // Routing an unexpected job spec to either executor fails cleanly.
+    let entity_spec = find_job_spec(SYNC_INVENTORY_ENTITIES_JOB, false).ok_or("entity spec")?;
+    let cloud_spec = find_job_spec(CLOUD_CLEANUP_JOB, false).ok_or("cloud spec")?;
+    let entity_exec = reg.resolve(entity_spec);
+    let liveness_exec = reg.resolve(cloud_spec);
+    assert!(
+        run_job(entity_exec.as_ref(), CLOUD_CLEANUP_JOB, JobDeadline::none())
+            .await?
+            .is_err()
+    );
+    assert!(run_job(
+        liveness_exec.as_ref(),
+        SYNC_INVENTORY_ENTITIES_JOB,
+        JobDeadline::none()
+    )
+    .await?
+    .is_err());
+
+    // Mock ClickHouse returns one recent project so `compute_service_dependencies` walks its
+    // per-project loop (spans + metrics + database/queue discovery + write_dependency_graph error).
+    let proj_id = Uuid::new_v4();
+    let (mock_ch, server) = spawn_mock_clickhouse(move |query| {
+        if query.contains("SELECT DISTINCT toString(projectId)") {
+            (200, format!(r#"{{"data":[{{"projectId":"{proj_id}"}}]}}"#))
+        } else {
+            (200, r#"{"data":[]}"#.to_string())
+        }
+    })
+    .await?;
+    let written =
+        compute_service_dependencies(&base.with_clickhouse(mock_ch), &JobDeadline::none()).await?;
+    server.abort();
+    assert_eq!(written, 0);
     Ok(())
 }
