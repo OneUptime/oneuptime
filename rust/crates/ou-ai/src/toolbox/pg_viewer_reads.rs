@@ -46,7 +46,7 @@ fn pg_plain<'a>(row: &'a PgRow, key: &str) -> Option<&'a Value> {
     }
 }
 
-fn pg_str(row: &PgRow, key: &str) -> Option<String> {
+pub(super) fn pg_str(row: &PgRow, key: &str) -> Option<String> {
     match pg_plain(row, key)? {
         Value::Null => None,
         Value::String(s) => Some(s.clone()),
@@ -56,7 +56,7 @@ fn pg_str(row: &PgRow, key: &str) -> Option<String> {
     }
 }
 
-fn pg_uuid(row: &PgRow, key: &str) -> Option<Uuid> {
+pub(super) fn pg_uuid(row: &PgRow, key: &str) -> Option<Uuid> {
     pg_str(row, key).and_then(|s| Uuid::parse_str(s.trim()).ok())
 }
 

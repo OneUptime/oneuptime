@@ -565,3 +565,349 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
     assert_eq!(answer_of(&rows)?["incidentId"], json!(private.to_string()));
     Ok(())
 }
+
+/// Live PostgreSQL regression test for `#16360` (`R2-T5-03`):
+/// - `draft_data_security_rule` must enforce viewer label/resource RBAC over `DataStore`, `Label`,
+///   `Team`, and `TeamMember`/`User` instead of running unscoped raw SQL.
+/// - `get_data_table_lineage` and `get_data_table_freshness` must filter hydrated upstream and
+///   downstream `DataAsset` rows through viewer RBAC and post-filter `"tables"` / `"lineages"`
+///   by `"dataAssetId"` in `evidence_for_viewer`.
+#[tokio::test]
+async fn draft_data_security_rule_and_data_table_lineage_enforce_viewer_rbac() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    let label_allowed = Uuid::new_v4();
+    let label_forbidden = Uuid::new_v4();
+    let store_allowed = Uuid::new_v4();
+    let store_forbidden = Uuid::new_v4();
+    let team_secret = Uuid::new_v4();
+    let alice = Uuid::new_v4();
+    let viewer_user = Uuid::new_v4();
+    let owner_user = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ($1, 1, 'RbacDataObs', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("rbac-dataobs-{}", project.simple()))
+    .execute(&pool)
+    .await?;
+    for (uid, name, email) in [
+        (alice, "Alice Secret", "alice@secret.test"),
+        (viewer_user, "Scoped Viewer", "viewer@secret.test"),
+        (owner_user, "Project Owner", "owner@secret.test"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", version, name, email, slug) VALUES ($1, 1, $2, $3, $3)"#,
+        )
+        .bind(uid)
+        .bind(name)
+        .bind(email)
+        .execute(&pool)
+        .await?;
+    }
+    for (lid, name) in [
+        (label_allowed, "AllowedLabel"),
+        (label_forbidden, "ForbiddenLabel"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", version, "projectId", name, slug, color)
+               VALUES ($1, 1, $2, $3, $4, '#22c55e')"#,
+        )
+        .bind(lid)
+        .bind(project)
+        .bind(name)
+        .bind(format!("{}-{}", name.to_ascii_lowercase(), lid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'SecretTeam', $3)"#,
+    )
+    .bind(team_secret)
+    .bind(project)
+    .bind(format!("secret-team-{}", team_secret.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(team_secret)
+    .bind(alice)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "DataStore" ("_id", version, "projectId", name, "storeKey", kind, environment, sensitivity, exposure, region, "dataCategories", "isArchived")
+           VALUES ($1, 1, $3, 'allowed-eu-store', 'eu-allowed', 'Postgres', 'Production', 'Confidential', 'Private', 'eu-west-1', '["Personal"]'::jsonb, FALSE),
+                  ($2, 1, $3, 'forbidden-us-store', 'us-forbidden', 'Postgres', 'Production', 'Confidential', 'Private', 'us-east-1', '["Personal"]'::jsonb, FALSE)"#,
+    )
+    .bind(store_allowed)
+    .bind(store_forbidden)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId")
+           VALUES ($1, $2), ($3, $4)"#,
+    )
+    .bind(store_allowed)
+    .bind(label_allowed)
+    .bind(store_forbidden)
+    .bind(label_forbidden)
+    .execute(&pool)
+    .await?;
+
+    let root_asset = Uuid::new_v4();
+    let up_allowed = Uuid::new_v4();
+    let up_forbidden = Uuid::new_v4();
+    let down_forbidden = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        r#"INSERT INTO "DataAsset" ("_id", version, "projectId", "dataStoreId", "assetKey", "assetKind", "schemaName", name, "dataStoreName", "dataStoreKind", "isDropped", "lastChangedAt", "lateAt", "updateIntervalInSeconds", "rowCount")
+           VALUES ($1, 1, $5, $6, 'mart.orders_root', 'Table', 'mart', 'orders_root', 'allowed-eu-store', 'Postgres', FALSE, $8, $9, 3600, 1000),
+                  ($2, 1, $5, $6, 'raw.orders_allowed', 'Table', 'raw', 'orders_allowed', 'allowed-eu-store', 'Postgres', FALSE, $8, $9, 3600, 2000),
+                  ($3, 1, $5, $7, 'raw.orders_secret', 'Table', 'raw', 'orders_secret', 'forbidden-us-store', 'Postgres', FALSE, $8, $9, 3600, 3000),
+                  ($4, 1, $5, $7, 'bi.secret_revenue', 'Table', 'bi', 'secret_revenue', 'forbidden-us-store', 'Postgres', FALSE, $8, $9, 3600, 4000)"#,
+    )
+    .bind(root_asset)
+    .bind(up_allowed)
+    .bind(up_forbidden)
+    .bind(down_forbidden)
+    .bind(project)
+    .bind(store_allowed)
+    .bind(store_forbidden)
+    .bind(now - chrono::Duration::minutes(10))
+    .bind(now + chrono::Duration::hours(1))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataAssetLineage" ("_id", version, "projectId", "edgeKey", "upstreamDataAssetId", "downstreamDataAssetId", "firstSeenAt", "lastSeenAt")
+           VALUES (gen_random_uuid(), 1, $1, 'e-up-ok', $2, $3, NOW(), NOW()),
+                  (gen_random_uuid(), 1, $1, 'e-up-forbid', $4, $3, NOW(), NOW()),
+                  (gen_random_uuid(), 1, $1, 'e-down-forbid', $3, $5, NOW(), NOW())"#,
+    )
+    .bind(project)
+    .bind(up_allowed)
+    .bind(root_asset)
+    .bind(up_forbidden)
+    .bind(down_forbidden)
+    .execute(&pool)
+    .await?;
+
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let ch: Arc<dyn ClickHouseQueryClient> = Arc::new(Telemetry::default());
+
+    let base_exec = ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&ch)));
+    let make_viewer_exec =
+        |uid: Uuid,
+         perms: Vec<UserPermission>|
+         -> Result<Arc<dyn ObservabilityToolExecutor>, Box<dyn std::error::Error>> {
+            let mut props = InteractionProps::for_user(uid.to_string(), Some(project.to_string()));
+            props.user_tenant_access_permission.insert(
+                project.to_string(),
+                UserTenantAccessPermission {
+                    permissions: perms,
+                    is_sso_sign_in_awaited: false,
+                },
+            );
+            base_exec
+                .for_viewer(Arc::clone(&service), props, project)
+                .ok_or_else(|| "for_viewer returned None".into())
+        };
+
+    // 1. Label-scoped SecurityViewer (AllowedLabel ONLY, no ReadProjectLabel/ReadProjectTeam).
+    let sec_viewer = make_viewer_exec(
+        viewer_user,
+        vec![UserPermission::allow("SecurityViewer").with_labels(vec![label_allowed.to_string()])],
+    )?;
+    let owner_exec = make_viewer_exec(owner_user, vec![UserPermission::allow("ProjectOwner")])?;
+
+    // 1a. Residency preview must include ONLY `allowed-eu-store` and NEVER `forbidden-us-store`.
+    let residency_args = json!({
+        "kind": "residency",
+        "name": "EU personal data",
+        "allowedRegions": ["eu-west-1"],
+        "dataCategories": ["Personal"],
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let viewer_res = sec_viewer
+        .execute_observability_tool(
+            &project.to_string(),
+            "draft_data_security_rule",
+            &residency_args,
+        )
+        .await?;
+    let viewer_json: Value = serde_json::from_str(&viewer_res.text)?;
+    assert_eq!(viewer_json["preview"]["matchedCount"], json!(1));
+    assert_eq!(viewer_json["preview"]["breakingCount"], json!(0));
+    assert!(
+        !viewer_res.text.contains("forbidden-us-store")
+            && !viewer_res.text.contains(&store_forbidden.to_string()),
+        "forbidden DataStore leaked to label-scoped SecurityViewer: {}",
+        viewer_res.text
+    );
+
+    let owner_res = owner_exec
+        .execute_observability_tool(
+            &project.to_string(),
+            "draft_data_security_rule",
+            &residency_args,
+        )
+        .await?;
+    let owner_json: Value = serde_json::from_str(&owner_res.text)?;
+    assert_eq!(owner_json["preview"]["matchedCount"], json!(2));
+    assert_eq!(owner_json["preview"]["breakingCount"], json!(1));
+
+    // 1b. Label & owner resolution must NOT leak unreadable Labels, Teams, or other TeamMembers.
+    let label_probe_args = json!({
+        "kind": "label",
+        "name": "Probe labels",
+        "labelsToAdd": ["AllowedLabel", "ForbiddenLabel"],
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let viewer_label_res = sec_viewer
+        .execute_observability_tool(
+            &project.to_string(),
+            "draft_data_security_rule",
+            &label_probe_args,
+        )
+        .await?;
+    let viewer_label_json: Value = serde_json::from_str(&viewer_label_res.text)?;
+    assert_eq!(
+        viewer_label_json["preview"]["resolvedLabels"],
+        json!([]),
+        "SecurityViewer without ReadProjectLabel must not resolve project Labels: {viewer_label_json}"
+    );
+
+    let owner_probe_args = json!({
+        "kind": "owner",
+        "name": "Probe teams and users",
+        "owners": ["SecretTeam", "alice@secret.test"],
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let viewer_owner_res = sec_viewer
+        .execute_observability_tool(
+            &project.to_string(),
+            "draft_data_security_rule",
+            &owner_probe_args,
+        )
+        .await?;
+    let viewer_owner_json: Value = serde_json::from_str(&viewer_owner_res.text)?;
+    assert_eq!(
+        viewer_owner_json["preview"]["resolvedOwners"],
+        json!([]),
+        "SecurityViewer without ReadProjectTeam must not probe Teams or other Users: {viewer_owner_json}"
+    );
+
+    // Owner CAN resolve those labels, teams, and users.
+    let full_owner_probe = owner_exec
+        .execute_observability_tool(
+            &project.to_string(),
+            "draft_data_security_rule",
+            &owner_probe_args,
+        )
+        .await?;
+    let full_owner_json: Value = serde_json::from_str(&full_owner_probe.text)?;
+    assert_eq!(
+        full_owner_json["preview"]["resolvedOwners"],
+        json!(["SecretTeam", "Alice Secret"])
+    );
+
+    // 2. Label-scoped DataAsset viewer (`ReadDataAsset` scoped strictly to `AllowedLabel`).
+    let asset_viewer = make_viewer_exec(
+        viewer_user,
+        vec![UserPermission::allow("ReadDataAsset").with_labels(vec![label_allowed.to_string()])],
+    )?;
+    let lineage_args = json!({ "table": "mart.orders_root", "depth": 3 })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let viewer_lineage = asset_viewer
+        .execute_observability_tool(
+            &project.to_string(),
+            "get_data_table_lineage",
+            &lineage_args,
+        )
+        .await?;
+    let viewer_lineage_json: Value = serde_json::from_str(&viewer_lineage.text)?;
+    assert_eq!(viewer_lineage_json["count"], json!(1));
+    assert_eq!(
+        viewer_lineage_json["lineages"][0]["upstreamCount"],
+        json!(1)
+    );
+    assert_eq!(
+        viewer_lineage_json["lineages"][0]["downstreamCount"],
+        json!(0)
+    );
+    assert!(
+        !viewer_lineage.text.contains("orders_secret")
+            && !viewer_lineage.text.contains(&up_forbidden.to_string())
+            && !viewer_lineage.text.contains("secret_revenue")
+            && !viewer_lineage.text.contains(&down_forbidden.to_string()),
+        "forbidden upstream/downstream DataAssets leaked to label-scoped viewer: {}",
+        viewer_lineage.text
+    );
+
+    // Owner sees all upstream & downstream DataAssets.
+    let owner_lineage = owner_exec
+        .execute_observability_tool(
+            &project.to_string(),
+            "get_data_table_lineage",
+            &lineage_args,
+        )
+        .await?;
+    let owner_lineage_json: Value = serde_json::from_str(&owner_lineage.text)?;
+    assert_eq!(owner_lineage_json["lineages"][0]["upstreamCount"], json!(2));
+    assert_eq!(
+        owner_lineage_json["lineages"][0]["downstreamCount"],
+        json!(1)
+    );
+
+    // Label-scoped viewer cannot read forbidden table freshness either, while allowed table works.
+    let forbidden_freshness_args = json!({ "table": "raw.orders_secret" })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let forbidden_freshness = asset_viewer
+        .execute_observability_tool(
+            &project.to_string(),
+            "get_data_table_freshness",
+            &forbidden_freshness_args,
+        )
+        .await?;
+    let forbidden_freshness_json: Value = serde_json::from_str(&forbidden_freshness.text)?;
+    assert_eq!(forbidden_freshness_json["count"], json!(0));
+
+    let allowed_freshness_args = json!({ "table": "mart.orders_root" })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let allowed_freshness = asset_viewer
+        .execute_observability_tool(
+            &project.to_string(),
+            "get_data_table_freshness",
+            &allowed_freshness_args,
+        )
+        .await?;
+    let allowed_freshness_json: Value = serde_json::from_str(&allowed_freshness.text)?;
+    assert_eq!(allowed_freshness_json["count"], json!(1));
+    assert_eq!(
+        allowed_freshness_json["tables"][0]["dataAssetId"],
+        json!(root_asset.to_string())
+    );
+    Ok(())
+}

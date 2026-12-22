@@ -103,6 +103,7 @@ pub async fn resolve_project_llm_provider_config(
 ) -> Result<LLMProviderConfig, String> {
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "llmType", "apiKey", "modelName", "baseUrl",
+                  "requestTimeoutInSeconds",
                   COALESCE("isDefault", FALSE) AS "isDefault",
                   COALESCE("isGlobalLlm", FALSE) AS "isGlobalLlm"
            FROM "LlmProvider"
@@ -131,7 +132,13 @@ pub async fn resolve_project_llm_provider_config(
 
     let row_project_id: Option<Uuid> = row.try_get("projectId").ok().flatten();
     let is_global: bool =
-        row_project_id.is_none() || row.try_get::<bool, _>("isGlobalLlm").unwrap_or(false);
+        row_project_id.is_none() && row.try_get::<bool, _>("isGlobalLlm").unwrap_or(false);
+    let request_timeout_in_seconds: Option<u64> = row
+        .try_get::<Option<i32>, _>("requestTimeoutInSeconds")
+        .ok()
+        .flatten()
+        .filter(|&seconds| seconds > 0)
+        .and_then(|seconds| u64::try_from(seconds).ok());
     let raw_type: String = row
         .try_get::<Option<String>, _>("llmType")
         .ok()
@@ -171,7 +178,7 @@ pub async fn resolve_project_llm_provider_config(
         base_url,
         model_name,
         is_global_provider: is_global,
-        request_timeout_in_seconds: None,
+        request_timeout_in_seconds,
         azure_api_version: None,
     })
 }

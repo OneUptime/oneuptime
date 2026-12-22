@@ -22,17 +22,18 @@ use http_body_util::BodyExt;
 use ou_ai::ask_ai_ratings::{
     build_ask_ai_ratings_router, AskAiRatingsState, ASK_AI_RATINGS_REFUSED_MESSAGE,
 };
+use ou_ai::auto_remediation::approval::{Decision, Person};
 use ou_ai::remediation::compute_remediation_plan_fingerprint;
 use ou_ai::unified_approval::{
-    build_unified_approval_router, AskAiApprovals, AutoRemediationApprovals, UnifiedApprovalEngine,
-    UnifiedApprovalState, UnservedApprovals, APPROVAL_NOT_FOUND_MESSAGE,
-    ASK_AI_DECIDE_NOT_AVAILABLE_MESSAGE, NOT_A_PROJECT_MEMBER_MESSAGE,
+    authenticated_member_context, build_unified_approval_router, AskAiApprovals,
+    AutoRemediationApprovals, UnifiedApprovalEngine, UnifiedApprovalState, UnservedApprovals,
+    APPROVAL_NOT_FOUND_MESSAGE, ASK_AI_DECIDE_NOT_AVAILABLE_MESSAGE, NOT_A_PROJECT_MEMBER_MESSAGE,
 };
 use ou_ai::{AiState, LLMProviderConfig, LlmType};
-use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_base_api::{InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::{
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
@@ -49,6 +50,7 @@ struct Harness {
     _db: TestPgDatabase,
     pool: PgPool,
     app: Router,
+    auth: Arc<InMemoryAuthResolver>,
     project: Uuid,
     other_project: Uuid,
     incident: Uuid,
@@ -419,6 +421,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
         _db: db,
         pool,
         app: build_unified_approval_router(Arc::new(state)).merge(ratings),
+        auth,
         project,
         other_project,
         incident,
@@ -975,5 +978,170 @@ async fn ask_ai_ratings_count_the_projects_thumbs_and_what_rated_down_answers_dr
         .call(Method::GET, "/api/ai-chat/ratings", None, None)
         .await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+/// Regression test for `#16359` (`R2-T5-02`): `POST /api/unified-approval/decide` must reject
+/// read-only credentials (`mcp:read` delegation tokens with `ProjectOwner`) with 403 Forbidden
+/// without altering the suggestion in PostgreSQL, `Person::assert_may_decide` must reject
+/// read-only credentials, and `authenticated_member_context` / approval routes must reject
+/// `is_sso_sign_in_awaited == true`.
+#[tokio::test]
+async fn unified_approval_rejects_read_only_credential_and_sso_awaited() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let fix = seed_runbook_fix(&h.pool, h.project, h.incident).await?;
+
+    // Register a ProjectOwner mcp:read delegation token (can_write = false).
+    h.auth.add_mcp_token(
+        "ro-approval-token",
+        McpDelegationClaims {
+            grant_id: Uuid::new_v4().to_string(),
+            client_id: "client-ro".to_string(),
+            client_name: "Read-Only MCP".to_string(),
+            user_id: h.owner.0.to_string(),
+            project_id: h.project.to_string(),
+            can_write: false,
+        },
+    );
+
+    // Read-only listing (pending + list) still succeeds.
+    let pending_resp = h
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/unified-approval/pending")
+                .header("tenantid", h.project.to_string())
+                .header("x-oneuptime-mcp-delegation", "ro-approval-token")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(pending_resp.status(), StatusCode::OK);
+
+    // Deciding (Approve or Dismiss) with a read-only credential MUST fail with 403 Forbidden.
+    for action in ["Approve", "Dismiss"] {
+        let body = json!({
+            "engine": "AutoRemediation",
+            "sourceRecordId": fix.to_string(),
+            "action": action,
+            "reason": "should be rejected",
+        });
+        let resp = h
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/unified-approval/decide")
+                    .header("tenantid", h.project.to_string())
+                    .header("content-type", "application/json")
+                    .header("x-oneuptime-mcp-delegation", "ro-approval-token")
+                    .body(Body::from(body.to_string()))?,
+            )
+            .await?;
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "read-only credential must be denied 403 on decide ({action})"
+        );
+    }
+    let status_after: String =
+        sqlx::query_scalar(r#"SELECT status FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#)
+            .bind(fix)
+            .fetch_one(&h.pool)
+            .await?;
+    assert_eq!(
+        status_after, "Suggested",
+        "read-only credential must leave suggestion unchanged"
+    );
+
+    // Direct defense-in-depth check on `Person::assert_may_decide`.
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(h.pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let mut ro_props =
+        InteractionProps::for_user(h.owner.0.to_string(), Some(h.project.to_string()));
+    ro_props.is_read_only_credential = true;
+    ro_props.user_tenant_access_permission.insert(
+        h.project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let person = Person {
+        service: &service,
+        props: &ro_props,
+    };
+    let direct_res = person
+        .assert_may_decide(Decision::Approve, h.project, fix, None)
+        .await;
+    assert!(
+        matches!(direct_res, Err(DbError::Forbidden(_))),
+        "Person::assert_may_decide must forbid read-only credentials: {direct_res:?}"
+    );
+
+    // `is_sso_sign_in_awaited == true` must be refused by `authenticated_member_context`.
+    let mut sso_props =
+        InteractionProps::for_user(h.owner.0.to_string(), Some(h.project.to_string()));
+    sso_props.user_tenant_access_permission.insert(
+        h.project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: true,
+        },
+    );
+    let sso_res = authenticated_member_context(&sso_props, Utc::now());
+    assert!(
+        sso_res.is_err(),
+        "authenticated_member_context must reject callers with is_sso_sign_in_awaited=true"
+    );
+
+    // And over HTTP when a project requires SSO and the caller has not completed SSO.
+    let sso_project = seed_project(&h.pool, false).await?;
+    h.auth.add_project(ProjectAuthState {
+        project_id: sso_project.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: true,
+    });
+    h.auth.set_user_tenant_permissions(
+        h.owner.0.to_string(),
+        sso_project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: true,
+        },
+        Vec::new(),
+    );
+    let sso_decide = h
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/unified-approval/decide")
+                .header("tenantid", sso_project.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {}", h.owner.1))
+                .body(Body::from(
+                    json!({
+                        "engine": "AutoRemediation",
+                        "sourceRecordId": fix.to_string(),
+                        "action": "Dismiss",
+                        "reason": "no sso"
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert!(
+        sso_decide.status().is_client_error(),
+        "SSO-awaited caller must be denied on unified-approval/decide: {}",
+        sso_decide.status()
+    );
     Ok(())
 }

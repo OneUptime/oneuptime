@@ -482,14 +482,23 @@ async fn project_eligibility(
         return Ok(Err(refusal));
     }
     // `isPlanSufficient`: the grant's own plan gate (`@TableBillingAccessControl`, create:
-    // Growth), asked by hand. A project whose plan cannot be read has not got this one; where
-    // billing is off there is no plan, and everything passes.
-    let Ok(Some(project)) = session.resolver.get_project(project_id).await else {
-        return Ok(Err(ProjectRefusal::Plan));
+    // Growth), asked by hand via `get_current_plan`. A project whose plan cannot be read
+    // (missing or unrecognized plan ID when billing is on) has not got this one; where billing
+    // is off (`Ok(None)`), everything passes unless the fallback resolver marks a project's plan
+    // insufficient or unpaid.
+    let plan_suffices = match session.resolver.get_current_plan(project_id).await {
+        Ok(Some(plan)) => !plan.is_subscription_unpaid && plan.plan.satisfies(PlanType::Growth),
+        Ok(None) => match session.resolver.get_project(project_id).await {
+            Ok(Some(project)) => {
+                !project.is_subscription_unpaid
+                    && project
+                        .current_plan
+                        .is_none_or(|plan| plan.satisfies(PlanType::Growth))
+            }
+            _ => false,
+        },
+        Err(_) => false,
     };
-    let plan_suffices = project
-        .current_plan
-        .is_none_or(|plan| !project.is_subscription_unpaid && plan.satisfies(PlanType::Growth));
     if !plan_suffices {
         return Ok(Err(ProjectRefusal::Plan));
     }

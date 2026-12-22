@@ -45,6 +45,7 @@ use crate::pipelines::{
     authenticate_user, authorize_resource_project, holds_any_permission, opt_str,
     require_authorized_project_id, AiState, PipelineAccess,
 };
+use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::store::{AiInsightHighlightRow, AiInsightRecord};
 use crate::AiError;
 
@@ -741,6 +742,9 @@ fn authorize_llm_connection_operator(
     };
     if props.user_type == UserType::Api || props.user_id.is_none() {
         return Err(AiError::Forbidden(NOT_A_PROJECT_MEMBER_MESSAGE.to_string()));
+    }
+    if props.is_read_only_credential {
+        return Err(AiError::Forbidden(READ_ONLY_CREDENTIAL_MESSAGE.to_string()));
     }
     let project_id = match (opt_str(body, "projectId"), props.normalized_tenant_id()) {
         (Some(body_project), Some(tenant)) if !body_project.eq_ignore_ascii_case(&tenant) => {

@@ -49,6 +49,7 @@ use crate::investigation_start::{
     InvestigationStarter, InvestigationToQueue,
 };
 use crate::pipelines::{authenticate_user, AiState};
+use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_queue::{
     DAILY_BUDGET_EXHAUSTED, INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING,
@@ -410,7 +411,11 @@ pub(crate) async fn viewer(
         (None, TenantCheck::Member) => return Err(bad_data(PROJECT_ID_REQUIRED_MESSAGE)),
         (None, _) => return Err(bad_data(TENANT_REQUIRED_MESSAGE)),
     };
-    if check != TenantCheck::Scoped && props.tenant_access(&tenant).is_none() {
+    if check != TenantCheck::Scoped
+        && props
+            .tenant_access(&tenant)
+            .is_none_or(|access| access.is_sso_sign_in_awaited)
+    {
         return Err(CardError::NotAuthorized(
             NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
         ));
@@ -1331,6 +1336,11 @@ pub async fn investigation_verdict(
                 USER_SESSION_REQUIRED_MESSAGE.to_string(),
             ))
         })?;
+    if props.is_read_only_credential {
+        return Err(CardError::Ai(AiError::Forbidden(
+            READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
+        )));
+    }
     let user_id = props
         .user_id
         .as_deref()

@@ -35,6 +35,7 @@ use uuid::Uuid;
 
 use crate::billing::{AiBilling, AutoRechargeState, BILLING_NOT_ENABLED_MESSAGE};
 use crate::daily_limits::to_iso_string;
+use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::store::{provider_for_project, selectable_providers, LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
 
@@ -422,6 +423,12 @@ async fn recharge(
     };
     if let Err(refused) = require_user_authentication(&props) {
         return refused;
+    }
+    if props.is_read_only_credential {
+        return send_error_response(
+            &DbError::Forbidden(READ_ONLY_CREDENTIAL_MESSAGE.to_string()),
+            &props,
+        );
     }
     let refuse =
         |message: &str| send_error_response(&DbError::BadData(message.to_string()), &props);

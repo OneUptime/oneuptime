@@ -28,6 +28,7 @@ use crate::governance::AI_DISABLED_MESSAGE;
 use crate::incidents_tool_reads::WHO_IS_TOLD;
 use crate::llm::is_js_white_space;
 use crate::pipelines::{AiState, SPOOFABLE_HEADERS};
+use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::setup_actions::runner::{
     is_run_outside_chat, run as run_setup_action_outside_chat, RunRefusal,
 };
@@ -68,6 +69,14 @@ pub(crate) const NEEDS_AI_SERVICE: &str =
 /// A bad request, in Node's words.
 fn bad(message: &str) -> DbError {
     DbError::BadData(message.to_string())
+}
+
+/// Refuses credentials issued for reading only (e.g. `mcp:read` OAuth delegation tokens).
+fn assert_writable_credential(props: &InteractionProps) -> Result<(), DbError> {
+    if props.is_read_only_credential {
+        return Err(DbError::Forbidden(READ_ONLY_CREDENTIAL_MESSAGE.to_string()));
+    }
+    Ok(())
 }
 
 /// What a turn needs from the server: Ask AI's rows, the project's AI service, the tools, and
@@ -304,6 +313,7 @@ async fn send(
     body: &Map<String, Value>,
 ) -> Result<Value, DbError> {
     let project_id = assert_authenticated_project_member(props)?;
+    assert_writable_credential(props)?;
     let user_id = caller_id(props)?;
     assert_ask_ai_is_on(state).await?;
 
@@ -558,6 +568,7 @@ async fn respond(
 ) -> Result<Value, DbError> {
     assert_ask_ai_is_on(state).await?;
     let project_id = assert_authenticated_project_member(props)?;
+    assert_writable_credential(props)?;
     let user_id = caller_id(props)?;
     if !is_truthy(body.get("conversationId")) || !is_truthy(body.get("assistantMessageId")) {
         return Err(bad("conversationId and assistantMessageId are required."));
@@ -646,6 +657,7 @@ pub(crate) async fn resume_from_inbox(
     (conversation_id, message_id): (Option<Uuid>, Uuid),
     decide: impl FnOnce(&[String]) -> Vec<super::actions::ActionDecision>,
 ) -> Result<(Uuid, Uuid, Uuid), DbError> {
+    assert_writable_credential(props)?;
     assert_ask_ai_is_on(state).await?;
     let store = store_of(state)?;
     let pin = pin_of(props, user_id);
@@ -748,6 +760,7 @@ async fn cancel(
 ) -> Result<Value, DbError> {
     assert_ask_ai_is_on(state).await?;
     let project_id = assert_authenticated_project_member(props)?;
+    assert_writable_credential(props)?;
     let user_id = caller_id(props)?;
     if !is_truthy(body.get("conversationId")) {
         return Err(bad("conversationId is required."));
@@ -779,6 +792,7 @@ async fn feedback(
 ) -> Result<Value, DbError> {
     assert_ask_ai_is_on(state).await?;
     let project_id = assert_authenticated_project_member(props)?;
+    assert_writable_credential(props)?;
     let user_id = caller_id(props)?;
     if !is_truthy(body.get("messageId")) {
         return Err(bad("messageId is required."));
@@ -836,6 +850,7 @@ async fn test_page(
 ) -> Result<Value, DbError> {
     assert_ask_ai_is_on(state).await?;
     let project_id = assert_authenticated_project_member(props)?;
+    assert_writable_credential(props)?;
     let user_id = caller_id(props)?;
     let Some(message_id) = body_id(body, "messageId") else {
         return Err(bad("A message id is required."));
@@ -907,6 +922,7 @@ async fn rename(
 ) -> Result<Value, DbError> {
     assert_ask_ai_is_on(state).await?;
     let project_id = assert_authenticated_project_member(props)?;
+    assert_writable_credential(props)?;
     let user_id = caller_id(props)?;
     let Some(conversation_id) = body_id(body, "conversationId") else {
         return Err(bad("A conversation id is required."));

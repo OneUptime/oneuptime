@@ -23,7 +23,7 @@ use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::memory::InMemoryProject;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus, ProjectAiRow, ProjectBillingDetails};
 use ou_ai::usage::AiUsage;
-use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_base_api::{InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use parking_lot::Mutex;
@@ -38,6 +38,7 @@ const MASTER_ADMIN: Uuid = Uuid::from_u128(0x7777_7777_7777_4777_8777_7777_7777_
 #[derive(Debug, Default)]
 struct Charger {
     refuse: Mutex<bool>,
+    charges: Mutex<usize>,
 }
 
 #[async_trait::async_trait]
@@ -56,6 +57,7 @@ impl AiCreditCharger for Charger {
     }
 
     async fn charge_customer(&self, _: &CustomerCharge) -> Result<(), ChargeError> {
+        *self.charges.lock() += 1;
         if *self.refuse.lock() {
             return Err(ChargeError::Refused("Declined".to_string()));
         }
@@ -899,5 +901,68 @@ async fn investigation_rules_old_route_is_gone() -> TestResult {
             json!({ "message": RETIRED_AI_INVESTIGATION_RULE_MESSAGE })
         );
     }
+    Ok(())
+}
+
+/// Regression test for `#16359` (`R2-T5-02`): a read-only credential (`mcp:read` OAuth delegation
+/// token with `ProjectOwner` permission) must be rejected with 403 Forbidden on `POST /ai/recharge`
+/// with zero Stripe charges, while read-only AI routes remain accessible.
+#[tokio::test]
+async fn read_only_credential_cannot_recharge_ai_credits() -> TestResult {
+    let app = app(Stores::memory(), true);
+    app.stores
+        .add_project(
+            PROJECT,
+            &InMemoryProject {
+                billing: ProjectBillingDetails {
+                    payment_provider_customer_id: Some("cus_read_only_guard".to_string()),
+                    ..ProjectBillingDetails::default()
+                },
+                ..InMemoryProject::default()
+            },
+        )
+        .await?;
+    let _ = app.member(USER, PROJECT, &["ProjectOwner"])?;
+    app.resolver.add_mcp_token(
+        "ro-recharge-delegation",
+        McpDelegationClaims {
+            grant_id: Uuid::new_v4().to_string(),
+            client_id: "client-ro".to_string(),
+            client_name: "Read-only MCP Client".to_string(),
+            user_id: USER.to_string(),
+            project_id: PROJECT.to_string(),
+            can_write: false,
+        },
+    );
+
+    let project_str = PROJECT.to_string();
+    let ro_headers = [
+        ("x-oneuptime-mcp-delegation", "ro-recharge-delegation"),
+        ("tenantid", project_str.as_str()),
+    ];
+    let (status, _, body) = app
+        .send_headers(
+            "POST",
+            "/ai/recharge",
+            &ro_headers,
+            Some(json!({ "amount": 500, "projectId": project_str })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        *app.charger.charges.lock(),
+        0,
+        "read-only credential must never trigger a Stripe charge"
+    );
+
+    // Read-only AI billing/provider endpoints stay readable with the same mcp:read token.
+    let (state_status, _, _) = app
+        .send_headers("GET", "/ai/auto-recharge-state", &ro_headers, None)
+        .await?;
+    assert_eq!(state_status, StatusCode::OK);
+    let (llms_status, _, _) = app
+        .send_headers("POST", "/llm-provider/global-llms", &ro_headers, None)
+        .await?;
+    assert_eq!(llms_status, StatusCode::OK);
     Ok(())
 }

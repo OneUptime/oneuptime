@@ -58,6 +58,11 @@ const LEFT: &str = "1a000000-0000-4000-8000-000000000009";
 const UNKNOWN_PLAN: &str = "1a000000-0000-4000-8000-00000000000a";
 /// A project the member is in that no longer exists: not listed.
 const VANISHED: &str = "1a000000-0000-4000-8000-00000000000b";
+/// A project that exists while billing is enabled, but whose `paymentProviderPlanId` is NULL
+/// or unrecognized (so `get_project` returns `current_plan: None` and `get_current_plan` fails).
+const MISSING_PLAN_ID: &str = "1a000000-0000-4000-8000-00000000000c";
+/// A project with an unrecognized plan ID AND an unpaid subscription while billing is enabled.
+const INVALID_PLAN_UNPAID: &str = "1a000000-0000-4000-8000-00000000000d";
 
 const SIGN_IN: &str = "Sign in to OneUptime to continue connecting your MCP client.";
 const ONLY_A_PERSON: &str = "Only a signed-in person can connect an MCP client.";
@@ -100,10 +105,23 @@ impl AuthResolver for Sessions {
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectAuthState>, DbError> {
         self.inner.get_project(project_id).await
     }
-    // The consent calls run `UserMiddleware` alone, never `CommonAPI`: no plan is asked of the
-    // caller's project there, so one that cannot be told refuses nothing.
-    async fn get_current_plan(&self, _project_id: &str) -> Result<Option<ProjectPlan>, DbError> {
-        Err(DbError::BadData("Plan ID is invalid".to_string()))
+    // Mirrors `PgAuthResolver::get_current_plan`: returns `Ok(None)` only when billing is off
+    // (`NO_BILLING`), `Ok(Some(plan))` when the project has a recognized plan, and `Err` when
+    // billing is enabled and the project is missing or its plan ID is missing/unrecognized.
+    async fn get_current_plan(&self, project_id: &str) -> Result<Option<ProjectPlan>, DbError> {
+        if project_id.eq_ignore_ascii_case(NO_BILLING) {
+            return Ok(None);
+        }
+        let Some(project) = self.inner.get_project(project_id).await? else {
+            return Err(DbError::BadData("Project not found".to_string()));
+        };
+        match project.current_plan {
+            Some(plan) => Ok(Some(ProjectPlan {
+                plan,
+                is_subscription_unpaid: project.is_subscription_unpaid,
+            })),
+            None => Err(DbError::BadData("Plan ID is invalid".to_string())),
+        }
     }
     async fn check_project_sso(
         &self,
@@ -313,6 +331,28 @@ fn harness_on(config: McpOAuthConfig) -> Harness {
         (LEFT, "ops", Some(project(LEFT)), None),
         // A project whose plan cannot be read has not got this one.
         (UNKNOWN_PLAN, "Missing", None, Some(member())),
+        // Projects that exist while billing is on, with NULL/unrecognized `paymentProviderPlanId`
+        // (`get_project` yields `current_plan: None`, `get_current_plan` returns `Err`).
+        (
+            MISSING_PLAN_ID,
+            "Mid Onboarding",
+            Some(ProjectAuthState {
+                current_plan: None,
+                is_subscription_unpaid: false,
+                ..project(MISSING_PLAN_ID)
+            }),
+            Some(member()),
+        ),
+        (
+            INVALID_PLAN_UNPAID,
+            "Mid Unpaid",
+            Some(ProjectAuthState {
+                current_plan: None,
+                is_subscription_unpaid: true,
+                ..project(INVALID_PLAN_UNPAID)
+            }),
+            Some(member()),
+        ),
     ] {
         directory.inner.insert(id, name);
         if let Some(auth) = auth {
@@ -337,6 +377,8 @@ fn harness_on(config: McpOAuthConfig) -> Harness {
                 LEFT,
                 UNKNOWN_PLAN,
                 VANISHED,
+                MISSING_PLAN_ID,
+                INVALID_PLAN_UNPAID,
             ]
             .map(String::from)
             .to_vec(),
@@ -1351,6 +1393,8 @@ async fn the_details_say_who_asks_for_what_and_where_it_can_be_granted() -> Test
                 listed(FREE_PLAN, "acme", Some("plan")),
                 listed(UNPAID, "Acme", Some("plan")),
                 listed(FORMER, "Former", Some("not-a-member")),
+                listed(MISSING_PLAN_ID, "Mid Onboarding", Some("plan")),
+                listed(INVALID_PLAN_UNPAID, "Mid Unpaid", Some("plan")),
                 listed(UNKNOWN_PLAN, "Missing", Some("plan")),
                 listed(LEFT, "ops", Some("not-a-member")),
                 listed(PROJECT_BLOCKED, "Ops", Some("project-blocked")),
@@ -1565,6 +1609,8 @@ async fn an_approval_is_refused_in_a_project_it_cannot_be_granted_in() -> TestRe
     for (project, status, message) in [
         (FREE_PLAN, StatusCode::PAYMENT_REQUIRED, plan),
         (UNPAID, StatusCode::PAYMENT_REQUIRED, plan),
+        (MISSING_PLAN_ID, StatusCode::PAYMENT_REQUIRED, plan),
+        (INVALID_PLAN_UNPAID, StatusCode::PAYMENT_REQUIRED, plan),
         (
             BLOCKS_MCP,
             StatusCode::UNPROCESSABLE_ENTITY,

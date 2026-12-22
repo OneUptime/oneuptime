@@ -3,6 +3,8 @@
 //! documentation / Dashboard navigation (`search_docs`, `read_docs`, `find_dashboard_page`)
 //! handlers on [`PgClickHouseToolExecutor`] (`#16084`).
 
+use super::action_tools::{format_db_error, pg_table};
+use super::pg_viewer_reads::{is_rbac_refusal, pg_str, pg_uuid};
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
 use crate::docs_tool_reads::{
@@ -11,7 +13,7 @@ use crate::docs_tool_reads::{
 };
 use chrono::{DateTime, Utc};
 use regex_automata::meta::Regex;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet, VecDeque};
 use uuid::Uuid;
@@ -606,11 +608,30 @@ impl PgClickHouseToolExecutor {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| format!("DataPipeline lookup failed: {e}"))?;
+        let readable_pipelines: Option<HashSet<Uuid>> =
+            if let Some((service, props)) = &self.viewer_resource_access {
+                let pipeline_ids: Vec<Uuid> = pipeline_rows
+                    .iter()
+                    .filter_map(|r| r.try_get::<Uuid, _>("pipelineId").ok())
+                    .collect();
+                Some(
+                    self.viewer_filter_readable_ids(service, props, "DataPipeline", &pipeline_ids)
+                        .await?,
+                )
+            } else {
+                None
+            };
         let mut writers_by_asset: HashMap<Uuid, Vec<Value>> = HashMap::new();
         for r in pipeline_rows {
             if let Ok(aid) = r.try_get::<Uuid, _>("assetId") {
+                let pipeline_id = r.try_get::<Uuid, _>("pipelineId").ok();
+                if let Some(allowed) = &readable_pipelines {
+                    if !pipeline_id.is_some_and(|id| allowed.contains(&id)) {
+                        continue;
+                    }
+                }
                 writers_by_asset.entry(aid).or_default().push(json!({
-                    "pipelineId": r.try_get::<Uuid, _>("pipelineId").map(|u| u.to_string()).unwrap_or_default(),
+                    "pipelineId": pipeline_id.map(|u| u.to_string()).unwrap_or_default(),
                     "jobName": r.try_get::<Option<String>, _>("jobName").ok().flatten(),
                     "jobNamespace": r.try_get::<Option<String>, _>("jobNamespace").ok().flatten(),
                     "lastRunState": r.try_get::<Option<String>, _>("lastRunState").ok().flatten(),
@@ -726,19 +747,29 @@ impl PgClickHouseToolExecutor {
             per_root.push((root, ups, downs));
         }
 
-        let needed_vec: Vec<Uuid> = all_needed_ids.into_iter().collect();
-        let hydrated_rows = sqlx::query(
-            r#"SELECT "_id", "assetKey", "name", "schemaName", "dataStoreName", "dataStoreKind",
-                      "isDropped", "droppedAt", "lastChangedAt", "lastCollectedAt", "lateAt",
-                      "updateIntervalInSeconds", "rowCount"
-               FROM "DataAsset"
-               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-        )
-        .bind(self.caller.project_id)
-        .bind(&needed_vec)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| format!("DataAsset lineage hydration failed: {e}"))?;
+        let mut needed_vec: Vec<Uuid> = all_needed_ids.into_iter().collect();
+        if let Some((service, props)) = &self.viewer_resource_access {
+            let readable = self
+                .viewer_filter_readable_ids(service, props, "DataAsset", &needed_vec)
+                .await?;
+            needed_vec.retain(|id| readable.contains(id));
+        }
+        let hydrated_rows = if needed_vec.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                r#"SELECT "_id", "assetKey", "name", "schemaName", "dataStoreName", "dataStoreKind",
+                          "isDropped", "droppedAt", "lastChangedAt", "lastCollectedAt", "lateAt",
+                          "updateIntervalInSeconds", "rowCount"
+                   FROM "DataAsset"
+                   WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+            )
+            .bind(self.caller.project_id)
+            .bind(&needed_vec)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("DataAsset lineage hydration failed: {e}"))?
+        };
         let by_id: HashMap<Uuid, AssetSummary> = hydrated_rows
             .iter()
             .map(asset_from_row)
@@ -804,16 +835,63 @@ impl PgClickHouseToolExecutor {
         ))
     }
 
-    /// Real `draft_data_security_rule` parsing plain English (or structured fields), validating
-    /// regexes, and previewing against live PostgreSQL `DataStore`, `Label`, `Team`, and `User`
-    /// rows scoped to `self.caller.project_id` (`#16084`).
-    pub(super) async fn tool_draft_data_security_rule(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let draft = parse_rule_draft_from_args(args)?;
+    async fn load_preview_data_stores(&self) -> Result<Vec<sqlx::postgres::PgRow>, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            let table = pg_table("DataStore")?;
+            let mut query = Map::new();
+            query.insert(
+                "projectId".to_string(),
+                json!(self.caller.project_id.to_string()),
+            );
+            query.insert("isArchived".to_string(), json!(false));
+            let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+            let sort = Map::from_iter([("name".to_string(), json!("ASC"))]);
+            let limit = u32::try_from(MAX_PREVIEW_STORES).unwrap_or(1000);
+            let allowed_ids: Vec<Uuid> = match service
+                .find_by(
+                    table,
+                    query,
+                    Some(&select),
+                    Some(&sort),
+                    0,
+                    limit,
+                    props,
+                    false,
+                )
+                .await
+            {
+                Ok(found) => found
+                    .rows
+                    .iter()
+                    .filter_map(|row| pg_uuid(row, "_id"))
+                    .collect(),
+                Err(err) if is_rbac_refusal(&err) => return Ok(Vec::new()),
+                Err(err) => {
+                    return Err(format_db_error(
+                        "draft_data_security_rule store preview",
+                        err,
+                    ))
+                }
+            };
+            if allowed_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            return sqlx::query(
+                r#"SELECT "_id", "name", "description", "kind", "region", "sensitivity",
+                          "sensitivityOverride", "dataCategories", "subjectCountries",
+                          "cloudTags", "posture"
+                   FROM "DataStore"
+                   WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL AND "isArchived" = FALSE
+                   ORDER BY "name" ASC"#,
+            )
+            .bind(self.caller.project_id)
+            .bind(&allowed_ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("draft_data_security_rule store preview failed: {e}"));
+        }
 
-        let store_rows = sqlx::query(
+        sqlx::query(
             r#"SELECT "_id", "name", "description", "kind", "region", "sensitivity",
                       "sensitivityOverride", "dataCategories", "subjectCountries",
                       "cloudTags", "posture"
@@ -826,7 +904,145 @@ impl PgClickHouseToolExecutor {
         .bind(MAX_PREVIEW_STORES)
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| format!("draft_data_security_rule store preview failed: {e}"))?;
+        .map_err(|e| format!("draft_data_security_rule store preview failed: {e}"))
+    }
+
+    async fn load_preview_label_names(&self) -> Result<Vec<String>, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            let table = pg_table("Label")?;
+            let query = Map::from_iter([(
+                "projectId".to_string(),
+                json!(self.caller.project_id.to_string()),
+            )]);
+            let select = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("name".to_string(), Value::Bool(true)),
+            ]);
+            return match service
+                .find_by(table, query, Some(&select), None, 0, 500, props, false)
+                .await
+            {
+                Ok(found) => Ok(found
+                    .rows
+                    .iter()
+                    .filter_map(|row| pg_str(row, "name"))
+                    .collect()),
+                Err(err) if is_rbac_refusal(&err) => Ok(Vec::new()),
+                Err(err) => Err(format_db_error(
+                    "draft_data_security_rule label lookup",
+                    err,
+                )),
+            };
+        }
+        sqlx::query_scalar(
+            r#"SELECT "name" FROM "Label" WHERE "projectId" = $1 AND "deletedAt" IS NULL LIMIT 500"#,
+        )
+        .bind(self.caller.project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| format!("draft_data_security_rule label lookup failed: {e}"))
+    }
+
+    async fn load_preview_team_names(&self) -> Result<Vec<String>, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            let table = pg_table("Team")?;
+            let query = Map::from_iter([(
+                "projectId".to_string(),
+                json!(self.caller.project_id.to_string()),
+            )]);
+            let select = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("name".to_string(), Value::Bool(true)),
+            ]);
+            return match service
+                .find_by(table, query, Some(&select), None, 0, 500, props, false)
+                .await
+            {
+                Ok(found) => Ok(found
+                    .rows
+                    .iter()
+                    .filter_map(|row| pg_str(row, "name"))
+                    .collect()),
+                Err(err) if is_rbac_refusal(&err) => Ok(Vec::new()),
+                Err(err) => Err(format_db_error("draft_data_security_rule team lookup", err)),
+            };
+        }
+        sqlx::query_scalar(
+            r#"SELECT "name" FROM "Team" WHERE "projectId" = $1 AND "deletedAt" IS NULL LIMIT 500"#,
+        )
+        .bind(self.caller.project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| format!("draft_data_security_rule team lookup failed: {e}"))
+    }
+
+    async fn load_preview_member_names(&self) -> Result<Vec<(Option<String>, String)>, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            let table = pg_table("TeamMember")?;
+            let mut query = Map::new();
+            query.insert(
+                "projectId".to_string(),
+                json!(self.caller.project_id.to_string()),
+            );
+            query.insert("hasAcceptedInvitation".to_string(), json!(true));
+            let select = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("userId".to_string(), Value::Bool(true)),
+            ]);
+            let user_ids: Vec<Uuid> = match service
+                .find_by(table, query, Some(&select), None, 0, 1000, props, false)
+                .await
+            {
+                Ok(found) => {
+                    let unique: HashSet<Uuid> = found
+                        .rows
+                        .iter()
+                        .filter_map(|row| pg_uuid(row, "userId"))
+                        .collect();
+                    unique.into_iter().collect()
+                }
+                Err(err) if is_rbac_refusal(&err) => return Ok(Vec::new()),
+                Err(err) => {
+                    return Err(format_db_error(
+                        "draft_data_security_rule member lookup",
+                        err,
+                    ))
+                }
+            };
+            if user_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            return sqlx::query_as(
+                r#"SELECT "name", "email"
+                   FROM "User"
+                   WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+            )
+            .bind(&user_ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("draft_data_security_rule member lookup failed: {e}"));
+        }
+        sqlx::query_as(
+            r#"SELECT DISTINCT u."name", u."email"
+               FROM "TeamMember" tm
+               INNER JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
+               WHERE tm."projectId" = $1 AND tm."deletedAt" IS NULL AND tm."hasAcceptedInvitation" = TRUE"#,
+        )
+        .bind(self.caller.project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| format!("draft_data_security_rule member lookup failed: {e}"))
+    }
+
+    /// Real `draft_data_security_rule` parsing plain English (or structured fields), validating
+    /// regexes, and previewing against live PostgreSQL `DataStore`, `Label`, `Team`, and `User`
+    /// rows scoped to `self.caller.project_id` and `self.viewer_resource_access` (`#16084`, `#16360`).
+    pub(super) async fn tool_draft_data_security_rule(
+        &self,
+        args: &Value,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let draft = parse_rule_draft_from_args(args)?;
+        let store_rows = self.load_preview_data_stores().await?;
 
         let name_re = draft
             .name_regex_pattern
@@ -943,17 +1159,12 @@ impl PgClickHouseToolExecutor {
             }
         }
 
-        // Resolve named labels/owners against the project so callers immediately see notFound items.
+        // Resolve named labels/owners against the project (viewer-scoped when running for a viewer)
+        // so callers immediately see notFound items without leaking unreadable labels/teams/users.
         let mut not_found = Vec::new();
         let mut resolved_labels = Vec::new();
         if !draft.labels_to_add.is_empty() || !draft.match_labels.is_empty() {
-            let label_names: Vec<String> = sqlx::query_scalar(
-                r#"SELECT "name" FROM "Label" WHERE "projectId" = $1 AND "deletedAt" IS NULL LIMIT 500"#,
-            )
-            .bind(self.caller.project_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| format!("draft_data_security_rule label lookup failed: {e}"))?;
+            let label_names = self.load_preview_label_names().await?;
             for wanted in draft.match_labels.iter().chain(draft.labels_to_add.iter()) {
                 if let Some(found) = label_names
                     .iter()
@@ -969,23 +1180,8 @@ impl PgClickHouseToolExecutor {
         }
         let mut resolved_owners = Vec::new();
         if !draft.owners.is_empty() {
-            let team_names: Vec<String> = sqlx::query_scalar(
-                r#"SELECT "name" FROM "Team" WHERE "projectId" = $1 AND "deletedAt" IS NULL LIMIT 500"#,
-            )
-            .bind(self.caller.project_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| format!("draft_data_security_rule team lookup failed: {e}"))?;
-            let member_names: Vec<(Option<String>, String)> = sqlx::query_as(
-                r#"SELECT DISTINCT u."name", u."email"
-                   FROM "TeamMember" tm
-                   INNER JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-                   WHERE tm."projectId" = $1 AND tm."deletedAt" IS NULL AND tm."hasAcceptedInvitation" = TRUE"#,
-            )
-            .bind(self.caller.project_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| format!("draft_data_security_rule member lookup failed: {e}"))?;
+            let team_names = self.load_preview_team_names().await?;
+            let member_names = self.load_preview_member_names().await?;
 
             for wanted in &draft.owners {
                 let team_hit = team_names
