@@ -16,6 +16,7 @@ use ou_db_pg::{
     InteractionProps, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission, UserType,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::types::WorkflowRunAs;
@@ -104,6 +105,27 @@ pub enum RunAsKind {
     CustomRole,
 }
 
+/// What a workflow step ran as, and with whose permissions, for audit attribution
+/// (Node's `WorkflowRunAsAudit`, #9766).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAsAudit {
+    /// `"Default"`, `"ProjectOwner"`, or `"CustomRole"`.
+    pub run_as: String,
+    /// Custom role name when `run_as == "CustomRole"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_role_name: Option<String>,
+    /// User UUID who granted the raised run-as setting (omitted when granted by an API key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_by_user_id: Option<String>,
+    /// API key UUID that granted the raised run-as setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_by_api_key_id: Option<String>,
+    /// Display name of the user or API key that granted the raised run-as setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_by_name: Option<String>,
+}
+
 /// What a run acts with, its giver checked when it started (`WorkflowRunAsGrant`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunAsGrant {
@@ -127,6 +149,40 @@ impl RunAsGrant {
     /// Whether it is more than the default (`WorkflowPrincipal.isRaised`).
     pub fn is_raised(&self) -> bool {
         self.run_as != RunAsKind::Default
+    }
+
+    /// What a step running with this grant ran as, for audit attribution
+    /// (Node's `WorkflowPrincipal.getRunAsAudit`, #9766).
+    pub fn audit(&self) -> RunAsAudit {
+        if !self.is_raised() {
+            return RunAsAudit {
+                run_as: "Default".to_string(),
+                ..RunAsAudit::default()
+            };
+        }
+        let run_as = match self.run_as {
+            RunAsKind::ProjectOwner => "ProjectOwner",
+            RunAsKind::CustomRole => "CustomRole",
+            RunAsKind::Default => "Default",
+        };
+        let custom_role_name = (self.run_as == RunAsKind::CustomRole)
+            .then(|| self.custom_role_name.clone())
+            .flatten()
+            .filter(|name| !name.is_empty());
+        let (given_by_api_key_id, given_by_user_id) = match &self.given_by_api_key_id {
+            Some(id) if !id.is_empty() => (Some(id.clone()), None),
+            _ => (
+                None,
+                self.given_by_user_id.clone().filter(|id| !id.is_empty()),
+            ),
+        };
+        RunAsAudit {
+            run_as: run_as.to_string(),
+            custom_role_name,
+            given_by_user_id,
+            given_by_api_key_id,
+            given_by_name: self.given_by_name.clone().filter(|name| !name.is_empty()),
+        }
     }
 
     /// The rows it adds to a member's (`getRunAsRows`).
@@ -183,6 +239,9 @@ pub struct RunPrincipal {
     pub run_as: WorkflowRunAs,
     /// What the run was resolved to act with when it started.
     pub grant: Option<RunAsGrant>,
+    /// Audit metadata capturing what the run acted as and who granted raised permissions
+    /// (Node's `WorkflowPrincipal.getRunAsAudit`, #9766).
+    pub run_as_audit: Option<RunAsAudit>,
     /// The project's plan, when billing is on.
     pub plan: Option<PlanType>,
     /// Whether the project's subscription is unpaid.
@@ -190,6 +249,20 @@ pub struct RunPrincipal {
 }
 
 impl RunPrincipal {
+    /// What this run acted as, and with whose permissions, for audit attribution
+    /// (Node's `WorkflowPrincipal.getRunAsAudit`).
+    pub fn run_as_audit(&self) -> RunAsAudit {
+        if let Some(audit) = &self.run_as_audit {
+            return audit.clone();
+        }
+        self.grant
+            .as_ref()
+            .map(RunAsGrant::audit)
+            .unwrap_or_else(|| RunAsAudit {
+                run_as: "Default".to_string(),
+                ..RunAsAudit::default()
+            })
+    }
     /// What the run acts with: the grant resolved when it started, or the default for a
     /// workflow that runs with it. A workflow given more whose run's grant was not resolved
     /// acts with nothing: it is refused why.

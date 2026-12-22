@@ -19,13 +19,13 @@
 //! gave it; a dry run is kept as any other run (the table has no column for it); and a step
 //! trace Node wrote in a shape this crate does not read is read as none.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_base_api::AuthResolver;
+use ou_base_api::{AuthResolver, ProjectPlan, SubscriptionPlan};
 use ou_db_pg::{find_table, DbError, FindBy, InteractionProps, PgRow, PgService, PlanType};
 use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
@@ -141,6 +141,13 @@ const INCOMING_EMAIL_KEY: KeyColumn = KeyColumn {
     is_object_id: true,
 };
 
+/// How long a project's resolved billing plan stays cached in `PgWorkflowStore` when no
+/// `AuthResolver` is attached (matching Node's 60-second `ProjectService.getCurrentPlan` cache).
+const PROJECT_PLAN_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// `ProjectBillingRefusals.noPlanYet`.
+const NO_PLAN_YET_MESSAGE: &str = "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.";
+
 /// [`WorkflowStore`] on Node's tables (see the module).
 #[derive(Clone)]
 pub struct PgWorkflowStore {
@@ -149,8 +156,13 @@ pub struct PgWorkflowStore {
     secrets: Vec<String>,
     /// Whether every key kept as written is protected, and when that was found.
     protection: Arc<Mutex<Option<(bool, Instant)>>>,
-    /// Optional auth/plan resolver used by `check_plan_refusal` (`QueueWorkflow.checkPlan`).
+    /// Optional auth/plan resolver used by `check_plan_refusal` and `resolve_project_plan`.
     auth_resolver: Option<Arc<dyn AuthResolver>>,
+    /// Explicit subscription plans mapping `paymentProviderPlanId` -> `PlanType` when billing
+    /// is enabled without an attached `AuthResolver` (falls back to `SUBSCRIPTION_PLAN_*` env).
+    subscription_plans: Option<Vec<SubscriptionPlan>>,
+    /// 60-second cache of valid project plans when resolving directly from PostgreSQL.
+    plan_cache: Arc<Mutex<HashMap<String, (ProjectPlan, Instant)>>>,
     /// Optional 30-day workflow quota cache (`WORKFLOW_QUOTA_CACHE_TTL_SECONDS`, `#14693`).
     quota_cache: Option<WorkflowQuotaCache>,
 }
@@ -179,13 +191,23 @@ impl PgWorkflowStore {
             secrets,
             protection: Arc::new(Mutex::new(None)),
             auth_resolver: None,
+            subscription_plans: None,
+            plan_cache: Arc::new(Mutex::new(HashMap::new())),
             quota_cache: None,
         }
     }
 
-    /// Attaches an [`AuthResolver`] so `check_plan_refusal` enforces project plan run limits.
+    /// Attaches an [`AuthResolver`] so `check_plan_refusal` and `resolve_project_plan` use its
+    /// project plan lookup.
     pub fn with_auth_resolver(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
         self.auth_resolver = Some(resolver);
+        self
+    }
+
+    /// Attaches explicit `SUBSCRIPTION_PLAN_*` definitions for direct PostgreSQL plan resolution
+    /// when billing is enabled without an attached [`AuthResolver`].
+    pub fn with_subscription_plans(mut self, plans: Vec<SubscriptionPlan>) -> Self {
+        self.subscription_plans = Some(plans);
         self
     }
 
@@ -769,14 +791,7 @@ impl WorkflowStore for PgWorkflowStore {
     }
 
     async fn check_plan_refusal(&self, project_id: &str) -> Result<Option<String>, WorkflowError> {
-        let Some(ref resolver) = self.auth_resolver else {
-            return Ok(None);
-        };
-        let Some(plan) = resolver
-            .get_current_plan(project_id)
-            .await
-            .map_err(stored)?
-        else {
+        let Some(plan) = self.resolve_project_plan(project_id).await? else {
             return Ok(None);
         };
         if plan.is_subscription_unpaid {
@@ -804,6 +819,70 @@ impl WorkflowStore for PgWorkflowStore {
                 "Workflow cannot run because it already ran {ran} in the last 30 days. Your current plan limit is {allowed}"
             )
         }))
+    }
+
+    async fn resolve_project_plan(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectPlan>, WorkflowError> {
+        if let Some(ref resolver) = self.auth_resolver {
+            return resolver.get_current_plan(project_id).await.map_err(stored);
+        }
+        if !self.service.rbac().is_billing_enabled {
+            return Ok(None);
+        }
+        let cache_key = project_id.to_lowercase();
+        let now = Instant::now();
+        if let Some((cached, checked_at)) = self.plan_cache.lock().get(&cache_key).copied() {
+            if now.saturating_duration_since(checked_at) < PROJECT_PLAN_CACHE_TTL {
+                return Ok(Some(cached));
+            }
+        }
+        let Ok(id) = Uuid::parse_str(project_id) else {
+            return Err(WorkflowError::BadData(format!(
+                "Project {project_id} is not on this server any more, so nothing was changed or charged."
+            )));
+        };
+        let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "paymentProviderPlanId", "paymentProviderSubscriptionStatus",
+                      "paymentProviderMeteredSubscriptionStatus"
+               FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(stored)?;
+        let Some((plan_id, sub_status, metered_status)) = row else {
+            return Err(WorkflowError::BadData(format!(
+                "Project {project_id} is not on this server any more, so nothing was changed or charged."
+            )));
+        };
+        let plan_id = plan_id.unwrap_or_default();
+        if plan_id.is_empty() {
+            return Err(WorkflowError::BadData(NO_PLAN_YET_MESSAGE.to_string()));
+        }
+        let env_plans;
+        let plans: &[SubscriptionPlan] = match &self.subscription_plans {
+            Some(configured) => configured.as_slice(),
+            None => {
+                env_plans = SubscriptionPlan::from_env(std::env::vars());
+                env_plans.as_slice()
+            }
+        };
+        let plan = plans
+            .iter()
+            .find(|p| p.monthly_plan_id == plan_id || p.yearly_plan_id == plan_id)
+            .and_then(|p| PlanType::parse(&p.name))
+            .ok_or_else(|| WorkflowError::BadData("Plan ID is invalid".to_string()))?;
+        let is_subscription_unpaid = !is_subscription_active(sub_status.as_deref())
+            || !is_subscription_active(metered_status.as_deref());
+        let resolved = ProjectPlan {
+            plan,
+            is_subscription_unpaid,
+        };
+        self.plan_cache.lock().insert(cache_key, (resolved, now));
+        Ok(Some(resolved))
     }
 
     async fn increment_monthly_workflow_run_count(&self, project_id: &str) {
@@ -994,6 +1073,14 @@ fn props_holding_only(
 /// A store failure, as the engine reports one.
 fn stored(error: impl std::fmt::Display) -> WorkflowError {
     WorkflowError::Internal(error.to_string())
+}
+
+/// `SubscriptionStatusUtil.isSubscriptionActive`: no status, or one Stripe still collects on.
+fn is_subscription_active(status: Option<&str>) -> bool {
+    match status {
+        None | Some("") => true,
+        Some(status) => matches!(status, "active" | "trialing" | "past_due"),
+    }
 }
 
 /// A refused read as the route answers it: a permission the caller lacks, a query the server
