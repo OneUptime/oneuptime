@@ -428,6 +428,19 @@ pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
         user_id: &str,
     ) -> Result<(), DomainError>;
 
+    /// Notifies `target_user_id` by email that an administrator (`actor_user_id`) changed
+    /// their on-call notification rules (`UserNotificationRuleAdminService.recordAdminRuleChange`,
+    /// `#16605`).
+    async fn dispatch_admin_notification_rule_change(
+        &self,
+        _project_id: &str,
+        _actor_user_id: &str,
+        _target_user_id: &str,
+        _action: &str,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
     /// Refreshes an external holiday calendar link and returns parsed holidays + HTTP status.
     async fn refresh_holiday_calendar(
         &self,
@@ -643,6 +656,22 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
             project_id: project_id.to_lowercase(),
             target_id: lower,
             message: "Please complete your on-call notification setup.".to_string(),
+        });
+        Ok(())
+    }
+
+    async fn dispatch_admin_notification_rule_change(
+        &self,
+        project_id: &str,
+        actor_user_id: &str,
+        target_user_id: &str,
+        action: &str,
+    ) -> Result<(), DomainError> {
+        self.sent.write().push(DispatchedNotification {
+            kind: "adminRuleChange".to_string(),
+            project_id: project_id.to_lowercase(),
+            target_id: target_user_id.to_lowercase(),
+            message: format!("actor={actor_user_id} action={action}"),
         });
         Ok(())
     }

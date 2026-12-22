@@ -18,7 +18,10 @@ use std::collections::HashSet;
 fn data_of(value: &Value) -> &Value {
     match value.get("_type") {
         Some(_) => value.get("value").unwrap_or(&Value::Null),
-        None => value,
+        None => value
+            .get("value")
+            .filter(|inner| inner.is_object())
+            .unwrap_or(value),
     }
 }
 
@@ -98,6 +101,10 @@ impl Template {
 /// One criteria of a monitor, as a resolve reads it (`MonitorCriteriaInstance.data`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MonitorCriteria {
+    /// Its criteria id (`data.id`).
+    pub id: String,
+    /// Its criteria name (`data.name`).
+    pub name: String,
     /// The step it is checked in; `""` for a step without an id.
     pub monitor_step_id: String,
     /// Switched off: it tells nobody.
@@ -134,9 +141,10 @@ pub fn monitor_criteria(monitor_steps: Option<&Value>) -> Vec<MonitorCriteria> {
                 continue;
             }
             let id = text_of(data.get("id")).unwrap_or_default();
-            if !id.is_empty() && !seen.insert(id) {
+            if !id.is_empty() && !seen.insert(id.clone()) {
                 continue;
             }
+            let name = text_of(data.get("name")).unwrap_or_default();
             let opens = |flag: &str, list: &str, severity_key: &str| -> Vec<Template> {
                 if data.get(flag) != Some(&Value::Bool(true)) {
                     return Vec::new();
@@ -150,6 +158,8 @@ pub fn monitor_criteria(monitor_steps: Option<&Value>) -> Vec<MonitorCriteria> {
             };
             let changes_status = data.get("changeMonitorStatus") == Some(&Value::Bool(true));
             items.push(MonitorCriteria {
+                id,
+                name,
                 monitor_step_id: monitor_step_id.clone(),
                 is_disabled: data.get("isEnabled") == Some(&Value::Bool(false)),
                 monitor_status_id: changes_status

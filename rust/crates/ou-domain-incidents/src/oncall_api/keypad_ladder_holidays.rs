@@ -230,7 +230,7 @@ pub(super) async fn paging_ladder_apply_default(
     body: Option<Json<ApplyDefaultLadderRequest>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
+    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
     if !holds_any_permission(&props, &project_id, PAGING_LADDER_ADMIN_PERMS) {
         return Err(DomainError::NotAuthorized(
@@ -426,6 +426,27 @@ pub(super) async fn paging_ladder_apply_default(
                 workflow_name: None,
             })
             .await;
+        if uid != caller_id && save_res.changed_rule_count() > 0 {
+            let action = if save_res.created_count > 0 && save_res.deleted_count == 0 {
+                "Create"
+            } else if save_res.deleted_count > 0 && save_res.created_count == 0 {
+                "Delete"
+            } else {
+                "Update"
+            };
+            if let Err(err) = state
+                .notification_dispatcher
+                .dispatch_admin_notification_rule_change(&project_id, &caller_id, &uid, action)
+                .await
+            {
+                tracing::warn!(
+                    error = %err,
+                    project_id = %project_id,
+                    target_user_id = %uid,
+                    "could not send admin default-ladder change notification email"
+                );
+            }
+        }
 
         let mut sentences =
             vec!["Applied the default ladder to their rules for every severity.".to_string()];
@@ -486,12 +507,22 @@ pub(super) async fn paging_ladder_apply(
         )?,
         None => caller_id.clone(),
     };
-    if target_uid != caller_id
-        && !holds_any_permission(&props, &project_id, PAGING_LADDER_ADMIN_PERMS)
-    {
-        return Err(DomainError::NotAuthorized(
-            PAGING_LADDER_NOT_ALLOWED.to_string(),
-        ));
+    if target_uid != caller_id {
+        if !holds_any_permission(&props, &project_id, PAGING_LADDER_ADMIN_PERMS) {
+            return Err(DomainError::NotAuthorized(
+                PAGING_LADDER_NOT_ALLOWED.to_string(),
+            ));
+        }
+        // R1: target user must be a member of this project (`UserNotificationRuleAdminService`).
+        let members = state
+            .oncall_store
+            .find_project_member_ids(&project_id, std::slice::from_ref(&target_uid))
+            .await?;
+        if !members.contains(&target_uid.to_lowercase()) {
+            return Err(DomainError::BadData(format!(
+                "Cannot create a notification rule for user {target_uid} because they are not a member of this project."
+            )));
+        }
     }
 
     let mut save_steps: Vec<PagingLadderSaveStep> = Vec::with_capacity(body.steps.len());
@@ -590,6 +621,28 @@ pub(super) async fn paging_ladder_apply(
             workflow_name: None,
         })
         .await;
+    // R6: send a single summary email notice when an admin updates another member's ladder (#16605).
+    if target_uid != caller_id && save_res.changed_rule_count() > 0 {
+        let action = if save_res.created_count > 0 && save_res.deleted_count == 0 {
+            "Create"
+        } else if save_res.deleted_count > 0 && save_res.created_count == 0 {
+            "Delete"
+        } else {
+            "Update"
+        };
+        if let Err(err) = state
+            .notification_dispatcher
+            .dispatch_admin_notification_rule_change(&project_id, &caller_id, &target_uid, action)
+            .await
+        {
+            tracing::warn!(
+                error = %err,
+                project_id = %project_id,
+                target_user_id = %target_uid,
+                "could not send admin paging ladder change notification email"
+            );
+        }
+    }
     let plain_steps: Vec<PagingLadderStep> = save_steps
         .iter()
         .map(PagingLadderSaveStep::to_plain)

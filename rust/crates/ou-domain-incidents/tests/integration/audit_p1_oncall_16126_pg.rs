@@ -28,6 +28,7 @@ use ou_cache::{
     AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend, ValkeyCacheBackend,
 };
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{
     find_table, CreateBy, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
@@ -2732,5 +2733,878 @@ async fn r3_t7_03_incidents_api_enforces_per_record_label_rbac_and_unpaid_lockou
     )
     .await?;
     assert_eq!(st_unpaid, StatusCode::UNPROCESSABLE_ENTITY, "{unpaid_body}");
+    Ok(())
+}
+
+#[derive(Debug)]
+struct TestAllEnterpriseFeatures;
+
+impl EnterpriseFeatures for TestAllEnterpriseFeatures {
+    fn is_feature_active(&self, _feature: &str) -> bool {
+        true
+    }
+
+    fn is_enterprise_edition(&self) -> bool {
+        true
+    }
+}
+
+/// Regression test for `#16605` (`R3-T7-08`):
+/// - `POST /paging-ladder/apply` validates target `ProjectMembership` before writing rules.
+/// - Explicit `methodId` targeting an unverified, another user's, nonexistent, or disabled-feature
+///   method returns `400 BadData` BEFORE any `DELETE`, preserving existing `UserNotificationRule`s.
+/// - Honors `GlobalConfig.allowUnverifiedAdminPhoneNotifications` + `isAddedByAdmin` for
+///   `UserSMS` / `UserCall`, and honors `enterprise_features` (`custom_channels_are_active`) for
+///   `CustomNotificationChannel`.
+/// - Dispatches a single `"adminRuleChange"` summary email notice when an admin updates another
+///   member's paging ladder.
+#[tokio::test]
+async fn r3_t7_08_paging_ladder_membership_usable_methods_unverified_admin_phone_and_notice_pg(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let other_project_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let other_team_id = Uuid::new_v4();
+    let admin_id = Uuid::new_v4();
+    let member_id = Uuid::new_v4();
+    let outsider_id = Uuid::new_v4();
+    let inc_sev_id = Uuid::new_v4();
+    let alert_sev_id = Uuid::new_v4();
+
+    seed_project_and_users(
+        &pool,
+        project_id,
+        &[
+            (admin_id, "Admin Alice", "admin@ladder.example"),
+            (member_id, "Member Bob", "bob@ladder.example"),
+        ],
+        team_id,
+    )
+    .await?;
+    seed_project_and_users(
+        &pool,
+        other_project_id,
+        &[(outsider_id, "Outsider Eve", "eve@other.example")],
+        other_team_id,
+    )
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'SEV1', $3, '#dc2626', 1)"#,
+    )
+    .bind(inc_sev_id)
+    .bind(project_id)
+    .bind(format!("sev1-{}", inc_sev_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', $3, '#dc2626', 1)"#,
+    )
+    .bind(alert_sev_id)
+    .bind(project_id)
+    .bind(format!("asev1-{}", alert_sev_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // Seed notification methods for member + one verified SMS owned by admin.
+    let member_email_id = Uuid::new_v4();
+    let member_unverified_self_sms = Uuid::new_v4();
+    let member_admin_added_sms = Uuid::new_v4();
+    let member_admin_added_call = Uuid::new_v4();
+    let admin_verified_sms = Uuid::new_v4();
+    let custom_channel_id = Uuid::new_v4();
+    let existing_rule_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", "version", "projectId", "userId", "email", "isVerified", "verificationCode")
+           VALUES ($1, 1, $2, $3, 'bob@ladder.example', TRUE, '000000')"#,
+    )
+    .bind(member_email_id)
+    .bind(project_id)
+    .bind(member_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserSMS" ("_id", "version", "projectId", "userId", "phone", "isVerified", "verificationCode", "isAddedByAdmin")
+           VALUES
+             ($1, 1, $4, $5, '+15550001111', FALSE, '111111', FALSE),
+             ($2, 1, $4, $5, '+15550002222', FALSE, '222222', TRUE),
+             ($3, 1, $4, $6, '+15550003333', TRUE,  '333333', FALSE)"#,
+    )
+    .bind(member_unverified_self_sms)
+    .bind(member_admin_added_sms)
+    .bind(admin_verified_sms)
+    .bind(project_id)
+    .bind(member_id)
+    .bind(admin_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserCall" ("_id", "version", "projectId", "userId", "phone", "isVerified", "verificationCode", "isAddedByAdmin")
+           VALUES ($1, 1, $2, $3, '+15550004444', FALSE, '444444', TRUE)"#,
+    )
+    .bind(member_admin_added_call)
+    .bind(project_id)
+    .bind(member_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel" ("_id", "version", "name", "secret", "isEnabled", "pageEveryoneByDefault", "transport", "mqttRetain")
+           VALUES ($1, 1, 'Pager Bridge', 'chan-secret', TRUE, FALSE, 'Webhook', FALSE)"#,
+    )
+    .bind(custom_channel_id)
+    .execute(&pool)
+    .await?;
+    // Existing rule on member that MUST survive every rejected apply.
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationRule" ("_id", "version", "projectId", "userId", "ruleType", "incidentSeverityId", "userEmailId", "notifyAfterMinutes")
+           VALUES ($1, 1, $2, $3, 'When incident on-call policy is executed', $4, $5, 0)"#,
+    )
+    .bind(existing_rule_id)
+    .bind(project_id)
+    .bind(member_id)
+    .bind(inc_sev_id)
+    .bind(member_email_id)
+    .execute(&pool)
+    .await?;
+
+    // Start with GlobalConfig.allowUnverifiedAdminPhoneNotifications = FALSE.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "allowUnverifiedAdminPhoneNotifications", "createdAt", "updatedAt")
+           VALUES ($1, 1, FALSE, NOW(), NOW())
+           ON CONFLICT ("_id") DO UPDATE SET
+               "allowUnverifiedAdminPhoneNotifications" = FALSE,
+               "deletedAt" = NULL"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let admin_jwt = sign_member_jwt(
+        &resolver,
+        project_id,
+        admin_id,
+        vec![
+            UserPermission::allow("ProjectOwner"),
+            UserPermission::allow("ProjectAdmin"),
+            UserPermission::allow("ProjectUser"),
+        ],
+        vec![team_id.to_string()],
+    )?;
+
+    let dispatcher = Arc::new(RecordingNotificationDispatcher::default());
+    let community_state = IncidentsDomainState::new(
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
+        Arc::new(UnconfiguredAiDraftProvider),
+        Arc::new(UnconfiguredTranscriptProvider),
+        Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
+        SECRET.to_string(),
+        Arc::new(ManualClock::new(Utc::now())),
+        IncidentsSharedParts::in_process(),
+    );
+    let community_app = build_router(community_state);
+
+    let count_member_rules = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                r#"SELECT COUNT(*) FROM "UserNotificationRule"
+                   WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .bind(member_id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+
+    // 1. Non-member target user refused with 400 before any DB write.
+    let (st_non_member, body_non_member) = send_router_json(
+        &community_app,
+        Method::POST,
+        "/paging-ladder/apply",
+        &admin_jwt,
+        project_id,
+        Some(json!({
+            "userId": outsider_id.to_string(),
+            "steps": [{ "notifyAfterMinutes": 0, "methodType": "Email", "methodId": null }]
+        })),
+    )
+    .await?;
+    assert_eq!(st_non_member, StatusCode::BAD_REQUEST, "{body_non_member}");
+    assert!(
+        body_non_member
+            .to_string()
+            .contains("not a member of this project"),
+        "{body_non_member}"
+    );
+
+    // 2. Unverified self-added SMS, another user's SMS, nonexistent methodId, and
+    //    admin-added SMS while global flag is FALSE all fail with 400 BEFORE deleting existing rules!
+    for bad_method in [
+        member_unverified_self_sms,
+        admin_verified_sms,
+        Uuid::new_v4(),
+        member_admin_added_sms,
+    ] {
+        let (st, body) = send_router_json(
+            &community_app,
+            Method::POST,
+            "/paging-ladder/apply",
+            &admin_jwt,
+            project_id,
+            Some(json!({
+                "userId": member_id.to_string(),
+                "steps": [{
+                    "notifyAfterMinutes": 0,
+                    "methodType": "SMS",
+                    "methodId": bad_method.to_string(),
+                }]
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "method={bad_method}: {body}");
+        assert!(
+            body.to_string().contains("not verified, or is not theirs"),
+            "{body}"
+        );
+        assert_eq!(
+            count_member_rules().await?,
+            1,
+            "existing rule must remain intact after rejected method={bad_method}"
+        );
+    }
+
+    // 3. CustomChannel rejected on Community Edition (custom_channels_are_active = false),
+    //    preserving existing rules.
+    let (st_cc_ce, body_cc_ce) = send_router_json(
+        &community_app,
+        Method::POST,
+        "/paging-ladder/apply",
+        &admin_jwt,
+        project_id,
+        Some(json!({
+            "userId": member_id.to_string(),
+            "steps": [{
+                "notifyAfterMinutes": 0,
+                "methodType": "CustomChannel",
+                "methodId": custom_channel_id.to_string(),
+            }]
+        })),
+    )
+    .await?;
+    assert_eq!(st_cc_ce, StatusCode::BAD_REQUEST, "{body_cc_ce}");
+    assert_eq!(count_member_rules().await?, 1);
+    assert!(dispatcher.sent().is_empty());
+
+    // 4. Enable GlobalConfig.allowUnverifiedAdminPhoneNotifications = TRUE: admin-added unverified
+    //    SMS & Call now succeed AND send exactly one adminRuleChange summary notice!
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "allowUnverifiedAdminPhoneNotifications" = TRUE WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+
+    let (st_ok, body_ok) = send_router_json(
+        &community_app,
+        Method::POST,
+        "/paging-ladder/apply",
+        &admin_jwt,
+        project_id,
+        Some(json!({
+            "userId": member_id.to_string(),
+            "steps": [
+                {
+                    "notifyAfterMinutes": 0,
+                    "methodType": "SMS",
+                    "methodId": member_admin_added_sms.to_string(),
+                },
+                {
+                    "notifyAfterMinutes": 5,
+                    "methodType": "Call",
+                    "methodId": member_admin_added_call.to_string(),
+                }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(st_ok, StatusCode::OK, "{body_ok}");
+    assert!(
+        body_ok["createdCount"].as_u64().unwrap_or(0) >= 8,
+        "expected 2 steps x 4 rule types created: {body_ok}"
+    );
+    let notices: Vec<_> = dispatcher
+        .sent()
+        .into_iter()
+        .filter(|n| n.kind == "adminRuleChange")
+        .collect();
+    assert_eq!(
+        notices.len(),
+        1,
+        "expected single summary adminRuleChange notice: {notices:?}"
+    );
+    assert_eq!(notices[0].target_id, member_id.to_string());
+
+    // 5. Enterprise Edition (TestAllEnterpriseFeatures): CustomChannel step succeeds.
+    let ee_store = PgOnCallStore::new(pool.clone(), SECRET, None)
+        .with_enterprise_features(Arc::new(TestAllEnterpriseFeatures));
+    let ee_state = IncidentsDomainState::new(
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        Arc::new(ee_store),
+        Arc::new(UnconfiguredAiDraftProvider),
+        Arc::new(UnconfiguredTranscriptProvider),
+        Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
+        SECRET.to_string(),
+        Arc::new(ManualClock::new(Utc::now())),
+        IncidentsSharedParts::in_process(),
+    );
+    let ee_app = build_router(ee_state);
+    let (st_cc_ee, body_cc_ee) = send_router_json(
+        &ee_app,
+        Method::POST,
+        "/paging-ladder/apply",
+        &admin_jwt,
+        project_id,
+        Some(json!({
+            "userId": member_id.to_string(),
+            "steps": [{
+                "notifyAfterMinutes": 0,
+                "methodType": "CustomChannel",
+                "methodId": custom_channel_id.to_string(),
+            }]
+        })),
+    )
+    .await?;
+    assert_eq!(st_cc_ee, StatusCode::OK, "{body_cc_ee}");
+    assert!(body_cc_ee["createdCount"].as_u64().unwrap_or(0) >= 4);
+    Ok(())
+}
+
+/// Regression test for `#16606` (`R3-T7-09`):
+/// - `GET /who-is-told/monitor/{id}`, `POST /who-is-told/draft`, and
+///   `GET /who-is-told/monitor-group/{id}` return real PG-backed owners, `ownerRules`,
+///   `workspaceRules`, `statusPages[].name`, `workflows`, `dependencies`,
+///   `maintenanceWindows`, real project `channels` flags, and real monitor-group summary counts.
+/// - Per-record label RBAC refuses forbidden-label monitors on both `/monitor/{id}` and
+///   `/draft` with `monitorId`, filters them out of `/monitor-group/{id}`, and refuses
+///   non-existent monitor groups with `400 BadData`.
+#[tokio::test]
+async fn r3_t7_09_who_is_told_real_fields_channels_monitor_group_and_label_rbac_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    let project_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let owner_user = Uuid::new_v4();
+    let staging_user = Uuid::new_v4();
+    let label_stg = Uuid::new_v4();
+    let label_prod = Uuid::new_v4();
+    let st_online = Uuid::new_v4();
+    let st_offline = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    let pol_id = Uuid::new_v4();
+    let esc_rule_id = Uuid::new_v4();
+    let mon_stg = Uuid::new_v4();
+    let mon_prod = Uuid::new_v4();
+    let mon_upstream = Uuid::new_v4();
+    let group_id = Uuid::new_v4();
+    let sp_id = Uuid::new_v4();
+    let owner_rule_id = Uuid::new_v4();
+    let ws_rule_id = Uuid::new_v4();
+    let wf_id = Uuid::new_v4();
+    let sm_state_id = Uuid::new_v4();
+    let sm_id = Uuid::new_v4();
+
+    seed_project_and_users(
+        &pool,
+        project_id,
+        &[
+            (owner_user, "Owner Alice", "alice@wit.example"),
+            (staging_user, "Staging Bob", "bob@wit.example"),
+        ],
+        team_id,
+    )
+    .await?;
+    // Disable SMS and WhatsApp on the project while leaving Call & Telegram enabled.
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "enableSmsNotifications" = FALSE,
+               "enableCallNotifications" = TRUE,
+               "enableWhatsAppNotifications" = FALSE,
+               "enableTelegramNotifications" = TRUE
+           WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Team" SET "name" = 'Platform Team' WHERE "_id" = $1"#)
+        .bind(team_id)
+        .execute(&pool)
+        .await?;
+
+    // Labels, MonitorStatus, IncidentSeverity.
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $3, 'Staging', $4, '#22c55e'), ($2, 1, $3, 'Production', $5, '#ef4444')"#,
+    )
+    .bind(label_stg)
+    .bind(label_prod)
+    .bind(project_id)
+    .bind(format!("stg-{}", label_stg.simple()))
+    .bind(format!("prod-{}", label_prod.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState")
+           VALUES
+             ($1, 1, $3, 'Online',  $4, '#22c55e', 1, TRUE, FALSE),
+             ($2, 1, $3, 'Offline', $5, '#ef4444', 2, FALSE, TRUE)"#,
+    )
+    .bind(st_online)
+    .bind(st_offline)
+    .bind(project_id)
+    .bind(format!("on-{}", st_online.simple()))
+    .bind(format!("off-{}", st_offline.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'SEV1', $3, '#dc2626', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .bind(format!("sev-{}", inc_sev.simple()))
+    .execute(&pool)
+    .await?;
+
+    // Policy with L1 targeting owner_user (who has verified Email).
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Primary On-Call', $3)"#,
+    )
+    .bind(pol_id)
+    .bind(project_id)
+    .bind(format!("pol-{}", pol_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "version", "projectId", "onCallDutyPolicyId", "name", "order", "escalateAfterInMinutes")
+           VALUES ($1, 1, $2, $3, 'Level 1', 1, 10)"#,
+    )
+    .bind(esc_rule_id)
+    .bind(project_id)
+    .bind(pol_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRuleUser" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "userId")
+           VALUES ($1, 1, $2, $3, $4, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(pol_id)
+    .bind(esc_rule_id)
+    .bind(owner_user)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", "version", "projectId", "userId", "email", "isVerified", "verificationCode")
+           VALUES ($1, 1, $2, $3, 'alice@wit.example', TRUE, '000000')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(owner_user)
+    .execute(&pool)
+    .await?;
+
+    // Monitors: mon_stg (with full steps + Staging label), mon_prod (Production label), mon_upstream (currently Offline).
+    let steps = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "step-1",
+            "monitorCriteria": {
+                "monitorCriteriaInstanceArray": [{
+                    "id": "crit-down",
+                    "name": "API Down",
+                    "isEnabled": true,
+                    "changeMonitorStatus": true,
+                    "monitorStatusId": st_offline.to_string(),
+                    "createIncidents": true,
+                    "incidents": [{
+                        "id": "inc-tmpl-1",
+                        "title": "Checkout API Down",
+                        "incidentSeverityId": inc_sev.to_string(),
+                        "onCallPolicyIds": [pol_id.to_string()],
+                        "showIncidentOnStatusPage": true
+                    }]
+                }]
+            }
+        }]
+    });
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps")
+           VALUES
+             ($1, 1, $4, 'Checkout API',    $5, 'API', $8, $10),
+             ($2, 1, $4, 'Secret Prod API', $6, 'API', $8, $10),
+             ($3, 1, $4, 'Core Database',   $7, 'API', $9, NULL)"#,
+    )
+    .bind(mon_stg)
+    .bind(mon_prod)
+    .bind(mon_upstream)
+    .bind(project_id)
+    .bind(format!("m-stg-{}", mon_stg.simple()))
+    .bind(format!("m-prod-{}", mon_prod.simple()))
+    .bind(format!("m-up-{}", mon_upstream.simple()))
+    .bind(st_online)
+    .bind(st_offline)
+    .bind(&steps)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2), ($3, $4)"#)
+        .bind(mon_stg)
+        .bind(label_stg)
+        .bind(mon_prod)
+        .bind(label_prod)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorOwnerUser" ("_id", "version", "projectId", "monitorId", "userId")
+           VALUES ($1, 1, $2, $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(mon_stg)
+    .bind(owner_user)
+    .execute(&pool)
+    .await?;
+
+    // IncidentOwnerRule adding Platform Team.
+    sqlx::query(
+        r#"INSERT INTO "IncidentOwnerRule" ("_id", "version", "projectId", "name", "isEnabled", "notifyOwners")
+           VALUES ($1, 1, $2, 'Route Ops', TRUE, TRUE)"#,
+    )
+    .bind(owner_rule_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentOwnerRuleOwnerTeam" ("incidentOwnerRuleId", "teamId") VALUES ($1, $2)"#,
+    )
+    .bind(owner_rule_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+
+    // WorkspaceNotificationRule posting to Slack #ops-alerts for Incidents.
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceNotificationRule" ("_id", "version", "projectId", "name", "eventType", "workspaceType", "notificationRule")
+           VALUES ($1, 1, $2, 'Slack Ops', 'Incident', 'Slack', $3)"#,
+    )
+    .bind(ws_rule_id)
+    .bind(project_id)
+    .bind(json!({
+        "filters": [],
+        "filterCondition": "All",
+        "shouldPostToExistingChannel": true,
+        "existingChannelNames": "#ops-alerts"
+    }))
+    .execute(&pool)
+    .await?;
+
+    // StatusPage + StatusPageResource.
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "showIncidentsOnStatusPage", "isArchived")
+           VALUES ($1, 1, $2, 'Public Status', $3, TRUE, FALSE)"#,
+    )
+    .bind(sp_id)
+    .bind(project_id)
+    .bind(format!("sp-{}", sp_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" ("_id", "version", "projectId", "statusPageId", "monitorId", "displayName", "order")
+           VALUES ($1, 1, $2, $3, $4, 'Checkout', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(sp_id)
+    .bind(mon_stg)
+    .execute(&pool)
+    .await?;
+
+    // Enabled Workflow triggered on incident-on-create.
+    sqlx::query(
+        r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "isEnabled", "isArchived", "triggerId")
+           VALUES ($1, 1, $2, 'Escalate Slack', $3, TRUE, FALSE, 'incident-on-create')"#,
+    )
+    .bind(wf_id)
+    .bind(project_id)
+    .bind(format!("wf-{}", wf_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // Upstream dependency (currently Offline -> suppressing).
+    sqlx::query(
+        r#"INSERT INTO "MonitorDependency" ("monitorId", "dependsOnMonitorId") VALUES ($1, $2)"#,
+    )
+    .bind(mon_stg)
+    .bind(mon_upstream)
+    .execute(&pool)
+    .await?;
+
+    // Ongoing ScheduledMaintenance covering mon_stg.
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "version", "projectId", "name", "slug", "color", "isOngoingState", "order")
+           VALUES ($1, 1, $2, 'Ongoing', $3, '#f59e0b', TRUE, 2)"#,
+    )
+    .bind(sm_state_id)
+    .bind(project_id)
+    .bind(format!("sms-{}", sm_state_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance" ("_id", "version", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt")
+           VALUES ($1, 1, $2, 'DB Upgrade', $3, $4, $5, $6)"#,
+    )
+    .bind(sm_id)
+    .bind(project_id)
+    .bind(format!("sm-{}", sm_id.simple()))
+    .bind(sm_state_id)
+    .bind(now - Duration::minutes(15))
+    .bind(now + Duration::minutes(45))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceMonitor" ("scheduledMaintenanceId", "monitorId") VALUES ($1, $2)"#,
+    )
+    .bind(sm_id)
+    .bind(mon_stg)
+    .execute(&pool)
+    .await?;
+
+    // MonitorGroup containing BOTH mon_stg and mon_prod.
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroup" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Core APIs', $3)"#,
+    )
+    .bind(group_id)
+    .bind(project_id)
+    .bind(format!("mg-{}", group_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroupResource" ("_id", "version", "projectId", "monitorGroupId", "monitorId")
+           VALUES ($1, 1, $3, $4, $5), ($2, 1, $3, $4, $6)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(group_id)
+    .bind(mon_stg)
+    .bind(mon_prod)
+    .execute(&pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let stg_lbl_str = label_stg.to_string();
+    let staging_jwt = sign_member_jwt(
+        &resolver,
+        project_id,
+        staging_user,
+        vec![
+            UserPermission::allow("ProjectUser"),
+            UserPermission::allow("ReadProjectMonitor").with_labels([stg_lbl_str.as_str()]),
+            UserPermission::allow("ReadMonitorGroup"),
+            UserPermission::allow("ReadProjectOnCallDutyPolicy"),
+            UserPermission::allow("ReadIncidentOwnerRule"),
+            UserPermission::allow("ReadWorkspaceNotificationRule"),
+            UserPermission::allow("ReadProjectStatusPage"),
+            UserPermission::allow("ReadWorkflow"),
+            UserPermission::allow("ReadProjectScheduledMaintenance"),
+        ],
+        vec![team_id.to_string()],
+    )?;
+
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let state = IncidentsDomainState::new(
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
+        Arc::new(UnconfiguredAiDraftProvider),
+        Arc::new(UnconfiguredTranscriptProvider),
+        Arc::new(RecordingNotificationDispatcher::default()),
+        SECRET.to_string(),
+        Arc::new(ManualClock::new(now)),
+        IncidentsSharedParts::in_process(),
+    );
+    state.set_record_service(service);
+    let app = build_router(state);
+
+    // 1. Authorized Staging monitor returns ALL real card relations + real project channels!
+    let (st_mon, mon_body) = send_router_json(
+        &app,
+        Method::GET,
+        &format!("/who-is-told/monitor/{mon_stg}"),
+        &staging_jwt,
+        project_id,
+        None,
+    )
+    .await?;
+    assert_eq!(st_mon, StatusCode::OK, "{mon_body}");
+    assert_eq!(mon_body["channels"]["isSmsOn"], json!(false));
+    assert_eq!(mon_body["channels"]["isCallOn"], json!(true));
+    assert_eq!(mon_body["channels"]["isWhatsAppOn"], json!(false));
+    assert_eq!(mon_body["channels"]["isTelegramOn"], json!(true));
+    let crit = &mon_body["criteria"][0];
+    assert_eq!(crit["statusName"], json!("Offline"));
+    assert_eq!(crit["statusColor"], json!("#ef4444"));
+    assert_eq!(crit["statusOwners"]["source"], json!("MonitorOwners"));
+    assert_eq!(crit["statusOwners"]["userNames"], json!(["Owner Alice"]));
+    let ev = &crit["events"][0];
+    assert_eq!(ev["owners"]["source"], json!("OwnerRules"));
+    assert_eq!(ev["owners"]["teamNames"], json!(["Platform Team"]));
+    assert_eq!(ev["ownerRules"][0]["name"], json!("Route Ops"));
+    assert_eq!(ev["workspaceRules"][0]["name"], json!("Slack Ops"));
+    assert_eq!(
+        ev["workspaceRules"][0]["channelNames"],
+        json!(["#ops-alerts"])
+    );
+    assert_eq!(ev["statusPages"][0]["name"], json!("Public Status"));
+    assert_eq!(mon_body["workflows"][0]["name"], json!("Escalate Slack"));
+    assert_eq!(
+        mon_body["workflows"][0]["trigger"],
+        json!("IncidentCreated")
+    );
+    assert_eq!(
+        mon_body["dependencies"][0]["isCurrentlySuppressing"],
+        json!(true)
+    );
+    assert_eq!(
+        mon_body["maintenanceWindows"][0]["title"],
+        json!("DB Upgrade")
+    );
+    assert_eq!(mon_body["maintenanceWindows"][0]["isOngoing"], json!(true));
+    assert_eq!(
+        mon_body["maintenanceWindows"][0]["suppressesAlerts"],
+        json!(true)
+    );
+
+    // 2. Forbidden Production-labeled monitor is refused on BOTH /monitor/{id} and /draft!
+    let (st_prod, prod_body) = send_router_json(
+        &app,
+        Method::GET,
+        &format!("/who-is-told/monitor/{mon_prod}"),
+        &staging_jwt,
+        project_id,
+        None,
+    )
+    .await?;
+    assert_eq!(st_prod, StatusCode::BAD_REQUEST, "{prod_body}");
+    assert_eq!(prod_body["message"], json!("Monitor not found."));
+
+    let (st_draft_prod, draft_prod_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/who-is-told/draft",
+        &staging_jwt,
+        project_id,
+        Some(json!({
+            "monitorId": mon_prod.to_string(),
+            "monitorType": "API",
+            "name": "Secret Prod API",
+            "monitorSteps": steps,
+        })),
+    )
+    .await?;
+    assert_eq!(st_draft_prod, StatusCode::BAD_REQUEST, "{draft_prod_body}");
+    assert_eq!(draft_prod_body["message"], json!("Monitor not found."));
+
+    // 3. Monitor group returns real name, total vs readable monitor counts, and real summary flags!
+    let (st_grp, grp_body) = send_router_json(
+        &app,
+        Method::GET,
+        &format!("/who-is-told/monitor-group/{group_id}"),
+        &staging_jwt,
+        project_id,
+        None,
+    )
+    .await?;
+    assert_eq!(st_grp, StatusCode::OK, "{grp_body}");
+    assert_eq!(grp_body["monitorGroupName"], json!("Core APIs"));
+    assert_eq!(grp_body["monitorCount"], json!(2));
+    assert_eq!(grp_body["readableMonitorCount"], json!(1));
+    assert_eq!(grp_body["monitors"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        grp_body["monitors"][0]["monitorId"],
+        json!(mon_stg.to_string())
+    );
+    assert!(
+        grp_body["monitors"][0]["workspaceRuleCount"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1,
+        "{grp_body}"
+    );
+    assert!(
+        grp_body["monitors"][0]["workflowCount"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1,
+        "{grp_body}"
+    );
+    assert_eq!(
+        grp_body["monitors"][0]["isSuppressedByDependency"],
+        json!(true)
+    );
+    assert_eq!(
+        grp_body["monitors"][0]["hasOngoingMaintenance"],
+        json!(true)
+    );
+
+    // 4. Non-existent monitor group refused with 400 "Monitor group not found.".
+    let (st_missing_grp, missing_grp_body) = send_router_json(
+        &app,
+        Method::GET,
+        &format!("/who-is-told/monitor-group/{}", Uuid::new_v4()),
+        &staging_jwt,
+        project_id,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        st_missing_grp,
+        StatusCode::BAD_REQUEST,
+        "{missing_grp_body}"
+    );
+    assert_eq!(
+        missing_grp_body["message"],
+        json!("Monitor group not found.")
+    );
     Ok(())
 }

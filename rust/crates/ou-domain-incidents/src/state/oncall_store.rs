@@ -469,6 +469,11 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok((false, false))
     }
 
+    /// Whether custom notification channels are active on this server (`#16605`, `#16606`).
+    fn custom_channels_are_active(&self) -> bool {
+        false
+    }
+
     /// Persists a complete [`crate::schedule_math::ScheduleRosterSnapshot`] onto
     /// `OnCallDutyPolicySchedule`, clearing `rosterRefreshDueAt` and optionally bumping
     /// `shiftConfigVersion` (`#14417` Finding 1).

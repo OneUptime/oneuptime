@@ -1,0 +1,1282 @@
+//! PostgreSQL-backed `WhoIsToldAPI` card and monitor-group resolution (`#16606`).
+//!
+//! Connects `/who-is-told/monitor/{id}`, `/who-is-told/draft`, `/who-is-told/monitor-group/{id}`,
+//! and `monitor_who_is_told` (OneUptime AI `who_is_told` tool) to [`crate::who_is_told::resolve`]
+//! and loads the card-level Postgres relations: real owners (`Named` / `OwnerRules` /
+//! `ProjectOwners` / `MonitorOwners`), `ownerRules`, `rules`, `workspaceRules` /
+//! `statusWorkspaceRules`, `statusPages[].name` & groups, `workflows`, `dependencies`,
+//! `maintenanceWindows`, real `channels`, per-record `PgService` RBAC redaction, and
+//! `MonitorGroup` existence/name/counts.
+
+use super::who_is_told_serialize::{
+    collect_readable_ids, find_readable_ids_via_pg, serialize_break, serialize_channels,
+    serialize_criteria, CardSerializationAcc, ReadableIdInputs, ReadableIdSets, SerializeCtx,
+};
+use super::*;
+use crate::who_is_told::context::ServerSettings;
+use crate::who_is_told::criteria::MonitorOfChain;
+use crate::who_is_told::model::RecordKind;
+use crate::who_is_told::reader::read_hidden_from_caller;
+use crate::who_is_told::resolve::{
+    resolve_monitor_card, ResolvedCardCriteria, ResolvedCardEvent, ResolvedMonitorCard,
+};
+use ou_config::EnvSource;
+use ou_notifications::rules::{does_condition_value_match, ConditionType, ConditionValue};
+use sqlx::{PgPool, Row};
+
+const MAX_CARD_ROWS: i64 = 10_000;
+const MAX_MAINTENANCE_WINDOWS: i64 = 20;
+
+const WORKFLOW_TRIGGER_IDS: &[&str] = &[
+    "monitor-status-timeline-on-create",
+    "monitor-on-update",
+    "monitor-on-create-or-update",
+    "incident-on-create",
+    "incident-on-create-or-update",
+    "alert-on-create",
+    "alert-on-create-or-update",
+];
+
+/// Input parameters for PostgreSQL-backed monitor `WhoIsTold` card resolution.
+pub(super) struct WhoIsToldMonitorRequest<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) monitor: &'a MonitorSummary,
+    pub(super) is_draft: bool,
+    pub(super) refreshed: bool,
+    pub(super) extra_fields: Option<(&'a str, &'a str)>,
+}
+
+/// Aggregate counts returned alongside the `WhoIsToldResult` JSON for monitor-group summaries.
+pub(super) struct WhoIsToldCardSummary {
+    pub(super) payload: Value,
+    pub(super) breaks: Vec<Value>,
+    pub(super) visible_policy_names: Vec<String>,
+    pub(super) has_hidden_policy: bool,
+    pub(super) reachable_people_count: usize,
+    pub(super) workspace_rule_count: usize,
+    pub(super) workflow_count: usize,
+    pub(super) is_suppressed_by_dependency: bool,
+    pub(super) has_ongoing_maintenance: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct LoadedWorkspaceRule {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) event_type: String,
+    pub(super) workspace_type: String,
+    pub(super) notification_rule: Value,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct LoadedWorkflow {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) trigger_id: String,
+    pub(super) trigger_arguments: Value,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct LoadedStatusPage {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) groups: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct LoadedDependency {
+    pub(super) monitor_id: String,
+    pub(super) monitor_name: String,
+    pub(super) current_status_name: Option<String>,
+    pub(super) is_currently_suppressing: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct LoadedMaintenanceWindow {
+    pub(super) id: String,
+    pub(super) title: String,
+    pub(super) starts_at: Option<String>,
+    pub(super) ends_at: Option<String>,
+    pub(super) is_ongoing: bool,
+    pub(super) suppresses_alerts: bool,
+}
+
+/// Resolves the full PostgreSQL-backed `WhoIsToldResult` JSON for a saved or draft monitor.
+pub(super) async fn resolve_monitor_who_is_told_pg(
+    pool: &PgPool,
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    req: WhoIsToldMonitorRequest<'_>,
+) -> Result<WhoIsToldCardSummary, DomainError> {
+    let WhoIsToldMonitorRequest {
+        project_id,
+        monitor,
+        is_draft,
+        refreshed,
+        extra_fields,
+    } = req;
+    let project_uuid = Uuid::parse_str(project_id)
+        .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+    let monitor_uuid = Uuid::parse_str(&monitor.id).ok();
+    let now = state.clock.now();
+
+    let chain_monitor = load_chain_monitor(pool, project_uuid, monitor, is_draft).await?;
+    let server = ServerSettings {
+        is_billing_enabled: state.is_billing_enabled(),
+        env: EnvSource::from_process_env().unwrap_or_default(),
+        custom_channels_are_active: state.oncall_store.custom_channels_are_active(),
+    };
+    let card = resolve_monitor_card(pool, state, &server, project_uuid, &chain_monitor).await?;
+    let hidden = read_hidden_from_caller(pool, props, std::slice::from_ref(&card.chain)).await?;
+
+    let status_colors = read_status_colors(pool, project_uuid).await?;
+    let project_owner_names = read_project_owner_names(pool, project_uuid).await?;
+    let (monitor_owner_users, monitor_owner_teams) = match monitor_uuid {
+        Some(mid) => read_monitor_owner_names(pool, project_uuid, mid).await?,
+        None => (Vec::new(), Vec::new()),
+    };
+    let (user_names_by_id, team_names_by_id) =
+        resolve_card_owner_names(pool, project_uuid, &card).await?;
+
+    let status_pages = match monitor_uuid {
+        Some(mid) => read_status_pages_for_monitor(pool, project_uuid, mid).await?,
+        None => Vec::new(),
+    };
+    let workspace_rules = read_workspace_rules(pool, project_uuid).await?;
+    let workflows = read_enabled_workflows(pool, project_uuid).await?;
+    let dependencies = match monitor_uuid {
+        Some(mid) => read_monitor_dependencies(pool, project_uuid, mid).await?,
+        None => Vec::new(),
+    };
+    let maintenance_windows = match monitor_uuid {
+        Some(mid) => read_maintenance_windows(pool, project_uuid, mid).await?,
+        None => Vec::new(),
+    };
+
+    let readable = collect_readable_ids(ReadableIdInputs {
+        state,
+        props,
+        project_id,
+        card: &card,
+        status_pages: &status_pages,
+        workspace_rules: &workspace_rules,
+        workflows: &workflows,
+        dependencies: &dependencies,
+        maintenance_windows: &maintenance_windows,
+    })
+    .await;
+
+    let mut acc = CardSerializationAcc::default();
+    let mut criteria_json = Vec::with_capacity(card.criteria.len());
+    for crit in &card.criteria {
+        criteria_json.push(serialize_criteria(
+            crit,
+            &SerializeCtx {
+                monitor: &chain_monitor,
+                hidden: &hidden,
+                readable: &readable,
+                status_colors: &status_colors,
+                project_owner_names: &project_owner_names,
+                monitor_owner_users: &monitor_owner_users,
+                monitor_owner_teams: &monitor_owner_teams,
+                user_names: &user_names_by_id,
+                team_names: &team_names_by_id,
+                status_pages: &status_pages,
+                workspace_rules: &workspace_rules,
+            },
+            &mut acc,
+        ));
+    }
+
+    let matched_workflows = match_triggered_workflows(&workflows, &card.criteria, &readable);
+    let workflow_count = matched_workflows.len();
+
+    let deps_json: Vec<Value> = dependencies
+        .iter()
+        .map(|dep| {
+            let name = if readable.can_read("Monitor", &dep.monitor_id) {
+                dep.monitor_name.as_str()
+            } else {
+                ""
+            };
+            let mut obj = Map::new();
+            obj.insert("monitorId".to_string(), json!(dep.monitor_id));
+            obj.insert("monitorName".to_string(), json!(name));
+            if let Some(ref st) = dep.current_status_name {
+                obj.insert("currentStatusName".to_string(), json!(st));
+            }
+            obj.insert(
+                "isCurrentlySuppressing".to_string(),
+                json!(dep.is_currently_suppressing),
+            );
+            Value::Object(obj)
+        })
+        .collect();
+    let is_suppressed_by_dependency = dependencies.iter().any(|d| d.is_currently_suppressing);
+
+    let maint_json: Vec<Value> = maintenance_windows
+        .iter()
+        .map(|mw| {
+            let title = if readable.can_read("ScheduledMaintenance", &mw.id) {
+                mw.title.as_str()
+            } else {
+                ""
+            };
+            let mut obj = Map::new();
+            obj.insert("id".to_string(), json!(mw.id));
+            obj.insert("title".to_string(), json!(title));
+            if let Some(ref s) = mw.starts_at {
+                obj.insert("startsAt".to_string(), json!(s));
+            }
+            if let Some(ref e) = mw.ends_at {
+                obj.insert("endsAt".to_string(), json!(e));
+            }
+            obj.insert("isOngoing".to_string(), json!(mw.is_ongoing));
+            obj.insert("suppressesAlerts".to_string(), json!(mw.suppresses_alerts));
+            Value::Object(obj)
+        })
+        .collect();
+    let has_ongoing_maintenance = maintenance_windows.iter().any(|m| m.is_ongoing);
+
+    let breaks_json: Vec<Value> = card
+        .chain
+        .breaks
+        .iter()
+        .map(|b| serialize_break(b, &readable))
+        .collect();
+
+    let mut status_page_ids: Vec<String> = status_pages.iter().map(|p| p.id.clone()).collect();
+    if status_page_ids.is_empty() {
+        status_page_ids = monitor.status_page_ids.clone();
+    }
+
+    let mut payload = Map::new();
+    payload.insert("monitorId".to_string(), json!(card.chain.monitor_id));
+    payload.insert("monitorName".to_string(), json!(card.chain.monitor_name));
+    payload.insert("checkedAt".to_string(), json!(now.to_rfc3339()));
+    payload.insert("criteria".to_string(), Value::Array(criteria_json));
+    payload.insert(
+        "channels".to_string(),
+        serialize_channels(&card.chain.channels),
+    );
+    payload.insert("breaks".to_string(), Value::Array(breaks_json.clone()));
+    payload.insert("workflows".to_string(), Value::Array(matched_workflows));
+    payload.insert("dependencies".to_string(), Value::Array(deps_json));
+    payload.insert("maintenanceWindows".to_string(), Value::Array(maint_json));
+    // Compat fields alongside the full WhoIsToldResult contract.
+    payload.insert("refreshed".to_string(), json!(refreshed));
+    payload.insert("policies".to_string(), Value::Array(acc.compat_policies));
+    payload.insert("statusPageIds".to_string(), json!(status_page_ids));
+    if let Some((monitor_type, name)) = extra_fields {
+        payload.insert("monitorType".to_string(), json!(monitor_type));
+        payload.insert("name".to_string(), json!(name));
+    }
+
+    Ok(WhoIsToldCardSummary {
+        payload: Value::Object(payload),
+        breaks: breaks_json,
+        visible_policy_names: acc.visible_policy_names,
+        has_hidden_policy: acc.has_hidden_policy,
+        reachable_people_count: acc.reachable_user_ids.len(),
+        workspace_rule_count: acc.workspace_rule_ids.len(),
+        workflow_count,
+        is_suppressed_by_dependency,
+        has_ongoing_maintenance,
+    })
+}
+
+/// Resolves PostgreSQL-backed `GET /who-is-told/monitor-group/:monitorGroupId` (`#16606`).
+pub(super) async fn resolve_monitor_group_who_is_told_pg(
+    pool: &PgPool,
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    group_id: &str,
+) -> Result<Value, DomainError> {
+    let project_uuid = Uuid::parse_str(project_id)
+        .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+    let group_uuid = Uuid::parse_str(group_id)
+        .map_err(|_| DomainError::BadData("Name the monitor group by its ID.".to_string()))?;
+
+    assert_record_readable_via_pg(state, props, project_id, "MonitorGroup", group_id, || {
+        DomainError::BadData("Monitor group not found.".to_string())
+    })
+    .await?;
+
+    let group_name: Option<String> = sqlx::query_scalar(
+        r#"SELECT COALESCE("name", '') FROM "MonitorGroup"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(group_uuid)
+    .bind(project_uuid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read monitor group: {e}")))?;
+    let Some(group_name) = group_name else {
+        return Err(DomainError::BadData("Monitor group not found.".to_string()));
+    };
+
+    let all_monitor_ids: Vec<String> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "monitorId"::text FROM "MonitorGroupResource"
+           WHERE "monitorGroupId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+           ORDER BY "monitorId"::text ASC
+           LIMIT $3"#,
+    )
+    .bind(group_uuid)
+    .bind(project_uuid)
+    .bind(MAX_CARD_ROWS)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read monitor group resources: {e}")))?;
+
+    let readable_monitor_ids = if MONITOR_READ.is_held(props, project_id) {
+        find_readable_ids_via_pg(state, props, project_id, "Monitor", &all_monitor_ids).await
+    } else {
+        HashSet::new()
+    };
+
+    let checked_at = state.clock.now().to_rfc3339();
+    let monitor_count = all_monitor_ids.len();
+    let mut monitors_with_breaks_count = 0usize;
+    let mut monitor_results = Vec::new();
+    for monitor_id in &all_monitor_ids {
+        if !readable_monitor_ids.contains(&monitor_id.to_lowercase()) {
+            continue;
+        }
+        let Some(m) = state
+            .incidents_store
+            .get_monitor(monitor_id)
+            .await?
+            .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+        else {
+            continue;
+        };
+        let summary = resolve_monitor_who_is_told_pg(
+            pool,
+            state,
+            props,
+            WhoIsToldMonitorRequest {
+                project_id,
+                monitor: &m,
+                is_draft: false,
+                refreshed: false,
+                extra_fields: None,
+            },
+        )
+        .await?;
+        if !summary.breaks.is_empty() {
+            monitors_with_breaks_count = monitors_with_breaks_count.saturating_add(1);
+        }
+        monitor_results.push(json!({
+            "monitorId": m.id,
+            "monitorName": m.name,
+            "breakCount": summary.breaks.len(),
+            "breaks": summary.breaks,
+            "policyNames": summary.visible_policy_names,
+            "hasHiddenPolicy": summary.has_hidden_policy,
+            "reachablePeopleCount": summary.reachable_people_count,
+            "workspaceRuleCount": summary.workspace_rule_count,
+            "workflowCount": summary.workflow_count,
+            "isSuppressedByDependency": summary.is_suppressed_by_dependency,
+            "hasOngoingMaintenance": summary.has_ongoing_maintenance,
+            "onCallPolicyIds": m.on_call_policy_ids,
+            "statusPageIds": m.status_page_ids,
+        }));
+    }
+
+    Ok(json!({
+        "monitorGroupId": group_id,
+        "monitorGroupName": group_name,
+        "checkedAt": checked_at,
+        "monitorCount": monitor_count,
+        "readableMonitorCount": monitor_results.len(),
+        "monitorsWithBreaksCount": monitors_with_breaks_count,
+        "monitors": monitor_results,
+    }))
+}
+
+/// Builds a [`MonitorOfChain`] from `monitor` plus PostgreSQL description/slug/labels (when saved),
+/// synthesizing criteria from legacy `on_call_policy_ids` when `monitorSteps` has no criteria.
+async fn load_chain_monitor(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    monitor: &MonitorSummary,
+    is_draft: bool,
+) -> Result<MonitorOfChain, DomainError> {
+    let mut description = String::new();
+    let mut slug = String::new();
+    let mut label_ids: Vec<String> = Vec::new();
+    let mut steps = monitor.monitor_steps.clone();
+
+    if let Ok(mid) = Uuid::parse_str(&monitor.id) {
+        let row = sqlx::query(
+            r#"SELECT COALESCE(m."description", '') AS "description",
+                      COALESCE(m."slug", '') AS "slug",
+                      m."monitorSteps",
+                      COALESCE((SELECT array_agg(l."labelId"::text ORDER BY l."labelId")
+                                FROM "MonitorLabel" l WHERE l."monitorId" = m."_id"),
+                               ARRAY[]::text[]) AS "labelIds"
+               FROM "Monitor" m
+               WHERE m."_id" = $1 AND m."projectId" = $2 AND m."deletedAt" IS NULL"#,
+        )
+        .bind(mid)
+        .bind(project_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DomainError::Internal(format!("Could not read monitor metadata: {e}")))?;
+        if let Some(row) = row {
+            description = row.try_get("description").unwrap_or_default();
+            slug = row.try_get("slug").unwrap_or_default();
+            label_ids = row
+                .try_get::<Option<Vec<String>>, _>("labelIds")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if !is_draft && steps.is_none() {
+                steps = row.try_get("monitorSteps").ok().flatten();
+            }
+        }
+    }
+
+    let has_criteria = !crate::who_is_told::criteria::monitor_criteria(steps.as_ref()).is_empty();
+    if !has_criteria && !monitor.on_call_policy_ids.is_empty() {
+        let mut inc = Map::new();
+        inc.insert("id".to_string(), json!("default-incident"));
+        inc.insert(
+            "title".to_string(),
+            json!(format!("{} is down", monitor.name)),
+        );
+        inc.insert(
+            "onCallPolicyIds".to_string(),
+            json!(monitor.on_call_policy_ids),
+        );
+        if let Some(ref sev) = monitor.default_severity_id {
+            inc.insert("incidentSeverityId".to_string(), json!(sev));
+        }
+        steps = Some(json!({
+            "monitorStepsInstanceArray": [{
+                "id": "step-default",
+                "monitorCriteria": {
+                    "monitorCriteriaInstanceArray": [{
+                        "id": "default",
+                        "name": "Default Criteria",
+                        "isEnabled": true,
+                        "createIncidents": true,
+                        "incidents": [Value::Object(inc)]
+                    }]
+                }
+            }]
+        }));
+    }
+
+    Ok(MonitorOfChain {
+        id: monitor.id.clone(),
+        name: monitor.name.clone(),
+        description,
+        slug,
+        monitor_type: monitor.monitor_type.clone(),
+        monitor_steps: steps,
+        label_ids,
+    })
+}
+
+async fn read_status_colors(
+    pool: &PgPool,
+    project_uuid: Uuid,
+) -> Result<HashMap<String, String>, DomainError> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "_id"::text, "color" FROM "MonitorStatus"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           LIMIT $2"#,
+    )
+    .bind(project_uuid)
+    .bind(MAX_CARD_ROWS)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read monitor status colors: {e}")))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, color)| color.map(|c| (id.to_lowercase(), c)))
+        .collect())
+}
+
+async fn read_project_owner_names(
+    pool: &PgPool,
+    project_uuid: Uuid,
+) -> Result<Vec<String>, DomainError> {
+    let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT DISTINCT u."name", u."email"
+           FROM "TeamMember" tm
+           INNER JOIN "TeamPermission" tp ON tp."teamId" = tm."teamId"
+           INNER JOIN "User" u ON u."_id" = tm."userId"
+           WHERE tm."projectId" = $1
+             AND tm."hasAcceptedInvitation" = TRUE
+             AND tm."deletedAt" IS NULL
+             AND tp."deletedAt" IS NULL
+             AND COALESCE(tp."isBlockPermission", FALSE) = FALSE
+             AND tp."permission" = 'ProjectOwner'
+             AND u."deletedAt" IS NULL
+           LIMIT $2"#,
+    )
+    .bind(project_uuid)
+    .bind(MAX_CARD_ROWS)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read project owners: {e}")))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(name, email)| {
+            name.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| email.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .map(str::to_string)
+        })
+        .collect())
+}
+
+async fn read_monitor_owner_names(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    monitor_uuid: Uuid,
+) -> Result<(Vec<String>, Vec<String>), DomainError> {
+    let user_rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT DISTINCT u."name", u."email"
+           FROM "MonitorOwnerUser" mou
+           INNER JOIN "User" u ON u."_id" = mou."userId"
+           INNER JOIN "TeamMember" tm ON tm."userId" = u."_id"
+             AND tm."projectId" = $1
+             AND tm."hasAcceptedInvitation" = TRUE
+             AND tm."deletedAt" IS NULL
+           WHERE mou."monitorId" = $2 AND mou."projectId" = $1
+             AND mou."deletedAt" IS NULL AND u."deletedAt" IS NULL
+           LIMIT $3"#,
+    )
+    .bind(project_uuid)
+    .bind(monitor_uuid)
+    .bind(MAX_CARD_ROWS)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read monitor owner users: {e}")))?;
+    let team_rows: Vec<(Option<String>,)> = sqlx::query_as(
+        r#"SELECT DISTINCT t."name"
+           FROM "MonitorOwnerTeam" mot
+           INNER JOIN "Team" t ON t."_id" = mot."teamId"
+           WHERE mot."monitorId" = $2 AND mot."projectId" = $1
+             AND mot."deletedAt" IS NULL AND t."deletedAt" IS NULL
+           LIMIT $3"#,
+    )
+    .bind(project_uuid)
+    .bind(monitor_uuid)
+    .bind(MAX_CARD_ROWS)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read monitor owner teams: {e}")))?;
+    let users = user_rows
+        .into_iter()
+        .filter_map(|(n, e)| {
+            n.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| e.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .map(str::to_string)
+        })
+        .collect();
+    let teams = team_rows
+        .into_iter()
+        .filter_map(|(n,)| {
+            n.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .collect();
+    Ok((users, teams))
+}
+
+fn collect_event_owner_ids(
+    ev: &ResolvedCardEvent,
+    user_ids: &mut HashSet<Uuid>,
+    team_ids: &mut HashSet<Uuid>,
+) {
+    for uid in &ev.event.owner_ids.user_ids {
+        if let Ok(u) = Uuid::parse_str(uid) {
+            user_ids.insert(u);
+        }
+    }
+    for tid in &ev.event.owner_ids.team_ids {
+        if let Ok(t) = Uuid::parse_str(tid) {
+            team_ids.insert(t);
+        }
+    }
+    if let Some(ref decl) = ev.declares {
+        collect_event_owner_ids(&decl.incident, user_ids, team_ids);
+    }
+}
+
+async fn resolve_card_owner_names(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    card: &ResolvedMonitorCard,
+) -> Result<(HashMap<String, String>, HashMap<String, String>), DomainError> {
+    let mut user_ids = HashSet::new();
+    let mut team_ids = HashSet::new();
+    for crit in &card.criteria {
+        for ev in &crit.events {
+            collect_event_owner_ids(ev, &mut user_ids, &mut team_ids);
+        }
+    }
+    let mut users_map = HashMap::new();
+    if !user_ids.is_empty() {
+        let uids: Vec<Uuid> = user_ids.into_iter().collect();
+        let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT DISTINCT u."_id"::text, u."name", u."email"
+               FROM "User" u
+               INNER JOIN "TeamMember" tm ON tm."userId" = u."_id"
+               WHERE tm."projectId" = $1
+                 AND tm."hasAcceptedInvitation" = TRUE
+                 AND tm."deletedAt" IS NULL
+                 AND u."_id" = ANY($2)
+                 AND u."deletedAt" IS NULL"#,
+        )
+        .bind(project_uuid)
+        .bind(&uids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(format!("Could not read owner user names: {e}")))?;
+        for (id, name, email) in rows {
+            let display = name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| email.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+            if let Some(d) = display {
+                users_map.insert(id.to_lowercase(), d.to_string());
+            }
+        }
+    }
+    let mut teams_map = HashMap::new();
+    if !team_ids.is_empty() {
+        let tids: Vec<Uuid> = team_ids.into_iter().collect();
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            r#"SELECT "_id"::text, "name" FROM "Team"
+               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_uuid)
+        .bind(&tids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(format!("Could not read owner team names: {e}")))?;
+        for (id, name) in rows {
+            if let Some(n) = name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                teams_map.insert(id.to_lowercase(), n.to_string());
+            }
+        }
+    }
+    Ok((users_map, teams_map))
+}
+
+async fn read_status_pages_for_monitor(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    monitor_uuid: Uuid,
+) -> Result<Vec<LoadedStatusPage>, DomainError> {
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT sp."_id"::text AS "spId",
+                  COALESCE(sp."name", '') AS "spName",
+                  mg."_id"::text AS "mgId",
+                  mg."name" AS "mgName"
+           FROM "StatusPageResource" spr
+           INNER JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId"
+           LEFT JOIN "MonitorGroup" mg ON mg."_id" = spr."monitorGroupId" AND mg."deletedAt" IS NULL
+           WHERE spr."projectId" = $1
+             AND spr."deletedAt" IS NULL
+             AND sp."projectId" = $1
+             AND sp."deletedAt" IS NULL
+             AND COALESCE(sp."isArchived", FALSE) = FALSE
+             AND COALESCE(sp."showIncidentsOnStatusPage", TRUE) = TRUE
+             AND (
+               spr."monitorId" = $2
+               OR spr."monitorGroupId" IN (
+                 SELECT mgr."monitorGroupId"
+                 FROM "MonitorGroupResource" mgr
+                 WHERE mgr."projectId" = $1
+                   AND mgr."monitorId" = $2
+                   AND mgr."deletedAt" IS NULL
+               )
+             )
+           ORDER BY sp."createdAt" ASC, sp."_id" ASC
+           LIMIT $3"#,
+    )
+    .bind(project_uuid)
+    .bind(monitor_uuid)
+    .bind(MAX_CARD_ROWS)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read status pages: {e}")))?;
+
+    struct StatusPageAcc {
+        name: String,
+        is_direct: bool,
+        groups: Vec<(String, String)>,
+    }
+    let mut order: Vec<String> = Vec::new();
+    let mut by_id: HashMap<String, StatusPageAcc> = HashMap::new();
+    for (sp_id, sp_name, mg_id, mg_name) in rows {
+        let key = sp_id.to_lowercase();
+        let entry = by_id.entry(key.clone()).or_insert_with(|| {
+            order.push(sp_id.clone());
+            StatusPageAcc {
+                name: sp_name,
+                is_direct: false,
+                groups: Vec::new(),
+            }
+        });
+        match mg_id {
+            None => {
+                // Direct listing supersedes group listings (Node `getMonitorGroupsOfPage`).
+                entry.is_direct = true;
+                entry.groups.clear();
+            }
+            Some(gid) if !entry.is_direct => {
+                if !entry
+                    .groups
+                    .iter()
+                    .any(|(id, _)| id.eq_ignore_ascii_case(&gid))
+                {
+                    entry.groups.push((gid, mg_name.unwrap_or_default()));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(order
+        .into_iter()
+        .filter_map(|id| {
+            let acc = by_id.remove(&id.to_lowercase())?;
+            Some(LoadedStatusPage {
+                id,
+                name: acc.name,
+                groups: acc.groups,
+            })
+        })
+        .collect())
+}
+
+async fn read_workspace_rules(
+    pool: &PgPool,
+    project_uuid: Uuid,
+) -> Result<Vec<LoadedWorkspaceRule>, DomainError> {
+    type WorkspaceRuleRow = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Value,
+    );
+    let rows: Vec<WorkspaceRuleRow> = sqlx::query_as(
+        r#"SELECT "_id"::text, "name", "eventType", "workspaceType", "notificationRule"
+           FROM "WorkspaceNotificationRule"
+           WHERE "projectId" = $1
+             AND "eventType" IN ('Monitor', 'Incident', 'Alert')
+             AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC, "_id" ASC
+           LIMIT $2"#,
+    )
+    .bind(project_uuid)
+    .bind(MAX_CARD_ROWS)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read workspace rules: {e}")))?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, name, event_type, workspace_type, notification_rule)| LoadedWorkspaceRule {
+                id,
+                name: name.unwrap_or_default(),
+                event_type: event_type.unwrap_or_default(),
+                workspace_type: workspace_type.unwrap_or_default(),
+                notification_rule,
+            },
+        )
+        .collect())
+}
+
+fn split_existing_channel_names(raw: Option<&Value>) -> Vec<String> {
+    raw.and_then(Value::as_str)
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn workspace_rule_channel_names(config: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let should_post = config
+        .get("shouldPostToExistingChannel")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if should_post {
+        for ch in split_existing_channel_names(config.get("existingChannelNames")) {
+            if seen.insert(ch.to_lowercase()) {
+                out.push(ch);
+            }
+        }
+        if let Some(extra) = config
+            .get("additionalExistingTeamChannels")
+            .and_then(Value::as_array)
+        {
+            for entry in extra {
+                for ch in split_existing_channel_names(entry.get("channelNames")) {
+                    if seen.insert(ch.to_lowercase()) {
+                        out.push(ch);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_condition_type(raw: &str) -> Option<ConditionType> {
+    Some(match raw {
+        "Equal To" => ConditionType::EqualTo,
+        "Not Equal To" => ConditionType::NotEqualTo,
+        "Greater Than" => ConditionType::GreaterThan,
+        "Less Than" => ConditionType::LessThan,
+        "Greater Than Or Equal To" => ConditionType::GreaterThanOrEqualTo,
+        "Less Than Or Equal To" => ConditionType::LessThanOrEqualTo,
+        "Contains" => ConditionType::Contains,
+        "Contains Any" => ConditionType::ContainsAny,
+        "Not Contains" => ConditionType::NotContains,
+        "Starts With" => ConditionType::StartsWith,
+        "Ends With" => ConditionType::EndsWith,
+        "Is Empty" => ConditionType::IsEmpty,
+        "Is Not Empty" => ConditionType::IsNotEmpty,
+        "True" => ConditionType::True,
+        "False" => ConditionType::False,
+        "Contains All" => ConditionType::ContainsAll,
+        _ => return None,
+    })
+}
+
+fn parse_condition_value(raw: Option<&Value>) -> Option<ConditionValue> {
+    match raw {
+        Some(Value::String(s)) => Some(ConditionValue::Text(s.clone())),
+        Some(Value::Bool(b)) => Some(ConditionValue::Text(b.to_string())),
+        Some(Value::Number(n)) => Some(ConditionValue::Text(n.to_string())),
+        Some(Value::Array(arr)) => Some(ConditionValue::List(
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .or_else(|| v.get("value").and_then(Value::as_str))
+                        .or_else(|| v.get("_id").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .collect(),
+        )),
+        Some(Value::Object(obj)) => obj
+            .get("value")
+            .or_else(|| obj.get("_id"))
+            .and_then(Value::as_str)
+            .map(|s| ConditionValue::Text(s.trim().to_string())),
+        _ => None,
+    }
+}
+
+fn workspace_rule_matches(config: &Value, values: &HashMap<&'static str, ConditionValue>) -> bool {
+    let filters = config
+        .get("filters")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if filters.is_empty() {
+        return true;
+    }
+    let require_all = config
+        .get("filterCondition")
+        .and_then(Value::as_str)
+        .is_none_or(|c| c.eq_ignore_ascii_case("All"));
+    let check_filter = |f: &Value| -> bool {
+        let Some(check_on) = f.get("checkOn").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(cond_type) = f
+            .get("conditionType")
+            .and_then(Value::as_str)
+            .and_then(parse_condition_type)
+        else {
+            return false;
+        };
+        let actual = values.get(check_on);
+        let expected = parse_condition_value(f.get("value"));
+        does_condition_value_match(actual, cond_type, expected.as_ref())
+    };
+    if require_all {
+        filters.iter().all(check_filter)
+    } else {
+        filters.iter().any(check_filter)
+    }
+}
+
+fn project_workspace_rule(
+    rule: &LoadedWorkspaceRule,
+    event_kind: &'static str,
+    readable: &ReadableIdSets,
+) -> Option<Value> {
+    let channel_names = workspace_rule_channel_names(&rule.notification_rule);
+    let creates_new = rule
+        .notification_rule
+        .get("shouldCreateNewChannel")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let posts_to_chat = rule
+        .notification_rule
+        .get("shouldPostToExistingChat")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && rule
+            .notification_rule
+            .get("existingChatIds")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+    if channel_names.is_empty() && !creates_new && !posts_to_chat {
+        return None;
+    }
+    let can_read = readable.can_read("WorkspaceNotificationRule", &rule.id);
+    Some(json!({
+        "id": rule.id,
+        "name": if can_read { rule.name.as_str() } else { "" },
+        "workspaceType": rule.workspace_type,
+        "channelNames": if can_read { channel_names } else { Vec::new() },
+        "createsNewChannel": creates_new,
+        "eventKind": event_kind,
+    }))
+}
+
+pub(super) fn match_monitor_workspace_rules(
+    rules: &[LoadedWorkspaceRule],
+    monitor: &MonitorOfChain,
+    status_id: &str,
+    readable: &ReadableIdSets,
+) -> Vec<Value> {
+    let mut values: HashMap<&'static str, ConditionValue> = HashMap::new();
+    values.insert("Monitor Name", ConditionValue::Text(monitor.name.clone()));
+    values.insert(
+        "Monitor Type",
+        ConditionValue::Text(monitor.monitor_type.clone()),
+    );
+    values.insert(
+        "Monitor Status",
+        ConditionValue::Text(status_id.to_string()),
+    );
+    values.insert(
+        "Monitor Labels",
+        ConditionValue::List(monitor.label_ids.clone()),
+    );
+    values.insert("Monitors", ConditionValue::List(vec![monitor.id.clone()]));
+    rules
+        .iter()
+        .filter(|r| {
+            r.event_type == "Monitor" && workspace_rule_matches(&r.notification_rule, &values)
+        })
+        .filter_map(|r| project_workspace_rule(r, "MonitorStatus", readable))
+        .collect()
+}
+
+pub(super) fn match_event_workspace_rules(
+    rules: &[LoadedWorkspaceRule],
+    monitor: &MonitorOfChain,
+    ev: &ResolvedCardEvent,
+    readable: &ReadableIdSets,
+) -> Vec<Value> {
+    let (event_type, event_kind, title_key, sev_key, labels_key) = match ev.event.kind {
+        RecordKind::Incident => (
+            "Incident",
+            "Incident",
+            "Incident Title",
+            "Incident Severity",
+            "Incident Labels",
+        ),
+        RecordKind::Alert => (
+            "Alert",
+            "Alert",
+            "Alert Title",
+            "Alert Severity",
+            "Alert Labels",
+        ),
+    };
+    let mut values: HashMap<&'static str, ConditionValue> = HashMap::new();
+    values.insert(title_key, ConditionValue::Text(ev.title.clone()));
+    values.insert(sev_key, ConditionValue::Text(ev.severity_id.clone()));
+    values.insert(labels_key, ConditionValue::List(ev.label_ids.clone()));
+    values.insert("Monitors", ConditionValue::List(vec![monitor.id.clone()]));
+    values.insert(
+        "Monitor Labels",
+        ConditionValue::List(monitor.label_ids.clone()),
+    );
+    values.insert(
+        "Is Private",
+        ConditionValue::Text(ev.event.is_private.to_string()),
+    );
+    rules
+        .iter()
+        .filter(|r| {
+            r.event_type == event_type && workspace_rule_matches(&r.notification_rule, &values)
+        })
+        .filter_map(|r| project_workspace_rule(r, event_kind, readable))
+        .collect()
+}
+
+async fn read_enabled_workflows(
+    pool: &PgPool,
+    project_uuid: Uuid,
+) -> Result<Vec<LoadedWorkflow>, DomainError> {
+    type WorkflowRow = (String, Option<String>, Option<String>, Option<Value>);
+    let rows: Vec<WorkflowRow> = sqlx::query_as(
+        r#"SELECT "_id"::text, "name", "triggerId", "triggerArguments"
+           FROM "Workflow"
+           WHERE "projectId" = $1
+             AND COALESCE("isEnabled", FALSE) = TRUE
+             AND COALESCE("isArchived", FALSE) = FALSE
+             AND "triggerId" = ANY($2)
+             AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC, "_id" ASC
+           LIMIT $3"#,
+    )
+    .bind(project_uuid)
+    .bind(WORKFLOW_TRIGGER_IDS)
+    .bind(MAX_CARD_ROWS)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read workflows: {e}")))?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, trigger_id, trigger_arguments)| LoadedWorkflow {
+            id,
+            name: name.unwrap_or_default(),
+            trigger_id: trigger_id.unwrap_or_default(),
+            trigger_arguments: trigger_arguments.unwrap_or(Value::Null),
+        })
+        .collect())
+}
+
+fn workflow_watches_monitor_status(args: &Value) -> bool {
+    let Some(listen_on) = args.get("listen-on").and_then(Value::as_object) else {
+        return true;
+    };
+    let watched: Vec<&str> = listen_on
+        .iter()
+        .filter(|(_, v)| v.as_bool() == Some(true))
+        .map(|(k, _)| k.as_str())
+        .collect();
+    watched.is_empty()
+        || watched
+            .iter()
+            .any(|k| *k == "currentMonitorStatusId" || *k == "currentMonitorStatus")
+}
+
+fn match_triggered_workflows(
+    workflows: &[LoadedWorkflow],
+    criteria: &[ResolvedCardCriteria],
+    readable: &ReadableIdSets,
+) -> Vec<Value> {
+    if workflows.is_empty() {
+        return Vec::new();
+    }
+    let changes_status = criteria.iter().any(|c| c.status_name.is_some());
+    let mut opens_public_incident = false;
+    let mut opens_public_alert = false;
+    for c in criteria {
+        for ev in &c.events {
+            if !ev.event.is_private {
+                match ev.event.kind {
+                    RecordKind::Incident => opens_public_incident = true,
+                    RecordKind::Alert => opens_public_alert = true,
+                }
+            }
+            if let Some(ref decl) = ev.declares {
+                if !decl.incident.event.is_private {
+                    opens_public_incident = true;
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_wf = |wf: &LoadedWorkflow, trigger: &'static str| {
+        if seen.insert((wf.id.to_lowercase(), trigger)) {
+            let name = if readable.can_read("Workflow", &wf.id) {
+                wf.name.as_str()
+            } else {
+                ""
+            };
+            out.push(json!({
+                "id": wf.id,
+                "name": name,
+                "trigger": trigger,
+            }));
+        }
+    };
+    for wf in workflows {
+        let tid = wf.trigger_id.as_str();
+        if changes_status
+            && (tid == "monitor-status-timeline-on-create"
+                || ((tid == "monitor-on-update" || tid == "monitor-on-create-or-update")
+                    && workflow_watches_monitor_status(&wf.trigger_arguments)))
+        {
+            push_wf(wf, "MonitorStatusUpdated");
+        }
+        if opens_public_incident
+            && (tid == "incident-on-create" || tid == "incident-on-create-or-update")
+        {
+            push_wf(wf, "IncidentCreated");
+        }
+        if opens_public_alert && (tid == "alert-on-create" || tid == "alert-on-create-or-update") {
+            push_wf(wf, "AlertCreated");
+        }
+    }
+    out
+}
+
+async fn read_monitor_dependencies(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    monitor_uuid: Uuid,
+) -> Result<Vec<LoadedDependency>, DomainError> {
+    type DependencyRow = (
+        Uuid,
+        Option<String>,
+        Option<Uuid>,
+        Option<String>,
+        Option<bool>,
+    );
+    let rows: Vec<DependencyRow> = sqlx::query_as(
+        r#"SELECT p."_id",
+                      p."name",
+                      ms."_id",
+                      ms."name",
+                      ms."isOfflineState"
+               FROM "MonitorDependency" md
+               INNER JOIN "Monitor" p ON p."_id" = md."dependsOnMonitorId"
+               LEFT JOIN "MonitorStatus" ms
+                 ON ms."_id" = p."currentMonitorStatusId" AND ms."deletedAt" IS NULL
+               WHERE md."monitorId" = $1
+                 AND md."dependsOnMonitorId" <> $1
+                 AND p."projectId" = $2
+                 AND p."deletedAt" IS NULL
+                 AND NOT EXISTS (
+                   SELECT 1 FROM "MonitorDependency" rev
+                   WHERE rev."monitorId" = p."_id"
+                     AND rev."dependsOnMonitorId" = $1
+                 )
+               ORDER BY p."createdAt" ASC, p."_id" ASC
+               LIMIT $3"#,
+    )
+    .bind(monitor_uuid)
+    .bind(project_uuid)
+    .bind(MAX_CARD_ROWS)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read monitor dependencies: {e}")))?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let configured_statuses: HashSet<Uuid> = sqlx::query_scalar(
+        r#"SELECT "monitorStatusId" FROM "MonitorDependencySuppressionStatus"
+           WHERE "monitorId" = $1"#,
+    )
+    .bind(monitor_uuid)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        DomainError::Internal(format!(
+            "Could not read monitor dependency suppression statuses: {e}"
+        ))
+    })?
+    .into_iter()
+    .collect();
+
+    Ok(rows
+        .into_iter()
+        .map(|(pid, pname, st_id, st_name, is_offline)| {
+            let is_currently_suppressing = if !configured_statuses.is_empty() {
+                st_id.is_some_and(|id| configured_statuses.contains(&id))
+            } else {
+                is_offline.unwrap_or(false)
+            };
+            LoadedDependency {
+                monitor_id: pid.to_string(),
+                monitor_name: pname.unwrap_or_default(),
+                current_status_name: st_name,
+                is_currently_suppressing,
+            }
+        })
+        .collect())
+}
+
+async fn read_maintenance_windows(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    monitor_uuid: Uuid,
+) -> Result<Vec<LoadedMaintenanceWindow>, DomainError> {
+    type MaintenanceRow = (
+        String,
+        Option<String>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+    );
+    let rows: Vec<MaintenanceRow> = sqlx::query_as(
+        r#"SELECT sm."_id"::text,
+                  sm."title",
+                  sm."startsAt",
+                  sm."endsAt",
+                  st."isOngoingState",
+                  st."isEndedState",
+                  st."isResolvedState"
+           FROM "ScheduledMaintenance" sm
+           INNER JOIN "ScheduledMaintenanceMonitor" smm
+             ON smm."scheduledMaintenanceId" = sm."_id"
+           LEFT JOIN "ScheduledMaintenanceState" st
+             ON st."_id" = sm."currentScheduledMaintenanceStateId" AND st."deletedAt" IS NULL
+           WHERE sm."projectId" = $1
+             AND smm."monitorId" = $2
+             AND sm."deletedAt" IS NULL
+           ORDER BY sm."startsAt" ASC NULLS LAST, sm."_id" ASC
+           LIMIT $3"#,
+    )
+    .bind(project_uuid)
+    .bind(monitor_uuid)
+    .bind(MAX_MAINTENANCE_WINDOWS)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read maintenance windows: {e}")))?;
+
+    Ok(rows
+        .into_iter()
+        .filter(|(_, _, _, _, _, ended, resolved)| {
+            !ended.unwrap_or(false) && !resolved.unwrap_or(false)
+        })
+        .map(|(id, title, starts_at, ends_at, ongoing, _, _)| {
+            let is_ongoing = ongoing.unwrap_or(false);
+            LoadedMaintenanceWindow {
+                id,
+                title: title.unwrap_or_default(),
+                starts_at: starts_at.map(|t| t.to_rfc3339()),
+                ends_at: ends_at.map(|t| t.to_rfc3339()),
+                is_ongoing,
+                suppresses_alerts: is_ongoing,
+            }
+        })
+        .collect())
+}
