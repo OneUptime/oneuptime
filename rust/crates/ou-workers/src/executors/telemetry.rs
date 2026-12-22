@@ -3,11 +3,13 @@
 //! domain crates ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]), such as the reads of AI
 //! connections, which `ou_ai` runs with its connectors.
 
+mod pinned_sessions;
 mod product_analytics_and_rum;
 mod recording_rules;
 #[cfg(test)]
 mod tests;
 
+use pinned_sessions::*;
 pub use product_analytics_and_rum::*;
 pub use recording_rules::*;
 
@@ -42,8 +44,9 @@ pub(super) const PA_MAX_TTL_MONTHS: i32 = 25;
 pub(super) const PA_VALID_RETENTION_MONTHS: [i32; 4] = [3, 6, 13, 25];
 pub(super) const SESSION_REPLAY_ENDED_GRACE_SECS: i64 = 60;
 pub(super) const SESSION_REPLAY_MAX_CHUNKS_PER_TAB: i64 = 480;
-pub(super) const SESSION_REPLAY_PIN_FAR_FUTURE_DAYS: i64 = 3650;
-pub(super) const SESSION_REPLAY_DEFAULT_RETENTION_DAYS: i64 = 7;
+/// Two-year default retention for pins without explicit `expiresAt`
+/// (matching Node's `PINNED_DEFAULT_RETENTION_DAYS = 730`).
+pub(super) const SESSION_REPLAY_PIN_FAR_FUTURE_DAYS: i64 = 730;
 
 /// Registers executors for [`JobDomain::Telemetry`], [`JobDomain::Rum`], and
 /// [`JobDomain::LlmObservability`].
@@ -116,10 +119,10 @@ impl DomainJobExecutor for TelemetryExecutor {
                 finalize_rum_sessions(&self.deps, FinalizeMode::OrphanSweep, &ctx.deadline).await?
             }
             "Rum:MaterializePinnedSessions" => {
-                materialize_pinned_sessions(&self.deps, &ctx.deadline).await?
+                materialize_pinned_sessions(&self.deps, &ctx.deadline, &ctx.report).await?
             }
             "Rum:ReconcilePinnedCopies" => {
-                reconcile_pinned_copies(&self.deps, &ctx.deadline).await?
+                reconcile_pinned_copies(&self.deps, &ctx.deadline, &ctx.report).await?
             }
             "Llm:EvaluateLlmCostBudgets" => {
                 return crate::executors::llm_budgets::evaluate_llm_cost_budgets(
