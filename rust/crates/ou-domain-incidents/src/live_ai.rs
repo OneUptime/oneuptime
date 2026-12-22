@@ -11,13 +11,23 @@ use crate::draft_prompts::{
     alert_note_messages, episode_postmortem_messages, incident_note_messages,
     incident_postmortem_messages, maintenance_note_messages, NoteAudience,
 };
-use crate::state::{AiDraftProvider, CallSummaryOutput, DomainError, DraftKind, DraftRequest};
+use crate::state::{
+    AiDraftProvider, CallSummaryOutput, DomainError, DraftKind, DraftRequest, StartCodeTaskRequest,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_task::readiness::CodeFixReadiness;
+use ou_ai::code_task::CODE_TASK_REPOSITORY_NOT_CONNECTED_MESSAGE;
+use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::store::pg::PgAiStore;
+use ou_ai::store::{AiLogStore, LlmProviderStore, ProjectAiStore};
+use ou_ai::usage::{project_daily_limit_message, AiUsage, AlreadyRead};
 use ou_ai::{
     AiLogRequest, AiService, LLMMessage, ProjectLlm, AI_INCIDENT_CALL_SUMMARY_FEATURE,
     INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
@@ -1407,21 +1417,55 @@ impl AiDraftProvider for LiveAiDraftProvider {
         repository_id: &str,
         instructions: Option<&str>,
     ) -> Result<String, DomainError> {
-        let project_uuid = parse_uuid_arg(project_id, "project ID")?;
-        let action_item_uuid = parse_uuid_arg(action_item_id, "action item ID")?;
-        let repository_uuid = parse_uuid_arg(repository_id, "repository ID")?;
-        let task_type = kind.trim();
-        if task_type.is_empty() {
+        self.start_code_task_for_caller(&StartCodeTaskRequest {
+            project_id: project_id.to_string(),
+            action_item_id: action_item_id.to_string(),
+            kind: kind.to_string(),
+            repository_id: repository_id.to_string(),
+            instructions: instructions.map(str::to_string),
+            user_id: None,
+            is_billing_enabled: false,
+            enforce_gate: false,
+            cache: None,
+        })
+        .await
+    }
+
+    async fn start_code_task_for_caller(
+        &self,
+        request: &StartCodeTaskRequest,
+    ) -> Result<String, DomainError> {
+        let project_uuid = parse_uuid_arg(&request.project_id, "project ID")?;
+        let action_item_uuid = parse_uuid_arg(&request.action_item_id, "action item ID")?;
+        let repository_uuid = parse_uuid_arg(&request.repository_id, "repository ID")?;
+        let kind = request.kind.trim();
+        if kind.is_empty() {
             return Err(DomainError::BadData(
                 "Code task kind is required.".to_string(),
             ));
         }
+        let caller_user_uuid = match request.user_id.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => Some(parse_uuid_arg(raw, "user ID")?),
+            _ => None,
+        };
 
         // Enforce the project's AI kill switch before touching action item / run tables.
         self.llm
             .assert_project_ai_enabled(project_uuid)
             .await
             .map_err(DomainError::from)?;
+
+        // When called through the HTTP route (`enforce_gate`), enforce full `CodeTaskGate`:
+        // repository connection, LLM provider + AI credits, daily usage limits, and online Runner.
+        if request.enforce_gate {
+            self.assert_code_task_gate(
+                project_uuid,
+                repository_uuid,
+                request.is_billing_enabled,
+                request.cache.as_ref(),
+            )
+            .await?;
+        }
 
         let mut tx = self.pool.begin().await.map_err(pg_err)?;
 
@@ -1454,10 +1498,12 @@ impl AiDraftProvider for LiveAiDraftProvider {
         }
 
         if let Some(prev_task_id) = existing_task_id {
+            // Check both the task's initial turn (`_id`) and any follow-up reply turns
+            // (`codeTaskId`), matching Node `CodeTaskRuns.getLatestTurn`.
             let active_exists: bool = sqlx::query_scalar(
                 r#"SELECT EXISTS(
                        SELECT 1 FROM "AIRun"
-                       WHERE "_id" = $1
+                       WHERE ("_id" = $1 OR "codeTaskId" = $1)
                          AND "projectId" = $2
                          AND "deletedAt" IS NULL
                          AND "status" IN ('Queued', 'Running', 'WaitingForApproval')
@@ -1475,47 +1521,128 @@ impl AiDraftProvider for LiveAiDraftProvider {
             }
         }
 
-        let repo_exists: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM "CodeRepository"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-               )"#,
+        let repo_row = sqlx::query(
+            r#"SELECT COALESCE("name", '') AS "name"
+               FROM "CodeRepository"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(repository_uuid)
+        .bind(project_uuid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(pg_err)?
+        .ok_or_else(|| DomainError::NotFound("Code repository not found.".to_string()))?;
+        let repo_name: String = repo_row.try_get("name").map_err(pg_err)?;
+
+        let incident_row = sqlx::query(
+            r#"SELECT "title", "incidentNumber", "incidentNumberWithPrefix",
+                      "postmortemNote", COALESCE("isPrivate", FALSE) AS "isPrivate"
+               FROM "Incident"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(incident_uuid)
+        .bind(project_uuid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(pg_err)?
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "The incident this action item is from was not found, or you cannot read it."
+                    .to_string(),
+            )
+        })?;
+        let incident_title: Option<String> = incident_row.try_get("title").map_err(pg_err)?;
+        let incident_number: Option<i32> =
+            incident_row.try_get("incidentNumber").map_err(pg_err)?;
+        let incident_number_with_prefix: Option<String> = incident_row
+            .try_get("incidentNumberWithPrefix")
+            .map_err(pg_err)?;
+        let postmortem_note: Option<String> =
+            incident_row.try_get("postmortemNote").map_err(pg_err)?;
+        let incident_is_private: bool = incident_row.try_get("isPrivate").map_err(pg_err)?;
+
+        let incident_label = incident_number_with_prefix
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| incident_number.map(|n| format!("#{n}")));
+
+        let trimmed_instructions = request
+            .instructions
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let request_message = build_action_item_code_task_request(
+            kind,
+            &item_title,
+            item_description.as_deref(),
+            incident_label.as_deref(),
+            incident_title.as_deref(),
+            incident_is_private,
+            trimmed_instructions,
+        );
+
+        let mut request_context = vec![json!({
+            "type": "Incident",
+            "id": incident_uuid.to_string(),
+        })];
+        if let Some(note_text) = postmortem_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            request_context.push(json!({
+                "type": "Note",
+                "text": cut_prompt_text(&format!("The incident's postmortem:\n\n{note_text}"), 4_000),
+            }));
+        }
+
+        let task_number: i32 = sqlx::query_scalar(
+            r#"SELECT COALESCE(MAX("taskNumber"), 0) + 1 FROM "AIRun" WHERE "projectId" = $1"#,
+        )
         .bind(project_uuid)
         .fetch_one(&mut *tx)
         .await
         .map_err(pg_err)?;
-        if !repo_exists {
-            return Err(DomainError::NotFound(
-                "Code repository not found.".to_string(),
-            ));
-        }
 
         let run_id = Uuid::new_v4();
-        let trimmed_instructions = instructions.map(str::trim).filter(|s| !s.is_empty());
+        let carried_incident_ids = json!([incident_uuid.to_string()]);
         let task_context = json!({
             "actionItemId": action_item_uuid.to_string(),
             "actionItemTitle": item_title,
             "actionItemDescription": item_description,
             "incidentId": incident_uuid.to_string(),
-            "codeFixTaskType": task_type,
+            "kind": kind,
+            "codeFixTaskType": "CodeRequest",
             "codeRepositoryId": repository_uuid.to_string(),
             "instructions": trimmed_instructions,
+            "request": {
+                "message": request_message,
+                "context": request_context,
+            },
         });
 
+        // CRITICAL (#16598): Runners ONLY claim `CodeFixTaskType::runner_task_types()`,
+        // which includes `"CodeRequest"` (matching Node `CodeTaskRuns.start`), NEVER
+        // `"PullRequest"` or `"Test"`! Also populate `carriedIncidentIds` (for private-record
+        // `AIRunPrivacyFilter`), `userId`, and `taskNumber`.
         sqlx::query(
             r#"INSERT INTO "AIRun" (
                    "_id", "projectId", "runType", "status", "codeFixTaskType",
-                   "codeRepositoryId", "triggeredByIncidentId", "title", "taskContext",
+                   "codeRepositoryId", "triggeredByIncidentId", "userId",
+                   "carriedIncidentIds", "taskNumber", "title", "taskContext",
                    "version", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, 'CodeFix', 'Queued', $3, $4, $5, $6, $7, 1, now(), now())"#,
+               ) VALUES ($1, $2, 'CodeFix', 'Queued', 'CodeRequest', $3, $4, $5, $6, $7, $8, $9, 1, now(), now())"#,
         )
         .bind(run_id)
         .bind(project_uuid)
-        .bind(fit_chars(task_type, 100))
         .bind(repository_uuid)
         .bind(incident_uuid)
+        .bind(caller_user_uuid)
+        .bind(carried_incident_ids)
+        .bind(task_number)
         .bind(fit_chars(&item_title, 500))
         .bind(task_context)
         .execute(&mut *tx)
@@ -1538,7 +1665,252 @@ impl AiDraftProvider for LiveAiDraftProvider {
 
         tx.commit().await.map_err(pg_err)?;
 
+        // Best-effort IncidentFeed entry matching Node `PostmortemActionItemCodeTasks.ts:327-345`.
+        let feed_markdown = action_item_code_task_feed_markdown(&item_title, kind, &repo_name);
+        if let Err(err) = sqlx::query(
+            r#"INSERT INTO "IncidentFeed" (
+                   "_id", "projectId", "incidentId", "incidentFeedEventType",
+                   "feedInfoInMarkdown", "displayColor", "userId", "postedAt",
+                   "version", "createdAt", "updatedAt"
+               ) VALUES ($1, $2, $3, 'Postmortem Note', $4, '#6b7280', $5, now(), 1, now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_uuid)
+        .bind(incident_uuid)
+        .bind(&feed_markdown)
+        .bind(caller_user_uuid)
+        .execute(&self.pool)
+        .await
+        {
+            tracing::error!(
+                action_item_id = %action_item_uuid,
+                error = %err,
+                "PostmortemActionItemCodeTasks: failed writing IncidentFeed item"
+            );
+        }
+
         Ok(run_id.to_string())
+    }
+}
+
+/// Private-incident PR instruction (`PRIVATE_INCIDENT_PULL_REQUEST_INSTRUCTION`,
+/// `PostmortemActionItemCodeTask.ts:74`).
+const PRIVATE_INCIDENT_PULL_REQUEST_INSTRUCTION: &str =
+    "The incident is private, and everyone with access to this repository reads the pull request: leave the incident and its postmortem out of the pull request, its commit messages and the code's comments, and name the incident only by its number.";
+
+fn cut_prompt_text(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let head: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}\u{2026}", head.trim_end())
+}
+
+/// Builds the Code request prompt matching `buildActionItemCodeTaskRequest`
+/// (`PostmortemActionItemCodeTask.ts:116-176`), omitting a private incident's title
+/// and appending `PRIVATE_INCIDENT_PULL_REQUEST_INSTRUCTION`.
+fn build_action_item_code_task_request(
+    kind: &str,
+    title: &str,
+    description: Option<&str>,
+    incident_number: Option<&str>,
+    incident_title: Option<&str>,
+    incident_is_private: bool,
+    instructions: Option<&str>,
+) -> String {
+    let num = incident_number.map(str::trim).unwrap_or_default();
+    let inc_title = if incident_is_private {
+        ""
+    } else {
+        incident_title.map(str::trim).unwrap_or_default()
+    };
+    let described = if !num.is_empty() && !inc_title.is_empty() {
+        format!("incident {num}: {inc_title}")
+    } else if !num.is_empty() {
+        format!("incident {num}")
+    } else if !inc_title.is_empty() {
+        format!("the incident \"{inc_title}\"")
+    } else {
+        "an incident".to_string()
+    };
+
+    let mut lines = vec![
+        format!(
+            "This is an action item from the postmortem of {described}. The incident and its postmortem are attached."
+        ),
+        String::new(),
+        format!("Action item: {}", title.trim()),
+    ];
+
+    if let Some(desc) = description.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(String::new());
+        lines.push(cut_prompt_text(desc, 3_000));
+    }
+
+    lines.push(String::new());
+    if kind.eq_ignore_ascii_case("Test") {
+        lines.push(
+            "Write an automated test that would have caught this incident before it reached production: it should fail on the code as it was when the incident happened, and pass once the problem is fixed. If the code is already fixed, the test should pass now and guard against the problem coming back."
+                .to_string(),
+        );
+        lines.push(
+            "Use the repository's own test framework and conventions, put the test where the repository keeps its tests, and change no code besides the test unless the test cannot run without it."
+                .to_string(),
+        );
+        lines.push(if incident_is_private {
+            "Open a pull request with the test.".to_string()
+        } else {
+            "Open a pull request with the test, and say in it which incident it guards against."
+                .to_string()
+        });
+    } else {
+        lines.push(
+            "Make the change this action item asks for in this repository, and open a pull request with it for review."
+                .to_string(),
+        );
+        lines.push(if incident_is_private {
+            "Keep the change to what the action item needs, and add or update tests that cover it."
+                .to_string()
+        } else {
+            "Keep the change to what the action item needs, add or update tests that cover it, and say in the pull request which incident it is for."
+                .to_string()
+        });
+    }
+
+    if incident_is_private {
+        lines.push(PRIVATE_INCIDENT_PULL_REQUEST_INSTRUCTION.to_string());
+    }
+    if let Some(extra) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(String::new());
+        lines.push(format!(
+            "From the person who asked: {}",
+            cut_prompt_text(extra, 3_000)
+        ));
+    }
+    cut_prompt_text(&lines.join("\n"), 10_000)
+}
+
+fn action_item_code_task_feed_markdown(title: &str, kind: &str, repository_name: &str) -> String {
+    let what = if kind.eq_ignore_ascii_case("Test") {
+        "a test"
+    } else {
+        "a pull request"
+    };
+    let clean_title = title.trim();
+    let clean_repo = repository_name.trim();
+    if clean_repo.is_empty() {
+        format!("Asked OneUptime AI to write {what} for postmortem action item **{clean_title}**.")
+    } else {
+        format!(
+            "Asked OneUptime AI to write {what} in **{clean_repo}** for postmortem action item **{clean_title}**."
+        )
+    }
+}
+
+impl LiveAiDraftProvider {
+    /// Enforces `CodeTaskGate` (`CodeRepository` connected, `LlmProvider` + AI credits,
+    /// daily AI usage limits, and an online Runner that accepts code fixes) via `ou-ai`
+    /// (`#16598`).
+    async fn assert_code_task_gate(
+        &self,
+        project_uuid: Uuid,
+        repository_uuid: Uuid,
+        is_billing_enabled: bool,
+        cache: Option<&Arc<dyn CacheBackend>>,
+    ) -> Result<(), DomainError> {
+        // 1. Repository connection check (GitHub App installation or active CodeRepositoryConnection).
+        let repo_conn_row = sqlx::query(
+            r#"SELECT r."gitHubAppInstallationId",
+                      r."codeRepositoryConnectionId",
+                      c."_id" AS "connId",
+                      c."refusedAt" AS "connRefusedAt"
+               FROM "CodeRepository" r
+               LEFT JOIN "CodeRepositoryConnection" c
+                 ON c."_id" = r."codeRepositoryConnectionId" AND c."deletedAt" IS NULL
+               WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+        )
+        .bind(repository_uuid)
+        .bind(project_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(pg_err)?
+        .ok_or_else(|| DomainError::NotFound("Code repository not found.".to_string()))?;
+
+        let gh_install: Option<String> = repo_conn_row
+            .try_get("gitHubAppInstallationId")
+            .ok()
+            .flatten();
+        let conn_id: Option<Uuid> = repo_conn_row.try_get("connId").ok().flatten();
+        let conn_refused_at: Option<DateTime<Utc>> =
+            repo_conn_row.try_get("connRefusedAt").ok().flatten();
+        let has_gh = gh_install.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_active_conn = conn_id.is_some() && conn_refused_at.is_none();
+        if !has_gh && !has_active_conn {
+            return Err(DomainError::BadData(
+                CODE_TASK_REPOSITORY_NOT_CONNECTED_MESSAGE.to_string(),
+            ));
+        }
+
+        // 2. LLM provider, AI credits, Runner online (`CodeFixReadiness`), and daily AI limits (`AiUsage`).
+        let pg_cfg = PgServiceConfig {
+            encryption_secret: self.encryption_secret.clone().unwrap_or_default(),
+            ..PgServiceConfig::default()
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
+            pg_cfg,
+        ));
+        let ai_store = Arc::new(PgAiStore::new(self.pool.clone(), Arc::clone(&service)));
+        let local_fallback = Arc::new(LocalCacheBackend::new(64));
+        let cache_dyn: Arc<dyn CacheBackend> = cache
+            .cloned()
+            .unwrap_or_else(|| Arc::clone(&local_fallback) as Arc<dyn CacheBackend>);
+        let lock_dyn: Arc<dyn DistributedLock> = local_fallback;
+        let billing = AiBilling::new(
+            Arc::clone(&ai_store) as Arc<dyn ProjectAiStore>,
+            RechargeGuard::new(Arc::clone(&cache_dyn), lock_dyn),
+            is_billing_enabled,
+            None,
+        );
+        let readiness = CodeFixReadiness::new(
+            Arc::clone(&service),
+            self.pool.clone(),
+            Arc::clone(&ai_store) as Arc<dyn ProjectAiStore>,
+            Arc::clone(&ai_store) as Arc<dyn LlmProviderStore>,
+            billing,
+            is_billing_enabled,
+        );
+        let (check_result, _) = readiness
+            .exception_readiness_in_repository(project_uuid, repository_uuid)
+            .await
+            .map_err(DomainError::from)?;
+        if let Some(failed) = check_result.checks.iter().find(|c| !c.ok) {
+            return Err(DomainError::BadData(failed.detail.clone()));
+        }
+
+        let counter = match cache_dyn.as_valkey() {
+            Some(valkey) => AiDailyUsageCounter::on_valkey(valkey.client().clone()),
+            None => AiDailyUsageCounter::without_valkey(),
+        };
+        let usage = AiUsage::new(
+            Arc::clone(&ai_store) as Arc<dyn ProjectAiStore>,
+            Arc::clone(&ai_store) as Arc<dyn LlmProviderStore>,
+            Arc::clone(&ai_store) as Arc<dyn AiLogStore>,
+            counter,
+            is_billing_enabled,
+        );
+        let daily_status = usage
+            .project_daily_limit_status(project_uuid, AlreadyRead::default(), Utc::now())
+            .await
+            .map_err(DomainError::from)?;
+        if daily_status.reached_limit.is_some() {
+            return Err(DomainError::BadData(project_daily_limit_message(
+                &daily_status,
+            )));
+        }
+
+        Ok(())
     }
 }
 

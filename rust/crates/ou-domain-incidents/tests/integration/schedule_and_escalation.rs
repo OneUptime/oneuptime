@@ -6,6 +6,7 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::escalation::{
     NotDeliveredLevel, OnCallDutyPolicyStatus, StartExecutionRequest, TriggeredRecordKind,
@@ -1353,6 +1354,12 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    // Clear the 5-minute per-policy rate limit before testing fire-drill/start on the same policy.
+    let fresh_cache = Arc::new(LocalCacheBackend::new(64));
+    state.set_cache(
+        Arc::clone(&fresh_cache) as Arc<dyn CacheBackend>,
+        fresh_cache,
+    );
     let (st, _) = send_json(
         &app,
         Method::POST,

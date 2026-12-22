@@ -458,6 +458,17 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(None)
     }
 
+    /// Returns `(has_own_twilio_for_sms, has_own_twilio_for_calls)` for `project_id`
+    /// (`ProjectCallSMSConfigService.getProjectDefaultTwilioConfig`), used to compute
+    /// on-call test page billing costs (`OnCallTestPageService.getCosts`, `#16604`).
+    async fn get_project_own_twilio_defaults(
+        &self,
+        _project_id: &str,
+        _encryption_secret: &str,
+    ) -> Result<(bool, bool), DomainError> {
+        Ok((false, false))
+    }
+
     /// Persists a complete [`crate::schedule_math::ScheduleRosterSnapshot`] onto
     /// `OnCallDutyPolicySchedule`, clearing `rosterRefreshDueAt` and optionally bumping
     /// `shiftConfigVersion` (`#14417` Finding 1).
@@ -1449,11 +1460,18 @@ impl OnCallStore for InMemoryOnCallStore {
         user_ids: &[String],
     ) -> Result<HashMap<String, String>, DomainError> {
         let pid = project_id.to_lowercase();
+        let accepted = self.accepted_project_members.read();
+        let project_members = accepted.get(&pid);
         let readiness = self.readiness.read();
         let profiles = self.user_profiles.read();
         let mut out = HashMap::new();
         for uid in user_ids {
             let key = uid.to_lowercase();
+            if let Some(members) = project_members {
+                if !members.contains(&key) {
+                    continue;
+                }
+            }
             if let Some(prof) = profiles.get(&key) {
                 let display = prof
                     .name
@@ -1492,11 +1510,18 @@ impl OnCallStore for InMemoryOnCallStore {
         user_ids: &[String],
     ) -> Result<HashMap<String, UserProfileSummary>, DomainError> {
         let pid = project_id.to_lowercase();
+        let accepted = self.accepted_project_members.read();
+        let project_members = accepted.get(&pid);
         let profiles = self.user_profiles.read();
         let readiness = self.readiness.read();
         let mut out = HashMap::new();
         for uid in user_ids {
             let key = uid.to_lowercase();
+            if let Some(members) = project_members {
+                if !members.contains(&key) {
+                    continue;
+                }
+            }
             if let Some(prof) = profiles.get(&key) {
                 out.insert(key, prof.clone());
                 continue;

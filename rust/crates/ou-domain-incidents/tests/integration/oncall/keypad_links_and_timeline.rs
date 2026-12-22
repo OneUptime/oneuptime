@@ -508,6 +508,12 @@ async fn fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_wal
     );
 
     // Start with walksEscalation=true -> Level 1 then advancing past wait DOES walk to Level 2 (THIRD)!
+    // 11 minutes have elapsed on ManualClock (> 5-minute policy cooldown); clear wall-clock local cache.
+    let fresh_cache = Arc::new(LocalCacheBackend::new(64));
+    w.state.set_cache(
+        Arc::clone(&fresh_cache) as Arc<dyn CacheBackend>,
+        fresh_cache,
+    );
     let (status, walk) = w
         .post(
             "/on-call-test-page/fire-drill/start",

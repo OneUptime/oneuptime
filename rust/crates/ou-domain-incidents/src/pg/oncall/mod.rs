@@ -1022,19 +1022,19 @@ impl OnCallStore for PgOnCallStore {
 
     async fn resolve_user_display_names(
         &self,
-        _project_id: &str,
+        project_id: &str,
         user_ids: &[String],
     ) -> Result<HashMap<String, String>, DomainError> {
-        self.resolve_user_display_names_impl(_project_id, user_ids)
+        self.resolve_user_display_names_impl(project_id, user_ids)
             .await
     }
 
     async fn resolve_user_profiles(
         &self,
-        _project_id: &str,
+        project_id: &str,
         user_ids: &[String],
     ) -> Result<HashMap<String, UserProfileSummary>, DomainError> {
-        self.resolve_user_profiles_impl(_project_id, user_ids).await
+        self.resolve_user_profiles_impl(project_id, user_ids).await
     }
 
     async fn find_accepted_project_member_ids(
@@ -1044,6 +1044,33 @@ impl OnCallStore for PgOnCallStore {
     ) -> Result<Option<HashSet<String>>, DomainError> {
         self.find_accepted_project_member_ids_impl(project_id, user_ids)
             .await
+    }
+
+    async fn get_project_own_twilio_defaults(
+        &self,
+        project_id: &str,
+        encryption_secret: &str,
+    ) -> Result<(bool, bool), DomainError> {
+        let Some(pid) = uuid_of(project_id) else {
+            return Ok((false, false));
+        };
+        let has_sms = crate::pg::has_project_default_twilio_account(
+            &self.pool,
+            pid,
+            false,
+            encryption_secret,
+            None,
+        )
+        .await?;
+        let has_call = crate::pg::has_project_default_twilio_account(
+            &self.pool,
+            pid,
+            true,
+            encryption_secret,
+            None,
+        )
+        .await?;
+        Ok((has_sms, has_call))
     }
 
     async fn refresh_schedule_roster_snapshot(

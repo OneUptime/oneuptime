@@ -14,6 +14,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::escalation::{
     OnCallDutyPolicyStatus, StartExecutionRequest, TriggeredRecordKind,
@@ -924,6 +925,12 @@ async fn issue_14416_dashboard_and_mobile_route_contracts() -> TestResult {
         .ok_or("no eventKey")?
         .to_string();
 
+    // Clear the 5-minute per-policy rate limit before testing fire-drill/start on the same policy.
+    let fresh_cache = Arc::new(LocalCacheBackend::new(64));
+    h.state.set_cache(
+        Arc::clone(&fresh_cache) as Arc<dyn CacheBackend>,
+        fresh_cache,
+    );
     let (st, _fd_start) = call_json(
         &h.router,
         Method::POST,

@@ -458,6 +458,21 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["pagedUserIds"], json!([THIRD]));
+    // Immediately drilling the same policy inside its 5-minute window is rate-limited (429);
+    // once the window clears (fresh cache), the member can start the drill.
+    let (status_rl, _) = w
+        .post(
+            "/on-call-test-page/fire-drill/start",
+            Who::Member,
+            drill.clone(),
+        )
+        .await?;
+    assert_eq!(status_rl, StatusCode::TOO_MANY_REQUESTS);
+    let fresh_cache = Arc::new(LocalCacheBackend::new(64));
+    w.state.set_cache(
+        Arc::clone(&fresh_cache) as Arc<dyn CacheBackend>,
+        fresh_cache,
+    );
     let (status, body) = w
         .post("/on-call-test-page/fire-drill/start", Who::Member, drill)
         .await?;

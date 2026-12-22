@@ -385,6 +385,8 @@ async fn in_memory_oncall_store_exercises_all_crud_cas_and_query_methods() {
     // Exercise email-only fallback profile, user_names fallback, ack_timeout_started_at & get_acknowledged_record!
     let u2 = Uuid::new_v4().to_string();
     let u3 = Uuid::new_v4().to_string();
+    let u_outsider = Uuid::new_v4().to_string();
+    store.set_accepted_project_members(&proj, &[&user_id, &u2, &u3]);
     store.set_user_profile(UserProfileSummary {
         id: u2.clone(),
         name: None,
@@ -397,15 +399,24 @@ async fn in_memory_oncall_store_exercises_all_crud_cas_and_query_methods() {
         email: None,
         profile_picture_id: None,
     });
+    store.set_user_profile(UserProfileSummary {
+        id: u_outsider.clone(),
+        name: Some("Outsider".to_string()),
+        email: Some("outsider@other.example".to_string()),
+        profile_picture_id: None,
+    });
     let names = store
-        .resolve_user_display_names(&proj, &[u2.clone(), u3.clone()])
+        .resolve_user_display_names(&proj, &[u2.clone(), u3.clone(), u_outsider.clone()])
         .await;
     assert!(
         names.is_ok_and(|m| m.get(&u2.to_lowercase()).map(String::as_str)
             == Some("bob@example.com")
-            && m.get(&u3.to_lowercase()).map(String::as_str) == Some("Charlie"))
+            && m.get(&u3.to_lowercase()).map(String::as_str) == Some("Charlie")
+            && !m.contains_key(&u_outsider.to_lowercase()))
     );
-    let profs = store.resolve_user_profiles(&proj, &[u2, u3]).await;
+    let profs = store
+        .resolve_user_profiles(&proj, &[u2, u3, u_outsider])
+        .await;
     assert!(profs.is_ok_and(|m| m.len() == 2));
 
     let _ = store

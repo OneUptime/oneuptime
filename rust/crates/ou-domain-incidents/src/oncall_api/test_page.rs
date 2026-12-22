@@ -2,6 +2,184 @@
 
 use super::*;
 use crate::state::ReadinessCoverageCellRecord;
+use ou_config::EnvSource;
+use ou_db_pg::{find_table, DbError};
+use serde_json::Map;
+
+/// Valkey/cache namespaces and windows for on-call test page rate limits
+/// (`OnCallTestPageService.ts` / `OnCallTestPage.ts`, `#16604`).
+const PERSON_LIMIT_NAMESPACE: &str = "oncall-test-page-person";
+const POLICY_LIMIT_NAMESPACE: &str = "oncall-test-page-policy";
+const PROJECT_LIMIT_NAMESPACE: &str = "oncall-test-page-project";
+const PERSON_LIMIT_INTERVAL_SECS: u64 = 120;
+const POLICY_LIMIT_INTERVAL_SECS: u64 = 300;
+const PROJECT_LIMIT_PER_HOUR: u64 = 20;
+const PROJECT_LIMIT_WINDOW_SECS: u64 = 3600;
+
+/// Refusal when a person was already sent a test page inside their 2-minute window
+/// (`getOnCallTestPagePersonTooSoonMessage(120)`).
+const ON_CALL_TEST_PAGE_PERSON_TOO_SOON_MESSAGE: &str =
+    "A test page was sent to this person a moment ago. Wait 2 minutes, then send another.";
+
+/// Refusal when a policy was already tested inside its 5-minute window
+/// (`getOnCallTestPagePolicyTooSoonMessage(300)`).
+const ON_CALL_TEST_PAGE_POLICY_TOO_SOON_MESSAGE: &str =
+    "This policy was tested a moment ago. Wait 5 minutes, then test it again.";
+
+/// Refusal when the project has reached its 20/hour test page limit
+/// (`ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE`).
+const ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE: &str =
+    "This project has sent 20 test pages in the last hour, the most it may. Try again later.";
+
+/// Fail-closed refusal when the shared cache cannot be read or written
+/// (`ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE`).
+const ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE: &str =
+    "Test pages can't be sent right now, because OneUptime can't check how often they are sent. Try again in a minute.";
+
+struct TestPageLimitKey<'a> {
+    namespace: &'a str,
+    id: &'a str,
+    interval_secs: u64,
+    too_soon_message: &'a str,
+}
+
+async fn release_claimed_test_page_windows(
+    atomic: &dyn ou_cache::AtomicCacheBackend,
+    claimed: &[(String, String)],
+) {
+    for (cache_key, token) in claimed {
+        if let Err(err) = atomic.delete_if_value(cache_key, token).await {
+            tracing::error!(
+                key = %cache_key,
+                error = %err,
+                "Failed releasing on-call test page rate-limit window"
+            );
+        }
+    }
+}
+
+/// Atomically claims per-person / per-policy windows and the per-project hourly cap
+/// (`OnCallTestPageService.claimLimitsOfEach`, `#16604`). Fails closed with `429`
+/// (`ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE`) when the shared cache is absent or errors,
+/// and hands back every claimed window if a later window or the hourly cap refuses.
+async fn claim_test_page_limits(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    keys: &[TestPageLimitKey<'_>],
+    now: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let Some(atomic) = state.atomic_cache_backend() else {
+        return Err(DomainError::TooManyRequests(
+            ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE.to_string(),
+        ));
+    };
+
+    let pid = project_id.to_lowercase();
+    let mut claimed: Vec<(String, String)> = Vec::with_capacity(keys.len());
+    let mut seen_keys: HashSet<String> = HashSet::with_capacity(keys.len());
+
+    for key in keys {
+        let cache_key = format!("{}-{pid}:{}", key.namespace, key.id.to_lowercase());
+        if !seen_keys.insert(cache_key.clone()) {
+            continue;
+        }
+        let token = Uuid::new_v4().to_string();
+        let acquired = match atomic
+            .set_if_absent(
+                &cache_key,
+                token.clone(),
+                StdDuration::from_secs(key.interval_secs),
+            )
+            .await
+        {
+            Ok(acquired) => acquired,
+            Err(err) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    key = %cache_key,
+                    error = %err,
+                    "Could not read how often test pages are sent"
+                );
+                release_claimed_test_page_windows(atomic.as_ref(), &claimed).await;
+                return Err(DomainError::TooManyRequests(
+                    ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE.to_string(),
+                ));
+            }
+        };
+        if !acquired {
+            release_claimed_test_page_windows(atomic.as_ref(), &claimed).await;
+            return Err(DomainError::TooManyRequests(
+                key.too_soon_message.to_string(),
+            ));
+        }
+        claimed.push((cache_key, token));
+    }
+
+    if claimed.is_empty() {
+        return Ok(());
+    }
+
+    if claimed.len() as u64 > PROJECT_LIMIT_PER_HOUR {
+        release_claimed_test_page_windows(atomic.as_ref(), &claimed).await;
+        return Err(DomainError::TooManyRequests(
+            ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE.to_string(),
+        ));
+    }
+
+    let hour = now.timestamp().div_euclid(PROJECT_LIMIT_WINDOW_SECS as i64);
+    let project_key = format!("{PROJECT_LIMIT_NAMESPACE}-{pid}:{hour}");
+    for _ in 0..claimed.len() {
+        match atomic
+            .increment_if_below(
+                &project_key,
+                PROJECT_LIMIT_PER_HOUR,
+                StdDuration::from_secs(PROJECT_LIMIT_WINDOW_SECS),
+            )
+            .await
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                release_claimed_test_page_windows(atomic.as_ref(), &claimed).await;
+                return Err(DomainError::TooManyRequests(
+                    ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE.to_string(),
+                ));
+            }
+            Err(err) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    key = %project_key,
+                    error = %err,
+                    "Could not count the test pages of project"
+                );
+                release_claimed_test_page_windows(atomic.as_ref(), &claimed).await;
+                return Err(DomainError::TooManyRequests(
+                    ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE.to_string(),
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Ensures `target_uid` is an accepted member of `project_id`
+/// (`OnCallTestPageService.assertIsProjectMember`, `#16601`).
+async fn assert_target_is_project_member(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    target_uid: &str,
+) -> Result<(), DomainError> {
+    if let Some(members) = state
+        .oncall_store
+        .find_accepted_project_member_ids(project_id, &[target_uid.to_string()])
+        .await?
+    {
+        if !members.contains(&target_uid.to_lowercase()) {
+            return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
+        }
+    }
+    Ok(())
+}
 
 // ============================================================================
 // 8. OnCallTestPageAPI (incl. Fire Drills)
@@ -330,32 +508,104 @@ pub(super) async fn build_test_page_preview_person(
     Ok((Value::Object(person), usable_channels))
 }
 
-/// Computes `OnCallTestPageCost` (`OnCallTestPage.ts:1009-1029`) from the channels sent.
-pub(super) fn compute_test_page_cost(channels: &[String]) -> Value {
-    let mut sms_count = 0usize;
-    let mut call_count = 0usize;
-    let mut whatsapp_count = 0usize;
-    let mut telegram_count = 0usize;
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct TestPageCostContext {
+    pub(super) settings: ProjectReadinessSettings,
+    pub(super) is_billing_enabled: bool,
+    pub(super) has_own_twilio_for_sms: bool,
+    pub(super) has_own_twilio_for_calls: bool,
+}
+
+async fn load_test_page_cost_context(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    settings: ProjectReadinessSettings,
+) -> Result<TestPageCostContext, DomainError> {
+    let (has_own_twilio_for_sms, has_own_twilio_for_calls) = state
+        .oncall_store
+        .get_project_own_twilio_defaults(project_id, &state.encryption_secret)
+        .await?;
+    Ok(TestPageCostContext {
+        settings,
+        is_billing_enabled: state.is_billing_enabled(),
+        has_own_twilio_for_sms,
+        has_own_twilio_for_calls,
+    })
+}
+
+fn read_price_cents(env: &EnvSource, key: &str) -> u64 {
+    let mut warnings = Vec::new();
+    let val = env.parse_int(key, 0, Some(0), None, &mut warnings);
+    u64::try_from(val).unwrap_or(0)
+}
+
+/// Computes `OnCallTestPageCost` (`OnCallTestPage.ts:1115-1187`, `#16604`) from the channels sent,
+/// honoring project channel toggles, own Twilio accounts, billing enablement, and env unit prices.
+pub(super) fn compute_test_page_cost(channels: &[String], ctx: TestPageCostContext) -> Value {
+    let mut sms_count: u64 = 0;
+    let mut call_count: u64 = 0;
+    let mut whatsapp_count: u64 = 0;
+    let mut telegram_count: u64 = 0;
     for ch in channels {
         match ch.as_str() {
-            "SMS" => sms_count += 1,
-            "Call" => call_count += 1,
-            "WhatsApp" => whatsapp_count += 1,
-            "Telegram" => telegram_count += 1,
+            "SMS" if ctx.settings.enable_sms_notifications => sms_count += 1,
+            "Call" if ctx.settings.enable_call_notifications => call_count += 1,
+            "WhatsApp" if ctx.settings.enable_whatsapp_notifications => whatsapp_count += 1,
+            "Telegram" if ctx.settings.enable_telegram_notifications => telegram_count += 1,
             _ => {}
         }
     }
-    json!({
-        "isPaid": false,
-        "smsCount": sms_count,
-        "callCount": call_count,
-        "whatsAppCount": whatsapp_count,
-        "telegramCount": telegram_count,
-        "paidSmsCount": 0,
-        "paidCallCount": 0,
-        "paidWhatsAppCount": 0,
-        "paidTelegramCount": 0,
-    })
+
+    let paid_sms = if ctx.is_billing_enabled && !ctx.has_own_twilio_for_sms {
+        sms_count
+    } else {
+        0
+    };
+    let paid_call = if ctx.is_billing_enabled && !ctx.has_own_twilio_for_calls {
+        call_count
+    } else {
+        0
+    };
+    let paid_whatsapp = if ctx.is_billing_enabled {
+        whatsapp_count
+    } else {
+        0
+    };
+    let paid_telegram = if ctx.is_billing_enabled {
+        telegram_count
+    } else {
+        0
+    };
+    let is_paid = paid_sms + paid_call + paid_whatsapp + paid_telegram > 0;
+
+    let mut out = Map::new();
+    out.insert("isPaid".to_string(), json!(is_paid));
+    out.insert("smsCount".to_string(), json!(sms_count));
+    out.insert("callCount".to_string(), json!(call_count));
+    out.insert("whatsAppCount".to_string(), json!(whatsapp_count));
+    out.insert("telegramCount".to_string(), json!(telegram_count));
+    out.insert("paidSmsCount".to_string(), json!(paid_sms));
+    out.insert("paidCallCount".to_string(), json!(paid_call));
+    out.insert("paidWhatsAppCount".to_string(), json!(paid_whatsapp));
+    out.insert("paidTelegramCount".to_string(), json!(paid_telegram));
+
+    if is_paid {
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let sms_price = read_price_cents(&env, "SMS_DEFAULT_COST_IN_CENTS");
+        let call_price = read_price_cents(&env, "CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE");
+        let whatsapp_price = read_price_cents(&env, "WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS");
+        let telegram_price = read_price_cents(&env, "TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS");
+        let estimate = paid_sms
+            .saturating_mul(sms_price)
+            .saturating_add(paid_call.saturating_mul(call_price))
+            .saturating_add(paid_whatsapp.saturating_mul(whatsapp_price))
+            .saturating_add(paid_telegram.saturating_mul(telegram_price));
+        if estimate > 0 {
+            out.insert("estimatedCostInUSDCents".to_string(), json!(estimate));
+        }
+    }
+
+    Value::Object(out)
 }
 
 pub(super) struct PolicyTestPagePreviewInput<'a> {
@@ -513,8 +763,9 @@ pub(super) async fn build_policy_test_page_preview(
         }
     }
 
-    let cost = compute_test_page_cost(&first_channels);
-    let walk_cost = compute_test_page_cost(&all_walk_channels);
+    let cost_ctx = load_test_page_cost_context(state, project_id, settings).await?;
+    let cost = compute_test_page_cost(&first_channels, cost_ctx);
+    let walk_cost = compute_test_page_cost(&all_walk_channels, cost_ctx);
     let preview = json!({
         "kind": "Policy",
         "people": first_level_people,
@@ -551,7 +802,9 @@ pub(super) fn assert_may_act_on_member(
 
 /// The policy a test is of, for a caller who may test it: who may edit it, asked before the
 /// policy is read, and a policy of the caller's own project - one of another project and none
-/// at all are answered alike (`TestSendAccess.assertMaySendTestOfSetting`).
+/// at all are answered alike - with per-policy label allow/block, `Owned` scope, and unpaid
+/// subscription checks enforced through `PgService::find_one_updatable_by_id`
+/// (`TestSendAccess.assertMaySendTestOfSetting`, `#16604`).
 pub(super) async fn policy_to_test(
     state: &IncidentsDomainState,
     props: &InteractionProps,
@@ -559,15 +812,50 @@ pub(super) async fn policy_to_test(
     policy_id: &str,
     refusal: &str,
 ) -> Result<OnCallPolicyRecord, DomainError> {
+    if props.is_subscription_unpaid && !props.is_root && !props.is_master_admin {
+        return Err(DomainError::NotAuthorized(
+            SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+        ));
+    }
     if !holds_any_permission(props, project_id, POLICY_EDIT_PERMS) {
         return Err(DomainError::NotAuthorized(refusal.to_string()));
     }
-    state
+    let pol = state
         .oncall_store
         .get_policy(policy_id)
         .await?
         .filter(|p| p.project_id.eq_ignore_ascii_case(project_id))
-        .ok_or_else(|| DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()))
+        .ok_or_else(|| DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()))?;
+
+    if let Some(service) = state.record_service() {
+        if let (Some(table), Ok(policy_uuid)) = (
+            find_table("OnCallDutyPolicy"),
+            Uuid::parse_str(pol.id.as_str()),
+        ) {
+            let mut caller_props = props.clone();
+            caller_props.tenant_id = Some(project_id.to_string());
+            caller_props.is_multi_tenant_request = false;
+            let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+            match service
+                .find_one_updatable_by_id(table, policy_uuid, &select, &caller_props)
+                .await
+            {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(DbError::BadData(_)) | Err(DbError::NotFound(_)) => {
+                    return Err(DomainError::NotAuthorized(refusal.to_string()));
+                }
+                Err(DbError::NotAuthorized(msg)) => {
+                    if caller_props.is_subscription_unpaid {
+                        return Err(DomainError::NotAuthorized(msg));
+                    }
+                    return Err(DomainError::NotAuthorized(refusal.to_string()));
+                }
+                Err(other) => return Err(DomainError::from(other)),
+            }
+        }
+    }
+
+    Ok(pol)
 }
 
 pub(super) async fn test_page_preview(
@@ -629,6 +917,7 @@ pub(super) async fn test_page_preview(
     if !is_self {
         assert_may_act_on_member(&props, &project_id)?;
     }
+    assert_target_is_project_member(&state, &project_id, &uid).await?;
     let settings = state
         .oncall_store
         .get_project_readiness_settings(&project_id)
@@ -652,7 +941,8 @@ pub(super) async fn test_page_preview(
         },
     )
     .await?;
-    let cost = compute_test_page_cost(&usable_channels);
+    let cost_ctx = load_test_page_cost_context(&state, &project_id, settings).await?;
+    let cost = compute_test_page_cost(&usable_channels, cost_ctx);
     Ok(json_no_cache(&json!({
         "kind": if is_self { "Self" } else { "Member" },
         "people": [person],
@@ -706,8 +996,21 @@ pub(super) async fn test_page_person(
     if target_uid != caller_id {
         assert_may_act_on_member(&props, &project_id)?;
     }
+    assert_target_is_project_member(&state, &project_id, &target_uid).await?;
 
     let now = state.clock.now();
+    claim_test_page_limits(
+        &state,
+        &project_id,
+        &[TestPageLimitKey {
+            namespace: PERSON_LIMIT_NAMESPACE,
+            id: &target_uid,
+            interval_secs: PERSON_LIMIT_INTERVAL_SECS,
+            too_soon_message: ON_CALL_TEST_PAGE_PERSON_TOO_SOON_MESSAGE,
+        }],
+        now,
+    )
+    .await?;
     let exec_id = Uuid::new_v4().to_string();
     let user_log_id = Uuid::new_v4().to_string();
     let line_id = Uuid::new_v4().to_string();
@@ -889,6 +1192,18 @@ pub(super) async fn test_page_policy(
     .await?;
     let pid = parse_uuid(&body.on_call_duty_policy_id, "Invalid policy ID.")?;
     let pol = policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
+    claim_test_page_limits(
+        &state,
+        &project_id,
+        &[TestPageLimitKey {
+            namespace: POLICY_LIMIT_NAMESPACE,
+            id: &pol.id,
+            interval_secs: POLICY_LIMIT_INTERVAL_SECS,
+            too_soon_message: ON_CALL_TEST_PAGE_POLICY_TOO_SOON_MESSAGE,
+        }],
+        state.clock.now(),
+    )
+    .await?;
     let (log, outcome) = state
         .escalation_engine
         .start_test_execution_with_options(
@@ -1000,7 +1315,6 @@ pub(super) async fn fire_drill_preview(
     let failure = failure_to_preview(&failures, requested_key.as_deref())?;
     let severity_id = fire_drill_severity_id(failure.event)?;
 
-    let can_edit_policies = holds_any_permission(&props, &project_id, POLICY_EDIT_PERMS);
     let project_policies: HashMap<String, OnCallPolicyRecord> = state
         .oncall_store
         .list_policies(&project_id)
@@ -1008,11 +1322,31 @@ pub(super) async fn fire_drill_preview(
         .into_iter()
         .map(|p| (p.id.to_lowercase(), p))
         .collect();
+    let mut allowed_policy_ids: HashSet<String> = HashSet::new();
+    for pol_ref in &failure.event.policies {
+        if policy_to_test(
+            &state,
+            &props,
+            &project_id,
+            &pol_ref.id,
+            ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
+        )
+        .await
+        .is_ok()
+        {
+            allowed_policy_ids.insert(pol_ref.id.to_lowercase());
+        }
+    }
     let annotated = fire_drill_policies(failure.event, &mut |pid| {
-        can_edit_policies && project_policies.contains_key(&pid.to_lowercase())
+        allowed_policy_ids.contains(&pid.to_lowercase())
     });
 
     let now = state.clock.now();
+    let settings = state
+        .oncall_store
+        .get_project_readiness_settings(&project_id)
+        .await?;
+    let cost_ctx = load_test_page_cost_context(&state, &project_id, settings).await?;
     let overrides: Vec<UserOverrideRecord> = state
         .oncall_store
         .list_overrides(&project_id)
@@ -1074,8 +1408,8 @@ pub(super) async fn fire_drill_preview(
         "events": events,
         "eventKey": failure.key,
         "policies": policy_previews,
-        "cost": compute_test_page_cost(&total_first_channels),
-        "walkCost": compute_test_page_cost(&total_walk_channels),
+        "cost": compute_test_page_cost(&total_first_channels, cost_ctx),
+        "walkCost": compute_test_page_cost(&total_walk_channels, cost_ctx),
     })))
 }
 
@@ -1124,6 +1458,17 @@ pub(super) async fn fire_drill_start(
             .await?,
         );
     }
+
+    let limit_keys: Vec<TestPageLimitKey<'_>> = policies
+        .iter()
+        .map(|pol| TestPageLimitKey {
+            namespace: POLICY_LIMIT_NAMESPACE,
+            id: pol.id.as_str(),
+            interval_secs: POLICY_LIMIT_INTERVAL_SECS,
+            too_soon_message: ON_CALL_TEST_PAGE_POLICY_TOO_SOON_MESSAGE,
+        })
+        .collect();
+    claim_test_page_limits(&state, &project_id, &limit_keys, state.clock.now()).await?;
 
     let mut exec_ids = Vec::with_capacity(policies.len());
     let mut runs = Vec::with_capacity(policies.len());

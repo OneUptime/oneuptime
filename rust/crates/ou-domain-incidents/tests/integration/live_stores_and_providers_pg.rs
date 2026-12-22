@@ -1547,7 +1547,8 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     let task_uuid = Uuid::parse_str(&task_id_str)?;
 
     let run_row = sqlx::query(
-        r#"SELECT "runType", "status", "codeFixTaskType", "codeRepositoryId", "triggeredByIncidentId", "taskContext"
+        r#"SELECT "runType", "status", "codeFixTaskType", "codeRepositoryId",
+                  "triggeredByIncidentId", "carriedIncidentIds", "taskContext"
            FROM "AIRun" WHERE "_id" = $1"#,
     )
     .bind(task_uuid)
@@ -1559,7 +1560,7 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         run_row
             .try_get::<Option<String>, _>("codeFixTaskType")?
             .as_deref(),
-        Some("PullRequest")
+        Some("CodeRequest")
     );
     assert_eq!(
         run_row.try_get::<Option<Uuid>, _>("codeRepositoryId")?,
@@ -1569,8 +1570,14 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         run_row.try_get::<Option<Uuid>, _>("triggeredByIncidentId")?,
         Some(Uuid::parse_str(INC_1)?)
     );
+    let carried: Option<Value> = run_row.try_get("carriedIncidentIds")?;
+    assert_eq!(carried, Some(json!([INC_1])));
     let ctx: Value = run_row.try_get("taskContext")?;
     assert_eq!(ctx["instructions"], "Include unit tests");
+    assert_eq!(ctx["kind"], "PullRequest");
+    assert!(ctx["request"]["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("Add connection pool timeout")));
 
     let linked_task: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT "codeTaskId" FROM "IncidentPostmortemActionItem" WHERE "_id" = $1"#,
