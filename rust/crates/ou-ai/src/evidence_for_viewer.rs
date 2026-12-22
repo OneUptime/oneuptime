@@ -274,7 +274,7 @@ static HOLDINGS: &[Holding] = &[
     ),
     telemetry(
         &["query_rum_web_vitals"],
-        &[Reads::Table("RumApplication")],
+        &[Reads::Table("RumApplication"), Reads::Table("MetricItemV3")],
         &["MetricItemV3"],
     ),
     rows_of(
@@ -516,7 +516,7 @@ static HOLDINGS: &[Holding] = &[
     },
     telemetry(
         &["get_change_details"],
-        &[Reads::Table("Monitor")],
+        &[Reads::Table("Monitor"), Reads::Table("ChangeEventV1")],
         &["ChangeEventV1"],
     ),
     rows_of(
@@ -547,6 +547,12 @@ fn holding(tool: &str) -> Option<&'static Holding> {
     HOLDINGS
         .iter()
         .find(|holding| holding.tools.contains(&tool))
+}
+
+/// The ClickHouse telemetry tables `tool_name` queries, if any (checked by
+/// `ask_ai::tools::reads_all_of_tool` before bypassing viewer scoping, #16578).
+pub(crate) fn telemetry_tables_of_tool(tool_name: &str) -> &'static [&'static str] {
+    holding(tool_name).map_or(&[], |holding| holding.telemetry)
 }
 
 /// Whether `held` grants one of `permissions` (or `wildcard`), and blocks none of them, even on

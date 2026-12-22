@@ -399,7 +399,8 @@ pub(super) async fn auto_remediation_approve(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
     state
         .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
         .await?;
@@ -496,12 +497,7 @@ pub(super) async fn auto_remediation_approve(
                 "Auto-remediation suggestion '{suggestion_id_str}' not found."
             ))
         })?;
-    authorize_resource_project(
-        Some(&body),
-        caller.as_ref(),
-        &existing.project_id,
-        PipelineAccess::Write,
-    )?;
+    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
     assert_remediation_products_enabled(
         &state,
         existing.incident_id.is_some(),
@@ -797,7 +793,8 @@ pub(super) async fn auto_remediation_dismiss(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
     let acting_user = effective_user_id(&body, caller.as_ref());
     let suggestion_id = require_suggestion_id(&body)?;
 
@@ -810,12 +807,7 @@ pub(super) async fn auto_remediation_dismiss(
                 "Auto-remediation suggestion '{suggestion_id}' not found."
             ))
         })?;
-    authorize_resource_project(
-        Some(&body),
-        caller.as_ref(),
-        &existing.project_id,
-        PipelineAccess::Write,
-    )?;
+    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
     if let (Some(props), Some(_), Ok(fix), Ok(project)) = (
         caller.as_ref(),
         state.pipeline_store.pg_pool(),

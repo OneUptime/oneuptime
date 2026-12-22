@@ -7,19 +7,25 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use chrono::Utc;
+use ou_ai::ask_ai::tools::offered_tool_names;
 use ou_ai::llm::{
     build_llm_ssrf_policy_for_deployment, DnsLookup, LLMClient, LLMCompletionRequest,
     LLMCompletionResponse, LLMMessage, LLMProviderConfig, LlmError, LlmType, StopReason,
 };
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
 use ou_ai::store::memory::{InMemoryAiStore, InMemoryProject};
-use ou_ai::store::LlmProviderRecord;
+use ou_ai::store::{LlmProviderRecord, PgAiPipelinesStore};
 use ou_ai::{
-    AIBillingService, AlwaysSucceedCharger, InMemoryAiPipelinesStore, LlmCompletionBackend,
+    AIBillingService, AlwaysSucceedCharger, ClickHouseQueryClient, InMemoryAiPipelinesStore,
+    LlmCompletionBackend, ProjectBillingState,
 };
 use ou_base_api::auth::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission, UserType,
+};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -379,6 +385,693 @@ async fn r3_t5_01_self_hosted_allows_private_project_llm_while_blocking_loopback
         calls > 0,
         "global provider on RFC1918 must remain allowed even when block_private=true"
     );
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct RecordingChClient {
+    queries: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ClickHouseQueryClient for RecordingChClient {
+    async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
+        self.queries.fetch_add(1, Ordering::SeqCst);
+        if sql.contains("ChangeEventV1") {
+            return Ok(vec![json!({
+                "_id": Uuid::new_v4().to_string(),
+                "time": Utc::now().to_rfc3339(),
+                "eventType": "deploy",
+                "title": "Secret deploy",
+                "description": "Prod release",
+                "primaryEntityId": Uuid::new_v4().to_string(),
+                "attributes": "{}"
+            })]);
+        }
+        Ok(vec![json!({
+            "name": "web_vital.lcp",
+            "p75": 1850.0,
+            "samples": 42
+        })])
+    }
+}
+
+#[tokio::test]
+async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() -> TestResult {
+    let (_db_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let db = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let now = Utc::now();
+    let project_id = Uuid::new_v4();
+    let inc_state = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    let run_id = Uuid::new_v4();
+    let rum_app_id = Uuid::new_v4();
+    let change_id = Uuid::new_v4();
+    let rum_user_id = Uuid::new_v4();
+    let mon_user_id = Uuid::new_v4();
+    let owner_user_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId", "enableAi")
+           VALUES ($1, 1, 'R3T502', $2, 'enterprise', TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(format!("r3t502-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState")
+           VALUES ($1, 1, $2, 'Created', 'created', '#ff0000', 1, TRUE)"#,
+    )
+    .bind(inc_state)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" (
+               "_id", "version", "projectId", "title", "slug",
+               "currentIncidentStateId", "incidentSeverityId", "incidentNumber"
+           ) VALUES ($1, 1, $2, 'Slow checkout', 'slow-checkout', $3, $4, 1)"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(inc_state)
+    .bind(inc_sev)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "RumApplication" ("_id", "version", "projectId", "name", "slug", "appIdentifier")
+           VALUES ($1, 1, $2, 'Storefront', 'storefront', 'storefront-app')"#,
+    )
+    .bind(rum_app_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "runType", "status", "triggeredByIncidentId"
+           ) VALUES ($1, 1, $2, 'Investigation', 'Completed', $3)"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .bind(incident_id)
+    .execute(&pool)
+    .await?;
+
+    for (seq, citation, tool, args) in [
+        (
+            1i32,
+            "C1",
+            "query_rum_web_vitals",
+            json!({ "rumApplicationId": rum_app_id.to_string(), "hours": 6 }),
+        ),
+        (2i32, "C2", "recent_changes", json!({ "hours": 6 })),
+        (
+            3i32,
+            "C3",
+            "get_change_details",
+            json!({ "changeId": change_id.to_string() }),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AIRunEvent" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId", "aiRunId",
+                   "sequence", "eventType", "toolName", "citationId", "toolArguments", "resultSummary"
+               ) VALUES ($1, $2, $2, 1, $3, $4, $5, 'ToolCallCompleted', $6, $7, $8, $9)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(now)
+        .bind(project_id)
+        .bind(run_id)
+        .bind(seq)
+        .bind(tool)
+        .bind(citation)
+        .bind(args)
+        .bind(json!({"rowCount": 1}))
+        .execute(&pool)
+        .await?;
+    }
+
+    // Verify offered_tool_names: RUM reader blocked on MetricItemV3 is NOT offered query_rum_web_vitals
+    let mut rum_only_props = InteractionProps {
+        user_type: UserType::User,
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(rum_user_id.to_string()),
+        ..InteractionProps::default()
+    };
+    rum_only_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ReadProjectIncident"),
+                UserPermission::allow("ReadRumApplication"),
+                UserPermission {
+                    permission: "ReadTelemetryServiceMetrics".to_string(),
+                    label_ids: Vec::new(),
+                    is_block_permission: true,
+                    scope: None,
+                    team_id: None,
+                    team_name: None,
+                },
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let offered_rum = offered_tool_names(&rum_only_props, true);
+    assert!(
+        !offered_rum.contains(&"query_rum_web_vitals".to_string()),
+        "user blocked on MetricItemV3 must not be offered query_rum_web_vitals"
+    );
+
+    let auth = Arc::new(InMemoryAuthResolver::new("r3-t5-02-secret"));
+    auth.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    auth.set_user_tenant_permissions(
+        rum_user_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ReadProjectIncident"),
+                UserPermission::allow("ReadRumApplication"),
+                UserPermission {
+                    permission: "ReadTelemetryServiceMetrics".to_string(),
+                    label_ids: Vec::new(),
+                    is_block_permission: true,
+                    scope: None,
+                    team_id: None,
+                    team_name: None,
+                },
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    auth.set_user_tenant_permissions(
+        mon_user_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ReadProjectIncident"),
+                UserPermission::allow("ReadProjectMonitor"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    auth.set_user_tenant_permissions(
+        owner_user_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+
+    let ch_queries = Arc::new(AtomicUsize::new(0));
+    let default_cfg = LLMProviderConfig {
+        llm_type: LlmType::OpenAI,
+        api_key: Some("k".to_string()),
+        base_url: None,
+        model_name: Some("gpt-4o".to_string()),
+        is_global_provider: true,
+        azure_api_version: None,
+        request_timeout_in_seconds: None,
+    };
+    let billing = Arc::new(AIBillingService::new(
+        Arc::new(LocalCacheBackend::new(64)),
+        Arc::new(AlwaysSucceedCharger),
+    ));
+    let pg_store = Arc::new(PgAiPipelinesStore::with_service(
+        pool.clone(),
+        Arc::clone(&db),
+    ));
+    let state = Arc::new(
+        AiState::with_pipeline_store(
+            default_cfg,
+            billing,
+            Arc::new(CountingOkLlm {
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            pg_store,
+        )
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_clickhouse_client(Arc::new(RecordingChClient {
+            queries: Arc::clone(&ch_queries),
+        })),
+    );
+    let router = build_app_pipelines_router(state);
+
+    let call_evidence = |uid: Uuid, citation: &'static str| {
+        let auth = Arc::clone(&auth);
+        let router = router.clone();
+        async move {
+            let tok = auth.sign_user_jwt(&UserSessionClaims {
+                user_id: uid.to_string(),
+                session_id: None,
+                is_master_admin: false,
+                exp: None,
+            })?;
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/api/ai-investigation/evidence")
+                .header("content-type", "application/json")
+                .header("tenantid", project_id.to_string())
+                .header("authorization", format!("Bearer {tok}"))
+                .body(Body::from(
+                    json!({
+                        "subjectType": "incident",
+                        "subjectId": incident_id.to_string(),
+                        "investigationRunId": run_id.to_string(),
+                        "citationId": citation
+                    })
+                    .to_string(),
+                ))?;
+            let resp = router.oneshot(req).await?;
+            let st = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await?;
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            Ok::<(StatusCode, Value), Box<dyn std::error::Error>>((st, body))
+        }
+    };
+
+    // 1. User with project-wide ReadRumApplication + blocked MetricItemV3 MUST NOT reach ClickHouse!
+    let (st_c1, b_c1) = call_evidence(rum_user_id, "C1").await?;
+    assert_ne!(
+        st_c1,
+        StatusCode::OK,
+        "RUM user blocked on MetricItemV3 must not receive unscoped ClickHouse metrics: {b_c1}"
+    );
+    assert!(
+        b_c1["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Permission denied"),
+        "expected permission denial for C1, got: {b_c1}"
+    );
+    assert_eq!(ch_queries.load(Ordering::SeqCst), 0);
+
+    // 2. User with project-wide ReadProjectMonitor + no ChangeEventV1 permission MUST NOT reach ClickHouse!
+    let (st_c2, b_c2) = call_evidence(mon_user_id, "C2").await?;
+    assert_ne!(
+        st_c2,
+        StatusCode::OK,
+        "Monitor-only user without ChangeEventV1 must not receive unscoped ClickHouse changes: {b_c2}"
+    );
+    assert!(
+        !b_c2["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("subjectType"),
+        "C2 must fail on telemetry RBAC, not request validation: {b_c2}"
+    );
+    let (st_c3, b_c3) = call_evidence(mon_user_id, "C3").await?;
+    assert_ne!(
+        st_c3,
+        StatusCode::OK,
+        "Monitor-only user without ChangeEventV1 must not read get_change_details: {b_c3}"
+    );
+    assert!(
+        b_c3["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Permission denied"),
+        "expected permission denial for C3, got: {b_c3}"
+    );
+    assert_eq!(ch_queries.load(Ordering::SeqCst), 0);
+
+    // 3. ProjectOwner CAN load C1, C2, and C3 cleanly!
+    let (st_ok, b_ok) = call_evidence(owner_user_id, "C1").await?;
+    assert_eq!(st_ok, StatusCode::OK, "owner C1 failed: {b_ok}");
+    let (st_ok_c2, b_ok_c2) = call_evidence(owner_user_id, "C2").await?;
+    assert_eq!(st_ok_c2, StatusCode::OK, "owner C2 failed: {b_ok_c2}");
+    let (st_ok_c3, b_ok_c3) = call_evidence(owner_user_id, "C3").await?;
+    assert_eq!(st_ok_c3, StatusCode::OK, "owner C3 failed: {b_ok_c3}");
+    assert!(ch_queries.load(Ordering::SeqCst) > 0);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_t5_03_auto_remediation_approve_and_dismiss_allow_runbook_member_and_reject_viewer(
+) -> TestResult {
+    let (_db_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let db = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let project_id = Uuid::new_v4();
+    let inc_state = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    let runbook_id = Uuid::new_v4();
+    let sug_approve_id = Uuid::new_v4();
+    let sug_dismiss_rb_id = Uuid::new_v4();
+    let sug_dismiss_exec_id = Uuid::new_v4();
+    let sug_viewer_id = Uuid::new_v4();
+    let rb_member_id = Uuid::new_v4();
+    let exec_user_id = Uuid::new_v4();
+    let rb_only_id = Uuid::new_v4();
+    let blocked_exec_id = Uuid::new_v4();
+    let viewer_user_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId", "enableAi")
+           VALUES ($1, 1, 'R3T503', $2, 'enterprise', TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(format!("r3t503-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState")
+           VALUES ($1, 1, $2, 'Created', 'created', '#ff0000', 1, TRUE)"#,
+    )
+    .bind(inc_state)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" (
+               "_id", "version", "projectId", "title", "slug",
+               "currentIncidentStateId", "incidentSeverityId", "incidentNumber"
+           ) VALUES ($1, 1, $2, 'Queue backed up', 'queue-backed-up', $3, $4, 1)"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(inc_state)
+    .bind(inc_sev)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled", "steps")
+           VALUES ($1, 1, $2, 'Restart workers', 'restart-workers', TRUE,
+                   '[{"id":"step-1","title":"Restart workers","type":"Note"}]'::jsonb)"#,
+    )
+    .bind(runbook_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    for sug_id in [
+        sug_approve_id,
+        sug_dismiss_rb_id,
+        sug_dismiss_exec_id,
+        sug_viewer_id,
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" (
+                   "_id", "version", "projectId", "incidentId", "runbookId",
+                   "runbookNameSnapshot", "status", "suggestionType", "executionMode"
+               ) VALUES ($1, 1, $2, $3, $4, 'Restart workers', 'Suggested', 'Runbook', 'Suggest')"#,
+        )
+        .bind(sug_id)
+        .bind(project_id)
+        .bind(incident_id)
+        .bind(runbook_id)
+        .execute(&pool)
+        .await?;
+    }
+
+    let auth = Arc::new(InMemoryAuthResolver::new("r3-t5-03-secret"));
+    auth.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    // User 1: ProjectMember + RunbookMember + block on EditIncident (would fail coarse
+    // AI_PIPELINE_WRITE_PERMISSIONS before #16579, must succeed via Person::assert_may_decide!)
+    auth.set_user_tenant_permissions(
+        rb_member_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission::allow("RunbookMember"),
+                UserPermission {
+                    permission: "EditIncident".to_string(),
+                    label_ids: Vec::new(),
+                    is_block_permission: true,
+                    scope: None,
+                    team_id: None,
+                    team_name: None,
+                },
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    // User 2: ProjectMember + CreateRunbookExecution + block on EditRunbook (also failed coarse
+    // AI_PIPELINE_WRITE_PERMISSIONS before #16579, must succeed via Person::assert_may_decide!)
+    auth.set_user_tenant_permissions(
+        exec_user_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission::allow("CreateRunbookExecution"),
+                UserPermission {
+                    permission: "EditRunbook".to_string(),
+                    label_ids: Vec::new(),
+                    is_block_permission: true,
+                    scope: None,
+                    team_id: None,
+                    team_name: None,
+                },
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    // User 3: RunbookMember only (cannot read AutoRemediationSuggestion -> opaque 404 via Person,
+    // not coarse 403)
+    auth.set_user_tenant_permissions(
+        rb_only_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("RunbookMember")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    // User 4: ProjectMember with block on CreateRunbookExecution -> 403 from Person::assert_may_decide
+    auth.set_user_tenant_permissions(
+        blocked_exec_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission {
+                    permission: "CreateRunbookExecution".to_string(),
+                    label_ids: Vec::new(),
+                    is_block_permission: true,
+                    scope: None,
+                    team_id: None,
+                    team_name: None,
+                },
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    // User 5: Viewer only -> rejected (404 opaque from Person::assert_may_decide)
+    auth.set_user_tenant_permissions(
+        viewer_user_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("Viewer")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+
+    let default_cfg = LLMProviderConfig {
+        llm_type: LlmType::OpenAI,
+        api_key: Some("k".to_string()),
+        base_url: None,
+        model_name: Some("gpt-4o".to_string()),
+        is_global_provider: true,
+        azure_api_version: None,
+        request_timeout_in_seconds: None,
+    };
+    let billing = Arc::new(AIBillingService::new(
+        Arc::new(LocalCacheBackend::new(64)),
+        Arc::new(AlwaysSucceedCharger),
+    ));
+    billing.upsert_project(ProjectBillingState::enabled(project_id.to_string(), 10_000));
+    for (uid, email) in [
+        (rb_member_id, "rb-member@example.com"),
+        (exec_user_id, "rb-exec@example.com"),
+        (rb_only_id, "rb-only@example.com"),
+        (blocked_exec_id, "rb-blocked@example.com"),
+        (viewer_user_id, "rb-viewer@example.com"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ($1, 1, $2, 'Test User', $3)"#,
+        )
+        .bind(uid)
+        .bind(format!("{}-{}", uid.simple(), email))
+        .bind(format!("user-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let pg_store = Arc::new(PgAiPipelinesStore::with_service(
+        pool.clone(),
+        Arc::clone(&db),
+    ));
+    let state = Arc::new(
+        AiState::with_pipeline_store(
+            default_cfg,
+            billing,
+            Arc::new(CountingOkLlm {
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            pg_store,
+        )
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>),
+    );
+    let router = build_app_pipelines_router(state);
+
+    let post_action = |uid: Uuid, path: &'static str, sug_id: Uuid| {
+        let auth = Arc::clone(&auth);
+        let router = router.clone();
+        async move {
+            let tok = auth.sign_user_jwt(&UserSessionClaims {
+                user_id: uid.to_string(),
+                session_id: None,
+                is_master_admin: false,
+                exp: None,
+            })?;
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header("content-type", "application/json")
+                .header("tenantid", project_id.to_string())
+                .header("authorization", format!("Bearer {tok}"))
+                .body(Body::from(
+                    json!({ "suggestionId": sug_id.to_string() }).to_string(),
+                ))?;
+            let resp = router.oneshot(req).await?;
+            let st = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await?;
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            Ok::<(StatusCode, Value), Box<dyn std::error::Error>>((st, body))
+        }
+    };
+
+    // 1. ProjectMember + RunbookMember (even with EditIncident blocked!) can approve & dismiss!
+    let (st_app, body_app) = post_action(
+        rb_member_id,
+        "/api/auto-remediation/approve",
+        sug_approve_id,
+    )
+    .await?;
+    assert_eq!(
+        st_app,
+        StatusCode::OK,
+        "RunbookMember approve failed: {body_app}"
+    );
+    let (st_dis, body_dis) = post_action(
+        rb_member_id,
+        "/api/auto-remediation/dismiss",
+        sug_dismiss_rb_id,
+    )
+    .await?;
+    assert_eq!(
+        st_dis,
+        StatusCode::OK,
+        "RunbookMember dismiss failed: {body_dis}"
+    );
+
+    // 2. ProjectMember + CreateRunbookExecution (even with EditRunbook blocked!) can dismiss!
+    let (st_exec, body_exec) = post_action(
+        exec_user_id,
+        "/api/auto-remediation/dismiss",
+        sug_dismiss_exec_id,
+    )
+    .await?;
+    assert_eq!(
+        st_exec,
+        StatusCode::OK,
+        "CreateRunbookExecution dismiss failed: {body_exec}"
+    );
+
+    // 3. RunbookMember without AutoRemediationSuggestion read gets opaque 404 (not coarse 403)
+    let (st_rb_only, _) =
+        post_action(rb_only_id, "/api/auto-remediation/approve", sug_viewer_id).await?;
+    assert_eq!(st_rb_only, StatusCode::NOT_FOUND);
+
+    // 4. Viewer and runbook-execution-blocked user are STILL rejected on both approve & dismiss!
+    let (st_v_app, _) = post_action(
+        viewer_user_id,
+        "/api/auto-remediation/approve",
+        sug_viewer_id,
+    )
+    .await?;
+    assert!(matches!(
+        st_v_app,
+        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+    ));
+    let (st_v_dis, _) = post_action(
+        viewer_user_id,
+        "/api/auto-remediation/dismiss",
+        sug_viewer_id,
+    )
+    .await?;
+    assert!(matches!(
+        st_v_dis,
+        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+    ));
+    let (st_blk_app, _) = post_action(
+        blocked_exec_id,
+        "/api/auto-remediation/approve",
+        sug_viewer_id,
+    )
+    .await?;
+    assert_eq!(st_blk_app, StatusCode::FORBIDDEN);
+    let (st_blk_dis, _) = post_action(
+        blocked_exec_id,
+        "/api/auto-remediation/dismiss",
+        sug_viewer_id,
+    )
+    .await?;
+    assert_eq!(st_blk_dis, StatusCode::FORBIDDEN);
+
+    let still_suggested: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#)
+            .bind(sug_viewer_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(still_suggested, "Suggested");
 
     Ok(())
 }
