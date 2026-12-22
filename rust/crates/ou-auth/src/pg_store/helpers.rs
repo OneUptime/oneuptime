@@ -473,8 +473,22 @@ impl PgIdentityStore {
         let Some((stored, certificate)) = row else {
             return Ok(None);
         };
-        let private_key = ou_crypto::decrypt_strict(&stored, &self.encryption_secret)
-            .ok_or_else(unusable_saml_signing_key)?;
+        let private_key = if stored.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
+            let prev = self
+                .previous_encryption_secret
+                .as_deref()
+                .filter(|prev| !prev.is_empty() && *prev != self.encryption_secret);
+            let current = ou_crypto::decrypt_strict(&stored, &self.encryption_secret);
+            let decrypted = match current {
+                Some(text) if prev.is_none() || ou_crypto::is_plausible_text(&text) => Some(text),
+                current_fallback => prev
+                    .and_then(|prev_secret| ou_crypto::decrypt_strict(&stored, prev_secret))
+                    .or(current_fallback),
+            };
+            decrypted.ok_or_else(unusable_saml_signing_key)?
+        } else {
+            stored
+        };
         let key = SamlSigningKey::from_pem(&private_key, &certificate)
             .map_err(|_| unusable_saml_signing_key())?;
         if !key.is_certificate_of_key() {

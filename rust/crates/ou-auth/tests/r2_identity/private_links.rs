@@ -3,22 +3,27 @@
 //! and the guards Node puts in front of the dashboard and form sign-ins
 //! (#13899).
 
-use crate::common::{App, TestResult, HOST, SECRET};
+use crate::common::{saml_provider, App, Idp, TestResult, HOST, SECRET};
+use crate::oidc_checks::{Es256, Provider, DISCOVERY, TOKEN};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::account_mail::{ExtendedAccountMail, ExtendedAccountMailKind};
-use ou_auth::crypto_tokens::PasswordHash;
+use ou_auth::crypto_tokens::{cookie_names, PasswordHash};
 use ou_auth::invitation_email_window::{
     InvitationEmailWindow, DEFAULT_INVITATION_EMAIL_WINDOW_SECONDS,
 };
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
+use ou_auth::oidc::{build_oidc_state_cookie, OidcScope, OidcStateCookiePayload};
 use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
 use ou_auth::router::{
-    IdentityStore, PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind,
-    PrivateUserRecord,
+    IdentityStore, OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails,
+    PrivateResourceKind, PrivateUserRecord,
 };
+use ou_auth::saml::SamlServiceProvider;
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_config::EnvSource;
 use ou_db_pg::private_user_invitations::{
@@ -27,6 +32,7 @@ use ou_db_pg::private_user_invitations::{
 use ou_security::{ClientIpResolver, InMemoryRateLimitStore};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use uuid::Uuid;
 
 const ADA: &str = "ada@example.com";
 const STATUS_PAGE: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -1229,6 +1235,308 @@ async fn private_resource_refusals_match_node_for_archived_master_password_and_s
     Ok(())
 }
 
+/// Dashboard and Form SAML start/ACS, OIDC start/callback, `exchange-login-code`, and
+/// `refresh-token` must enforce `sign_in_resource` gates (IP allowlist, archived state,
+/// master-password mode) without JIT-provisioning private users, without spending login
+/// codes, and clearing session cookies on gated refresh refusals (#16531).
+async fn dashboard_and_form_sso_oidc_exchange_and_refresh_enforce_sign_in_resource_gates(
+) -> TestResult {
+    let idp_oidc = Arc::new(Provider::default());
+    let key = Es256::new(&idp_oidc)?;
+    let app = App::with_fetcher(
+        AuthConfig::new(HOST, HttpProtocol::Https, SECRET),
+        idp_oidc.clone(),
+    )?;
+    let idp_saml = Idp::new()?;
+
+    for (kind, resource_id, public_url, slug, oidc_scope) in [
+        (
+            PrivateResourceKind::Dashboard,
+            DASHBOARD,
+            DASHBOARD_URL,
+            "dashboard",
+            OidcScope::Dashboard,
+        ),
+        (
+            PrivateResourceKind::Form,
+            FORM,
+            FORM_URL,
+            "form",
+            OidcScope::Form,
+        ),
+    ] {
+        let existing_user = seed(&app, kind, resource_id, public_url, false).await?;
+        let saml_id = Uuid::new_v4().to_string();
+        let oidc_id = Uuid::new_v4().to_string();
+        let mut sp_cfg = saml_provider(&saml_id, &idp_saml, &[]);
+        sp_cfg.owner_id = Some(resource_id.to_string());
+        app.store.seed_saml_provider(sp_cfg);
+        app.store.seed_oidc_provider(OidcProviderConfig {
+            id: oidc_id.clone(),
+            owner_id: Some(resource_id.to_string()),
+            name: "Resource OIDC".to_string(),
+            description: String::new(),
+            is_enabled: true,
+            discovery_url: DISCOVERY.to_string(),
+            issuer_url: "https://idp.example.com".to_string(),
+            authorization_endpoint: "https://idp.example.com/authorize".to_string(),
+            client_id: "client-1".to_string(),
+            client_secret: "client-secret".to_string(),
+            scopes: "openid email".to_string(),
+            email_claim: "email".to_string(),
+            default_team_ids: vec![],
+            disable_sign_up_with_sso: false,
+            sign_out_of_identity_provider: false,
+            global_attachments: vec![],
+        });
+
+        let session = app
+            .store
+            .create_private_session(kind, resource_id, &existing_user.id)
+            .await?;
+        let refresh_cookie_name = match kind {
+            PrivateResourceKind::Dashboard => {
+                cookie_names::dashboard_private_user_refresh_token_cookie(resource_id)
+            }
+            PrivateResourceKind::Form => {
+                cookie_names::form_private_user_refresh_token_cookie(resource_id)
+            }
+            PrivateResourceKind::StatusPage => {
+                cookie_names::status_page_refresh_token_cookie(resource_id)
+            }
+        };
+        let refresh_cookie = format!("{refresh_cookie_name}={}", session.refresh_token);
+
+        let login_code = Uuid::new_v4().to_string();
+        let challenge_key = format!("private-login-code-{kind:?}-{resource_id}-{login_code}");
+        app.state
+            .challenges
+            .set(
+                &challenge_key,
+                existing_user.id.clone(),
+                std::time::Duration::from_secs(300),
+            )
+            .await?;
+
+        let sp = match kind {
+            PrivateResourceKind::Dashboard => SamlServiceProvider::for_dashboard_sso(
+                HttpProtocol::Https,
+                HOST,
+                resource_id,
+                &saml_id,
+            ),
+            _ => {
+                SamlServiceProvider::for_form_sso(HttpProtocol::Https, HOST, resource_id, &saml_id)
+            }
+        };
+
+        let base_details = PrivateResourceDetails {
+            config: PrivateResourceConfig {
+                kind,
+                resource_id: resource_id.to_string(),
+                project_id: resource_id.to_string(),
+                require_sign_in: true,
+                allow_password_sign_in: true,
+                allow_magic_link_sign_in: false,
+                public_url: public_url.to_string(),
+                name: "Gated Resource".to_string(),
+            },
+            is_archived: false,
+            has_master_password: false,
+            ip_allowlist: vec!["203.0.113.0/24".to_string()],
+            logo_url: None,
+            smtp_config_id: None,
+        };
+
+        for (case, details_patch, ip, expected_status) in [
+            (
+                "blocked_ip",
+                (false, false),
+                "198.51.100.42",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "archived",
+                (true, false),
+                "203.0.113.9",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "master_password",
+                (false, true),
+                "203.0.113.9",
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let mut details = base_details.clone();
+            details.is_archived = details_patch.0;
+            details.has_master_password = details_patch.1;
+            details.config.require_sign_in = !details_patch.1;
+            app.store.seed_private_resource_details(details);
+
+            // 1. SAML start
+            let req = Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/identity/{slug}-sso/{resource_id}/{saml_id}"))
+                .header(header::HOST, HOST)
+                .header("x-forwarded-for", ip)
+                .body(Body::empty())?;
+            let (st, _, _) = app.send(req).await?;
+            assert_eq!(st, expected_status, "{kind:?} {case} saml start");
+
+            // 2. SAML ACS (must not JIT-provision private user)
+            let saml_email = format!("saml-{case}-{slug}@example.com");
+            let saml_b64 = STANDARD.encode(idp_saml.response(&sp, &saml_email)?);
+            let form_body = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("SAMLResponse", &saml_b64)
+                .finish();
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(format!(
+                    "/api/identity/{slug}-idp-login/{resource_id}/{saml_id}"
+                ))
+                .header(header::HOST, HOST)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header("x-forwarded-for", ip)
+                .body(Body::from(form_body))?;
+            let (st, _, _) = app.send(req).await?;
+            assert_eq!(st, expected_status, "{kind:?} {case} saml acs");
+            assert!(
+                app.store
+                    .find_private_user_by_email(kind, resource_id, &saml_email)
+                    .await?
+                    .is_none(),
+                "{kind:?} {case} SAML ACS must not JIT-provision blocked user"
+            );
+
+            // 3. OIDC start
+            let req = Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/identity/{slug}-oidc/{resource_id}/{oidc_id}"))
+                .header(header::HOST, HOST)
+                .header("x-forwarded-for", ip)
+                .body(Body::empty())?;
+            let (st, _, _) = app.send(req).await?;
+            assert_eq!(st, expected_status, "{kind:?} {case} oidc start");
+
+            // 4. OIDC callback (must clear state cookie and not JIT-provision private user)
+            let oidc_email = format!("oidc-{case}-{slug}@example.com");
+            let state_payload = OidcStateCookiePayload {
+                state: format!("st-{case}"),
+                nonce: Uuid::new_v4().to_string(),
+                code_verifier: "v".repeat(43),
+                is_mobile: false,
+                mobile_flow_id: None,
+                sign_in_again_requested_at: None,
+            };
+            let now_ts = Utc::now().timestamp();
+            let id_token = key.sign(&json!({
+                "iss": "https://idp.example.com",
+                "sub": format!("sub-{case}"),
+                "aud": "client-1",
+                "iat": now_ts,
+                "exp": now_ts + 300,
+                "nonce": state_payload.nonce,
+                "email": oidc_email,
+                "email_verified": true,
+            }))?;
+            idp_oidc.set(
+                TOKEN,
+                &json!({ "id_token": id_token, "access_token": "tok" }),
+            )?;
+            let oidc_cookie = build_oidc_state_cookie(
+                &app.state.config.token_signing_key,
+                oidc_scope,
+                &oidc_id,
+                &state_payload,
+                HttpProtocol::Https,
+                None,
+            )?;
+            let req = Request::builder()
+                .method(Method::GET)
+                .uri(format!(
+                    "/api/identity/{slug}-oidc-callback/{resource_id}/{oidc_id}?code=c1&state={}",
+                    state_payload.state
+                ))
+                .header(header::HOST, HOST)
+                .header(
+                    header::COOKIE,
+                    format!("{}={}", oidc_cookie.name, oidc_cookie.value),
+                )
+                .header("x-forwarded-for", ip)
+                .body(Body::empty())?;
+            let (st, hdrs, _) = app.send(req).await?;
+            assert_eq!(st, expected_status, "{kind:?} {case} oidc callback");
+            let removed_prefix = format!("{}=;", oidc_cookie.name);
+            assert!(
+                set_cookies(&hdrs)
+                    .iter()
+                    .any(|c| c.starts_with(&removed_prefix)),
+                "{kind:?} {case} OIDC callback must clear state cookie"
+            );
+            assert!(
+                app.store
+                    .find_private_user_by_email(kind, resource_id, &oidc_email)
+                    .await?
+                    .is_none(),
+                "{kind:?} {case} OIDC callback must not JIT-provision blocked user"
+            );
+
+            // 5. Exchange login code (must refuse without spending the code)
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(route(kind, "exchange-login-code", resource_id))
+                .header(header::HOST, HOST)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", ip)
+                .body(Body::from(
+                    json!({ "data": { "loginCode": login_code } }).to_string(),
+                ))?;
+            let (st, _, _) = app.send(req).await?;
+            assert_eq!(st, expected_status, "{kind:?} {case} exchange-login-code");
+
+            // 6. Refresh token (must refuse and clear private session cookies)
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(route(kind, "refresh-token", resource_id))
+                .header(header::HOST, HOST)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, refresh_cookie.as_str())
+                .header("x-forwarded-for", ip)
+                .body(Body::from("{}"))?;
+            let (st, hdrs, _) = app.send(req).await?;
+            assert_eq!(st, expected_status, "{kind:?} {case} refresh-token");
+            let cleared_prefix = format!("{refresh_cookie_name}=;");
+            assert!(
+                set_cookies(&hdrs)
+                    .iter()
+                    .any(|c| c.starts_with(&cleared_prefix)),
+                "{kind:?} {case} refresh-token must remove private session cookies"
+            );
+        }
+
+        // Restoring active state from an allowed IP proves the login code was never spent above.
+        app.store.seed_private_resource_details(base_details);
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(route(kind, "exchange-login-code", resource_id))
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", "203.0.113.9")
+            .body(Body::from(
+                json!({ "data": { "loginCode": login_code } }).to_string(),
+            ))?;
+        let (st, _, _) = app.send(req).await?;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "{kind:?} unspent login code must succeed once gate allows it"
+        );
+    }
+
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_reset_link_is_emailed_and_kept_only_as_its_hash,
     a_reset_link_works_once_while_it_is_live_and_for_its_own_page,
@@ -1240,6 +1548,7 @@ ou_auth::twin_tests!(
     a_sign_out_that_ends_nothing_says_so,
     private_password_reset_enforces_rule_revokes_sessions_ends_window_and_emails_password_changed,
     private_resource_refusals_match_node_for_archived_master_password_and_sso_only,
+    dashboard_and_form_sso_oidc_exchange_and_refresh_enforce_sign_in_resource_gates,
 );
 
 /// A private user the team adds is mailed their resource's invitation (Node's

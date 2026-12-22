@@ -578,7 +578,8 @@ pub(super) async fn handle_status_page_oidc_callback(
         state.config.identity_address()
     );
     let ids = (status_page_id.as_str(), provider_id.as_str());
-    let signed_in = sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored).await;
+    let signed_in =
+        sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored, &meta).await;
     Ok(forgetting(
         signed_in,
         &[login_session_removal(
@@ -592,6 +593,7 @@ pub(super) async fn handle_status_page_oidc_callback(
 /// The rest of a status page's, dashboard's or form's OIDC callback, its
 /// login session read: the provider of `resource_id` found, the code
 /// exchanged, and the person signed in to the resource.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn sign_in_with_private_oidc(
     state: &IdentityAppState,
     scope: OidcScope,
@@ -600,6 +602,7 @@ pub(super) async fn sign_in_with_private_oidc(
     redirect_uri: &str,
     query: &HashMap<String, String>,
     stored: &OidcStateCookiePayload,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
     let provider = state
         .store
@@ -608,6 +611,12 @@ pub(super) async fn sign_in_with_private_oidc(
         .filter(|p| p.owner_id.as_deref() == Some(resource_id) && p.is_enabled)
         .ok_or_else(|| AuthError::BadData(scope.provider_not_found_message().to_string()))?;
     let outcome = exchange_oidc_code(state, scope, &provider, redirect_uri, query, stored).await?;
+    if matches!(
+        kind,
+        PrivateResourceKind::Dashboard | PrivateResourceKind::Form
+    ) {
+        sign_in_resource(state, kind, resource_id, meta).await?;
+    }
     issue_private_sso_login_code_redirect(
         state,
         kind,
@@ -627,6 +636,7 @@ pub(super) async fn handle_dashboard_oidc_start(
     Path((dashboard_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
+    sign_in_resource(&state, PrivateResourceKind::Dashboard, &dashboard_id, &meta).await?;
     let provider = state
         .store
         .find_oidc_provider(&provider_id)
@@ -664,7 +674,8 @@ pub(super) async fn handle_dashboard_oidc_callback(
         state.config.identity_address()
     );
     let ids = (dashboard_id.as_str(), provider_id.as_str());
-    let signed_in = sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored).await;
+    let signed_in =
+        sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored, &meta).await;
     Ok(forgetting(
         signed_in,
         &[login_session_removal(
@@ -681,6 +692,7 @@ pub(super) async fn handle_form_oidc_start(
     Path((form_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
+    sign_in_resource(&state, PrivateResourceKind::Form, &form_id, &meta).await?;
     let provider = state
         .store
         .find_oidc_provider(&provider_id)
@@ -717,7 +729,8 @@ pub(super) async fn handle_form_oidc_callback(
         state.config.identity_address()
     );
     let ids = (form_id.as_str(), provider_id.as_str());
-    let signed_in = sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored).await;
+    let signed_in =
+        sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored, &meta).await;
     Ok(forgetting(
         signed_in,
         &[login_session_removal(
@@ -1139,10 +1152,11 @@ pub(super) async fn complete_project_sso_login(
         sign_in_again,
     };
     let device = extract_device_info(headers, None);
-    let (session, access_token, mut cookies) =
-        issue_user_session(state, &user, false, headers, meta, device, Some(sign_in)).await?;
+    let (session, access_token, mut cookies, lengths) =
+        issue_user_session_with_lengths(state, &user, false, headers, meta, device, Some(sign_in))
+            .await?;
     // As long as the server's lengths let an SSO sign-in last.
-    let sso_lifetime = sso_sign_in_lifetime_in_seconds(state.session_lengths().await?.as_ref());
+    let sso_lifetime = sso_sign_in_lifetime_in_seconds(lengths.as_ref());
     let sso_token = JsonWebToken::sign_sso_token(
         &state.config.token_signing_key,
         &SsoSignInClaims {
@@ -1356,10 +1370,11 @@ pub(super) async fn complete_global_sso_login(
     let device = extract_device_info(headers, None);
     // A sign-in through the server's provider is an SSO sign-in (Node's `isGlobalLogin: false`):
     // the SSO session lengths apply to it, and ending the sessions without SSO leaves it.
-    let (session, access_token, mut cookies) =
-        issue_user_session(state, &user, false, headers, meta, device, Some(sign_in)).await?;
+    let (session, access_token, mut cookies, lengths) =
+        issue_user_session_with_lengths(state, &user, false, headers, meta, device, Some(sign_in))
+            .await?;
     // As long as the server's lengths let an SSO sign-in last.
-    let sso_lifetime = sso_sign_in_lifetime_in_seconds(state.session_lengths().await?.as_ref());
+    let sso_lifetime = sso_sign_in_lifetime_in_seconds(lengths.as_ref());
     let global_sso_token = JsonWebToken::sign_sso_token(
         &state.config.token_signing_key,
         &SsoSignInClaims {

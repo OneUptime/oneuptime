@@ -97,6 +97,16 @@ async fn every_token_route_refuses_a_missing_token_and_reads_its_other_name() ->
     assert_eq!(status(&app, &reset, json!({ "data": {} }), &[]).await, bad);
 
     // A sign-in link's code: missing, unknown, and naming nobody.
+    app.store.seed_private_resource(PrivateResourceConfig {
+        kind: PrivateResourceKind::Dashboard,
+        resource_id: DASHBOARD.to_string(),
+        project_id: DASHBOARD.to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        public_url: "https://dashboards.example.com/d".to_string(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
+    });
     let exchange = format!("{dashboard}/exchange-login-code/{DASHBOARD}");
     assert_eq!(
         status(&app, &exchange, json!({ "data": {} }), &[]).await,

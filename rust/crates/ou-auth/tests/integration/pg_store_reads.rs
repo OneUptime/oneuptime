@@ -4,10 +4,12 @@
 //! sign-in left - and the IDs Node's tables cannot hold, which it refuses
 //! to write.
 
+use ou_auth::identity_provider_sign_out::OidcSessionSignIn;
 use ou_auth::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
 use ou_auth::router::{
-    IdentityStore, OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
-    PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord, SamlProviderConfig, UserRecord,
+    CreateSessionInput, IdentityStore, OidcProviderConfig, PrivateResourceConfig,
+    PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord,
+    SamlProviderConfig, SamlSessionSignIn, UserRecord,
 };
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_testkit::or_skip;
@@ -673,6 +675,162 @@ async fn a_readers_session_lasts_no_longer_than_its_page_says() -> TestResult {
     assert_eq!(
         reason.as_deref(),
         Some(ou_auth::pg_store::SIGN_IN_NO_LONGER_ACCEPTED_REASON)
+    );
+    Ok(())
+}
+
+/// During `ENCRYPTION_SECRET` rotation (`ENCRYPTION_SECRET_PREVIOUS`), `PgIdentityStore`
+/// decrypts OIDC client secrets, IdP SLO state (`nameId`, `sessionIndex`, `idToken`), and
+/// the installation SAML signing key encrypted under the previous secret, while still failing
+/// closed if the previous secret is absent (#16533).
+#[tokio::test]
+async fn rotated_encryption_secret_decrypts_oidc_slo_and_saml_signing_key() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let old_secret = "old-rotation-secret-16533";
+    let new_secret = "new-rotation-secret-16533";
+
+    let old_cfg = AuthConfig::new(HOST, HttpProtocol::Http, old_secret);
+    let old_store = PgIdentityStore::new(pool.clone(), &old_cfg);
+
+    // 1. Installation SAML signing key created and encrypted under `old_secret`.
+    let original_key = old_store
+        .instance_saml_signing_key()
+        .await?
+        .ok_or("expected generated signing key")?;
+
+    // 2. Global OIDC provider whose `clientSecret` was encrypted under `old_secret`.
+    let oidc_id = Uuid::new_v4();
+    let encrypted_client_secret = ou_crypto::encrypt("rotated-oidc-secret-value", old_secret);
+    sqlx::query(
+        r#"INSERT INTO "GlobalOIDC"
+           ("_id", "version", "name", "description", "discoveryURL", "issuerURL", "clientId",
+            "clientSecret", "scopes", "emailClaimName", "nameClaimName", "isEnabled")
+           VALUES ($1, 1, 'Rotated OIDC', 'Rotated desc',
+                   'https://idp.example.com/.well-known/openid-configuration',
+                   'https://idp.example.com', 'cid-1', $2, 'openid email', 'email', 'name', true)"#,
+    )
+    .bind(oidc_id)
+    .bind(&encrypted_client_secret)
+    .execute(&pool)
+    .await?;
+
+    // 3. User sessions with SAML & OIDC SLO payloads encrypted under `old_secret`.
+    let user_id = Uuid::new_v4();
+    old_store
+        .upsert_user(UserRecord {
+            id: user_id.to_string(),
+            email: "rotate@example.com".to_string(),
+            name: "Rotate".to_string(),
+            timezone: None,
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let saml_session = old_store
+        .create_session_with_options(CreateSessionInput {
+            user_id: user_id.to_string(),
+            is_global_login: false,
+            user_agent: None,
+            ip_address: None,
+            device: Default::default(),
+            sign_in: None,
+            origin: None,
+        })
+        .await?;
+    old_store
+        .record_session_saml_sign_in(
+            &saml_session.id,
+            SamlSessionSignIn {
+                provider_type: "GlobalSSO".to_string(),
+                provider_id: Uuid::new_v4().to_string(),
+                name_id: "urn:oasis:names:tc:SAML:rotated-nameid".to_string(),
+                session_index: Some("_rotated_session_idx".to_string()),
+            },
+        )
+        .await?;
+    let oidc_session = old_store
+        .create_session_with_options(CreateSessionInput {
+            user_id: user_id.to_string(),
+            is_global_login: false,
+            user_agent: None,
+            ip_address: None,
+            device: Default::default(),
+            sign_in: None,
+            origin: None,
+        })
+        .await?;
+    old_store
+        .record_session_oidc_sign_in(
+            &oidc_session.id,
+            OidcSessionSignIn {
+                provider_type: "GlobalOIDC".to_string(),
+                provider_id: oidc_id.to_string(),
+                id_token: "eyJ.rotated.idtoken".to_string(),
+                end_session_endpoint: "https://idp.example.com/logout".to_string(),
+            },
+        )
+        .await?;
+
+    // 4. Read everything back with `new_secret` + `previous_encryption_secret = Some(old_secret)`.
+    let mut rotated_cfg = AuthConfig::new(HOST, HttpProtocol::Http, new_secret);
+    rotated_cfg.previous_encryption_secret = Some(old_secret.to_string());
+    let rotated_store = PgIdentityStore::new(pool.clone(), &rotated_cfg);
+
+    let rotated_key = rotated_store
+        .instance_saml_signing_key()
+        .await?
+        .ok_or("expected rotated signing key")?;
+    assert_eq!(rotated_key.private_key_pem, original_key.private_key_pem);
+    assert_eq!(rotated_key.certificate_pem, original_key.certificate_pem);
+
+    let oidc_provider = rotated_store
+        .find_oidc_provider(&oidc_id.to_string())
+        .await?
+        .ok_or("expected OIDC provider")?;
+    assert_eq!(oidc_provider.client_secret, "rotated-oidc-secret-value");
+
+    let sessions = rotated_store
+        .list_user_sessions(&user_id.to_string())
+        .await?;
+    let read_saml = sessions
+        .iter()
+        .find(|s| s.id == saml_session.id)
+        .and_then(|s| s.saml_sign_in.as_ref())
+        .ok_or("expected SAML SLO payload")?;
+    assert_eq!(read_saml.name_id, "urn:oasis:names:tc:SAML:rotated-nameid");
+    assert_eq!(
+        read_saml.session_index.as_deref(),
+        Some("_rotated_session_idx")
+    );
+    let read_oidc = sessions
+        .iter()
+        .find(|s| s.id == oidc_session.id)
+        .and_then(|s| s.oidc_sign_in.as_ref())
+        .ok_or("expected OIDC SLO payload")?;
+    assert_eq!(read_oidc.id_token, "eyJ.rotated.idtoken");
+
+    // 5. Without `previous_encryption_secret`, SAML signing key still fails closed.
+    let unrotated_store =
+        PgIdentityStore::new(pool, &AuthConfig::new(HOST, HttpProtocol::Http, new_secret));
+    let refused = unrotated_store.instance_saml_signing_key().await;
+    assert!(
+        matches!(
+            &refused,
+            Err(AuthError::ServiceUnavailable(msg))
+                if msg == ou_auth::saml::UNUSABLE_SAML_SIGNING_KEY_MESSAGE
+        ),
+        "expected fail-closed refusal without previous_encryption_secret: {refused:?}"
     );
     Ok(())
 }
