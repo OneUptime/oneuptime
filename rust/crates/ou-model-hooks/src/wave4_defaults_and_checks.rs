@@ -4,6 +4,8 @@
 //! All hooks in this module are registered via [`PgHookRegistry::register_additional`]
 //! so they layer cleanly alongside table-specific hooks owned by other crates.
 
+use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
+use crate::deps::HookCache;
 use crate::js;
 use crate::project_default_row::ProjectDefaultRow;
 use crate::ModelHookDeps;
@@ -12,8 +14,8 @@ use chrono::Utc;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     quote_table_ident, relation_id, CarryForward, CreateBy, DbError, HookContext,
-    HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnUpdate, PgHookRegistry, PgRow,
-    UpdateBy,
+    HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry,
+    PgRow, UpdateBy,
 };
 #[cfg(test)]
 use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_UP_MESSAGE;
@@ -167,7 +169,13 @@ pub fn register_wave4_hooks(
     registry: &mut PgHookRegistry,
     deps: &ModelHookDeps,
 ) -> Result<(), HookRegistryError> {
-    registry.register_additional("IoTDeviceCredential", Arc::new(IoTDeviceCredentialHooks))?;
+    registry.register_additional(
+        "IoTDeviceCredential",
+        Arc::new(IoTDeviceCredentialHooks {
+            postgres: deps.postgres.clone(),
+            cache: deps.cache.clone(),
+        }),
+    )?;
     registry.register_additional("NetworkDeviceRole", Arc::new(NetworkDeviceRoleHooks))?;
     registry.register_additional(
         "RumSessionErasureRequest",
@@ -388,8 +396,38 @@ pub(super) fn project_id_of(data: &PgRow, props: &InteractionProps) -> Option<St
 // Part A: Missing NOT NULL create defaults (#14404)
 // ============================================================================
 
-#[derive(Debug, Default)]
-struct IoTDeviceCredentialHooks;
+/// Cache generation namespace matching `IoTDeviceCredentialService.ts` and
+/// `ou-ingest/src/pg_key_store.rs` (`IOT_DEVICE_CREDENTIAL_GENERATION_NAMESPACE`).
+const IOT_DEVICE_CREDENTIAL_GENERATION_NAMESPACE: &str = "iot-device-credential-generation";
+
+#[derive(Clone, Default)]
+struct IoTDeviceCredentialHooks {
+    postgres: Option<PgPool>,
+    cache: Option<Arc<dyn HookCache>>,
+}
+
+impl std::fmt::Debug for IoTDeviceCredentialHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IoTDeviceCredentialHooks")
+            .field("postgres", &self.postgres.is_some())
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl IoTDeviceCredentialHooks {
+    async fn forget_credentials(&self, ids: &[Uuid]) {
+        if let Some(cache) = &self.cache {
+            bump_cache_generations(
+                cache.as_ref(),
+                IOT_DEVICE_CREDENTIAL_GENERATION_NAMESPACE,
+                ids.iter().map(|id| id.to_string().to_ascii_lowercase()),
+                DEFAULT_GENERATION_TTL,
+            )
+            .await;
+        }
+    }
+}
 
 #[async_trait]
 impl ModelHooks for IoTDeviceCredentialHooks {
@@ -398,13 +436,121 @@ impl ModelHooks for IoTDeviceCredentialHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("secretKey")) {
-            create_by.data.insert(
-                "secretKey".to_string(),
-                Value::String(Uuid::new_v4().to_string()),
-            );
+        // Always server-generate `secretKey` (`IoTDeviceCredentialService.ts:116`):
+        // computed columns are skipped by create-ACL checks, so a client-supplied
+        // value would otherwise survive verbatim.
+        create_by.data.insert(
+            "secretKey".to_string(),
+            Value::String(Uuid::new_v4().to_string()),
+        );
+
+        // Normalize `iotFleet` / `iotFleetId` relation into `iotFleetId`.
+        let iot_fleet_id = create_by
+            .data
+            .get("iotFleetId")
+            .and_then(relation_id::read)
+            .or_else(|| create_by.data.get("iotFleet").and_then(relation_id::read));
+        if let Some(ref fleet_id) = iot_fleet_id {
+            if create_by.data.get("iotFleetId").is_none_or(Value::is_null) {
+                create_by
+                    .data
+                    .insert("iotFleetId".to_string(), Value::String(fleet_id.clone()));
+            }
         }
+
+        let project_id = create_by
+            .props
+            .normalized_tenant_id()
+            .or_else(|| create_by.data.get("projectId").and_then(relation_id::read));
+
+        if let (Some(pool), Some(project_str), Some(fleet_str)) = (
+            &self.postgres,
+            project_id.as_deref(),
+            iot_fleet_id.as_deref(),
+        ) {
+            if let (Ok(project_uuid), Ok(fleet_uuid)) =
+                (Uuid::parse_str(project_str), Uuid::parse_str(fleet_str))
+            {
+                // Cross-tenant fleet ownership check (`validateFleetBelongsToProject`).
+                let owns_fleet: Option<i32> = sqlx::query_scalar(
+                    r#"SELECT 1 FROM "IoTFleet"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                       LIMIT 1"#,
+                )
+                .bind(fleet_uuid)
+                .bind(project_uuid)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?;
+                if owns_fleet.is_none() {
+                    return Err(DbError::BadData(
+                        "IoT Fleet not found in this project.".to_string(),
+                    ));
+                }
+
+                // Byte-exact duplicate guard (`validateDeviceIdIsUnique`, `#16630`):
+                // case-sensitive comparison so distinct device IDs differing only in
+                // case remain allowed while exact duplicates in the fleet are rejected.
+                if let Some(external_id) = create_by
+                    .data
+                    .get("externalId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let existing: i64 = sqlx::query_scalar(
+                        r#"SELECT COUNT(*) FROM "IoTDeviceCredential"
+                           WHERE "projectId" = $1
+                             AND "iotFleetId" = $2
+                             AND "externalId" = $3
+                             AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(project_uuid)
+                    .bind(fleet_uuid)
+                    .bind(external_id)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|e| DbError::Database(e.to_string()))?;
+                    if existing > 0 {
+                        return Err(DbError::BadData(
+                            "A device with this Device ID is already registered in this fleet."
+                                .to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.forget_credentials(updated_ids).await;
+        Ok(())
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.forget_credentials(deleted_ids).await;
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.forget_credentials(deleted_ids).await;
+        Ok(())
     }
 }
 
