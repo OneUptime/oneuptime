@@ -23,6 +23,7 @@ pub struct LLMClient {
     pub(super) adaptations: RequestAdaptationCache,
     pub(super) dns: Arc<dyn DnsLookup>,
     pub(super) extra_allowlist: Vec<AllowlistEntry>,
+    pub(super) block_private_addresses: bool,
     pub(super) max_answer_bytes: usize,
     pub(super) retry_clock: Arc<dyn RetryClock>,
     pub(super) served_models: ServedModelCache,
@@ -36,15 +37,30 @@ impl Default for LLMClient {
 
 impl LLMClient {
     /// Builds a production `LLMClient` using system DNS and `LLM_PROVIDER_MAX_ANSWER_BYTES` (16 MiB).
+    ///
+    /// Defaults to `block_private_addresses = true` (fail-closed); self-hosted deployments wire
+    /// `BILLING_ENABLED || DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` via
+    /// [`Self::with_block_private_addresses`].
     pub fn new() -> Self {
         Self {
             adaptations: RequestAdaptationCache::new(),
             dns: Arc::new(SystemDnsLookup),
             extra_allowlist: Vec::new(),
+            block_private_addresses: true,
             max_answer_bytes: LLM_PROVIDER_MAX_ANSWER_BYTES,
             retry_clock: Arc::new(SystemRetryClock),
             served_models: ServedModelCache::default(),
         }
+    }
+
+    /// Configures whether private RFC1918/ULA/CGNAT addresses are blocked for project-owned LLM
+    /// providers (`BILLING_ENABLED || DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, matching Node's
+    /// `DataSourceEgressGuard`). Global providers always allow private networks; loopback,
+    /// link-local/IMDS, and Kubernetes API service IPs are always refused.
+    #[must_use]
+    pub fn with_block_private_addresses(mut self, block_private_addresses: bool) -> Self {
+        self.block_private_addresses = block_private_addresses;
+        self
     }
 
     /// Times retries with `clock` (a test's, which need not wait).
@@ -160,7 +176,11 @@ impl LLMClient {
 
         // send_pinned_request checks the URL and these addresses against the
         // policy before it connects, and refuses them as HttpClientError::Ssrf.
-        let policy = build_llm_ssrf_policy(cfg.is_global_provider, self.extra_allowlist.clone());
+        let policy = build_llm_ssrf_policy_for_deployment(
+            cfg.is_global_provider,
+            self.block_private_addresses,
+            self.extra_allowlist.clone(),
+        );
         if let Err(err) = policy.validate_hostname(&host) {
             return Err(LlmError::SsrfBlocked(format_egress_refusal(
                 cfg.llm_type,
@@ -381,7 +401,11 @@ impl LLMClient {
             .to_string();
         let port = parsed_url.port_or_known_default().unwrap_or(443);
 
-        let policy = build_llm_ssrf_policy(config.is_global_provider, self.extra_allowlist.clone());
+        let policy = build_llm_ssrf_policy_for_deployment(
+            config.is_global_provider,
+            self.block_private_addresses,
+            self.extra_allowlist.clone(),
+        );
         if let Err(err) = policy.validate_hostname(&host) {
             return Err(LlmError::SsrfBlocked(format_egress_refusal(
                 config.llm_type,

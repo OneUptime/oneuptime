@@ -111,7 +111,9 @@ pub(super) fn build_ai_core(context: &Context<'_>) -> AiCore {
         .with_notifier(Arc::clone(&notifier))
         .with_operator_slack_webhook(operator_slack_webhook)
         .with_atomic_cache(context.datastores.atomic_cache());
-    let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
+    let block_private = code_hosts_block_private_addresses(context.env, &mut Vec::new());
+    let llm: Arc<dyn ou_ai::LlmCompletionBackend> =
+        Arc::new(ou_ai::LLMClient::new().with_block_private_addresses(block_private));
     let ai_service = Arc::new(
         ou_ai::AiService::new(
             store.clone(),
@@ -374,6 +376,7 @@ fn build_ai_pipeline_state(
     // Every model call of the pipelines through the project's AI service (#14462, #14466).
     .with_project_llm(Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>)
     .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
+    .with_block_private_addresses(block_private)
     // Testing a provider the project added is held back from a trial without a card.
     .with_trial_gate(context.database.trial_gate())
     // A coding agent is told what OneUptime remembers of the repository it works in, from the

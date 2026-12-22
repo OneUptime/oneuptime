@@ -628,8 +628,12 @@ pub struct AiState {
     /// offers (`CodeAgentTelemetryScope`, #14464).
     pub(super) telemetry_scope: Option<Arc<TelemetryScope>>,
     /// Code tasks state used to start human-triggered deploy regression revert PRs
-    /// (`POST /api/ai-insight/deploy-regression-revert`, #14466).
+    /// (`POST /api/ai-insight/deploy-regression-revert`, #14466) and Ask AI data-security fixes.
     pub(super) code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
+    /// Whether private RFC1918/ULA/CGNAT addresses are blocked for tenant-chosen LLM providers
+    /// (`BILLING_ENABLED || DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, matching Node's
+    /// `DataSourceEgressGuard`, #16577). Defaults to `true` (fail-closed).
+    pub(super) block_private_addresses: bool,
 }
 
 impl std::fmt::Debug for AiState {
@@ -805,7 +809,17 @@ impl AiState {
             telemetry_read_scopes: None,
             telemetry_scope,
             code_tasks: None,
+            block_private_addresses: true,
         }
+    }
+
+    /// Configures whether private-network addresses are blocked for tenant-chosen LLM providers
+    /// in `POST /llm-provider/test` (`BILLING_ENABLED || DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`,
+    /// #16577).
+    #[must_use]
+    pub fn with_block_private_addresses(mut self, block_private_addresses: bool) -> Self {
+        self.block_private_addresses = block_private_addresses;
+        self
     }
 
     /// Starts human-triggered deploy regression revert tasks with `code_tasks`

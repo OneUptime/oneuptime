@@ -678,20 +678,34 @@ impl RequestAdaptationCache {
 // 4. SSRF Guard, Error Scrubbing & DNS Abstraction
 // ============================================================================
 
-/// Builds the exact `SsrfPolicy` for an LLM provider call:
-/// - `is_global_provider == true`: permits RFC1918 private IPs (in-cluster vLLM / ClusterIP)
-///   while STILL refusing loopback, link-local, cloud metadata, and forbidden hostnames.
-/// - `is_global_provider == false`: blocks ALL non-public CIDRs.
-pub fn build_llm_ssrf_policy(
+/// Builds the `SsrfPolicy` for an LLM provider call matching Node's `DataSourceEgressGuard`:
+/// - `is_global_provider || !block_private_addresses`: permits RFC1918 / ULA / CGNAT private
+///   networks (e.g. self-hosted Ollama / vLLM / LiteLLM or operator-configured ClusterIPs),
+///   while STILL unconditionally blocking loopback (`127.0.0.0/8`, `::1`), link-local / cloud
+///   metadata (`169.254.169.254`, `fe80::/10`), Kubernetes API service IP, and forbidden hosts.
+/// - `!is_global_provider && block_private_addresses`: blocks ALL non-public CIDRs (multi-tenant
+///   SaaS with `BILLING_ENABLED=true` or `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`).
+pub fn build_llm_ssrf_policy_for_deployment(
     is_global_provider: bool,
+    block_private_addresses: bool,
     extra_allowlist: Vec<AllowlistEntry>,
 ) -> SsrfPolicy {
     SsrfPolicy {
         allowed_protocols: vec!["http".to_string(), "https".to_string()],
-        allow_private_networks: is_global_provider,
+        allow_private_networks: is_global_provider || !block_private_addresses,
         allowlist: extra_allowlist,
         opaque_errors: false,
     }
+}
+
+/// Builds the fail-closed `SsrfPolicy` for an LLM provider call (assuming
+/// `block_private_addresses = true`, where only `is_global_provider == true` may reach private
+/// networks). Deployment callers should prefer [`build_llm_ssrf_policy_for_deployment`].
+pub fn build_llm_ssrf_policy(
+    is_global_provider: bool,
+    extra_allowlist: Vec<AllowlistEntry>,
+) -> SsrfPolicy {
+    build_llm_ssrf_policy_for_deployment(is_global_provider, true, extra_allowlist)
 }
 
 /// Scrubs internal IP literals and cluster/local hostnames from provider error messages.
