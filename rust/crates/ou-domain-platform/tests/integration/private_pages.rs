@@ -984,7 +984,16 @@ async fn a_requests_follow_up_is_for_who_may_read_and_edit_its_record() -> TestR
             "{who}: {}",
             answer.text()?
         );
-        assert_eq!(answer.text()?.contains("It is down"), may_read, "{who}");
+        if may_read {
+            let view = answer.json()?;
+            assert_eq!(view["submitterEmail"], "customer@elsewhere.test", "{who}");
+            assert!(view["submissionId"].as_str().is_some(), "{who}");
+            assert!(view["people"].is_array(), "{who}");
+            assert!(view["messages"].is_array(), "{who}");
+            assert_eq!(view["canReply"], may_change, "{who}");
+        } else {
+            assert!(!answer.text()?.contains("customer@elsewhere.test"), "{who}");
+        }
         let replied = platform
             .post(
                 &format!("{read}/reply"),

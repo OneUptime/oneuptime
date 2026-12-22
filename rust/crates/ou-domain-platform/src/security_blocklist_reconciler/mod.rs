@@ -194,12 +194,16 @@ impl std::fmt::Debug for ReconcileDeps {
 impl ReconcileDeps {
     /// Builds [`ReconcileDeps`] from [`ExecutorDeps`] and an [`SsrfPolicy`].
     pub fn from_executor_deps(deps: &ExecutorDeps, ssrf_policy: SsrfPolicy) -> Self {
-        let ip_whitelist = deps.env.get("IP_WHITELIST").unwrap_or_default();
-        let protected = Arc::new(ProtectedAddresses::new(
-            deps.pool.clone(),
-            ip_whitelist,
-            ssrf_policy.clone(),
-        ));
+        let ip_whitelist = deps.env.get_non_empty("IP_WHITELIST").unwrap_or_default();
+        let protected = Arc::new(
+            ProtectedAddresses::new(deps.pool.clone(), ip_whitelist, ssrf_policy.clone())
+                .with_oneuptime_hosts(
+                    deps.env.get_non_empty("HOST").unwrap_or_default(),
+                    deps.env
+                        .get_non_empty("STATUS_PAGE_CNAME_RECORD")
+                        .unwrap_or_default(),
+                ),
+        );
         let lock_cache: Option<Arc<dyn AtomicCacheBackend>> = deps
             .valkey
             .as_ref()
@@ -305,5 +309,37 @@ impl ConnectorTransport for RewriteHostTransport {
             }
         }
         self.inner.send(request).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+
+    #[tokio::test]
+    async fn from_executor_deps_wires_oneuptime_hosts_into_protected_addresses(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_pg, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let env = Arc::new(EnvSource::from_pairs([
+            ("HOST", "status.acme.example"),
+            ("STATUS_PAGE_CNAME_RECORD", "pages.acme.example"),
+        ]));
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(16)))
+            .with_env(Arc::clone(&env));
+
+        let reconcile_deps = ReconcileDeps::from_executor_deps(&deps, SsrfPolicy::default());
+        assert_eq!(
+            reconcile_deps.protected_addresses.oneuptime_hosts(),
+            ("status.acme.example", "pages.acme.example")
+        );
+        Ok(())
     }
 }

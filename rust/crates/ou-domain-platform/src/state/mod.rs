@@ -16,7 +16,9 @@ use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExe
 use crate::not_served::NotServed;
 use crate::rule_run::RuleRuns;
 use crate::security_connections::SecurityConnections;
-use crate::status_page_subscribers::{LiveSubscriberNotifier, SubscriberMessageLimits};
+use crate::status_page_subscribers::{
+    LiveSubscriberNotifier, LiveSubscriberNotifierParts, SubscriberMessageLimits,
+};
 use crate::PlatformError;
 use chrono::{DateTime, Duration, Utc};
 use ou_base_api::{AuthResolver, SubscriptionPlan};
@@ -124,19 +126,23 @@ impl CallerPrincipal {
         };
         let accepted = RbacEngine::table_permissions(table, op);
         let wildcard = operational_wildcard_for(table, op);
-        !accepted
-            .iter()
-            .any(|permission| self.blocked_permissions.contains(*permission))
+        !accepted.is_empty()
+            && !accepted
+                .iter()
+                .any(|permission| self.blocked_permissions.contains(*permission))
             && (accepted
                 .iter()
                 .any(|permission| self.permissions.contains(*permission))
-                || wildcard.is_some_and(|permission| self.permissions.contains(permission)))
+                || wildcard.is_some_and(|permission| {
+                    self.permissions.contains(permission)
+                        && !self.blocked_permissions.contains(permission)
+                }))
     }
 
     /// Whether every record of `table_name` in the project is the caller's to
     /// read (`DatabaseService.readsEveryRecordInProject`): a permission the
-    /// table accepts for reading reaches the whole project, and no block row
-    /// narrows it.
+    /// table accepts for reading (or its operational read wildcard) reaches
+    /// the whole project, and no block row narrows it.
     pub fn reads_every_record_of(&self, table_name: &str) -> bool {
         if self.is_master_admin {
             return true;
@@ -145,13 +151,19 @@ impl CallerPrincipal {
             return false;
         };
         let accepted = table.read_permissions();
-        accepted
-            .iter()
-            .any(|permission| self.project_wide_permissions.contains(*permission))
-            && !accepted.iter().any(|permission| {
-                self.blocked_permissions.contains(*permission)
-                    || self.label_blocked_permissions.contains(*permission)
-            })
+        let wildcard = operational_wildcard_for(table, DatabaseRequestType::Read);
+        let is_blocked = |permission: &str| {
+            self.blocked_permissions.contains(permission)
+                || self.label_blocked_permissions.contains(permission)
+        };
+        !accepted.is_empty()
+            && !accepted.iter().any(|permission| is_blocked(permission))
+            && (accepted
+                .iter()
+                .any(|permission| self.project_wide_permissions.contains(*permission))
+                || wildcard.is_some_and(|permission| {
+                    self.project_wide_permissions.contains(permission) && !is_blocked(permission)
+                }))
     }
 }
 
@@ -814,12 +826,17 @@ impl PlatformDomainState {
             config.http_protocol.trim().trim_end_matches("://"),
             host.trim_end_matches('/')
         );
-        let notifier = Arc::new(LiveSubscriberNotifier::from_env(
-            store.pg_pool().cloned(),
-            env,
-            is_billing_enabled,
-            &host,
-            &public_base_url,
+        let notifier = Arc::new(LiveSubscriberNotifier::from_parts(
+            LiveSubscriberNotifierParts {
+                pool: store.pg_pool().cloned(),
+                env,
+                encryption_secret: Some(config.encryption_secret.clone()),
+                previous_encryption_secret: config.previous_encryption_secret.clone(),
+                cache: Some(Arc::clone(&oauth_states) as Arc<dyn CacheBackend>),
+                is_billing_enabled,
+                host: &host,
+                public_base_url: &public_base_url,
+            },
         ));
         let mail_service = notifier.mail_service();
         let external_calendar_reader = store.pg_pool().map(|pool| {
@@ -921,6 +938,14 @@ impl PlatformDomainState {
     /// every table's hooks.
     pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
         self.hooked_service = Some(service);
+        self
+    }
+
+    /// Replaces the platform's live subscriber notifier and shared `MailService`
+    /// with the server's fully wired mail & SMS stack (`#16627`).
+    pub fn with_live_subscriber_notifier(mut self, notifier: Arc<LiveSubscriberNotifier>) -> Self {
+        self.mail_service = notifier.mail_service();
+        self.subscriber_notifier = notifier;
         self
     }
 
@@ -2511,5 +2536,63 @@ mod tests {
         assert_eq!(cal_seeded.events.len(), 1);
 
         Ok(())
+    }
+
+    #[test]
+    fn caller_principal_respects_blocked_operational_wildcards_and_reads_every_record() {
+        let base = CallerPrincipal {
+            kind: CredentialKind::HumanSession,
+            user_id: Some("u-1".to_string()),
+            user_name: None,
+            project_id: Some("p-1".to_string()),
+            permissions: HashSet::new(),
+            project_wide_permissions: HashSet::new(),
+            blocked_permissions: HashSet::new(),
+            label_blocked_permissions: HashSet::new(),
+            is_master_admin: false,
+            is_project_member: true,
+            is_read_only: false,
+        };
+
+        // Operational read wildcard grants Read on Monitor (and reads_every_record_of when
+        // project-wide).
+        let mut wildcard_only = base.clone();
+        wildcard_only
+            .permissions
+            .insert("ReadAllOperationalResources".to_string());
+        wildcard_only
+            .project_wide_permissions
+            .insert("ReadAllOperationalResources".to_string());
+        assert!(wildcard_only.may("Monitor", DatabaseRequestType::Read));
+        assert!(wildcard_only.reads_every_record_of("Monitor"));
+
+        // Blocking ReadAllOperationalResources revokes the wildcard in both `may` and
+        // `reads_every_record_of`.
+        let mut wildcard_blocked = wildcard_only.clone();
+        wildcard_blocked
+            .blocked_permissions
+            .insert("ReadAllOperationalResources".to_string());
+        assert!(!wildcard_blocked.may("Monitor", DatabaseRequestType::Read));
+        assert!(!wildcard_blocked.reads_every_record_of("Monitor"));
+
+        // Label-blocking the wildcard narrows `reads_every_record_of` (returns false), while
+        // table-level `may` stays true so row-level CRUD filtering can narrow records.
+        let mut wildcard_label_blocked = wildcard_only.clone();
+        wildcard_label_blocked
+            .label_blocked_permissions
+            .insert("ReadAllOperationalResources".to_string());
+        assert!(wildcard_label_blocked.may("Monitor", DatabaseRequestType::Read));
+        assert!(!wildcard_label_blocked.reads_every_record_of("Monitor"));
+
+        // Blocking the wildcard takes away ONLY the wildcard, not an explicit table grant.
+        let mut explicit_plus_blocked_wildcard = wildcard_blocked;
+        explicit_plus_blocked_wildcard
+            .permissions
+            .insert("ReadProjectMonitor".to_string());
+        explicit_plus_blocked_wildcard
+            .project_wide_permissions
+            .insert("ReadProjectMonitor".to_string());
+        assert!(explicit_plus_blocked_wildcard.may("Monitor", DatabaseRequestType::Read));
+        assert!(explicit_plus_blocked_wildcard.reads_every_record_of("Monitor"));
     }
 }

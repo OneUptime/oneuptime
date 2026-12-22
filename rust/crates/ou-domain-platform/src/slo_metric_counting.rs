@@ -162,16 +162,33 @@ fn countable_terms(raw: Option<&str>) -> Result<Vec<SloMetricAttributeTerm>, Str
     parse_slo_metric_search(raw).map_err(|problem| problem.message())
 }
 
+/// Resource attribute key identifying a release's canary version (`SLO_RELEASE_CHECK_VERSION_ATTRIBUTE`).
+pub const SLO_RELEASE_CHECK_VERSION_ATTRIBUTE: &str = "resource.service.version";
+
+/// Input for [`increases_statement`] (avoids `too_many_arguments`).
+struct MetricIncreasesInput<'a> {
+    database: &'a str,
+    project_id: &'a str,
+    service_ids: &'a [String],
+    config: &'a SloMetricQueryConfig,
+    range: (DateTime<Utc>, DateTime<Utc>),
+    service_version: Option<&'a str>,
+}
+
 /// Every point's growth in `[from, to)` as `increase`, a tuple of its time, its total and its
 /// good part, one row each (`buildIncreasesStatement`): the SELECT the counts are summed from.
 fn increases_statement(
     generator: &StatementGenerator<'_>,
-    database: &str,
-    project_id: &str,
-    service_ids: &[String],
-    config: &SloMetricQueryConfig,
-    (from, to): (DateTime<Utc>, DateTime<Utc>),
+    input: &MetricIncreasesInput<'_>,
 ) -> Result<Statement, String> {
+    let &MetricIncreasesInput {
+        database,
+        project_id,
+        service_ids,
+        config,
+        range: (from, to),
+        service_version,
+    } = input;
     let read_from = from - Duration::minutes(SLO_METRIC_LOOKBACK_MINUTES);
     let filter_terms = countable_terms(config.filter.as_deref())?;
     let compile =
@@ -253,6 +270,15 @@ fn increases_statement(
     stmt.push_sql(" AND ");
     stmt.push_sql(METRIC_ROW_HAS_RECORDED_VALUE_SQL);
     push_terms(&mut stmt, generator, &filter_terms).map_err(compile)?;
+    if let Some(version) = service_version.map(str::trim).filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND attributes[");
+        stmt.push_param(
+            ChParamType::String,
+            SLO_RELEASE_CHECK_VERSION_ATTRIBUTE.to_string(),
+        );
+        stmt.push_sql("] = ");
+        stmt.push_param(ChParamType::String, version.to_string());
+    }
     // One group per series: its service, its attribute set, its temporality and its start
     // time, which a restart that says so (a new start time) changes.
     stmt.push_sql(
@@ -295,11 +321,14 @@ pub async fn count_metric_steps(
     ));
     stmt.append(&increases_statement(
         &generator,
-        ch.database(),
-        project_id,
-        service_ids,
-        config,
-        (from, to),
+        &MetricIncreasesInput {
+            database: ch.database(),
+            project_id,
+            service_ids,
+            config,
+            range: (from, to),
+            service_version: None,
+        },
     )?);
     stmt.push_sql(") WHERE increase.1 >= ");
     stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(from));
@@ -325,6 +354,57 @@ pub async fn count_metric_steps(
             (step > 0.0).then_some((step as i64, good, total))
         })
         .collect())
+}
+
+/// Counts `(good, total)` metric events in `[from, to)` for a live SLO release check
+/// (`SloMetricCounting.countRecent`), optionally filtered to one `resource.service.version`.
+pub async fn count_recent_metric_events(
+    ch: &ClickHouseClient,
+    project_id: &str,
+    service_ids: &[String],
+    config: &SloMetricQueryConfig,
+    (from, to): (DateTime<Utc>, DateTime<Utc>),
+    service_version: Option<&str>,
+) -> Result<(u64, u64), String> {
+    if service_ids.is_empty() || from >= to {
+        return Ok((0, 0));
+    }
+    let generator = metric_generator(ch.database())?;
+    let mut stmt = Statement::from_sql(
+        "SELECT sum(greatest(increase.2, 0)) AS totalCount, \
+         sum(greatest(increase.3, 0)) AS goodCount FROM (",
+    );
+    stmt.append(&increases_statement(
+        &generator,
+        &MetricIncreasesInput {
+            database: ch.database(),
+            project_id,
+            service_ids,
+            config,
+            range: (from, to),
+            service_version,
+        },
+    )?);
+    stmt.push_sql(") WHERE increase.1 >= ");
+    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(from));
+    stmt.push_sql(" AND increase.1 < ");
+    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(to));
+    let settings = QuerySettings {
+        max_execution_time_secs: Some(SLO_METRIC_COUNT_TIME_LIMIT_SECONDS),
+        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+        bound_scan_memory: true,
+        ..QuerySettings::default()
+    };
+    let rows = ch
+        .query_statement_json_values(&stmt, &settings)
+        .await
+        .map_err(|err| format!("Failed to count the metric's events: {err}"))?;
+    let Some(row) = rows.first() else {
+        return Ok((0, 0));
+    };
+    let total = to_count(row.get("totalCount")).round() as u64;
+    let good = (to_count(row.get("goodCount")).round() as u64).min(total);
+    Ok((good, total))
 }
 
 /// The kind of point (`Sum`, `Histogram`, `Gauge`...) the metric's newest point of the SLO's

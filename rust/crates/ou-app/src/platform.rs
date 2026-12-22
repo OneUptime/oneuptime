@@ -24,7 +24,7 @@ use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
-use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
+use ou_domain_platform::status_page_subscribers::{LiveSubscriberNotifier, NewSubscriberMessages};
 use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_model_hooks::monitor_rules::slos::SloMonitors;
@@ -33,6 +33,7 @@ use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::CacheRateLimitStore;
 use ou_workers::executors::workspace_summaries::workspace_bot_posts_with;
 use ou_workers::executors::workspace_user_groups::workspace_user_groups_with;
+use ou_workers::user_notifications::ChannelDispatcher;
 use ou_workers::{BrandingSource, ExecutorDeps, OneUptimeBranding};
 
 use crate::enterprise::EnterpriseBranding;
@@ -127,6 +128,25 @@ where
     if let Some(valkey) = &context.datastores.cache {
         stores = stores.with_valkey(Arc::clone(valkey));
     }
+    // Wire the server's real MailService (real ENCRYPTION_SECRET, previous_encryption_secret,
+    // EnterpriseFeatures, Valkey cache, egress policy, and {public_base_url}/admin) into
+    // LiveSubscriberNotifier & PlatformDomainState (`#16627`).
+    let server_mail = Arc::new(crate::mail::mail_service(
+        context.config,
+        env,
+        context.database,
+        Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
+    ));
+    let sms_dispatcher = ChannelDispatcher::new(
+        context.datastores.postgres.clone(),
+        Some(Arc::clone(&server_mail)),
+        env,
+        crate::billing_enabled(env),
+        context.config.base_url(),
+    );
+    let live_notifier = Arc::new(
+        LiveSubscriberNotifier::with_mail_service(server_mail).with_sms_dispatcher(sms_dispatcher),
+    );
     // Records a route saves as its caller go through the tables' own checks
     // and hooks, as the CRUD routes' do.
     let state = PlatformDomainState::for_server(
@@ -137,6 +157,7 @@ where
         context.database.emitters(),
         env,
     )
+    .with_live_subscriber_notifier(live_notifier)
     .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service())
     .with_auth_resolver(Arc::clone(&auth))
