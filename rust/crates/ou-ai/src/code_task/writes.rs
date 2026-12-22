@@ -70,6 +70,7 @@ use crate::production_review::ask::{
 use crate::production_review::queue::{ProductionReviewRequest, ReviewedHost};
 use crate::production_review::report::ProductionReviewTrigger;
 use crate::production_review::task_context::{reviewed_pull_request, ProductionReviewTaskContext};
+use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 
 /// `CODE_TASK_BUSY_MESSAGE`.
 pub const CODE_TASK_BUSY_MESSAGE: &str =
@@ -216,7 +217,15 @@ async fn changer(
         return Err(next_err(&error, &props));
     }
     match assert_authenticated_project_member(&props) {
-        Ok(project_id) => Ok((props, project_id, body)),
+        Ok(project_id) => {
+            if props.is_read_only_credential {
+                return Err(next_err(
+                    &DbError::Forbidden(READ_ONLY_CREDENTIAL_MESSAGE.to_string()),
+                    &props,
+                ));
+            }
+            Ok((props, project_id, body))
+        }
         Err(error) => Err(next_err(&error, &props)),
     }
 }

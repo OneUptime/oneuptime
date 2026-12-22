@@ -6,6 +6,7 @@
 //!   `dismissal_markdown` feed entries, and `AutoRemediationApprovals` propagates DB errors
 //!   in `two_approvals_rule` rather than silently returning `false`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -17,12 +18,15 @@ use ou_ai::pipelines::build_app_pipelines_router;
 use ou_ai::store::{AiPipelineStore, PgAiPipelinesStore};
 use ou_ai::unified_approval::{ApprovalContext, ApprovalSource, AutoRemediationApprovals};
 use ou_ai::{AiState, LLMProviderConfig, LlmType};
-use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_base_api::{
+    AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
+};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_security_connectors::testing::{answer as fake_answer, FakeApi};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -494,6 +498,268 @@ async fn unified_approval_two_approvals_rule_propagates_db_errors() -> TestResul
     assert!(
         find_res.is_err(),
         "find() must propagate two_approvals_rule DB error rather than silently returning false: {find_res:?}"
+    );
+    Ok(())
+}
+
+/// Regression test for `#16359` (`R2-T5-02`): a read-only credential (`mcp:read` OAuth delegation
+/// token with `ProjectOwner` permission) must be denied with 403 Forbidden across all mutating
+/// Ask AI chat routes, Investigation Thread mutation routes, Investigation Verdict, and LLM
+/// Observability Connection `test` / `read-now` routes — with zero DB mutations and zero outbound
+/// HTTP calls.
+#[tokio::test]
+async fn read_only_credential_denied_on_ask_ai_threads_verdict_and_llm_connections() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, incident_id, _alert_id, _runbook_id) = seed_base(&pool).await?;
+
+    let conversation_id = Uuid::new_v4();
+    let ai_run_id = Uuid::new_v4();
+    let msg_id = Uuid::new_v4();
+    let inv_run_id = Uuid::new_v4();
+    let conn_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "AIConversation" ("_id", version, "projectId", "createdByUserId", title)
+           VALUES ($1, 1, $2, $3, 'Original Title')"#,
+    )
+    .bind(conversation_id)
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", version, "projectId", "runType", status, "triggeredByIncidentId")
+           VALUES ($1, 1, $2, 'Investigation', 'Completed', $3)"#,
+    )
+    .bind(inv_run_id)
+    .bind(project_id)
+    .bind(incident_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", version, "projectId", "runType", status)
+           VALUES ($1, 1, $2, 'Chat', 'WaitingForApproval')"#,
+    )
+    .bind(ai_run_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIConversationMessage" ("_id", version, "projectId", "conversationId", "userId", role, "contentInMarkdown", status, "aiRunId", "toolActions")
+           VALUES ($1, 1, $2, $3, $4, 'Assistant', 'Pending action', 'WaitingForApproval', $5, $6)"#,
+    )
+    .bind(msg_id)
+    .bind(project_id)
+    .bind(conversation_id)
+    .bind(user_id)
+    .bind(ai_run_id)
+    .bind(json!([{ "id": "call-1", "status": "Pending", "requiresApproval": true }]))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "LlmObservabilityConnection" ("_id", version, "projectId", name, provider, config, secrets, "isEnabled")
+           VALUES ($1, 1, $2, 'Prod OpenAI', 'openai', '{}'::jsonb, '{"adminKey":"sk-admin-secret"}', TRUE)"#,
+    )
+    .bind(conn_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_global_permissions(
+        user_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        user_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    resolver.add_mcp_token(
+        "ro-owner-delegation",
+        McpDelegationClaims {
+            grant_id: Uuid::new_v4().to_string(),
+            client_id: "client-ro".to_string(),
+            client_name: "Read-Only MCP".to_string(),
+            user_id: user_id.to_string(),
+            project_id: project_id.to_string(),
+            can_write: false,
+        },
+    );
+
+    let outbound_hits = Arc::new(AtomicUsize::new(0));
+    let outbound_counter = Arc::clone(&outbound_hits);
+    let fake_transport = FakeApi::new(move |_req, _before| {
+        outbound_counter.fetch_add(1, Ordering::SeqCst);
+        Ok(fake_answer(200, &json!({ "data": [] })))
+    });
+
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let store: Arc<dyn AiPipelineStore> = Arc::new(PgAiPipelinesStore::with_service(
+        pool.clone(),
+        Arc::clone(&service),
+    ));
+    let state = AiState::new(LLMProviderConfig {
+        llm_type: LlmType::OpenAI,
+        api_key: Some("test-key".to_string()),
+        base_url: None,
+        model_name: Some("gpt-4o".to_string()),
+        is_global_provider: true,
+        request_timeout_in_seconds: None,
+        azure_api_version: None,
+    })
+    .with_store(store)
+    .with_auth_resolver(resolver as Arc<dyn AuthResolver>)
+    .with_llm_connector_transport(
+        fake_transport as Arc<dyn ou_security_connectors::ConnectorTransport>,
+    );
+    let app = build_app_pipelines_router(Arc::new(state));
+
+    let read_now_path = format!("/api/llm-observability-connection/{conn_id}/read-now");
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "/api/ai-chat/send-message",
+            json!({ "content": "Hello from read-only token" }),
+        ),
+        (
+            "/api/ai-chat/respond-to-approval",
+            json!({
+                "conversationId": conversation_id.to_string(),
+                "assistantMessageId": msg_id.to_string(),
+                "approved": true,
+            }),
+        ),
+        (
+            "/api/ai-chat/cancel-run",
+            json!({ "conversationId": conversation_id.to_string() }),
+        ),
+        (
+            "/api/ai-chat/message-feedback",
+            json!({ "messageId": msg_id.to_string(), "feedback": "Up" }),
+        ),
+        (
+            "/api/ai-chat/message-test-page",
+            json!({
+                "messageId": msg_id.to_string(),
+                "executionLogId": Uuid::new_v4().to_string(),
+            }),
+        ),
+        (
+            "/api/ai-chat/rename-conversation",
+            json!({ "conversationId": conversation_id.to_string(), "title": "Pwned Title" }),
+        ),
+        (
+            "/api/ai-investigation/conversation/send-message",
+            json!({
+                "subjectType": "incident",
+                "subjectId": incident_id.to_string(),
+                "content": "Should be denied",
+            }),
+        ),
+        (
+            "/api/ai-investigation/conversation/cancel-run",
+            json!({
+                "subjectType": "incident",
+                "subjectId": incident_id.to_string(),
+            }),
+        ),
+        (
+            "/api/ai-investigation/conversation/respond-to-approval",
+            json!({
+                "subjectType": "incident",
+                "subjectId": incident_id.to_string(),
+                "assistantMessageId": msg_id.to_string(),
+                "approved": true,
+            }),
+        ),
+        (
+            "/api/ai-investigation/verdict",
+            json!({
+                "subjectType": "incident",
+                "subjectId": incident_id.to_string(),
+                "investigationRunId": inv_run_id.to_string(),
+                "verdict": "Confirmed",
+            }),
+        ),
+        (
+            "/api/llm-observability-connection/test",
+            json!({
+                "provider": "openai",
+                "connectionId": conn_id.to_string(),
+            }),
+        ),
+        (read_now_path.as_str(), json!({})),
+    ];
+
+    for (path, body) in cases {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .header("tenantid", project_id.to_string())
+                    .header("x-oneuptime-mcp-delegation", "ro-owner-delegation")
+                    .body(Body::from(body.to_string()))?,
+            )
+            .await?;
+        let status = resp.status();
+        let raw = resp.into_body().collect().await?.to_bytes();
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "expected 403 Forbidden for read-only credential on {path}, got {status}: {}",
+            String::from_utf8_lossy(&raw)
+        );
+    }
+
+    // Verify ZERO side effects: title unchanged, feedback NULL, verdict NULL, zero new conversations,
+    // zero outbound connector HTTP requests, and connection readNot queued.
+    let title: String =
+        sqlx::query_scalar(r#"SELECT title FROM "AIConversation" WHERE "_id" = $1"#)
+            .bind(conversation_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(title, "Original Title");
+    let feedback: Option<String> = sqlx::query_scalar(
+        r#"SELECT "userFeedback" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(msg_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(feedback, None);
+    let verdict: Option<String> =
+        sqlx::query_scalar(r#"SELECT "humanVerdict" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(inv_run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(verdict, None);
+    let conv_count: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIConversation""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(conv_count, 1);
+    assert_eq!(
+        outbound_hits.load(Ordering::SeqCst),
+        0,
+        "read-only credential must never trigger outbound LLM connection test requests"
     );
     Ok(())
 }
