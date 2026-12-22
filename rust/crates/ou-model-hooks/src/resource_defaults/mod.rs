@@ -82,12 +82,6 @@ pub(super) fn root_props() -> InteractionProps {
     InteractionProps::root()
 }
 
-pub(super) fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 pub(super) fn parse_timestamp(value: Option<&Value>) -> Option<DateTime<Utc>> {
     let text = match value? {
         Value::String(s) => s.as_str(),

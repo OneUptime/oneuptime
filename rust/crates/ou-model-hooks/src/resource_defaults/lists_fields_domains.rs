@@ -1259,7 +1259,7 @@ impl ModelHooks for StatusPageHooks {
                         None,
                         0,
                         1,
-                        &root_no_hooks(),
+                        &InteractionProps::root_no_hooks(),
                         false,
                     )
                     .await?
@@ -1290,7 +1290,13 @@ impl ModelHooks for StatusPageHooks {
                 count_q.insert("projectId".to_string(), Value::String(project_id.clone()));
                 let count = ctx
                     .service
-                    .count_by(ctx.table, count_q, None, &root_no_hooks(), false)
+                    .count_by(
+                        ctx.table,
+                        count_q,
+                        None,
+                        &InteractionProps::root_no_hooks(),
+                        false,
+                    )
                     .await?
                     .count;
                 if count >= self.free_plan_limit {
@@ -1331,7 +1337,7 @@ impl ModelHooks for StatusPageHooks {
                         None,
                         0,
                         LIMIT_PER_PROJECT,
-                        &root_no_hooks(),
+                        &InteractionProps::root_no_hooks(),
                         false,
                     )
                     .await?

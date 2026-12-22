@@ -41,6 +41,7 @@ pub(super) use crate::cloud_reads::aws_cloudwatch::{CloudWatch, Dimension, Metri
 pub(super) use crate::cloud_savings::aws::{error_code, read_query, AwsKeys};
 pub(super) use crate::cloud_savings::cloud::{CloudError, FailureKind};
 pub(super) use crate::cloud_savings::clouds::Clouds;
+pub(super) use crate::cloud_shared::{number_of as read_number, read_text};
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 pub(super) use ou_resource_policy::cloud_catalog::{
     get_cloud_integer_flag, get_cloud_resource_kind, CloudParamValue, CloudProvider,
@@ -227,24 +228,6 @@ fn read_object(value: Option<&Value>) -> &Map<String, Value> {
 /// `readArray`: an array read off the cloud's JSON; none for anything else.
 fn read_array(value: Option<&Value>) -> &[Value] {
     value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
-}
-
-/// `readText`: a string, trimmed; "" for anything else.
-fn read_text(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(text)) => js_trim(text).to_string(),
-        _ => String::new(),
-    }
-}
-
-/// `readNumber`: a number off AWS's JSON or XML text; `None` when it is none.
-fn read_number(value: Option<&Value>) -> Option<f64> {
-    let number = match value {
-        Some(Value::Number(number)) => number.as_f64(),
-        Some(Value::String(text)) if !js_trim(text).is_empty() => js_trim(text).parse::<f64>().ok(),
-        _ => None,
-    };
-    number.filter(|number| number.is_finite())
 }
 
 /// `Date.parse`: epoch milliseconds, `NaN` when the text is no time.

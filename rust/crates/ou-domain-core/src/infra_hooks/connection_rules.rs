@@ -35,20 +35,7 @@ pub(super) fn refuse(message: impl Into<String>) -> DbError {
     DbError::BadData(message.into())
 }
 
-/// OneUptime itself, its reads and writes running no hooks.
-pub(super) fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
-/// The select that reads `columns`.
-pub(super) fn select_of(columns: &[&str]) -> Map<String, Value> {
-    columns
-        .iter()
-        .map(|column| ((*column).to_string(), Value::Bool(true)))
-        .collect()
-}
+pub(super) use crate::cloud_shared::select_of;
 
 /// The text `row` holds under `key`.
 pub(super) fn text<'a>(row: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -348,6 +335,66 @@ pub(super) fn interval_setting(
         .ok_or_else(|| refuse(refusal))
 }
 
+/// Normalizes `trustedCertificateFingerprint` and `collectionIntervalInMinutes` in place when
+/// present on `data`, shared across storage array, vCenter, and XCP-ng connection rules.
+pub(super) fn normalize_fingerprint_and_interval(
+    data: &mut PgRow,
+    interval_bounds: (i64, i64),
+    interval_message: &str,
+) -> Result<(), DbError> {
+    if let Some(raw) = data.get("trustedCertificateFingerprint") {
+        let fingerprint = fingerprint_setting(raw)?;
+        data.insert("trustedCertificateFingerprint".to_string(), fingerprint);
+    }
+    if let Some(raw) = data.get("collectionIntervalInMinutes") {
+        let minutes = interval_setting(raw, interval_bounds, interval_message)?;
+        data.insert("collectionIntervalInMinutes".to_string(), minutes);
+    }
+    Ok(())
+}
+
+/// Normalizes a non-null text column on `data` in place: trims JS whitespace, enforces an optional
+/// UTF-16 length cap, and writes `Value::Null` when blank.
+pub(super) fn normalize_trimmed_text_field(
+    data: &mut PgRow,
+    column: &str,
+    max_length: Option<(usize, &str)>,
+) -> Result<(), DbError> {
+    if let Some(raw) = data.get(column).filter(|value| !value.is_null()) {
+        let trimmed = js::trim(&as_text(raw)).to_string();
+        if let Some((limit, refusal)) = max_length {
+            if js::length(&trimmed) > limit {
+                return Err(refuse(refusal));
+            }
+        }
+        let value = if trimmed.is_empty() {
+            Value::Null
+        } else {
+            Value::String(trimmed)
+        };
+        data.insert(column.to_string(), value);
+    }
+    Ok(())
+}
+
+/// Parses and deduplicates a list of SHA-256 certificate fingerprints while preserving order.
+pub(super) fn normalize_dedup_fingerprints(
+    items: &[Value],
+    item_message: &str,
+) -> Result<Vec<String>, DbError> {
+    let mut kept: Vec<String> = Vec::new();
+    for item in items {
+        let fingerprint = item
+            .as_str()
+            .and_then(normalize_fingerprint)
+            .ok_or_else(|| refuse(item_message))?;
+        if !kept.contains(&fingerprint) {
+            kept.push(fingerprint);
+        }
+    }
+    Ok(kept)
+}
+
 /// The fingerprint of the certificate the probe found at the saved address.
 pub(super) fn presented_fingerprint(row: &PgRow) -> Option<&str> {
     row.get("presentedCertificate")
@@ -436,7 +483,7 @@ pub(super) async fn read_one(
             None,
             0,
             1,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;
@@ -467,7 +514,7 @@ pub(super) async fn check_active_tests(
             ctx.table,
             query.as_object().cloned().unwrap_or_default(),
             Some(most),
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;

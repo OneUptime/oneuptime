@@ -481,12 +481,6 @@ async fn apply_master_admin_two_factor_requirement(ctx: HookContext<'_>, props: 
     }
 }
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 fn is_root_only_write_column(column: &str) -> bool {
     ROOT_ONLY_READ_COLUMNS.contains(&column) || ROOT_ONLY_EXTRA_WRITE_COLUMNS.contains(&column)
 }
@@ -1468,7 +1462,7 @@ async fn validate_config_write(
                 None,
                 0,
                 1,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?;
@@ -1771,7 +1765,12 @@ impl ModelHooks for GlobalConfigHooks {
             for &id in updated_ids {
                 if let Ok(Some(row)) = ctx
                     .service
-                    .find_one_by_id(ctx.table, id, Some(&select), &root_no_hooks())
+                    .find_one_by_id(
+                        ctx.table,
+                        id,
+                        Some(&select),
+                        &InteractionProps::root_no_hooks(),
+                    )
                     .await
                 {
                     if let Some(mut health_obj) = row
@@ -1791,7 +1790,8 @@ impl ModelHooks for GlobalConfigHooks {
                                 "serverSendingHealth".to_string(),
                                 Value::Object(health_obj),
                             );
-                            let mut upd = UpdateBy::by_id(id, patch, root_no_hooks());
+                            let mut upd =
+                                UpdateBy::by_id(id, patch, InteractionProps::root_no_hooks());
                             upd.limit = 1;
                             if let Err(err) = ctx.service.update_by(ctx.table, upd).await {
                                 warn!(

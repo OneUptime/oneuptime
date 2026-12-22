@@ -227,12 +227,6 @@ pub(super) struct SingleTimelineDeleteCarry {
     pub(super) next_ends_at: Option<Value>,
 }
 
-pub(super) fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 pub(super) fn single_row_id_in_query(query: &Map<String, Value>) -> Option<Uuid> {
     match query.get("_id") {
         Some(Value::String(s)) => Uuid::parse_str(s.trim()).ok(),
@@ -321,7 +315,7 @@ impl ModelHooks for MonitorStatusTimelineHooks {
                         Some(&sort),
                         0,
                         10_000,
-                        &root_no_hooks(),
+                        &InteractionProps::root_no_hooks(),
                         false,
                     )
                     .await?
@@ -410,7 +404,7 @@ impl ModelHooks for MonitorStatusTimelineHooks {
                     None,
                     0,
                     10_000,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?
@@ -487,7 +481,7 @@ impl ModelHooks for MonitorStatusTimelineHooks {
                 "endsAt".to_string(),
                 carry.next_ends_at.clone().unwrap_or(Value::Null),
             );
-            let mut upd = UpdateBy::new(q, data, root_no_hooks());
+            let mut upd = UpdateBy::new(q, data, InteractionProps::root_no_hooks());
             upd.limit = 1;
             ctx.service.update_by(ctx.table, upd).await?;
         }
@@ -509,7 +503,7 @@ impl ModelHooks for MonitorStatusTimelineHooks {
                 Some(&sort),
                 0,
                 1,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?
@@ -527,7 +521,7 @@ impl ModelHooks for MonitorStatusTimelineHooks {
                     "currentMonitorStatusId".to_string(),
                     Value::String(surviving_status_id),
                 );
-                let mut upd = UpdateBy::new(mq, mdata, root_no_hooks());
+                let mut upd = UpdateBy::new(mq, mdata, InteractionProps::root_no_hooks());
                 upd.limit = 1;
                 ctx.service.update_by(monitor_table, upd).await?;
             }

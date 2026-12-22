@@ -6,6 +6,7 @@
 //! device has no SNMP credentials or is being walked already. The new diagnostic is Pending, and
 //! its probe hears of it within seconds rather than at its next fallback poll.
 
+use crate::cloud_shared::select_of;
 use crate::probe_pending_work::{self, feature};
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -16,7 +17,7 @@ use ou_db_pg::{
 };
 use ou_http_kit::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
 use ou_model_hooks::js;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -72,13 +73,6 @@ const SNMP_WALK_START_COLUMNS: &[&str] = &["snmpWalkRootOid", "snmpWalkAfterOid"
 const DEVICE_KEYS: &[&str] = &["networkDeviceId", "networkDevice"];
 const PROBE_KEYS: &[&str] = &["probeId", "probe"];
 const PROJECT_KEYS: &[&str] = &["projectId", "project"];
-
-/// Root, skipping hooks: the reads the hook makes of what is already saved.
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
 
 fn text<'a>(row: &'a PgRow, key: &str) -> Option<&'a str> {
     row.get(key).and_then(Value::as_str)
@@ -193,13 +187,6 @@ const PROFILE_COLUMNS: &[&str] = &[
     "snmpV3Username",
 ];
 
-fn select_of(columns: &[&str]) -> Map<String, Value> {
-    columns
-        .iter()
-        .map(|column| ((*column).to_string(), Value::Bool(true)))
-        .collect()
-}
-
 async fn find_one(
     ctx: HookContext<'_>,
     table_name: &str,
@@ -219,7 +206,7 @@ async fn find_one(
             None,
             0,
             1,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;
@@ -307,7 +294,7 @@ async fn check_device_can_be_walked(
             ctx.table,
             query.as_object().cloned().unwrap_or_default(),
             Some(1),
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;

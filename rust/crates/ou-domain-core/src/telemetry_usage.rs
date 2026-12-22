@@ -19,6 +19,7 @@
 //! exceptions, which the reads show as Exceptions and the rest as Traces or
 //! Logs.
 
+pub(crate) use crate::cloud_shared::js_number;
 use crate::shown_image_access::{build_pg_service, enrich_props_for_project, extract_row_uuid};
 use crate::state::CoreDomainState;
 use crate::{
@@ -358,17 +359,6 @@ impl UsageAmount {
         }
         Value::Object(amount)
     }
-}
-
-/// A number as JavaScript writes it into JSON: a whole one without a
-/// fraction.
-pub(crate) fn js_number(value: f64) -> Value {
-    const SAFE: f64 = 9_007_199_254_740_991.0;
-    if value.is_finite() && value.fract() == 0.0 && value.abs() <= SAFE {
-        // Whole and within 2^53: the cast is exact.
-        return Value::from(value as i64);
-    }
-    serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
 }
 
 /// A sum as text, as a number: 0 for anything that is not a finite one

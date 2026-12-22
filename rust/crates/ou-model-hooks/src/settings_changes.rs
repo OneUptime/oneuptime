@@ -15,6 +15,7 @@
 //! Never fails a save, and holds nothing up: a change that cannot be written
 //! is logged and left out.
 
+use crate::common::select_of;
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
@@ -132,23 +133,10 @@ pub fn settings_changed(
     )
 }
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 fn comparable_row(row: &PgRow, names: &[String]) -> BTreeMap<String, String> {
     names
         .iter()
         .map(|name| (name.clone(), comparable(row.get(name))))
-        .collect()
-}
-
-fn select_of(names: &[String]) -> Map<String, Value> {
-    names
-        .iter()
-        .map(|name| (name.clone(), Value::Bool(true)))
         .collect()
 }
 
@@ -172,7 +160,7 @@ pub async fn remember_settings_before(
             None,
             0,
             1,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await
@@ -248,7 +236,7 @@ pub async fn record_settings_saved(
                 ctx.table,
                 *row_id,
                 Some(&select_of(&remembered.written)),
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
             )
             .await
         {

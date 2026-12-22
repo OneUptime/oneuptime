@@ -18,9 +18,10 @@
 //! (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    as_text, collect_again, collect_no_more, id_in, is_given, is_true, presented_fingerprint,
-    project_of, record_in_feed, refuse, select_of, text, uuid_in, wake, wake_probe_of, words_in,
-    write_server_columns, ServerValue, COLLECTION_PROBE_KEYS,
+    as_text, collect_again, collect_no_more, id_in, is_given, is_true,
+    normalize_trimmed_text_field, presented_fingerprint, project_of, record_in_feed, refuse,
+    select_of, text, uuid_in, wake, wake_probe_of, words_in, write_server_columns, ServerValue,
+    COLLECTION_PROBE_KEYS,
 };
 use super::openstack_settings::{
     collection_interval, is_endpoint_interface, normalize_auth_url, normalize_fingerprints,
@@ -178,13 +179,7 @@ fn normalize_settings(data: &mut PgRow) -> Result<(), DbError> {
     }
     // An empty box holds nothing: it is not a name of no characters.
     for column in IDENTITY_COLUMNS {
-        if let Some(name) = text(data, column).map(|name| js::trim(name).to_string()) {
-            let name = Some(name).filter(|name| !name.is_empty());
-            data.insert(
-                (*column).to_string(),
-                name.map_or(Value::Null, Value::String),
-            );
-        }
+        normalize_trimmed_text_field(data, column, None)?;
     }
     Ok(())
 }

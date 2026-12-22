@@ -17,8 +17,8 @@
 //! write of the table gets (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    id_in, is_true, normalize_fingerprint, project_of, read_one, record_in_feed, refuse, select_of,
-    text, uuid_in, words_in, write_server_columns, ServerValue,
+    id_in, is_true, normalize_dedup_fingerprints, project_of, read_one, record_in_feed, refuse,
+    select_of, text, uuid_in, words_in, write_server_columns, ServerValue,
 };
 use super::openstack_clouds::{CLOUD_FEED, UPDATED_EVENT};
 use super::openstack_settings::{
@@ -301,16 +301,10 @@ fn normalize_settings(values: &mut PgRow) -> Result<(), DbError> {
             .as_array()
             .filter(|items| items.len() <= MAX_TRUSTED_CERTIFICATES)
             .ok_or_else(|| refuse("Trusted certificates are a list of fingerprints."))?;
-        let mut kept: Vec<String> = Vec::new();
-        for item in items {
-            let fingerprint = item
-                .as_str()
-                .and_then(normalize_fingerprint)
-                .ok_or_else(|| refuse("That is not a certificate's SHA-256 fingerprint."))?;
-            if !kept.contains(&fingerprint) {
-                kept.push(fingerprint);
-            }
-        }
+        let kept = normalize_dedup_fingerprints(
+            items,
+            "That is not a certificate's SHA-256 fingerprint.",
+        )?;
         values.insert("trustedCertificateFingerprints".to_string(), json!(kept));
     }
     if let Some(minutes) = values.get("apiCheckIntervalInMinutes") {

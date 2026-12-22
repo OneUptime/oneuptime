@@ -693,7 +693,12 @@ impl FormHooks {
         ]);
         let found = ctx
             .service
-            .find_one_by_id(file_table, uuid, Some(&select), &root_no_hooks())
+            .find_one_by_id(
+                file_table,
+                uuid,
+                Some(&select),
+                &InteractionProps::root_no_hooks(),
+            )
             .await?;
         let Some(row) = found else {
             return Ok(None);
@@ -806,12 +811,6 @@ fn byte_length_of_file_value(value: &Value) -> usize {
         return s.len();
     }
     0
-}
-
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
 }
 
 fn is_valid_uuid(id: &str) -> bool {

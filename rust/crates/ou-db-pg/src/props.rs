@@ -389,6 +389,14 @@ impl InteractionProps {
         }
     }
 
+    /// Creates an internal root context that skips model hooks (`is_root: true, ignore_hooks: true`).
+    pub fn root_no_hooks() -> Self {
+        Self {
+            ignore_hooks: true,
+            ..Self::root()
+        }
+    }
+
     /// Creates a master-admin context (`is_master_admin: true`, subject to `EditionPermissions`).
     pub fn master_admin(user_id: Option<impl Into<String>>) -> Self {
         Self {
@@ -1000,5 +1008,14 @@ mod tests {
             Value::Object(in_service_wire.body),
             json!({"refusalCode": "value_taken", "field": "email", "message": "Value taken"})
         );
+    }
+
+    #[test]
+    fn root_no_hooks_sets_root_and_ignore_hooks() {
+        let props = InteractionProps::root_no_hooks();
+        assert!(props.is_root);
+        assert!(props.ignore_hooks);
+        assert!(!props.is_master_admin);
+        assert_eq!(props.user_type, UserType::MasterAdmin);
     }
 }

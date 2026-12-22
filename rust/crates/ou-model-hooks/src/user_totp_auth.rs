@@ -197,12 +197,6 @@ fn is_confirmation_valid(raw: &str, user_id: &str, now_ms: i64) -> bool {
     confirmed_at.is_some_and(|at| at.saturating_add(REAUTHENTICATION_WINDOW_MS) > now_ms)
 }
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 fn generate_base32_secret() -> String {
     let mut bytes = [0u8; 20];
     rand::thread_rng().fill_bytes(&mut bytes);
@@ -241,7 +235,7 @@ pub(crate) async fn is_master_admin_two_factor_required(
             None,
             0,
             1,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;
@@ -264,7 +258,13 @@ pub(crate) async fn count_verified_two_factor_methods(
     let totp_count = match find_pg_table("UserTotpAuth") {
         Some(totp_table) => {
             ctx.service
-                .count_by(totp_table, query.clone(), None, &root_no_hooks(), false)
+                .count_by(
+                    totp_table,
+                    query.clone(),
+                    None,
+                    &InteractionProps::root_no_hooks(),
+                    false,
+                )
                 .await?
                 .count
         }
@@ -274,7 +274,13 @@ pub(crate) async fn count_verified_two_factor_methods(
     let webauthn_count = match find_pg_table("UserWebAuthn") {
         Some(webauthn_table) => {
             ctx.service
-                .count_by(webauthn_table, query, None, &root_no_hooks(), false)
+                .count_by(
+                    webauthn_table,
+                    query,
+                    None,
+                    &InteractionProps::root_no_hooks(),
+                    false,
+                )
                 .await?
                 .count
         }
@@ -330,7 +336,7 @@ pub(crate) async fn assert_two_factor_auth_keeps_a_second_step(
                     None,
                     0,
                     1,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?;
@@ -442,7 +448,7 @@ impl ModelHooks for UserTotpAuthHooks {
                 None,
                 0,
                 1,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?;

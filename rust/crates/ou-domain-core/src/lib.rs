@@ -14,6 +14,7 @@ pub mod cloud_live_reads;
 pub mod cloud_parity;
 pub mod cloud_reads;
 pub mod cloud_savings;
+pub mod cloud_shared;
 pub mod cloud_streams;
 pub mod cloud_tags;
 pub mod custom_domain_certificates;

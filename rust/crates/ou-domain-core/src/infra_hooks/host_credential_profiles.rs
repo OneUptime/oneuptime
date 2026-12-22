@@ -6,8 +6,8 @@
 //! back to it at once, and a profile hosts still use is not deleted.
 
 use super::connection_rules::{
-    id_in, is_given, is_true, refuse, root_no_hooks, select_of, text, uuid_in, wake,
-    write_server_columns, ServerValue,
+    id_in, is_given, is_true, refuse, select_of, text, uuid_in, wake, write_server_columns,
+    ServerValue,
 };
 use super::host_collection::{
     check_credentials, collect_host_again, is_auth_method, Protocol, SECRET_COLUMNS,
@@ -17,8 +17,8 @@ use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::{
-    find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
-    OnDelete, OnUpdate, PgRow, UpdateBy,
+    find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
+    ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use ou_model_hooks::js;
 use ou_wire::LIMIT_MAX;
@@ -123,7 +123,7 @@ async fn resume_halted_hosts(
             None,
             0,
             LIMIT_MAX,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;
@@ -333,7 +333,7 @@ impl ModelHooks for HostCredentialProfileHooks {
                     hosts,
                     query.as_object().cloned().unwrap_or_default(),
                     None,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?

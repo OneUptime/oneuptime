@@ -17,9 +17,10 @@
 //! (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    as_text, collect_again, collect_no_more, fingerprint_setting, id_in, interval_setting,
-    is_given, is_true, presented_fingerprint, project_of, record_in_feed, refuse, select_of, text,
-    uuid_in, wake, wake_probe_of, write_server_columns, ServerValue, COLLECTION_PROBE_KEYS,
+    as_text, collect_again, collect_no_more, id_in, is_given, is_true,
+    normalize_fingerprint_and_interval, normalize_trimmed_text_field, presented_fingerprint,
+    project_of, record_in_feed, refuse, select_of, text, uuid_in, wake, wake_probe_of,
+    write_server_columns, ServerValue, COLLECTION_PROBE_KEYS,
 };
 use super::vmware_connection_tests::{
     normalize_vcenter_address, vcenter_binding, vcenter_rebind_refusal, MAX_VMWARE_PASSWORD_LENGTH,
@@ -125,19 +126,16 @@ fn normalize_settings(data: &mut PgRow) -> Result<(), DbError> {
         let address = normalize_vcenter_address(&as_text(url)).map_err(refuse)?;
         data.insert("vcenterUrl".to_string(), Value::String(address.url));
     }
-    if let Some(username) = data.get("vcenterUsername").filter(|value| !value.is_null()) {
-        let username = js::trim(&as_text(username)).to_string();
-        if js::length(&username) > MAX_VMWARE_USERNAME_LENGTH {
-            return Err(refuse(format!(
+    normalize_trimmed_text_field(
+        data,
+        "vcenterUsername",
+        Some((
+            MAX_VMWARE_USERNAME_LENGTH,
+            &format!(
                 "The vCenter user name may be at most {MAX_VMWARE_USERNAME_LENGTH} characters."
-            )));
-        }
-        let username = Some(username).filter(|username| !username.is_empty());
-        data.insert(
-            "vcenterUsername".to_string(),
-            username.map_or(Value::Null, Value::String),
-        );
-    }
+            ),
+        )),
+    )?;
     if text(data, "vcenterPassword")
         .is_some_and(|password| js::length(password) > MAX_VMWARE_PASSWORD_LENGTH)
     {
@@ -145,14 +143,7 @@ fn normalize_settings(data: &mut PgRow) -> Result<(), DbError> {
             "The vCenter password may be at most {MAX_VMWARE_PASSWORD_LENGTH} characters."
         )));
     }
-    if let Some(raw) = data.get("trustedCertificateFingerprint") {
-        let fingerprint = fingerprint_setting(raw)?;
-        data.insert("trustedCertificateFingerprint".to_string(), fingerprint);
-    }
-    if let Some(raw) = data.get("collectionIntervalInMinutes") {
-        let minutes = interval_setting(raw, INTERVAL_BOUNDS, INTERVAL_MESSAGE)?;
-        data.insert("collectionIntervalInMinutes".to_string(), minutes);
-    }
+    normalize_fingerprint_and_interval(data, INTERVAL_BOUNDS, INTERVAL_MESSAGE)?;
     Ok(())
 }
 

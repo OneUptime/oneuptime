@@ -113,12 +113,6 @@ struct MonitorProbeFindCarry {
     added_monitor_id: bool,
 }
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 fn redact_log_entry(map: &mut Map<String, Value>) {
     let mut removed_any = false;
     for field in REDACTED_MONITOR_LOG_FIELDS {
@@ -183,7 +177,7 @@ impl ModelHooks for MonitorProbeHooks {
                     None,
                     0,
                     1,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?;
@@ -207,7 +201,13 @@ impl ModelHooks for MonitorProbeHooks {
             dup_query.insert("probeId".to_string(), Value::String(pid));
             let existing_count = ctx
                 .service
-                .count_by(ctx.table, dup_query, None, &root_no_hooks(), false)
+                .count_by(
+                    ctx.table,
+                    dup_query,
+                    None,
+                    &InteractionProps::root_no_hooks(),
+                    false,
+                )
                 .await?
                 .count;
             if existing_count > 0 {
@@ -322,7 +322,13 @@ impl ModelHooks for MonitorProbeHooks {
                         );
                         let dup_count = ctx
                             .service
-                            .count_by(ctx.table, dup_query, None, &root_no_hooks(), false)
+                            .count_by(
+                                ctx.table,
+                                dup_query,
+                                None,
+                                &InteractionProps::root_no_hooks(),
+                                false,
+                            )
                             .await?
                             .count;
                         if dup_count > 0 {
@@ -382,7 +388,7 @@ impl ModelHooks for MonitorProbeHooks {
             ctx.service
                 .update_by(
                     ctx.table,
-                    UpdateBy::new(reset_query, reset_data, root_no_hooks()),
+                    UpdateBy::new(reset_query, reset_data, InteractionProps::root_no_hooks()),
                 )
                 .await?;
         }
@@ -468,7 +474,7 @@ impl ModelHooks for MonitorProbeHooks {
                         None,
                         0,
                         ou_wire::LIMIT_MAX,
-                        &root_no_hooks(),
+                        &InteractionProps::root_no_hooks(),
                         false,
                     )
                     .await?;

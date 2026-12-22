@@ -277,7 +277,7 @@ pub(super) async fn reaching_sso_provider_ids(
     let id_select: Map<String, Value> = [("_id".to_string(), Value::Bool(true))]
         .into_iter()
         .collect();
-    let root = root_no_hooks();
+    let root = InteractionProps::root_no_hooks();
 
     if let Some(pid) = project_id {
         for table_name in ["ProjectSSO", "ProjectOIDC"] {
@@ -760,7 +760,12 @@ impl ModelHooks for ProjectHooks {
                         uselect.insert("name".to_string(), Value::Bool(true));
                         if let Some(user_row) = ctx
                             .service
-                            .find_one_by_id(user_table, user_uuid, Some(&uselect), &root_no_hooks())
+                            .find_one_by_id(
+                                user_table,
+                                user_uuid,
+                                Some(&uselect),
+                                &InteractionProps::root_no_hooks(),
+                            )
                             .await?
                         {
                             if owner_email.is_none() {
@@ -804,7 +809,7 @@ impl ModelHooks for ProjectHooks {
                 }
                 let mut q1 = Map::new();
                 q1.insert("_id".to_string(), Value::String(project_id_str.to_string()));
-                let mut u1 = UpdateBy::new(q1, customer_update, root_no_hooks());
+                let mut u1 = UpdateBy::new(q1, customer_update, InteractionProps::root_no_hooks());
                 u1.limit = 1;
                 ctx.service.update_by(ctx.table, u1).await?;
 
@@ -862,7 +867,7 @@ impl ModelHooks for ProjectHooks {
                 );
                 let mut q2 = Map::new();
                 q2.insert("_id".to_string(), Value::String(project_id_str.to_string()));
-                let mut u2 = UpdateBy::new(q2, sub_update, root_no_hooks());
+                let mut u2 = UpdateBy::new(q2, sub_update, InteractionProps::root_no_hooks());
                 u2.limit = 1;
                 ctx.service.update_by(ctx.table, u2).await?;
 
@@ -983,7 +988,12 @@ impl ModelHooks for ProjectHooks {
                     uselect.insert("name".to_string(), Value::Bool(true));
                     if let Ok(Some(user_row)) = ctx
                         .service
-                        .find_one_by_id(user_table, user_uuid, Some(&uselect), &root_no_hooks())
+                        .find_one_by_id(
+                            user_table,
+                            user_uuid,
+                            Some(&uselect),
+                            &InteractionProps::root_no_hooks(),
+                        )
                         .await
                     {
                         if owner_name.is_none() {
@@ -1095,7 +1105,12 @@ impl ModelHooks for ProjectHooks {
                         uselect.insert("email".to_string(), Value::Bool(true));
                         if let Ok(Some(user_row)) = ctx
                             .service
-                            .find_one_by_id(user_table, user_uuid, Some(&uselect), &root_no_hooks())
+                            .find_one_by_id(
+                                user_table,
+                                user_uuid,
+                                Some(&uselect),
+                                &InteractionProps::root_no_hooks(),
+                            )
                             .await
                         {
                             if let Some(name) = read_text_field(&user_row, "name") {

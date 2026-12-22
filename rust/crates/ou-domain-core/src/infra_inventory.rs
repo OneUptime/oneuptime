@@ -13,6 +13,7 @@
 //! cluster's findings and an object's page are worked out in
 //! `kubernetes_views`, and its compliance in `ou_workers::kubernetes_compliance`.
 
+use crate::cloud_shared::js_number_or_zero as js_number;
 use crate::network_inventory::auth_project_request;
 use crate::shown_image_access::{build_pg_service, enrich_props_for_project, extract_row_uuid};
 use crate::state::CoreDomainState;
@@ -235,19 +236,6 @@ fn counts_json(counts: &BTreeMap<String, i64>) -> Value {
             .map(|(kind, count)| (kind.clone(), Value::from(*count)))
             .collect(),
     )
-}
-
-/// A number as JavaScript writes it: a whole one without a fraction, and
-/// one that is not a number (`parseFloat(...) || 0`) as 0.
-fn js_number(value: f64) -> Value {
-    if !value.is_finite() {
-        return Value::from(0);
-    }
-    if value.fract() == 0.0 && value.abs() < 9.0e15 {
-        // A whole number below 2^53 is exact in both.
-        return Value::from(value as i64);
-    }
-    Value::from(value)
 }
 
 // ============================================================================

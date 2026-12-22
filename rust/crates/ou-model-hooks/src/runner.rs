@@ -103,12 +103,6 @@ struct RunnerTargetSnapshot {
     is_global_runner: bool,
 }
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 fn is_kubernetes_agent_name(name: &str) -> bool {
     js::trim(name)
         .to_ascii_lowercase()
@@ -170,7 +164,7 @@ async fn clear_sibling_project_defaults(
             None,
             0,
             ou_wire::LIMIT_MAX,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;
@@ -195,7 +189,10 @@ async fn clear_sibling_project_defaults(
     data.insert("isProjectDefault".to_string(), Value::Bool(false));
 
     ctx.service
-        .update_by(ctx.table, UpdateBy::new(clear_query, data, root_no_hooks()))
+        .update_by(
+            ctx.table,
+            UpdateBy::new(clear_query, data, InteractionProps::root_no_hooks()),
+        )
         .await?;
     Ok(())
 }

@@ -110,12 +110,6 @@ pub struct StateListHooks {
     postgres: Option<PgPool>,
 }
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 /// A priority's two response targets, by column, with what a refusal calls each
 /// (`TARGET_COLUMNS`).
 const TARGET_COLUMNS: [(&str, &str); 2] = [
@@ -219,7 +213,13 @@ async fn count_referencing(
     );
     Ok(ctx
         .service
-        .count_by(ref_table, query, None, &root_no_hooks(), false)
+        .count_by(
+            ref_table,
+            query,
+            None,
+            &InteractionProps::root_no_hooks(),
+            false,
+        )
         .await?
         .count)
 }

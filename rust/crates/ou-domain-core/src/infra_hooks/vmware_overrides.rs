@@ -8,6 +8,7 @@
 //! made: it is changed by its rules.
 
 use super::vmware_health::{RuleKind, VMWARE_HEALTH_MAX_EVALUATION_MINUTES, VMWARE_HEALTH_RULES};
+use crate::cloud_shared::select_of;
 use async_trait::async_trait;
 use ou_db_pg::relation_id;
 use ou_db_pg::{
@@ -164,13 +165,6 @@ pub fn clean_rules(scope: &str, rules: Option<&Value>) -> Value {
         }
     }
     Value::Object(clean)
-}
-
-fn select_of(columns: &[&str]) -> Map<String, Value> {
-    columns
-        .iter()
-        .map(|column| ((*column).to_string(), Value::Bool(true)))
-        .collect()
 }
 
 async fn find_one(

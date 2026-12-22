@@ -572,7 +572,7 @@ async fn write_workflow_version(
         );
     }
     service
-        .create(table, row, &root_no_hooks(), Vec::new())
+        .create(table, row, &InteractionProps::root_no_hooks(), Vec::new())
         .await?;
     Ok(())
 }
@@ -635,7 +635,7 @@ async fn find_newest_version(
             Some(&sort),
             0,
             1,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;
@@ -747,7 +747,7 @@ async fn record_workflow_graph_save(
                     Some(&sort),
                     0,
                     1,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?
@@ -794,7 +794,7 @@ async fn record_workflow_graph_save(
                     Some(&prev_sort),
                     0,
                     1,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?
@@ -817,7 +817,7 @@ async fn record_workflow_graph_save(
             let mut update = UpdateBy::new(
                 Map::from_iter([("_id".to_string(), Value::String(id))]),
                 patch,
-                root_no_hooks(),
+                InteractionProps::root_no_hooks(),
             );
             update.limit = 1;
             service.update_by(table, update).await?;
@@ -853,7 +853,7 @@ async fn record_workflow_graph_save(
                         json!({ "_type": "LessThan", "value": oldest }),
                     ),
                 ]);
-                let mut delete = DeleteBy::new(delete_query, root_no_hooks());
+                let mut delete = DeleteBy::new(delete_query, InteractionProps::root_no_hooks());
                 delete.limit = 10_000;
                 if let Err(err) = service.delete_by(table, delete).await {
                     tracing::warn!(
@@ -872,12 +872,6 @@ async fn record_workflow_graph_save(
 /// Model hooks for `Workflow`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WorkflowHooks;
-
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
 
 fn strip_server_managed_columns(data: &mut PgRow) {
     for col in SERVER_ONLY_WORKFLOW_COLUMNS {
@@ -1359,7 +1353,7 @@ impl ModelHooks for WorkflowHooks {
                     None,
                     0,
                     update_by.limit,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?;

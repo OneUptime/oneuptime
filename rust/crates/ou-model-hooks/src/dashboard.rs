@@ -91,12 +91,6 @@ impl DashboardHooks {
     }
 }
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 /// Default empty `DashboardViewConfig` (`DashboardViewConfigUtil.createDefaultDashboardViewConfig`).
 pub fn default_dashboard_view_config() -> Value {
     json!({
@@ -421,7 +415,13 @@ impl ModelHooks for DashboardHooks {
                 query.insert("projectId".to_string(), Value::String(project_id));
                 let count = ctx
                     .service
-                    .count_by(ctx.table, query, None, &root_no_hooks(), false)
+                    .count_by(
+                        ctx.table,
+                        query,
+                        None,
+                        &InteractionProps::root_no_hooks(),
+                        false,
+                    )
                     .await?
                     .count;
                 if count >= ALLOWED_DASHBOARD_COUNT_IN_FREE_PLAN {

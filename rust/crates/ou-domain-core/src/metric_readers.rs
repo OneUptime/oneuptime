@@ -17,6 +17,7 @@
 //! are followed breadth-first up to [`MAX_OUTPUT_METRIC_DEPTH`] steps down the chain, each part
 //! named once at its first encounter, ordering visible rules before hidden ones.
 
+use crate::cloud_shared::read_text;
 use crate::retired_cloud_metrics::slo_search::parse_slo_metric_search;
 use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid};
 use crate::telemetry_search::SearchValueOperator;
@@ -335,13 +336,6 @@ fn as_stored(value: &Value) -> Value {
         Value::String(text) => serde_json::from_str::<Value>(text).unwrap_or(Value::Null),
         other => other.clone(),
     }
-}
-
-fn read_text(value: Option<&Value>) -> String {
-    value
-        .and_then(Value::as_str)
-        .map(|s| js::trim(s).to_string())
-        .unwrap_or_default()
 }
 
 fn read_id(value: &Value) -> String {
