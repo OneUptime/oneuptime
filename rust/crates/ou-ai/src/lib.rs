@@ -468,3 +468,7 @@ pub fn build_router(state: Arc<api::AiApiState>) -> Router {
 #[cfg(test)]
 #[path = "public_p0_and_zero_coverage_tests.rs"]
 mod public_p0_and_zero_coverage_tests;
+
+#[cfg(test)]
+#[path = "public_p0_routes_tests.rs"]
+mod public_p0_routes_tests;
