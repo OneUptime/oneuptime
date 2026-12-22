@@ -2931,11 +2931,16 @@ mod tests {
         }
         bridge_pool.close().await;
 
-        // run_startup_migrations_at_boot with invalid Valkey config returns connect_valkey error
+        // run_startup_migrations_at_boot with unreachable Valkey returns connect_valkey error
+        // Use port 1 explicitly so this fails deterministically even when CI runs Valkey on 6379.
         let bad_valkey_env = test_env(
             &pg,
             &ch,
-            &[("REDIS_HOST", "127.0.0.1"), ("REDIS_DB", "not-a-number")],
+            &[
+                ("REDIS_HOST", "127.0.0.1"),
+                ("REDIS_PORT", "1"),
+                ("REDIS_CONNECT_TIMEOUT_MS", "500"),
+            ],
         )?;
         assert!(run_startup_migrations_at_boot(&bad_valkey_env)
             .await

@@ -1531,21 +1531,33 @@ async fn global_config_sso_sql_paths_never_scan_files_or_clobber_users_and_upser
     .await?;
 
     // Attach a profile picture File row to OWNER so any full-table User+File scan would touch "File".
+    // Execute both the INSERT/UPDATE (which triggers an internal FK index lookup on "File") and
+    // pg_stat_force_next_flush() on the SAME connection, and disable autovacuum on "File", so the
+    // seed's FK scan is flushed and cleared before we snapshot file_scans_before.
     let pic_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "File" ("_id", "file", "name", "fileType", "slug", "isPublic", "createdByUserId", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, 'avatar.png', 'image/png', 'avatar-png', false, $3, 1, now(), now())"#,
-    )
-    .bind(pic_id)
-    .bind(vec![0x89u8, b'P', b'N', b'G', 1, 2, 3, 4])
-    .bind(parse_id(OWNER)?)
-    .execute(&pool)
-    .await?;
-    sqlx::query(r#"UPDATE "User" SET "profilePictureId" = $1 WHERE "_id" = $2"#)
+    {
+        let mut seed_conn = pool.acquire().await?;
+        sqlx::query(r#"ALTER TABLE "File" SET (autovacuum_enabled = false)"#)
+            .execute(&mut *seed_conn)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "File" ("_id", "file", "name", "fileType", "slug", "isPublic", "createdByUserId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'avatar.png', 'image/png', 'avatar-png', false, $3, 1, now(), now())"#,
+        )
         .bind(pic_id)
+        .bind(vec![0x89u8, b'P', b'N', b'G', 1, 2, 3, 4])
         .bind(parse_id(OWNER)?)
-        .execute(&pool)
+        .execute(&mut *seed_conn)
         .await?;
+        sqlx::query(r#"UPDATE "User" SET "profilePictureId" = $1 WHERE "_id" = $2"#)
+            .bind(pic_id)
+            .bind(parse_id(OWNER)?)
+            .execute(&mut *seed_conn)
+            .await?;
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(&mut *seed_conn)
+            .await?;
+    }
 
     // Seed diverse saved sign-in settings across non-master users:
     // - OWNER: has password (already seeded)
@@ -1621,16 +1633,28 @@ async fn global_config_sso_sql_paths_never_scan_files_or_clobber_users_and_upser
             .fetch_one(&pool)
             .await?;
 
-    // Flush pg_stat and snapshot scans on "File" before calling the 3 SQL-backed endpoints.
-    sqlx::query("SELECT pg_stat_force_next_flush()")
-        .execute(&pool)
+    // Reset and clear pg_stat snapshot on "File" (and its indexes) before calling the 3 SQL-backed endpoints.
+    let mut stat_conn = pool.acquire().await?;
+    sqlx::query(
+        r#"SELECT pg_stat_reset_single_table_counters(oid)
+           FROM (
+               SELECT '"File"'::regclass AS oid
+               UNION ALL
+               SELECT indexrelid FROM pg_index WHERE indrelid = '"File"'::regclass
+           ) t"#,
+    )
+    .execute(&mut *stat_conn)
+    .await?;
+    sqlx::query("SELECT pg_stat_clear_snapshot()")
+        .execute(&mut *stat_conn)
         .await?;
     let file_scans_before: i64 = sqlx::query_scalar(
         r#"SELECT (COALESCE(pg_stat_get_numscans('"File"'::regclass), 0)
                   + COALESCE((SELECT SUM(pg_stat_get_numscans(indexrelid)) FROM pg_index WHERE indrelid = '"File"'::regclass), 0))::bigint"#,
     )
-    .fetch_one(&pool)
+    .fetch_one(&mut *stat_conn)
     .await?;
+    drop(stat_conn);
 
     // 1. GET /api/global-config/sessions-without-sso -> 2 distinct people (OWNER + EDITOR)
     let (st, body) = send_json(
@@ -1672,15 +1696,20 @@ async fn global_config_sso_sql_paths_never_scan_files_or_clobber_users_and_upser
     assert_eq!(body, json!({ "sessionsEnded": 3 }));
 
     // Verify "File" was NEVER scanned by any of the three SQL-backed endpoints.
+    let mut stat_after_conn = pool.acquire().await?;
     sqlx::query("SELECT pg_stat_force_next_flush()")
-        .execute(&pool)
+        .execute(&mut *stat_after_conn)
+        .await?;
+    sqlx::query("SELECT pg_stat_clear_snapshot()")
+        .execute(&mut *stat_after_conn)
         .await?;
     let file_scans_after: i64 = sqlx::query_scalar(
         r#"SELECT (COALESCE(pg_stat_get_numscans('"File"'::regclass), 0)
                   + COALESCE((SELECT SUM(pg_stat_get_numscans(indexrelid)) FROM pg_index WHERE indrelid = '"File"'::regclass), 0))::bigint"#,
     )
-    .fetch_one(&pool)
+    .fetch_one(&mut *stat_after_conn)
     .await?;
+    drop(stat_after_conn);
     assert_eq!(
         file_scans_after, file_scans_before,
         "global_config_* endpoints must never scan \"File\" rows"
