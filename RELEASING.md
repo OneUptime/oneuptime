@@ -422,9 +422,23 @@ it. `PrioritizeReleaseRuns.sh` never cancels it.
   `git merge --ff-only`. When the push is refused as not a fast-forward,
   `stable` has a commit that `release` does not have. Find out why before you
   move it by hand.
+- The run pushes `stable` with the `STABLE_BRANCH_DEPLOY_KEY` secret: the
+  private key of a deploy key of this repository with write access. Without it
+  the run pushes with its own `GITHUB_TOKEN`, which GitHub refuses whenever the
+  release changed a file under `.github/workflows/` ("without `workflows`
+  permission"), and `stable` stays where it is. To set it up, once:
+
+  ```bash
+  ssh-keygen -t ed25519 -N "" -C "stable channel" -f stable-branch-key
+  gh repo deploy-key add stable-branch-key.pub --allow-write --title "Stable channel"
+  gh secret set STABLE_BRANCH_DEPLOY_KEY < stable-branch-key
+  rm stable-branch-key stable-branch-key.pub
+  gh workflow run stable-channel.yml
+  ```
+
 - The first run creates the `stable` branch. A ruleset or branch protection
-  that stops GitHub Actions from creating or pushing `stable` stops the
-  channel, so allow fast-forward pushes to `stable` from GitHub Actions.
+  that stops GitHub Actions or the deploy key from creating or pushing `stable`
+  stops the channel, so allow fast-forward pushes to `stable` from both.
 
 ## Vulnerabilities found after a release
 

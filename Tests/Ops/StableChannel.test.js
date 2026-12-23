@@ -608,6 +608,192 @@ describe("stable-channel.yml", () => {
 });
 
 /*
+ * The push of the stable branch (#13496). GitHub refuses it from the job's
+ * own token once a release changed a workflow file, and accepts it from a
+ * deploy key. The step runs here for real, with git, against two repositories
+ * on disk: `origin`, which the job's token pushes to, and the one the step's
+ * SSH address of the same repository leads to.
+ */
+describe("stable-channel.yml: the push of the stable branch (#13496)", () => {
+  const workflow = yaml.load(fs.readFileSync(WORKFLOW, "utf8"));
+  const step = workflow.jobs["promote-stable-release"].steps.find((entry) => {
+    return entry.name === "Move the stable branch to the release";
+  });
+  const SECRET = "STABLE_BRANCH_DEPLOY_KEY";
+  const REFUSAL =
+    "refusing to allow a GitHub App to create or update workflow `.github/workflows/codeql.yml` without `workflows` permission";
+
+  let workDir = "";
+  let runs = 0;
+
+  beforeAll(() => {
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), "stable-channel-push-"));
+  });
+
+  afterAll(() => {
+    if (workDir) {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  /*
+   * Runs the step as Actions does (`bash -e`, the script in a file of its
+   * own) in a checkout whose tags are 1.0.0 and, one commit on, 1.1.0.
+   * `stableAt` is the tag stable is at on both repositories, `refuses` makes
+   * origin refuse every push as GitHub refuses the job's token.
+   */
+  function runStep({ key, version = "1.1.0", stableAt = "1.0.0", refuses }) {
+    runs += 1;
+    const dir = path.join(workDir, `run-${runs}`);
+    const checkout = path.join(dir, "checkout");
+    const temporary = path.join(dir, "tmp");
+    const gitConfig = path.join(dir, "gitconfig");
+    const script = path.join(dir, "step.sh");
+    const overToken = path.join(dir, "token.git");
+    const overSsh = path.join(dir, "ssh.git");
+
+    fs.mkdirSync(temporary, { recursive: true });
+    fs.writeFileSync(
+      gitConfig,
+      [
+        "[user]",
+        "  name = Test",
+        "  email = test@example.com",
+        "[commit]",
+        "  gpgsign = false",
+        "[init]",
+        "  defaultBranch = main",
+        `[url "${overSsh}"]`,
+        "  insteadOf = git@github.com:OneUptime/oneuptime.git",
+        "",
+      ].join("\n"),
+    );
+
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: gitConfig,
+      GIT_CONFIG_NOSYSTEM: "1",
+    };
+    const git = (cwd, ...args) => {
+      const result = spawnSync("git", args, { cwd, env, encoding: "utf8" });
+
+      if (result.status !== 0) {
+        throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+      }
+      return result.stdout.trim();
+    };
+
+    git(dir, "init", "--quiet", checkout);
+    for (const tag of ["1.0.0", "1.1.0"]) {
+      git(checkout, "commit", "--quiet", "--allow-empty", "-m", tag);
+      git(checkout, "tag", tag);
+    }
+    for (const remote of [overToken, overSsh]) {
+      git(dir, "init", "--quiet", "--bare", remote);
+      git(checkout, "push", "--quiet", remote, `${stableAt}:refs/heads/stable`);
+    }
+    git(checkout, "remote", "add", "origin", overToken);
+    if (refuses) {
+      fs.writeFileSync(
+        path.join(overToken, "hooks", "pre-receive"),
+        `#!/bin/sh\ncat <<'EOT' >&2\n${REFUSAL}\nEOT\nexit 1\n`,
+        { mode: 0o755 },
+      );
+    }
+
+    fs.mkdirSync(path.join(checkout, "Scripts", "PackageManagers"), {
+      recursive: true,
+    });
+    fs.copyFileSync(
+      path.join(REPO_ROOT, "Scripts", "PackageManagers", "GitHubDeployKey.sh"),
+      path.join(checkout, "Scripts", "PackageManagers", "GitHubDeployKey.sh"),
+    );
+    fs.writeFileSync(script, step.run);
+
+    const result = spawnSync("bash", ["-e", script], {
+      cwd: checkout,
+      encoding: "utf8",
+      timeout: 60000,
+      env: {
+        ...env,
+        TMPDIR: temporary,
+        VERSION: version,
+        GITHUB_REPOSITORY: "OneUptime/oneuptime",
+        [SECRET]: key || "",
+      },
+    });
+    const tagOfStable = (remote) => {
+      return git(
+        checkout,
+        "tag",
+        "--points-at",
+        git(remote, "rev-parse", "refs/heads/stable"),
+      );
+    };
+
+    return {
+      status: result.status,
+      output: `${result.stdout}${result.stderr}`,
+      overToken: tagOfStable(overToken),
+      overSsh: tagOfStable(overSsh),
+      leftBehind: fs.readdirSync(temporary),
+    };
+  }
+
+  test("reads the deploy key from the secret RELEASING.md says how to set", () => {
+    expect(step.env[SECRET]).toBe(`\${{ secrets.${SECRET} }}`);
+    expect(
+      fs.readFileSync(path.join(REPO_ROOT, "RELEASING.md"), "utf8"),
+    ).toContain(`gh secret set ${SECRET}`);
+  });
+
+  test("goes over the deploy key when there is one, so a release that changed a workflow file is promoted too", () => {
+    const run = runStep({ key: "a private key", refuses: true });
+
+    expect(run.output).toContain("Moved stable to 1.1.0");
+    expect(run.status).toBe(0);
+    expect(run.overSsh).toBe("1.1.0");
+    expect(run.overToken).toBe("1.0.0");
+  });
+
+  test("leaves no copy of the key behind, pushed or refused", () => {
+    expect(runStep({ key: "a private key" }).leftBehind).toEqual([]);
+    expect(
+      runStep({ key: "a private key", version: "1.0.0", stableAt: "1.1.0" })
+        .leftBehind,
+    ).toEqual([]);
+  });
+
+  test("goes with the job's own token when there is no key", () => {
+    const run = runStep({});
+
+    expect(run.status).toBe(0);
+    expect(run.overToken).toBe("1.1.0");
+    expect(run.overSsh).toBe("1.0.0");
+  });
+
+  test("refused without a key, fails and names the secret to set", () => {
+    const run = runStep({ refuses: true });
+
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain(REFUSAL);
+    expect(run.output).toContain(`set the ${SECRET} secret`);
+    expect(run.output).not.toContain("Moved stable");
+    expect(run.overToken).toBe("1.0.0");
+  });
+
+  test("never moves stable back, with the key or without it", () => {
+    for (const key of ["a private key", ""]) {
+      const run = runStep({ key, version: "1.0.0", stableAt: "1.1.0" });
+
+      expect(run.status).not.toBe(0);
+      expect(run.output).toMatch(/rejected|non-fast-forward/);
+      expect([run.overToken, run.overSsh]).toEqual(["1.1.0", "1.1.0"]);
+    }
+  });
+});
+
+/*
  * The images whose stable tags move (#13488). STABLE_IMAGES move with every
  * promotion. An image of STABLE_IMAGES_IF_PUBLISHED, one a release older than
  * the image never published, moves by the same two calls once GHCR has the
