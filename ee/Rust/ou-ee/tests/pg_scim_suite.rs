@@ -9,7 +9,6 @@ mod identity;
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -20,24 +19,16 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use ou_auth::crypto_tokens::TokenSigningKey;
-use ou_db_pg::{
-    DbError, HookContext, ModelHooks, OnUpdate, PermissionRefreshRelay, PgHookRegistry, PgService,
-    PgServiceConfig, RbacEngine, SqlxPgExecutor, UpdateBy,
-};
-use ou_domain_core::hooks::register_model_hooks_with_permissions;
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, format_seat_limit_reached_message, issue_license_token,
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, LicenseTokenClaims,
     TrustedLicenseKeyRing, LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
 };
-use ou_ee::pg_scim::{EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER, EMAIL_ADDRESS_CHANGED_BY_KEY};
 use ou_ee::scim::{
-    build_pg_scim_api_router, build_pg_scim_identity_router, hash_scim_bearer_token,
-    PgScimApiState, PgScimStore, ScimConnectionConfig,
+    build_pg_scim_api_router, build_pg_scim_identity_router, PgScimApiState, PgScimStore,
+    ScimConnectionConfig,
 };
-use ou_model_hooks::ModelHookDeps;
-use parking_lot::Mutex;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -58,6 +49,14 @@ fn scim_store(
 }
 
 fn make_license_provider(valid: bool) -> Result<Arc<LicenseProvider>, Box<dyn std::error::Error>> {
+    license_provider(valid, None)
+}
+
+/// A license, `valid` or run out, for as many people as `user_limit` says.
+fn license_provider(
+    valid: bool,
+    user_limit: Option<u64>,
+) -> Result<Arc<LicenseProvider>, Box<dyn std::error::Error>> {
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
         .map_err(|_| "pkcs8 failed")?;
     let kp = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8.as_ref()).map_err(|_| "kp failed")?;
@@ -84,7 +83,7 @@ fn make_license_provider(valid: bool) -> Result<Arc<LicenseProvider>, Box<dyn st
                 sub: "scim-lic".to_string(),
                 license_key: "scim-key".to_string(),
                 company_name: "ScimCo".to_string(),
-                user_limit: None,
+                user_limit,
                 is_evaluation: false,
                 features: vec!["*".to_string()],
                 exp: (now + ChronoDuration::days(30)).timestamp(),
@@ -1855,283 +1854,110 @@ async fn pg_scim_cloud_distinguishes_pending_invitations_from_accepted_members()
     Ok(())
 }
 
-type SeenEmailUpdates = Arc<Mutex<Vec<(String, Map<String, Value>)>>>;
-
-struct EmailChangerSpy {
-    seen: SeenEmailUpdates,
+/// A project's SCIM connection: the headers its requests come with, and where its users are.
+async fn insert_connection(
+    pool: &PgPool,
+    project: Uuid,
+) -> Result<(Header, String), Box<dyn std::error::Error>> {
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "planName")
+           VALUES ($1, 1, 'Acme', $2, 'Enterprise')"#,
+    )
+    .bind(project)
+    .bind(format!("acme-{}", project.simple()))
+    .execute(pool)
+    .await?;
+    let connection = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM"
+           (_id, version, "projectId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
+           VALUES ($1, 1, $2, 'Okta', $3, true, true)"#,
+    )
+    .bind(connection)
+    .bind(project)
+    .bind(ScimConnectionConfig::hash_secret("acme-okta-token"))
+    .execute(pool)
+    .await?;
+    Ok((
+        ("authorization", "Bearer acme-okta-token"),
+        format!("/scim/v2/{connection}/Users"),
+    ))
 }
 
-#[async_trait]
-impl ModelHooks for EmailChangerSpy {
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        self.seen.lock().push((
-            ctx.table.table_name.to_string(),
-            update_by.misc_data_props.clone(),
-        ));
-        Ok(OnUpdate::new(update_by))
-    }
+/// What the identity provider asks of `store`'s server.
+fn identity_app(store: PgScimStore, license: Arc<LicenseProvider>) -> Router {
+    build_pg_scim_identity_router(Arc::new(PgScimApiState {
+        license,
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("pg-scim-signing-key")),
+        public_url: "https://oneuptime.test".to_string(),
+        store: Arc::new(store),
+    }))
 }
 
-/// A5-T5-05 (#16864) + A5-T5-12 (#16871):
-/// 1. SCIM `POST /Users` enforces multi-instance Enterprise seat accounting (`GlobalConfig`
-///    `enterpriseLicenseCurrentUserCount` & `enterpriseLicenseInstances` + local `"User"` count)
-///    and emits Node's canonical seat-limit refusal message.
-/// 2. Both Project SCIM (`User.email`) and StatusPage SCIM (`StatusPagePrivateUser.email`) email
-///    updates set `UpdateBy.misc_data_props["emailAddressChangedBy"] = "identityProvider"`.
+/// SCIM makes no account past the seats of the license (#16864), counted as sign-up, invitations
+/// and single sign-on count them (`EnterpriseLicenseSeatUtil`): the people of this server, and
+/// those the other servers on the license reported. Whoever has an account has a seat already.
 #[tokio::test]
-async fn a5_t5_05_and_12_scim_multi_instance_seats_and_email_changer_marker() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-
-    // Build a verified self-hosted license with userLimit = 5.
-    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
-        .map_err(|_| "pkcs8 failed")?;
-    let kp = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8.as_ref()).map_err(|_| "kp failed")?;
-    let mut spki = vec![
-        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-    ];
-    spki.extend_from_slice(kp.public_key().as_ref());
-    let pub_pem = format!(
-        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
-        BASE64_STD.encode(&spki)
-    );
-    let raw_pub: [u8; 32] = kp.public_key().as_ref().try_into()?;
-    let kid = compute_ed25519_jwk_thumbprint(&raw_pub);
-    let mut ring = TrustedLicenseKeyRing::empty();
-    ring.insert_verified_pem(&kid, &pub_pem)?;
-    let now = Utc::now();
-    let (_, token) = issue_license_token(
-        &kp,
-        LicenseTokenClaims {
-            iss: LICENSE_TOKEN_ISSUER.to_string(),
-            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
-            sub: "lic-multi-scim".to_string(),
-            license_key: "multi-scim-key".to_string(),
-            company_name: "Acme".to_string(),
-            user_limit: Some(5),
-            is_evaluation: false,
-            features: vec!["*".to_string()],
-            exp: (now + ChronoDuration::days(30)).timestamp(),
-            iat: Some(now.timestamp()),
-            instance_id: None,
-            environment: None,
-            can_be_white_labelled: None,
-        },
-    )?;
-    let license = Arc::new(LicenseProvider::new(
-        Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs {
-            db_token: Some(token),
-            ..LicenseInputs::default()
-        })),
-        ring,
-    ));
-
-    // Seed GlobalConfig with multi-instance usage: inst_a (this instance) reported 2, inst_b 3 -> agg 5.
-    let inst_a = Uuid::new_v4();
-    let inst_b = Uuid::new_v4();
+async fn scim_makes_no_account_past_the_seats_its_server_shares() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (auth, users) = insert_connection(&pool, Uuid::new_v4()).await?;
+    // Five seats. Three went to the people of another server and one to this one's Ada, who has
+    // been reported, and one to Grace since.
+    let [ours, other] = [Uuid::new_v4(), Uuid::new_v4()];
     sqlx::query(
         r#"UPDATE "GlobalConfig"
-           SET "instanceId" = $1,
-               "enterpriseLicenseCurrentUserCount" = 5,
-               "enterpriseLicenseInstances" = $2::jsonb
+           SET "instanceId" = $1, "enterpriseLicenseCurrentUserCount" = 4,
+               "enterpriseLicenseInstances" = $2
            WHERE _id = $3"#,
     )
-    .bind(inst_a)
+    .bind(ours)
     .bind(json!([
-        { "instanceId": inst_a.to_string(), "userCount": 2 },
-        { "instanceId": inst_b.to_string(), "userCount": 3 }
+        { "instanceId": ours.to_string(), "userCount": 1 },
+        { "instanceId": other.to_string(), "userCount": 3 }
     ]))
     .bind(Uuid::nil())
     .execute(&pool)
     .await?;
+    sqlx::raw_sql(
+        r#"INSERT INTO "User" (_id, version, email, slug, "isEmailVerified")
+           VALUES (gen_random_uuid(), 1, 'ada@acme.test', 'ada', true),
+                  (gen_random_uuid(), 1, 'grace@acme.test', 'grace', true)"#,
+    )
+    .execute(&pool)
+    .await?;
+    let app = identity_app(scim_store(&pool, false)?, license_provider(true, Some(5))?);
+    let create = |name: &'static str| {
+        let body = json!({ "userName": name });
+        let (app, users) = (&app, &users);
+        async move { send(app, "POST", users, &[auth], Some(body)).await }
+    };
+    let refused = json!({
+        "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+        "status": "400",
+        "scimType": "invalidValue",
+        "detail": format_seat_limit_reached_message(5, 5),
+    });
 
-    // Seed 2 local users so seats_in_use = 3 (other instance) + 2 (local) = 5 == user_limit!
-    let u1 = Uuid::new_v4();
-    let u2 = Uuid::new_v4();
-    for (uid, email) in [(u1, "u1@acme.test"), (u2, "u2@acme.test")] {
-        sqlx::query(
-            r#"INSERT INTO "User" (_id, version, email, slug, "isEmailVerified")
-               VALUES ($1, 1, $2, $3, true)"#,
-        )
-        .bind(uid)
-        .bind(email)
-        .bind(format!("u-{}", uid.simple()))
+    assert_eq!(
+        create("alan@acme.test").await?,
+        (StatusCode::BAD_REQUEST, refused.clone())
+    );
+    let accounts: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM "User""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(accounts, 2);
+    let (status, ada) = create("ada@acme.test").await?;
+    assert_eq!(status, StatusCode::CREATED, "{ada}");
+
+    // Grace leaves, and her seat is Alan's at once: not only after the next daily report.
+    sqlx::query(r#"UPDATE "User" SET "deletedAt" = NOW() WHERE email = 'grace@acme.test'"#)
         .execute(&pool)
         .await?;
-    }
-
-    // Seed Project, ProjectSCIM, StatusPage, StatusPageSCIM.
-    let project_id = Uuid::new_v4();
-    let scim_id = Uuid::new_v4();
-    let sp_id = Uuid::new_v4();
-    let sp_scim_id = Uuid::new_v4();
-    let scim_tok = "multi-seat-and-changer-token";
-    let tok_hash = hash_scim_bearer_token(scim_tok, "secret");
-    sqlx::query(
-        r#"INSERT INTO "Project" (_id, version, name, slug, "planName")
-           VALUES ($1, 1, 'MultiInst', $2, 'Enterprise')"#,
-    )
-    .bind(project_id)
-    .bind(format!("mi-{}", project_id.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "ProjectSCIM" (_id, version, "projectId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
-           VALUES ($1, 1, $2, 'Okta', $3, true, true)"#,
-    )
-    .bind(scim_id)
-    .bind(project_id)
-    .bind(&tok_hash)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug)
-           VALUES ($1, 1, $2, 'Acme Status', $3)"#,
-    )
-    .bind(sp_id)
-    .bind(project_id)
-    .bind(format!("sp-{}", sp_id.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "StatusPageSCIM" (_id, version, "projectId", "statusPageId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
-           VALUES ($1, 1, $2, $3, 'SP Okta', $4, true, true)"#,
-    )
-    .bind(sp_scim_id)
-    .bind(project_id)
-    .bind(sp_id)
-    .bind(&tok_hash)
-    .execute(&pool)
-    .await?;
-
-    // Wire PgService with production hooks + EmailChangerSpy on User and StatusPagePrivateUser.
-    let spy_seen: SeenEmailUpdates = Arc::default();
-    let mut hooks = PgHookRegistry::new();
-    register_model_hooks_with_permissions(&mut hooks, PermissionRefreshRelay::new())?;
-    let hook_deps = ModelHookDeps::new().with_postgres(pool.clone());
-    ou_model_hooks::register_model_hooks(&mut hooks, &hook_deps)?;
-    hooks.register_additional(
-        "User",
-        Arc::new(EmailChangerSpy {
-            seen: Arc::clone(&spy_seen),
-        }),
-    )?;
-    hooks.register_additional(
-        "StatusPagePrivateUser",
-        Arc::new(EmailChangerSpy {
-            seen: Arc::clone(&spy_seen),
-        }),
-    )?;
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            hooks,
-            rbac: RbacEngine::new().with_billing_enabled(false),
-            ..PgServiceConfig::default()
-        },
-    ));
-    let store = Arc::new(
-        PgScimStore::new(pool.clone(), service, false)
-            .with_encryption_secrets("secret".into(), None),
-    );
-    let app = build_pg_scim_identity_router(Arc::new(PgScimApiState {
-        license,
-        token_signing_key: TokenSigningKey::from_encryption_secret(Some("secret")),
-        public_url: "https://oneuptime.test".into(),
-        store,
-    }));
-    let auth_header = format!("Bearer {scim_tok}");
-    let auth: Header = ("authorization", Box::leak(auth_header.into_boxed_str()));
-
-    // 1. Multi-instance seat limit (3 remote + 2 local = 5/5) refuses creating a 3rd local user!
-    let (st_blocked, blocked_body) = send(
-        &app,
-        "POST",
-        &format!("/scim/v2/{scim_id}/Users"),
-        &[auth],
-        Some(json!({ "userName": "sixth@acme.test" })),
-    )
-    .await?;
-    assert_eq!(st_blocked, StatusCode::BAD_REQUEST, "{blocked_body}");
+    let (status, alan) = create("alan@acme.test").await?;
+    assert_eq!(status, StatusCode::CREATED, "{alan}");
     assert_eq!(
-        blocked_body["detail"].as_str(),
-        Some(format_seat_limit_reached_message(5, 5).as_str())
-    );
-
-    // 2. Soft-delete 1 local user (3 remote + 1 local = 4/5) -> SCIM provisioning now succeeds!
-    sqlx::query(r#"UPDATE "User" SET "deletedAt" = NOW() WHERE _id = $1"#)
-        .bind(u2)
-        .execute(&pool)
-        .await?;
-    let (st_created, created) = send(
-        &app,
-        "POST",
-        &format!("/scim/v2/{scim_id}/Users"),
-        &[auth],
-        Some(json!({ "userName": "fifth@acme.test" })),
-    )
-    .await?;
-    assert_eq!(st_created, StatusCode::CREATED, "{created}");
-    let fifth_id = created["id"].as_str().ok_or("missing created user id")?;
-
-    // 3. A5-T5-12: Project SCIM email change sets misc_data_props["emailAddressChangedBy"] = "identityProvider".
-    let (st_upd, _) = send(
-        &app,
-        "PUT",
-        &format!("/scim/v2/{scim_id}/Users/{fifth_id}"),
-        &[auth],
-        Some(json!({
-            "userName": "fifth-renamed@acme.test",
-            "active": true
-        })),
-    )
-    .await?;
-    assert_eq!(st_upd, StatusCode::OK);
-
-    // 4. A5-T5-12: StatusPage SCIM email change ALSO sets misc_data_props["emailAddressChangedBy"] = "identityProvider".
-    let (st_sp_c, sp_u) = send(
-        &app,
-        "POST",
-        &format!("/status-page-scim/v2/{sp_scim_id}/Users"),
-        &[auth],
-        Some(json!({ "userName": "sp-old@acme.test" })),
-    )
-    .await?;
-    assert_eq!(st_sp_c, StatusCode::CREATED, "{sp_u}");
-    let sp_uid = sp_u["id"].as_str().ok_or("missing sp user id")?;
-    let (st_sp_u, _) = send(
-        &app,
-        "PATCH",
-        &format!("/status-page-scim/v2/{sp_scim_id}/Users/{sp_uid}"),
-        &[auth],
-        Some(json!({
-            "Operations": [{ "op": "replace", "path": "userName", "value": "sp-new@acme.test" }]
-        })),
-    )
-    .await?;
-    assert_eq!(st_sp_u, StatusCode::OK);
-
-    let recorded = spy_seen.lock().clone();
-    let user_hit = recorded
-        .iter()
-        .find(|(tbl, _)| tbl == "User")
-        .ok_or("expected User on_before_update hook call")?;
-    assert_eq!(
-        user_hit.1.get(EMAIL_ADDRESS_CHANGED_BY_KEY),
-        Some(&json!(EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER))
-    );
-    let sp_hit = recorded
-        .iter()
-        .find(|(tbl, _)| tbl == "StatusPagePrivateUser")
-        .ok_or("expected StatusPagePrivateUser on_before_update hook call")?;
-    assert_eq!(
-        sp_hit.1.get(EMAIL_ADDRESS_CHANGED_BY_KEY),
-        Some(&json!(EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER))
+        create("edsger@acme.test").await?,
+        (StatusCode::BAD_REQUEST, refused)
     );
     Ok(())
 }

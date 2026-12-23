@@ -10,8 +10,8 @@ use crate::billing::BillingMailer;
 use crate::caller::{
     thrown, thrown_error, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA,
 };
-use crate::license::{format_seat_limit_reached_message, EnterpriseFeature, LicenseProvider};
-use crate::pg_license::{evaluate_enterprise_seat_usage, PgLicenseStore};
+use crate::license::{EnterpriseFeature, LicenseProvider};
+use crate::pg_license::{seat_refusal, PgLicenseStore};
 use crate::scim::{
     bad_token_request, callers_project, generate_scim_client_secret, hash_scim_bearer_token,
     hyphenated_uuid, is_stored_bearer_hash, merge_scim_user_attributes, parse_oauth_token_params,
@@ -739,28 +739,18 @@ impl PgScimStore {
         Ok(())
     }
 
-    /// Enforces multi-instance self-hosted Enterprise license seat accounting before creating
-    /// a new `"User"` via SCIM (`#14489` #7, `#16864`), delegating to the same seat calculation
-    /// used by [`crate::pg_license::PgEnterpriseLicensing::assert_seat_available_for_new_user`].
+    /// Refuses one more account where the license has no seat left for it, counted as sign-up,
+    /// invitations and single sign-on count them (`UserService.onBeforeCreate`): the people of
+    /// this server, and those the servers it shares the license with reported.
     pub(crate) async fn assert_enterprise_user_limit(
         &self,
         license: &LicenseProvider,
     ) -> Result<(), ScimFailure> {
-        let license_store = PgLicenseStore::new(self.pool.clone());
-        if let Some(usage) =
-            evaluate_enterprise_seat_usage(&license_store, license, self.is_billing_enabled)
-                .await
-                .map_err(db_fail)?
-        {
-            if usage.is_enforced && !usage.has_seat_for_new_user {
-                if let Some(limit) = usage.user_limit {
-                    return Err(ScimFailure::bad_request(
-                        &format_seat_limit_reached_message(usage.seats_in_use, limit),
-                    ));
-                }
-            }
-        }
-        Ok(())
+        let store = PgLicenseStore::new(self.pool.clone());
+        let refusal = seat_refusal(&store, license, self.is_billing_enabled)
+            .await
+            .map_err(db_fail)?;
+        refusal.map_or(Ok(()), |words| Err(ScimFailure::bad_request(&words)))
     }
 
     /// Best-effort insert into `"ProjectSCIMLog"` or `"StatusPageSCIMLog"` (`SCIMLogger.ts`).
