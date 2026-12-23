@@ -1,4 +1,5 @@
 use super::*;
+use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, WriteSource};
 
 // ============================================================================
 // PostgreSQL
@@ -141,6 +142,7 @@ pub(super) const INSERT_INCIDENT_FEED: &str = r#"INSERT INTO "IncidentFeed" ("pr
 pub struct PgPostmortemDocumentStore {
     pub(super) pool: PgPool,
     pub(super) limits: PostmortemDocumentLimits,
+    pub(super) pg_service: Option<Arc<PgService>>,
     pub(super) mention_notifier: Option<Arc<dyn PostmortemMentionNotifier>>,
     pub(super) feed_notifier: Option<Arc<dyn PostmortemFeedNotifier>>,
     pub(super) dashboard_url: Option<String>,
@@ -201,10 +203,22 @@ impl PgPostmortemDocumentStore {
         Self {
             pool,
             limits: PostmortemDocumentLimits::default(),
+            pg_service: None,
             mention_notifier: None,
             feed_notifier: None,
             dashboard_url: None,
         }
+    }
+
+    /// This store, writing the notes back through `service`, as any update of an incident is
+    /// written (`IncidentService.updateOneById`, #16836): the postmortem's status moves on, the
+    /// images in its note can be seen on the status page, its subscribers are told, the workflows
+    /// that watch the incident start, and the change is in the audit log. Without it the note is
+    /// written straight into the incident's row.
+    #[must_use]
+    pub fn with_pg_service(mut self, service: Arc<PgService>) -> Self {
+        self.pg_service = Some(service);
+        self
     }
 
     /// This store, keeping documents within `limits`.
@@ -290,6 +304,72 @@ impl PgPostmortemDocumentStore {
         }
         sqlx::query(DELETE_FOLDED_EDITS)
             .bind(ids)
+            .execute(&mut *connection)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    /// Writes `markdown` to the incident's postmortem note through `service`, hooks and all, as
+    /// the postmortem editor: the person who edited last named, and marked as the editor's own
+    /// write, so it is not merged into the document it came from, and is in the incident's feed
+    /// once, as the editing session closes.
+    async fn write_note_through_hooks(
+        service: &PgService,
+        document: &LockedDocument,
+        markdown: &str,
+    ) -> Result<(), PostmortemDocumentRefusal> {
+        let incidents =
+            find_table("Incident").ok_or_else(|| failed("no table is named Incident"))?;
+        let data = PgRow::from_iter([("postmortemNote".to_string(), Value::from(markdown))]);
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(document.project_id.to_string());
+        props.user_id = document.last_edited_by_user_id.map(|id| id.to_string());
+        props.write_source = Some(WriteSource::PostmortemEditor);
+        service
+            .update_one_by_id(incidents, document.incident_id, data, None, &props)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    /// Writes `markdown` straight into the incident's row, for a store without a service, and
+    /// queues its subscribers' notification when that publishes the postmortem. `before` is what
+    /// the row held: whether the status page is to show the postmortem, its note, and where its
+    /// notification stood.
+    async fn write_note_directly(
+        connection: &mut PgConnection,
+        document: &LockedDocument,
+        markdown: &str,
+        before: (bool, &str, Option<String>),
+    ) -> Result<(), PostmortemDocumentRefusal> {
+        sqlx::query(UPDATE_INCIDENT_POSTMORTEM_NOTE)
+            .bind(document.incident_id)
+            .bind(markdown)
+            .bind(document.last_edited_by_user_id)
+            .execute(&mut *connection)
+            .await
+            .map_err(failed)?;
+
+        // A note written into a postmortem that is switched on but had nothing to show
+        // publishes it: its subscribers are told, as when the API writes it
+        // (`IncidentService.applyPostmortemUpdate`). A notification on its way already is
+        // left to go, unless the run holding it skipped it meanwhile, as not shown yet.
+        let (show_on_status_page, note_before, notification_status) = before;
+        if is_postmortem_published(show_on_status_page, note_before)
+            || !is_postmortem_published(show_on_status_page, markdown)
+        {
+            return Ok(());
+        }
+        let expected_status = if is_notification_on_its_way(notification_status.as_deref()) {
+            Some("Skipped")
+        } else {
+            notification_status.as_deref()
+        };
+        sqlx::query(QUEUE_POSTMORTEM_NOTIFICATION)
+            .bind(document.incident_id)
+            .bind(expected_status)
+            .bind(POSTMORTEM_QUEUED_MESSAGE)
             .execute(&mut *connection)
             .await
             .map_err(failed)?;
@@ -658,6 +738,10 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
         Ok(true)
     }
 
+    fn announces_note_writes(&self) -> bool {
+        self.pg_service.is_some()
+    }
+
     async fn write_back(
         &self,
         incident_id: &str,
@@ -724,34 +808,18 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
         let is_note_written = markdown != incident_note;
 
         if is_note_written {
-            sqlx::query(UPDATE_INCIDENT_POSTMORTEM_NOTE)
-                .bind(incident_id)
-                .bind(&markdown)
-                .bind(document.last_edited_by_user_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(failed)?;
-
-            // A note written into a postmortem that is switched on but had nothing to show
-            // publishes it: its subscribers are told, as when the API writes it
-            // (`IncidentService.applyPostmortemUpdate`). A notification on its way already is
-            // left to go, unless the run holding it skipped it meanwhile, as not shown yet.
-            if !is_postmortem_published(show_on_status_page, &incident_note)
-                && is_postmortem_published(show_on_status_page, &markdown)
-            {
-                let expected_status = if is_notification_on_its_way(notification_status.as_deref())
-                {
-                    Some("Skipped")
-                } else {
-                    notification_status.as_deref()
-                };
-                sqlx::query(QUEUE_POSTMORTEM_NOTIFICATION)
-                    .bind(incident_id)
-                    .bind(expected_status)
-                    .bind(POSTMORTEM_QUEUED_MESSAGE)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(failed)?;
+            match &self.pg_service {
+                Some(service) => {
+                    Self::write_note_through_hooks(service, &document, &markdown).await?;
+                }
+                None => {
+                    let before = (
+                        show_on_status_page,
+                        incident_note.as_str(),
+                        notification_status,
+                    );
+                    Self::write_note_directly(&mut tx, &document, &markdown, before).await?;
+                }
             }
         }
 

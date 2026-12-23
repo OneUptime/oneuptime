@@ -424,6 +424,7 @@ pub(super) async fn paging_ladder_apply_default(
                 api_key_name: None,
                 mcp_client_name: None,
                 workflow_name: None,
+                workflow_run_as_audit: None,
             })
             .await;
         if uid != caller_id && save_res.changed_rule_count() > 0 {
@@ -619,6 +620,7 @@ pub(super) async fn paging_ladder_apply(
             api_key_name: None,
             mcp_client_name: None,
             workflow_name: None,
+            workflow_run_as_audit: None,
         })
         .await;
     // R6: send a single summary email notice when an admin updates another member's ladder (#16605).

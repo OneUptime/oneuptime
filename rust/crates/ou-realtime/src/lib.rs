@@ -48,11 +48,11 @@ pub use postmortem::{
     adds_content, adds_content_beyond, empty_note_document, is_known_to_document,
     is_same_document_state, pick_color_for_name, read_awareness_update, read_known_document_state,
     with_awareness_person, write_awareness_left, write_awareness_update, AwarenessEntry,
-    AwarenessOwnershipTracker, AwarenessPerson, ClosedPostmortemEditingSession,
-    PgPostmortemDocumentStore, PostmortemDocumentKnownState, PostmortemDocumentLimits,
-    PostmortemDocumentOpening, PostmortemDocumentStore, PostmortemFeedCreated,
-    PostmortemFeedNotifier, PostmortemMentionDispatch, PostmortemMentionNotifier,
-    PostmortemSettleResult, PostmortemWriteBack, ReleasedRoomAwareness,
+    AwarenessOwnershipStore, AwarenessOwnershipTracker, AwarenessPerson,
+    ClosedPostmortemEditingSession, PgPostmortemDocumentStore, PostmortemDocumentKnownState,
+    PostmortemDocumentLimits, PostmortemDocumentOpening, PostmortemDocumentStore,
+    PostmortemFeedCreated, PostmortemFeedNotifier, PostmortemMentionDispatch,
+    PostmortemMentionNotifier, PostmortemSettleResult, PostmortemWriteBack, ReleasedRoomAwareness,
     COLLABORATIVE_DOCUMENT_FIELD, DISTINCT_COLORS, MAX_AWARENESS_CLIENTS_PER_UPDATE,
     MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN, MAX_POSTMORTEM_DOCUMENT_BYTES,
     POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_EDIT_LOG_FOLD_BYTES,
@@ -83,6 +83,7 @@ pub use rooms::{
     POSTMORTEM_DOCUMENT_ROOM_TABLE, PROJECT_USAGE_ROOM_SUFFIX,
 };
 pub use server::{
-    EngineTimings, PostmortemWriteBackTimings, RealtimeServer, RealtimeServerBuilder, SocketLimits,
+    publish_external_postmortem_change, publish_postmortem_settle_effects, EngineTimings,
+    PostmortemWriteBackTimings, RealtimeServer, RealtimeServerBuilder, SocketLimits,
     DEFAULT_MAX_OUTBOUND_QUEUE_LEN, DEFAULT_MAX_ROOMS_PER_SOCKET, REALTIME_SOCKET_PATH,
 };

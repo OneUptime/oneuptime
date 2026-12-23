@@ -1505,6 +1505,7 @@ mod governance_unit_tests {
             api_key_name: None,
             mcp_client_name: None,
             workflow_name: None,
+            workflow_run_as_audit: None,
         };
         let row_map: Map<String, Value> =
             serde_json::from_value(json!({"projectId": pid.to_string()})).unwrap_or_default();

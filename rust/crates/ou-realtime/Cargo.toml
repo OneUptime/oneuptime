@@ -16,6 +16,9 @@ async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
+# The scripts who speaks for each postmortem cursor is agreed on with, over
+# `ou-cache`'s Valkey connection.
+fred.workspace = true
 futures.workspace = true
 http.workspace = true
 ou-admin.workspace = true
@@ -33,6 +36,7 @@ serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 yrs.workspace = true
 

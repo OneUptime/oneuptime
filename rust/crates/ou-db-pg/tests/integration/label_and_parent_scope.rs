@@ -1052,7 +1052,7 @@ async fn a_row_of_a_list_is_moved_only_by_who_may_change_it(
         on_payments("EditStatusPageResource"),
     ]);
     let search_orders = resource_orders(service, SEARCH_PAGE).await?;
-    let before = audit.events().len();
+    let before = (audit.events().len(), audit.updates().len());
     let refused = service
         .move_in_list(
             resources,
@@ -1068,7 +1068,7 @@ async fn a_row_of_a_list_is_moved_only_by_who_may_change_it(
         ))
     );
     assert_eq!(resource_orders(service, SEARCH_PAGE).await?, search_orders);
-    assert_eq!(audit.events().len(), before);
+    assert_eq!((audit.events().len(), audit.updates().len()), before);
 
     let moved = service
         .move_in_list(
@@ -1086,32 +1086,35 @@ async fn a_row_of_a_list_is_moved_only_by_who_may_change_it(
             (SECOND_PAGE_RESOURCE.to_string(), 1)
         ]
     );
-    let mut logged: Vec<(String, String, Option<String>, Option<String>)> = audit.events()
-        [before..]
+    // Each row given another number is an update of its number by the editor, from the one it had.
+    assert_eq!(audit.events().len(), before.0);
+    let mut logged: Vec<(String, Value, Value)> = audit.updates()[before.1..]
         .iter()
-        .map(|event| {
+        .map(|update| {
+            assert_eq!(update.event.operation, "update");
+            assert_eq!(update.event.user_id.as_deref(), Some(READER));
+            assert_eq!(update.event.tenant_id.as_deref(), Some(PROJECT));
             (
-                event.record_id.to_ascii_lowercase(),
-                event.operation.clone(),
-                event.user_id.clone(),
-                event.tenant_id.clone(),
+                update.event.record_id.to_ascii_lowercase(),
+                Value::Object(update.before.clone()),
+                Value::Object(update.after.clone()),
             )
         })
         .collect();
-    logged.sort();
-    let changed_by_editor = |id: &str| {
-        (
-            id.to_string(),
-            "update".to_string(),
-            Some(READER.to_string()),
-            Some(PROJECT.to_string()),
-        )
-    };
+    logged.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
         logged,
         vec![
-            changed_by_editor(PAGE_RESOURCE),
-            changed_by_editor(SECOND_PAGE_RESOURCE)
+            (
+                PAGE_RESOURCE.to_string(),
+                json!({ "order": 1 }),
+                json!({ "order": 2 })
+            ),
+            (
+                SECOND_PAGE_RESOURCE.to_string(),
+                json!({ "order": 2 }),
+                json!({ "order": 1 })
+            ),
         ]
     );
     Ok(())

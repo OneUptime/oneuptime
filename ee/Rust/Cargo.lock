@@ -4342,6 +4342,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "fred",
  "futures",
  "http",
  "ou-admin",
@@ -4358,6 +4359,7 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "tracing",
  "uuid",
  "yrs",
 ]

@@ -416,7 +416,7 @@ impl PgService {
         Ok(())
     }
 
-    fn read_withheld_user_profiles<'a>(
+    pub(super) fn read_withheld_user_profiles<'a>(
         &'a self,
         candidate_ids: Vec<Uuid>,
         reader: ProfileReader,

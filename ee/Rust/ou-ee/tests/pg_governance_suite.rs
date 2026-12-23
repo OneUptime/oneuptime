@@ -220,6 +220,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
             api_key_name: None,
             mcp_client_name: None,
             workflow_name: None,
+            workflow_run_as_audit: None,
         })
         .await;
 
@@ -240,6 +241,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
                 api_key_name: None,
                 mcp_client_name: None,
                 workflow_name: None,
+                workflow_run_as_audit: None,
             },
             now,
         )
@@ -261,6 +263,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
                         api_key_name: None,
                         mcp_client_name: None,
                         workflow_name: None,
+                        workflow_run_as_audit: None,
                     },
                     now + ChronoDuration::seconds(600),
                 )
@@ -300,6 +303,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
                         api_key_name: None,
                         mcp_client_name: None,
                         workflow_name: None,
+                        workflow_run_as_audit: None,
                     },
                     now,
                 )
@@ -322,6 +326,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 },
                 now,
             )
@@ -355,6 +360,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
             api_key_name: None,
             mcp_client_name: None,
             workflow_name: None,
+            workflow_run_as_audit: None,
         },
         before: merged_into(Value::Null),
         after: merged_into(json!(survivor_id)),
@@ -564,6 +570,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
         api_key_name: None,
         mcp_client_name: None,
         workflow_name: None,
+        workflow_run_as_audit: None,
     };
     assert!(closed_rec.record_event(&err_ev, now).await.is_err());
     closed_rec.emit_audit(err_ev.clone()).await;
@@ -2634,6 +2641,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 },
                 now,
             )
@@ -2653,6 +2661,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 },
                 now,
             )
@@ -2678,6 +2687,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 },
                 Some(&same_before),
                 now,
@@ -2700,6 +2710,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 },
                 now - ChronoDuration::seconds(60),
             )
@@ -2723,6 +2734,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
         api_key_name: None,
         mcp_client_name: None,
         workflow_name: None,
+        workflow_run_as_audit: None,
     };
     assert!(fallback_recorder
         .record_event(&ev_fallback, now)

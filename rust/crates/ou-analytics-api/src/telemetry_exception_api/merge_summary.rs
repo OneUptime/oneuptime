@@ -65,6 +65,7 @@ pub(super) async fn record_merges_in_audit_log(
                     api_key_name: props.api_key_name.clone(),
                     mcp_client_name: props.mcp_client_name.clone(),
                     workflow_name: props.workflow_name.clone(),
+                    workflow_run_as_audit: props.workflow_run_as_audit.clone(),
                 },
                 before: Map::from_iter([(
                     MERGED_INTO_COLUMN.to_string(),
