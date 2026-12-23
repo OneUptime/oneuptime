@@ -1786,3 +1786,210 @@ async fn a4_t2_15_code_repository_installation_binding_workflow_runner_and_conne
 
     Ok(())
 }
+
+#[tokio::test]
+async fn a4_t5_06_backup_setting_secret_merge_type_change_and_ssrf_validation() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let svc = service_with_cache(&pool, Arc::clone(&cache))?;
+    let (_project_id, user_id) = seed_project_and_user(&pool, &svc).await?;
+    let admin = InteractionProps::master_admin(Some(user_id));
+    let backup_table = find_table("BackupSetting").ok_or("missing BackupSetting table")?;
+
+    // 1. Missing required config/secrets or SSRF loopback/metadata endpoint rejected on create.
+    let missing_secret = create_row(
+        &svc,
+        "BackupSetting",
+        json!({
+            "destinationType": "s3",
+            "config": { "bucket": "valid-bucket-1", "region": "us-east-1", "accessKeyId": "AKIA123456" },
+        }),
+        &admin,
+    )
+    .await;
+    assert!(matches!(missing_secret, Err(DbError::BadData(msg)) if msg.contains("Secret access key")));
+
+    let loopback_endpoint = create_row(
+        &svc,
+        "BackupSetting",
+        json!({
+            "destinationType": "s3-compatible",
+            "config": {
+                "endpoint": "http://127.0.0.1:9000",
+                "bucket": "backups",
+                "accessKeyId": "minioadmin"
+            },
+            "secrets": { "secretAccessKey": "miniosecret123" }
+        }),
+        &admin,
+    )
+    .await;
+    assert!(matches!(loopback_endpoint, Err(DbError::BadData(_))));
+
+    let metadata_endpoint = create_row(
+        &svc,
+        "BackupSetting",
+        json!({
+            "destinationType": "s3-compatible",
+            "config": {
+                "endpoint": "http://169.254.169.254/latest",
+                "bucket": "backups",
+                "accessKeyId": "minioadmin"
+            },
+            "secrets": { "secretAccessKey": "miniosecret123" }
+        }),
+        &admin,
+    )
+    .await;
+    assert!(matches!(metadata_endpoint, Err(DbError::BadData(_))));
+
+    // 2. Private LAN endpoint (MinIO on RFC1918) is ALLOWED for master admin backups!
+    let created = create_row(
+        &svc,
+        "BackupSetting",
+        json!({
+            "destinationType": "s3-compatible",
+            "destinationProvider": "minio",
+            "config": {
+                "endpoint": "http://10.0.0.50:9000",
+                "bucket": "oneuptime-backups",
+                "accessKeyId": "minioadmin",
+                "folder": "prod/backups"
+            },
+            "secrets": { "secretAccessKey": "initial-secret-value" }
+        }),
+        &admin,
+    )
+    .await?;
+    let bs_uuid = Uuid::parse_str(&id_of(&created)?)?;
+
+    // 3. Updating config with blank/omitted secret preserves stored secretAccessKey.
+    svc.update_by(
+        backup_table,
+        UpdateBy::by_id(
+            bs_uuid,
+            json!({
+                "config": {
+                    "endpoint": "http://10.0.0.50:9000",
+                    "bucket": "oneuptime-backups-2",
+                    "accessKeyId": "minioadmin"
+                },
+                "secrets": { "secretAccessKey": "" }
+            })
+            .as_object()
+            .cloned()
+            .ok_or("map")?,
+            admin.clone(),
+        ),
+    )
+    .await?;
+    let found_1 = svc
+        .find_by(
+            backup_table,
+            json!({ "_id": bs_uuid.to_string() })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            Some(
+                &json!({ "_id": true, "secrets": true })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+            ),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    let stored_secrets_1 = found_1
+        .rows
+        .first()
+        .and_then(|r| r.get("secrets"))
+        .and_then(Value::as_str);
+    assert!(
+        stored_secrets_1.is_some_and(|s| s.contains("initial-secret-value")),
+        "Blank secret on update must preserve stored secret, got {stored_secrets_1:?}"
+    );
+
+    // 4. Changing destinationType clears old destination secrets (so omitting new secret fails!).
+    let switch_without_new_secret = svc
+        .update_by(
+            backup_table,
+            UpdateBy::by_id(
+                bs_uuid,
+                json!({
+                    "destinationType": "s3",
+                    "config": {
+                        "bucket": "aws-backups-bucket",
+                        "region": "us-west-2",
+                        "accessKeyId": "AKIA999999"
+                    }
+                })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+                admin.clone(),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(switch_without_new_secret, Err(DbError::BadData(msg)) if msg.contains("Secret access key")),
+        "Switching destinationType must clear stored secrets and require new credentials"
+    );
+
+    // Switching destinationType with valid Azure credentials replaces stored secrets cleanly.
+    svc.update_by(
+        backup_table,
+        UpdateBy::by_id(
+            bs_uuid,
+            json!({
+                "destinationType": "azure-blob-storage",
+                "config": {
+                    "accountName": "oneuptimebackups",
+                    "container": "daily-backups",
+                    "authentication": "sas-token"
+                },
+                "secrets": { "sasToken": "sv=2022-11-02&sp=racwdl&sig=abcdef123456" }
+            })
+            .as_object()
+            .cloned()
+            .ok_or("map")?,
+            admin,
+        ),
+    )
+    .await?;
+    let found_2 = svc
+        .find_by(
+            backup_table,
+            json!({ "_id": bs_uuid.to_string() })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            Some(
+                &json!({ "_id": true, "secrets": true })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+            ),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    let stored_secrets_2 = found_2
+        .rows
+        .first()
+        .and_then(|r| r.get("secrets"))
+        .and_then(Value::as_str);
+    assert!(
+        stored_secrets_2
+            .is_some_and(|s| s.contains("sasToken") && !s.contains("secretAccessKey")),
+        "Destination switch must drop previous destination's secrets, got {stored_secrets_2:?}"
+    );
+
+    Ok(())
+}
