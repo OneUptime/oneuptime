@@ -38,22 +38,54 @@ impl ModelHooks for RecordHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Episode membership must be changed through IncidentEpisodeMember / AlertEpisodeMember,
+        // never by writing episode ID directly on update (`A4-T2-18`).
+        refuse_episode_written(self.record.names(), &update_by.data, &update_by.props)?;
         // A state the update writes moves the record: held to its timeline's rule before
         // anything is written.
         self.record
             .state_written_by_update()
             .check_move(ctx, &mut update_by)
             .await?;
-        if self.record == Record::Incident {
-            self.before_incident_update(ctx, &mut update_by).await?;
-        }
+        let scope_changes = if self.record == Record::Incident {
+            self.before_incident_update(ctx, &mut update_by).await?
+        } else {
+            HashMap::new()
+        };
         let record_type = self.record.workspace("", "").event_type;
         let told = select_to_tell(record_type, &update_by.data);
         let is_postmortem_written =
             self.record == Record::Incident && is_postmortem_written_by(&update_by.data);
-        if told.is_some() || is_told_alone(&update_by.data) || is_postmortem_written {
+        let sev_keys = severity_keys_for(self.record);
+        let sev_written = is_present(&update_by.data, &sev_keys);
+        let labels_written = update_by.data.contains_key("labels")
+            || update_by
+                .list_changes
+                .as_ref()
+                .is_some_and(|lists| lists.contains_key("labels"));
+        let reminders_written = update_by.data.contains_key("enableReminders");
+        let needs_snapshot = told.is_some()
+            || is_told_alone(&update_by.data)
+            || is_postmortem_written
+            || sev_written
+            || labels_written
+            || reminders_written
+            || !scope_changes.is_empty()
+            || update_by.data.contains_key("title")
+            || update_by.data.contains_key("description")
+            || update_by.data.contains_key("monitors");
+        if needs_snapshot {
             let mut select = told.unwrap_or_default();
             select.extend(columns(&["_id", "projectId"]));
+            if sev_written {
+                select.insert(sev_keys[0].to_string(), json!(true));
+            }
+            if labels_written {
+                select.insert("labels".to_string(), json!({"_id": true}));
+            }
+            if reminders_written {
+                select.insert("enableReminders".to_string(), json!(true));
+            }
             if update_by.data.contains_key("postmortemNote") {
                 select.insert("postmortemNote".to_string(), json!(true));
             }
@@ -70,7 +102,10 @@ impl ModelHooks for RecordHooks {
                 .await?;
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
-                CarryForward::new(EditedRecords { before }),
+                CarryForward::new(EditedRecords {
+                    before,
+                    scope_changes,
+                }),
             ));
         }
         Ok(OnUpdate::new(update_by))
@@ -82,12 +117,15 @@ impl ModelHooks for RecordHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
         let data = &on_update.update_by.data;
         let props = &on_update.update_by.props;
-        let before = on_update
+        let (before, scope_changes) = on_update
             .carry_forward
             .take::<EditedRecords>()
-            .map(|edited| edited.before)
+            .map(|edited| (edited.before, edited.scope_changes))
             .unwrap_or_default();
         let project_of = |record_id: &str| {
             before
@@ -123,6 +161,26 @@ impl ModelHooks for RecordHooks {
                     .workspace_messaging
                     .refresh_channel_topic(&record)
                     .await;
+            }
+        }
+
+        // Status-page scope-change feed entries & missed added-pages requeue (`A4-T2-18`).
+        if self.record == Record::Incident && !scope_changes.is_empty() {
+            for &rec_id in updated_ids {
+                let rec_key = rec_id.to_string().to_lowercase();
+                if let (Some(scope_change), Some(project_id)) =
+                    (scope_changes.get(&rec_key), project_of(&rec_key))
+                {
+                    finish_status_page_scope_update(
+                        ctx,
+                        &self.feeds.dashboard_url,
+                        &project_id,
+                        rec_id,
+                        scope_change,
+                        props,
+                    )
+                    .await;
+                }
             }
         }
 
@@ -170,139 +228,14 @@ impl ModelHooks for RecordHooks {
             .record_move(ctx, &on_update.update_by, updated_ids)
             .await?;
 
-        let affects_on_call_or_owner_rules = data.contains_key("incidentSeverityId")
-            || data.contains_key("alertSeverityId")
-            || data.contains_key("title")
-            || data.contains_key("description")
-            || data.contains_key("labels")
-            || data.contains_key("monitors");
-        let affects_reminders =
-            affects_on_call_or_owner_rules || data.contains_key("enableReminders");
-        if affects_on_call_or_owner_rules || affects_reminders {
-            if let Some(ref pool) = self.postgres {
-                let kind = match self.record {
-                    Record::Incident => TriggeredRecordKind::Incident,
-                    Record::Alert => TriggeredRecordKind::Alert,
-                };
-                let rule_kind = match self.record {
-                    Record::Incident => RuleRecordKind::Incident,
-                    Record::Alert => RuleRecordKind::Alert,
-                };
-                let reminder_kind = match self.record {
-                    Record::Incident => ReminderRecordKind::Incident,
-                    Record::Alert => ReminderRecordKind::Alert,
-                };
-                let now = Utc::now();
-                for &rec_id in updated_ids {
-                    if let Some(proj_uuid) = project_of(&rec_id.to_string())
-                        .and_then(|s: String| Uuid::parse_str(&s).ok())
-                    {
-                        if affects_on_call_or_owner_rules {
-                            if let Err(err) = reevaluate_waiting_runs_on_record_change_with_feed(
-                                pool,
-                                Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
-                                kind,
-                                proj_uuid,
-                                rec_id,
-                            )
-                            .await
-                            {
-                                tracing::error!(
-                                    record_id = %rec_id,
-                                    project_id = %proj_uuid,
-                                    error = %err,
-                                    "Failed to re-evaluate waiting on-call runs on record update"
-                                );
-                            }
-                            if let Err(err) =
-                                apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_id)
-                                    .await
-                            {
-                                tracing::error!(
-                                    record_id = %rec_id,
-                                    project_id = %proj_uuid,
-                                    error = %err,
-                                    "Failed to re-evaluate owner rules on record update"
-                                );
-                            }
-                            if self.record == Record::Incident {
-                                if let Err(err) = recalculate_sla_for_incident(
-                                    pool,
-                                    ctx.service,
-                                    proj_uuid,
-                                    rec_id,
-                                )
-                                .await
-                                {
-                                    tracing::error!(
-                                        record_id = %rec_id,
-                                        project_id = %proj_uuid,
-                                        error = %err,
-                                        "Failed to recalculate incident SLA on record update"
-                                    );
-                                }
-                                // Raised in severity or re-labelled/re-titled/linked to a monitor:
-                                // start any video call whose workspace notification rule now
-                                // matches while the incident is still open (`startVideoCallsIfOngoing`,
-                                // #15694). An update whose state was just recorded on the timeline
-                                // leaves this to `IncidentStateTimeline` so they never race.
-                                if !moved_state_ids.contains(&rec_id)
-                                    && !lifecycle::is_incident_resolved(pool, proj_uuid, rec_id)
-                                        .await
-                                {
-                                    let ws_record = self
-                                        .record
-                                        .workspace(&proj_uuid.to_string(), &rec_id.to_string());
-                                    self.feeds
-                                        .workspace_messaging
-                                        .start_video_calls_for_record(&ws_record)
-                                        .await;
-                                }
-                            }
-                        }
-                        if affects_reminders {
-                            if let Err(err) = refresh_reminder_schedule(
-                                pool,
-                                reminder_kind,
-                                proj_uuid,
-                                rec_id,
-                                now,
-                            )
-                            .await
-                            {
-                                tracing::error!(
-                                    record_id = %rec_id,
-                                    project_id = %proj_uuid,
-                                    error = %err,
-                                    "Failed to refresh reminder schedule on record update"
-                                );
-                            }
-                        }
-                        // While an AI rule makes OneUptime AI wait before it investigates the
-                        // record, the wait follows what the rules read of it.
-                        if affects_on_call_or_owner_rules {
-                            let project_llm = self.project_llm.get();
-                            let starter = ou_ai::InvestigationStarter {
-                                pool,
-                                project_llm: project_llm.as_deref(),
-                                server_products: None,
-                            };
-                            or_logged(
-                                ou_ai::follow_changed_record(
-                                    &starter,
-                                    proj_uuid,
-                                    self.record.rule_entity(),
-                                    rec_id,
-                                )
-                                .await,
-                                (),
-                                "Failed to follow a record update with its investigation's wait",
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        self.apply_post_update_rules_and_reminders(
+            ctx,
+            &on_update.update_by,
+            &before,
+            updated_ids,
+            &moved_state_ids,
+        )
+        .await;
         Ok(())
     }
 
@@ -724,6 +657,197 @@ impl ModelHooks for RecordHooks {
 }
 
 impl RecordHooks {
+    async fn apply_post_update_rules_and_reminders(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &UpdateBy,
+        before: &[PgRow],
+        updated_ids: &[Uuid],
+        moved_state_ids: &[Uuid],
+    ) {
+        let data = &update_by.data;
+        let sev_keys = severity_keys_for(self.record);
+        let sev_written = is_present(data, &sev_keys);
+        let labels_list_changed = update_by
+            .list_changes
+            .as_ref()
+            .is_some_and(|lists| lists.contains_key("labels"));
+        let labels_written = data.contains_key("labels") || labels_list_changed;
+        let reminders_written = data.contains_key("enableReminders");
+        let affects_on_call_or_owner_rules = sev_written
+            || data.contains_key("title")
+            || data.contains_key("description")
+            || labels_written
+            || data.contains_key("monitors");
+        if !affects_on_call_or_owner_rules && !reminders_written {
+            return;
+        }
+        let Some(ref pool) = self.postgres else {
+            return;
+        };
+        let kind = match self.record {
+            Record::Incident => TriggeredRecordKind::Incident,
+            Record::Alert => TriggeredRecordKind::Alert,
+        };
+        let rule_kind = match self.record {
+            Record::Incident => RuleRecordKind::Incident,
+            Record::Alert => RuleRecordKind::Alert,
+        };
+        let reminder_kind = match self.record {
+            Record::Incident => ReminderRecordKind::Incident,
+            Record::Alert => ReminderRecordKind::Alert,
+        };
+        let now = Utc::now();
+        for &rec_id in updated_ids {
+            let rec_id_str = rec_id.to_string();
+            let before_row = before
+                .iter()
+                .find(|row| id_of(row, "_id").eq_ignore_ascii_case(&rec_id_str));
+            let Some(proj_uuid) = before_row
+                .map(|row| id_of(row, "projectId"))
+                .filter(|pid| !pid.is_empty())
+                .or_else(|| update_by.props.tenant_id.clone())
+                .and_then(|s| Uuid::parse_str(&s).ok())
+            else {
+                continue;
+            };
+            let changes = detect_record_rule_changes(
+                pool,
+                self.record,
+                rec_id,
+                data,
+                labels_list_changed,
+                before_row,
+            )
+            .await;
+
+            if affects_on_call_or_owner_rules {
+                if let Err(err) = reevaluate_waiting_runs_on_record_change_with_feed(
+                    pool,
+                    Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
+                    kind,
+                    proj_uuid,
+                    rec_id,
+                )
+                .await
+                {
+                    tracing::error!(
+                        record_id = %rec_id,
+                        project_id = %proj_uuid,
+                        error = %err,
+                        "Failed to re-evaluate waiting on-call runs on record update"
+                    );
+                }
+                if changes.severity_changed || changes.labels_changed {
+                    if let Err(err) = release_ai_holds_on_record_change(
+                        pool,
+                        Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
+                        kind,
+                        proj_uuid,
+                        rec_id,
+                        now,
+                    )
+                    .await
+                    {
+                        tracing::error!(
+                            record_id = %rec_id,
+                            project_id = %proj_uuid,
+                            error = %err,
+                            "Failed releasing AI first-responder holds on record update"
+                        );
+                    }
+                    if self.record == Record::Incident {
+                        if let Err(err) = apply_incident_on_call_rules_on_change(
+                            pool,
+                            Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
+                            proj_uuid,
+                            rec_id,
+                            now,
+                        )
+                        .await
+                        {
+                            tracing::error!(
+                                record_id = %rec_id,
+                                project_id = %proj_uuid,
+                                error = %err,
+                                "Failed evaluating IncidentOnCallRule on incident update"
+                            );
+                        }
+                    }
+                }
+                if let Err(err) =
+                    apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_id).await
+                {
+                    tracing::error!(
+                        record_id = %rec_id,
+                        project_id = %proj_uuid,
+                        error = %err,
+                        "Failed to re-evaluate owner rules on record update"
+                    );
+                }
+                if self.record == Record::Incident {
+                    if let Err(err) =
+                        recalculate_sla_for_incident(pool, ctx.service, proj_uuid, rec_id).await
+                    {
+                        tracing::error!(
+                            record_id = %rec_id,
+                            project_id = %proj_uuid,
+                            error = %err,
+                            "Failed to recalculate incident SLA on record update"
+                        );
+                    }
+                    if !moved_state_ids.contains(&rec_id)
+                        && !lifecycle::is_incident_resolved(pool, proj_uuid, rec_id).await
+                    {
+                        let ws_record = self
+                            .record
+                            .workspace(&proj_uuid.to_string(), &rec_id.to_string());
+                        self.feeds
+                            .workspace_messaging
+                            .start_video_calls_for_record(&ws_record)
+                            .await;
+                    }
+                }
+            }
+            // Gate reminder schedule resets strictly on actual changes to severity, labels,
+            // or `enableReminders` (`IncidentService.ts:7777`, `AlertService.ts:4128`, `A4-T2-05`).
+            if changes.severity_changed
+                || changes.labels_changed
+                || changes.enable_reminders_changed
+            {
+                if let Err(err) =
+                    refresh_reminder_schedule(pool, reminder_kind, proj_uuid, rec_id, now).await
+                {
+                    tracing::error!(
+                        record_id = %rec_id,
+                        project_id = %proj_uuid,
+                        error = %err,
+                        "Failed to refresh reminder schedule on record update"
+                    );
+                }
+            }
+            if affects_on_call_or_owner_rules {
+                let project_llm = self.project_llm.get();
+                let starter = ou_ai::InvestigationStarter {
+                    pool,
+                    project_llm: project_llm.as_deref(),
+                    server_products: None,
+                };
+                or_logged(
+                    ou_ai::follow_changed_record(
+                        &starter,
+                        proj_uuid,
+                        self.record.rule_entity(),
+                        rec_id,
+                    )
+                    .await,
+                    (),
+                    "Failed to follow a record update with its investigation's wait",
+                );
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn apply_post_create_rules_and_sla(
         &self,
@@ -1040,5 +1164,106 @@ async fn resolve_created_starting_stage(
             );
             StartingStage::Open
         }
+    }
+}
+
+fn severity_keys_for(record: Record) -> [&'static str; 2] {
+    match record {
+        Record::Incident => ["incidentSeverityId", "incidentSeverity"],
+        Record::Alert => ["alertSeverityId", "alertSeverity"],
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct RecordRuleFieldChanges {
+    severity_changed: bool,
+    labels_changed: bool,
+    enable_reminders_changed: bool,
+}
+
+fn normalized_sorted_ids(value: Option<&Value>) -> Vec<String> {
+    let mut ids = status_page_ids(value);
+    ids.sort();
+    ids
+}
+
+async fn detect_record_rule_changes(
+    pool: &PgPool,
+    record: Record,
+    rec_id: Uuid,
+    data: &PgRow,
+    labels_list_changed: bool,
+    before_row: Option<&PgRow>,
+) -> RecordRuleFieldChanges {
+    let sev_keys = severity_keys_for(record);
+    let sev_written = is_present(data, &sev_keys);
+    let severity_changed = if sev_written {
+        let after_sev = read_consistent(data, &sev_keys, "Severity")
+            .ok()
+            .flatten()
+            .map(|s| s.to_ascii_lowercase());
+        match before_row {
+            None => true,
+            Some(row) => {
+                let before_sev = id_of(row, sev_keys[0]);
+                let before_opt = (!before_sev.is_empty()).then(|| before_sev.to_ascii_lowercase());
+                before_opt != after_sev
+            }
+        }
+    } else {
+        false
+    };
+
+    let labels_written = data.contains_key("labels") || labels_list_changed;
+    let labels_changed = if labels_written {
+        match before_row {
+            None => true,
+            Some(row) => {
+                let before_labels = normalized_sorted_ids(row.get("labels"));
+                let after_labels = if data.contains_key("labels") {
+                    normalized_sorted_ids(data.get("labels"))
+                } else {
+                    let (join_tbl, rec_col) = match record {
+                        Record::Incident => ("IncidentLabel", "incidentId"),
+                        Record::Alert => ("AlertLabel", "alertId"),
+                    };
+                    let mut ids: Vec<String> = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(
+                        format!(r#"SELECT "labelId" FROM "{join_tbl}" WHERE "{rec_col}" = $1"#),
+                    ))
+                    .bind(rec_id)
+                    .fetch_all(pool)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|u| u.to_string().to_ascii_lowercase())
+                    .collect();
+                    ids.sort();
+                    ids.dedup();
+                    ids
+                };
+                before_labels != after_labels
+            }
+        }
+    } else {
+        false
+    };
+
+    let enable_reminders_changed = if data.contains_key("enableReminders") {
+        let after = to_stored_boolean(data.get("enableReminders")).unwrap_or(true);
+        match before_row {
+            None => true,
+            Some(row) => {
+                let before = to_stored_boolean(row.get("enableReminders")).unwrap_or(true);
+                before != after
+            }
+        }
+    } else {
+        false
+    };
+
+    RecordRuleFieldChanges {
+        severity_changed,
+        labels_changed,
+        enable_reminders_changed,
     }
 }

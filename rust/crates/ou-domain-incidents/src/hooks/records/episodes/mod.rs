@@ -946,6 +946,9 @@ impl ModelHooks for EpisodeHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        if self.episode == EpisodeRecord::Incident {
+            apply_status_page_visibility_on_update(&mut update_by);
+        }
         // A state the update writes moves the episode: held to its timeline's rule before
         // anything is written.
         self.episode

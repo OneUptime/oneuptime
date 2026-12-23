@@ -11,6 +11,7 @@
 mod episodes;
 mod helpers;
 mod record_hooks;
+mod status_page_scope;
 #[cfg(test)]
 mod tests;
 mod timelines;
@@ -18,6 +19,7 @@ mod timelines;
 use episodes::*;
 use helpers::*;
 pub(super) use helpers::{add_owners, status_page_ids, written_by_api_key};
+use status_page_scope::*;
 use timelines::*;
 
 use super::episode_roles;
@@ -48,7 +50,8 @@ use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::paging_feed::runs::tell_runs_created;
 use crate::paging_feed::PagingFeedDeps;
 use crate::record_on_call::{
-    on_record_state_changed, reevaluate_waiting_runs_on_record_change_with_feed,
+    apply_incident_on_call_rules_on_change, on_record_state_changed,
+    reevaluate_waiting_runs_on_record_change_with_feed, release_ai_holds_on_record_change,
     schedule_on_call_policies_for_record,
 };
 use crate::rules::{
@@ -579,11 +582,14 @@ pub(super) fn hold_created_notification(data: &mut PgRow, column: &str) {
 
 /// Node's `EpisodeMembershipReference.refuseWriteMadeInProject`: a record joins an episode
 /// through the episode's members, never by a write of its own - unless OneUptime writes it
-/// (`isRoot`, in no project).
-pub(super) fn refuse_episode_written(names: &Names, create_by: &CreateBy) -> Result<(), DbError> {
-    let props = &create_by.props;
+/// (`isRoot`, in no project). Applies to both creates and updates (`A4-T2-18`).
+pub(super) fn refuse_episode_written(
+    names: &Names,
+    data: &PgRow,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
     let is_server_write = props.is_root && props.tenant_id.is_none();
-    if !is_server_write && is_present(&create_by.data, &names.episode_keys) {
+    if !is_server_write && is_present(data, &names.episode_keys) {
         return refuse(names.episode_refusal);
     }
     Ok(())
@@ -901,10 +907,12 @@ pub(super) struct RecordUpdateCarry {
 }
 
 /// The incidents or alerts an update writes, as they were before it: what its feed entry compares
-/// them with ([`select_to_tell`]), and the project each is in.
+/// them with ([`select_to_tell`]), the project each is in, pre-update severity/labels/reminders
+/// values, and any status-page scope changes (`A4-T2-05`, `A4-T2-18`).
 #[derive(Debug, Clone)]
 pub(super) struct EditedRecords {
-    before: Vec<PgRow>,
+    pub(super) before: Vec<PgRow>,
+    pub(super) scope_changes: std::collections::HashMap<String, StatusPageScopeCarry>,
 }
 
 /// Rows and episode IDs captured before an incident/alert delete so `on_delete_success` can

@@ -27,11 +27,13 @@ use crate::paging_feed::run_text::{
     get_on_call_policy_run_started_early_reason, run_ended_while_waiting_message,
     run_record_handled_message, run_record_resolved_message,
 };
-use crate::paging_feed::runs::tell_run;
+use crate::paging_feed::runs::{tell_run, tell_runs_created};
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
 use crate::pg::pg_err;
 use crate::pg::PgOnCallStore;
-use crate::policy_runs::ai_holds::{AI_HOLD_HANDED_OFF, AI_HOLD_HOLDING};
+use crate::policy_runs::ai_holds::{
+    release_ai_holds_now, AiHeldRecordKind, AI_HOLD_HANDED_OFF, AI_HOLD_HOLDING,
+};
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
@@ -1062,4 +1064,313 @@ async fn tell_runs_ended(feed: Option<PagingFeedDeps<'_>>, ended: &[Uuid]) {
             tell_run(feed, *run_id, RunFeedNews::StatusWritten).await;
         }
     }
+}
+
+/// Evaluates enabled `IncidentOnCallRule`s when an ongoing incident's severity or labels change
+/// (Node `IncidentRulesOnChange.ts:154-249`, `A4-T2-05`):
+/// - skips resolved incidents;
+/// - attaches newly matching responder policies not already attached on `IncidentOnCallDutyPolicy`
+///   and schedules responder execution logs for them (including policies that previously only
+///   paged as observers);
+/// - schedules observer execution logs for newly matching observer policies not already paged;
+/// - treats `"After OneUptime AI"` rules as paging right away (AI first responder applies to new
+///   incidents only, matching `IncidentRulesOnChange.ts:33-34`).
+pub async fn apply_incident_on_call_rules_on_change(
+    pool: &PgPool,
+    feed: Option<PagingFeedDeps<'_>>,
+    project_id: Uuid,
+    incident_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Vec<Uuid>, DomainError> {
+    let Some(spec) = RecordOnCallSpec::for_kind(TriggeredRecordKind::Incident) else {
+        return Ok(Vec::new());
+    };
+    let lifecycle =
+        read_record_lifecycle_state(pool, project_id, spec.pending_kind, incident_id).await?;
+    if lifecycle == RecordLifecycleState::Resolved {
+        return Ok(Vec::new());
+    }
+    let Some(snapshot) = load_record_snapshot(pool, spec, project_id, incident_id).await? else {
+        return Ok(Vec::new());
+    };
+    let loaded_rules = load_enabled_on_call_rules(pool, spec, project_id).await?;
+    if loaded_rules.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let oncall_store: Arc<dyn OnCallStore> =
+        Arc::new(PgOnCallStore::new(pool.clone(), String::new(), None));
+    let dispatcher: Arc<dyn NotificationDispatcher> =
+        Arc::new(RecordingNotificationDispatcher::default());
+    let engine = EscalationEngine::new(
+        Arc::clone(&oncall_store),
+        dispatcher,
+        Arc::new(ManualClock::new(now)),
+    );
+    let rule_records_by_id: HashMap<Uuid, OnCallRuleRecord> = oncall_store
+        .list_on_call_rules(&project_id.to_string(), spec.rule_kind)
+        .await?
+        .into_iter()
+        .filter_map(|rec| Uuid::parse_str(&rec.id).ok().map(|id| (id, rec)))
+        .collect();
+
+    let attached_before: HashSet<Uuid> = load_attached_policy_ids(pool, spec, incident_id)
+        .await?
+        .into_iter()
+        .collect();
+    let mut new_responder_seen: HashSet<Uuid> = HashSet::new();
+    let mut new_responder_ids: Vec<Uuid> = Vec::new();
+    let mut observer_seen: HashSet<Uuid> = HashSet::new();
+    let mut observer_ids: Vec<Uuid> = Vec::new();
+    let mut hold_by_policy: HashMap<Uuid, PolicyHoldState> = HashMap::new();
+
+    for rule in &loaded_rules {
+        if rule.policy_ids.is_empty() {
+            continue;
+        }
+        if !rule_matches_record(pool, rule, &snapshot).await? {
+            continue;
+        }
+        // Only working-hours holds apply on change: `After OneUptime AI` pages right away.
+        let rule_hold = if rule
+            .when_to_page
+            .trim()
+            .eq_ignore_ascii_case("After OneUptime AI")
+        {
+            None
+        } else {
+            match rule_records_by_id.get(&rule.id) {
+                Some(rule_rec) => engine
+                    .compute_rule_paging_hold(rule_rec, now)
+                    .await?
+                    .map(|until| (until, false)),
+                None => None,
+            }
+        };
+
+        for &pid in &rule.policy_ids {
+            hold_by_policy
+                .entry(pid)
+                .and_modify(|state| state.merge(rule_hold))
+                .or_insert_with(|| match rule_hold {
+                    Some((until, is_ai_hold)) => PolicyHoldState::HeldUntil { until, is_ai_hold },
+                    None => PolicyHoldState::RightAway,
+                });
+            if rule.page_as_observers {
+                if !attached_before.contains(&pid) && observer_seen.insert(pid) {
+                    observer_ids.push(pid);
+                }
+            } else if !attached_before.contains(&pid) && new_responder_seen.insert(pid) {
+                new_responder_ids.push(pid);
+            }
+        }
+    }
+
+    // Responders take precedence over observers.
+    observer_ids.retain(|pid| !new_responder_seen.contains(pid));
+    if new_responder_ids.is_empty() && observer_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    attach_rule_responder_policies(pool, spec, incident_id, &new_responder_ids).await;
+
+    let all_candidates: Vec<Uuid> = new_responder_ids
+        .iter()
+        .chain(observer_ids.iter())
+        .copied()
+        .collect();
+    let policy_archived_map = load_policy_archive_flags(pool, project_id, &all_candidates).await?;
+    let already_started = load_already_started_policy_ids(pool, spec, incident_id).await?;
+    let already_responder_paged: HashSet<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "onCallDutyPolicyId"
+           FROM "OnCallDutyPolicyExecutionLog"
+           WHERE "triggeredByIncidentId" = $1
+             AND COALESCE("isObserverPage", FALSE) = FALSE
+             AND "deletedAt" IS NULL
+             AND "onCallDutyPolicyId" IS NOT NULL"#,
+    )
+    .bind(incident_id)
+    .fetch_all(pool)
+    .await
+    .map_err(pg_err("record_on_call"))?
+    .into_iter()
+    .collect();
+
+    let ctx = RecordScheduleContext {
+        pool,
+        spec,
+        project_id,
+        record_id: incident_id,
+        snapshot: &snapshot,
+        now,
+        oncall_store: &oncall_store,
+        engine: &engine,
+    };
+
+    let mut scheduled_log_ids = Vec::new();
+    for &pid in &new_responder_ids {
+        if already_responder_paged.contains(&pid) {
+            continue;
+        }
+        let Some(&is_archived) = policy_archived_map.get(&pid) else {
+            continue;
+        };
+        let hold_state = hold_by_policy
+            .get(&pid)
+            .copied()
+            .unwrap_or(PolicyHoldState::RightAway);
+        if let Some((log_uuid, _)) =
+            schedule_single_candidate_policy(&ctx, pid, false, is_archived, hold_state).await?
+        {
+            scheduled_log_ids.push(log_uuid);
+        }
+    }
+    for &pid in &observer_ids {
+        if already_started.contains(&pid) {
+            continue;
+        }
+        let Some(&is_archived) = policy_archived_map.get(&pid) else {
+            continue;
+        };
+        let hold_state = hold_by_policy
+            .get(&pid)
+            .copied()
+            .unwrap_or(PolicyHoldState::RightAway);
+        if let Some((log_uuid, _)) =
+            schedule_single_candidate_policy(&ctx, pid, true, is_archived, hold_state).await?
+        {
+            scheduled_log_ids.push(log_uuid);
+        }
+    }
+
+    if let Some(feed_deps) = feed {
+        if !scheduled_log_ids.is_empty() {
+            tell_runs_created(feed_deps, &scheduled_log_ids).await;
+        }
+    }
+
+    Ok(scheduled_log_ids)
+}
+
+/// Releases active AI first-responder holds (`status = 'Waiting' AND aiHoldOutcome = 'Holding'`)
+/// when an incident or alert's severity or labels change and either:
+/// 1. the record now holds the project's highest severity (`AiFirstResponder.onRecordChanged`), or
+/// 2. no enabled `"After OneUptime AI"` on-call rule still matches the record for its held
+///    policies (`A4-T2-05`).
+pub async fn release_ai_holds_on_record_change(
+    pool: &PgPool,
+    feed: Option<PagingFeedDeps<'_>>,
+    kind: TriggeredRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<u64, DomainError> {
+    let Some(spec) = RecordOnCallSpec::for_kind(kind) else {
+        return Ok(0);
+    };
+    let (ai_kind, sev_table, sev_col, noun) = match kind {
+        TriggeredRecordKind::Incident => (
+            AiHeldRecordKind::Incident,
+            "IncidentSeverity",
+            "incidentSeverityId",
+            "incident",
+        ),
+        TriggeredRecordKind::Alert => (
+            AiHeldRecordKind::Alert,
+            "AlertSeverity",
+            "alertSeverityId",
+            "alert",
+        ),
+        _ => return Ok(0),
+    };
+
+    let held_runs: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "onCallDutyPolicyId"
+           FROM "OnCallDutyPolicyExecutionLog"
+           WHERE "projectId" = $1
+             AND "{col}" = $2
+             AND "status" = 'Waiting'
+             AND "aiHoldOutcome" = $3
+             AND "deletedAt" IS NULL"#,
+        col = spec.triggered_by_col
+    )))
+    .bind(project_id)
+    .bind(record_id)
+    .bind(AI_HOLD_HOLDING)
+    .fetch_all(pool)
+    .await
+    .map_err(pg_err("release_ai_holds_on_record_change"))?;
+
+    if held_runs.is_empty() {
+        return Ok(0);
+    }
+
+    // 1. Check whether the record reached the project's highest severity (lowest `order`).
+    let rec_severity: Option<Option<Uuid>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{sev_col}" FROM "{rec_table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        rec_table = spec.record_table
+    )))
+    .bind(record_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(pg_err("release_ai_holds_on_record_change"))?;
+    let highest_severity: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id" FROM "{sev_table}"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" ASC, "_id" ASC
+           LIMIT 1"#
+    )))
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(pg_err("release_ai_holds_on_record_change"))?;
+
+    let is_highest_severity = matches!(
+        (rec_severity.flatten(), highest_severity),
+        (Some(cur), Some(top)) if cur == top
+    );
+
+    let reason = if is_highest_severity {
+        Some(format!(
+            "The {noun} now has the project's highest severity."
+        ))
+    } else if let Some(snapshot) = load_record_snapshot(pool, spec, project_id, record_id).await? {
+        // 2. Check whether any enabled `After OneUptime AI` rule still matches this record for
+        //    its held policies.
+        let loaded_rules = load_enabled_on_call_rules(pool, spec, project_id).await?;
+        let mut ai_matching_policies: HashSet<Uuid> = HashSet::new();
+        for rule in &loaded_rules {
+            if !rule
+                .when_to_page
+                .trim()
+                .eq_ignore_ascii_case("After OneUptime AI")
+            {
+                continue;
+            }
+            if rule_matches_record(pool, rule, &snapshot).await? {
+                ai_matching_policies.extend(rule.policy_ids.iter().copied());
+            }
+        }
+        let any_held_still_matches = held_runs
+            .iter()
+            .any(|(_, pid)| pid.is_some_and(|p| ai_matching_policies.contains(&p)));
+        (!any_held_still_matches)
+            .then(|| "The on-call rule no longer lets OneUptime AI respond first.".to_string())
+    } else {
+        None
+    };
+
+    let Some(reason) = reason else {
+        return Ok(0);
+    };
+
+    let released = release_ai_holds_now(pool, project_id, ai_kind, record_id, &reason, now).await?;
+    if released > 0 {
+        if let Some(feed_deps) = feed {
+            for (run_id, _) in &held_runs {
+                tell_run(feed_deps, *run_id, RunFeedNews::StartedFromWaiting).await;
+            }
+        }
+    }
+    Ok(released)
 }
