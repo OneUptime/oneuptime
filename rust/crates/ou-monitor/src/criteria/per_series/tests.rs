@@ -327,6 +327,58 @@ async fn a_criteria_without_a_wildcard_is_judged_once_for_the_device() -> TestRe
     Ok(())
 }
 
+/// The ports of a device that does not answer cannot be read. Only the first criteria it met was
+/// acted on then: the incident of the second was resolved, and opened again by the next walk.
+#[tokio::test]
+async fn a_device_without_a_port_to_judge_is_judged_on_every_criteria() -> TestResult {
+    let every_port = device_filter(
+        extra_check_on::SNMP_INTERFACE_IS_DOWN,
+        json!({ "interfaceName": "*" }),
+    );
+    let offline = json!({ "checkOn": extra_check_on::SNMP_IS_ONLINE, "filterType": "False" });
+    let losing = json!({
+        "checkOn": extra_check_on::ICMP_PACKET_LOSS,
+        "filterType": "Greater Than",
+        "value": 50
+    });
+    let step = step_with(&[
+        ("port-down", "degraded", json!([every_port])),
+        ("unreachable", "offline", json!([offline])),
+        ("losing-packets", "degraded", json!([losing])),
+    ]);
+    let ping = json!({ "isReachable": false, "packetLossPercent": 100 });
+    let failed_walk = json!({
+        "isOnline": false,
+        "pingResponse": ping,
+        "snmpResponse": { "isOnline": false }
+    });
+    let not_polled = json!({ "isOnline": false, "isStalePoll": true, "pingResponse": ping });
+    for response in [failed_walk, not_polled] {
+        let (verdict, summary) = judge("Network Device", &step, &response).await?;
+        assert!(verdict.per_series_mode, "{response}");
+        let met: Vec<(&str, &str)> = verdict
+            .series_matches
+            .iter()
+            .map(|one| (one.criteria_id.as_str(), one.fingerprint.as_str()))
+            .collect();
+        assert_eq!(
+            met,
+            [
+                ("unreachable", WHOLE_MONITOR_FINGERPRINT),
+                ("losing-packets", WHOLE_MONITOR_FINGERPRINT)
+            ],
+            "{response}"
+        );
+        let deciding = verdict.status_met.as_ref().ok_or("a criteria")?;
+        assert_eq!(deciding.criteria_id, "unreachable");
+        // The log has a line for each, and a check without a port has no Series card.
+        let in_log: Vec<bool> = summary.criteria_results.iter().map(|one| one.met).collect();
+        assert_eq!(in_log, [false, true, true]);
+        assert!(summary.series.is_none() && summary.series_judged.is_none());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_server_is_judged_on_each_of_its_disks_once() -> TestResult {
     let full = json!([{
@@ -350,6 +402,123 @@ async fn a_server_is_judged_on_each_of_its_disks_once() -> TestResult {
         .collect();
     assert_eq!(paths, [Some(&json!("/data")), Some(&json!("/backup"))]);
     assert_eq!(summary.series_judged, Some(3));
+    Ok(())
+}
+
+/// The criteria of a case of `node_series_gone.json`, as a step stores them.
+fn step_of_case(case: &Value) -> Value {
+    let criteria = case["criteria"].as_array().into_iter().flatten();
+    let instances: Vec<Value> = criteria
+        .map(|criteria| {
+            let templates = |kind: &str| match criteria["opens"] == kind {
+                true => json!([{ "title": "It is red" }]),
+                false => json!([]),
+            };
+            json!({ "value": {
+                "id": criteria["name"],
+                "name": criteria["name"],
+                "filterCondition": criteria["condition"].as_str().unwrap_or("All"),
+                "filters": criteria["filters"],
+                "recoveryFilters": criteria["recoveryFilters"],
+                "createAlerts": criteria["opens"] == "alert",
+                "alerts": templates("alert"),
+                "createIncidents": criteria["opens"] == "incident",
+                "incidents": templates("incident"),
+                "changeMonitorStatus": criteria["status"].is_string(),
+                "monitorStatusId": criteria["status"],
+                "isEnabled": criteria["isEnabled"] != false
+            } })
+        })
+        .collect();
+    json!({
+        "id": "step",
+        "monitorCriteria": { "value": { "monitorCriteriaInstanceArray": instances } }
+    })
+}
+
+/// A check of a grouped monitor that found no series: an agent that stopped used to bring its
+/// monitor back, because the criteria that does so counts what is missing as 0, and what fires on
+/// missing data opened a record that no series could close. `node_series_gone.json` holds what
+/// Node's `MonitorCriteriaEvaluator` answers.
+#[tokio::test]
+async fn a_check_without_a_series_is_judged_as_node_judges_it() -> TestResult {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/node_series_gone.json"
+    ))?;
+    assert_eq!(cases.len(), 27);
+    for case in &cases {
+        let name = case["case"].as_str().ok_or("a name")?;
+        let is_grouped = case["grouped"] == true;
+        // What is read of machines that are not judged is of no series.
+        let points: Vec<Value> = case
+            .get("value")
+            .map(|value| json!({ "timestamp": "2026-03-03T12:14:00Z", "value": value }))
+            .into_iter()
+            .collect();
+        let mut response = json!({
+            "metricViewConfig": { "queryConfigs": [{
+                "metricAliasData": { "metricVariable": "a" },
+                "metricQueryData": { "filterData": { "metricName": "health.checks" } }
+            }] },
+            "metricResult": [{ "data": points }]
+        });
+        if is_grouped {
+            response["seriesBreakdown"] = json!([]);
+        }
+        if let Some(still_reports) = case.get("stillReports") {
+            response[RESOURCE_STILL_REPORTS] = still_reports.clone();
+        }
+        let monitor_type = case["monitorType"].as_str().ok_or("a type")?;
+        let (verdict, summary) = judge(monitor_type, &step_of_case(case), &response).await?;
+
+        let met: Vec<&str> = verdict
+            .met
+            .iter()
+            .map(|met| met.criteria_id.as_str())
+            .collect();
+        assert_eq!(json!(met), case["met"], "{name}");
+        let sets_status = verdict.status_met.as_ref().map(|met| &met.criteria_id);
+        assert_eq!(json!(sets_status), case["status"], "{name}");
+        assert!(verdict.series_matches.is_empty(), "{name}");
+        assert_eq!(verdict.per_series_mode, is_grouped, "{name}");
+        if is_grouped {
+            assert_eq!(
+                json!(verdict.evaluated_criteria_ids),
+                case["evaluated"],
+                "{name}"
+            );
+        }
+        let says_why = verdict
+            .first_met
+            .as_ref()
+            .is_some_and(|met| met.root_cause.contains("**Series**: No series has data"));
+        assert_eq!(json!(says_why), case["saysSeriesAreGone"], "{name}");
+
+        // What the log says of each criteria that no series could meet.
+        for of_node in case["messages"].as_array().into_iter().flatten() {
+            // A criteria that is off is not in the log here.
+            if of_node["message"] == "This criterion is disabled, so it was not evaluated." {
+                continue;
+            }
+            let of_criteria = summary
+                .criteria_results
+                .iter()
+                .find(|one| json!(one.criteria_name) == of_node["name"])
+                .ok_or(name)?;
+            assert_eq!(json!(of_criteria.met), of_node["met"], "{name}");
+            let expected = of_node["message"].as_str().unwrap_or_default();
+            let note = "each missing series counts as 0.";
+            assert_eq!(
+                of_criteria.message.ends_with(note),
+                expected.ends_with(note),
+                "{name}: {}",
+                of_criteria.message
+            );
+            if expected.starts_with("Criteria was not met") {
+                assert_eq!(of_criteria.message, expected, "{name}");
+            }
+        }
+    }
     Ok(())
 }
 

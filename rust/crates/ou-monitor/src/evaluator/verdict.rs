@@ -240,8 +240,9 @@ impl PgMonitorEvaluator {
                 judged.check,
             );
 
-        if met.is_empty() && verdict.explicit_resolved_fingerprints.is_none() && preserve_on_silence
-        {
+        // A criteria that is met without any series says that they are all gone.
+        let is_met = !met.is_empty() || verdict.first_met.is_some();
+        if !is_met && verdict.explicit_resolved_fingerprints.is_none() && preserve_on_silence {
             return Ok(());
         }
 
@@ -258,7 +259,7 @@ impl PgMonitorEvaluator {
 
         let resolve_root_cause = if explicit_resolved_set.is_some() {
             "Matching resolution event received for this series."
-        } else if met.is_empty() {
+        } else if !is_met {
             no_criteria_root_causes::BACK_TO_DEFAULT
         } else {
             "Series condition is no longer met."
@@ -428,7 +429,7 @@ impl PgMonitorEvaluator {
                     .as_deref()
                     .filter(|default| !same_id(judged.current.as_deref(), default))
                 {
-                    let cause = if met.is_empty() {
+                    let cause = if !is_met {
                         default_status_root_causes::NO_CRITERIA_MET
                     } else {
                         default_status_root_causes::NO_STATUS_CRITERIA_MET

@@ -1,6 +1,7 @@
 //! Judging each series of a grouped check on its own: the series of a metric query, and the
 //! groups of a log or trace search. All of them are judged, however many there are.
 
+use super::series_gone::judge_step_without_series;
 use super::*;
 use crate::anomaly::payload::METRIC_BASELINES;
 
@@ -191,13 +192,14 @@ fn resolved_groups(response: &Value) -> Option<Vec<String>> {
     )
 }
 
-/// Which grouped check the response is, when it is one.
+/// Which grouped check the response is, when it is one. The check of a grouped monitor lists its
+/// series also when it found none.
 fn grouped_check(kind_of_monitor: &str, response: &Value) -> Option<GroupedCheck> {
     if is_metric_backed_monitor_type(kind_of_monitor) {
-        let series = response.get("seriesBreakdown").and_then(Value::as_array);
-        return series
-            .is_some_and(|series| !series.is_empty())
-            .then_some(GroupedCheck::Metric);
+        let is_grouped = response
+            .get(GroupedCheck::Metric.list())
+            .is_some_and(Value::is_array);
+        return is_grouped.then_some(GroupedCheck::Metric);
     }
     let check = match kind_of_monitor {
         monitor_type::LOGS => GroupedCheck::Logs,
@@ -218,11 +220,14 @@ pub(super) async fn judge_step_grouped_check(
     let Some(check) = grouped_check(monitor.monitor_type, input.response) else {
         return Ok(false);
     };
+    let items = input.response.get(check.list()).and_then(Value::as_array);
     if check != GroupedCheck::Metric {
         out.verdict.explicit_resolved_fingerprints = resolved_groups(input.response);
+    } else if items.is_none_or(Vec::is_empty) {
+        judge_step_without_series(input, out).await?;
+        return Ok(true);
     }
 
-    let items = input.response.get(check.list()).and_then(Value::as_array);
     let mut view = SeriesView::new(shared_view(check, input.response), check.own_keys());
     let mut criteria = criteria_of_step(input);
     let mut rows: Vec<MonitorEvaluationSeriesRow> = Vec::new();
@@ -250,7 +255,7 @@ pub(super) async fn judge_step_grouped_check(
             is_keeping_status: None,
         });
     }
-    write_down_series(input, out, criteria, rows);
+    write_down_series(input, out, criteria, Some(rows));
     Ok(true)
 }
 

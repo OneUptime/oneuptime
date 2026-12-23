@@ -5,7 +5,8 @@ use super::metric_baselines::{hours_of, BaselinesAsked, JudgedQuery, StepBaselin
 use super::*;
 use crate::anomaly::metric_history::HistoryQuery;
 use crate::anomaly::payload::{add_baselines, METRIC_BASELINES};
-use crate::criteria_types::monitor_type;
+use crate::criteria::{counts_missing_series_as_zero, RESOURCE_STILL_REPORTS};
+use crate::criteria_types::{is_infrastructure_monitor_type, monitor_type};
 use crate::evaluator::EvaluationError;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::infra_scoping::{
@@ -24,6 +25,7 @@ use crate::metric_formula::{
 };
 use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
 use crate::platform_metric_units::catalogue_unit;
+use crate::retry_hints::judged_criteria;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -782,7 +784,15 @@ impl TelemetryMonitorEvaluator {
             if let Some(vc) = view_config {
                 obj.insert("metricViewConfig".to_string(), vc.clone());
             }
-            if !series_breakdown.is_empty() {
+            if any_grouped {
+                if depends_on_heartbeat(mtype, step, &named_series, &series_breakdown) {
+                    let resource = first_scope.primary_identifier.as_deref();
+                    let window = (start, now);
+                    let reports = self.resource_still_reports(project_id, mtype, resource, window);
+                    if let Some(still_reports) = reports.await {
+                        obj.insert(RESOURCE_STILL_REPORTS.to_string(), json!(still_reports));
+                    }
+                }
                 obj.insert(
                     "seriesBreakdown".to_string(),
                     Value::Array(series_breakdown),
@@ -1212,6 +1222,23 @@ impl TelemetryMonitorEvaluator {
             .and_then(|r| json_u64(r.get(field)))
             .unwrap_or(0))
     }
+}
+
+/// Whether the verdict on the check of a grouped monitor depends on whether its resource still
+/// reports: it read nothing, and a criteria counts what is missing as 0
+/// (`GroupedSeriesGone.needsResourceReport`).
+fn depends_on_heartbeat(
+    monitor_type: &str,
+    step: &Map<String, Value>,
+    read: &[NamedMetricSeries],
+    series: &[Value],
+) -> bool {
+    is_infrastructure_monitor_type(monitor_type)
+        && series.is_empty()
+        && read.iter().all(|query| query.points.is_empty())
+        && judged_criteria(step)
+            .into_iter()
+            .any(counts_missing_series_as_zero)
 }
 
 type SeriesByFingerprint = BTreeMap<String, (Map<String, Value>, Vec<MetricPoint>)>;

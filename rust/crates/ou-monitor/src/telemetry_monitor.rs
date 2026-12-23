@@ -43,6 +43,7 @@ mod metric_arrivals;
 mod metric_baselines;
 mod metric_queries;
 mod queries;
+mod resource_heartbeat;
 mod workflow_email;
 
 pub use extra_monitors::*;
