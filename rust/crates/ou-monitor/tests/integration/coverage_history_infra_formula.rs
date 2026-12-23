@@ -427,13 +427,13 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
     }
     assert_eq!(extract_group_by_keys(None), Vec::<String>::new());
     let gb = extract_group_by_keys(Some(&as_obj(json!({
-        "groupByAttributeKeys": ["attributes.host", "time", "name"],
-        "groupBy": {"region": true, "ignored": false},
+        "groupByAttributeKeys": ["attributes.host", "name", "host", ""],
+        "groupBy": {"region": true, "ignored": false, "time": true, "attributes.name": true},
         "groupByAttribute": "zone"
     }))));
-    assert_eq!(gb, vec!["host", "region", "zone"]);
+    assert_eq!(gb, vec!["host", "name", "region", "zone"]);
     assert_eq!(
-        extract_group_by_keys(Some(&as_obj(json!({"groupBy": ["a", "b"]})))),
+        extract_group_by_keys(Some(&as_obj(json!({"groupBy": ["a", "name", "b"]})))),
         vec!["a", "b"]
     );
     for agg in [
