@@ -10,7 +10,7 @@ use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use aws_lc_rs::signature::{KeyPair, RsaKeyPair, RSA_PKCS1_SHA256};
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::Path;
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
@@ -107,6 +107,7 @@ impl ChatAiAnswerer for StubChatAi {
 
 struct SeededProject {
     project_id: Uuid,
+    user_id: Uuid,
     incident_id: Uuid,
     alert_id: Uuid,
     suggestion_id: Uuid,
@@ -316,6 +317,7 @@ async fn seed_workspace_project(
 
     Ok(SeededProject {
         project_id,
+        user_id,
         incident_id,
         alert_id,
         suggestion_id,
@@ -1154,6 +1156,378 @@ async fn teams_router_edge_cases_actions_feedback_history_and_placeholder_fallba
             .any(|(m, p)| m == "GRAPH" && p.contains("teams/")),
         "expected Graph channel thread history attempt"
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident_modals(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let recorded_slack: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let mock_slack = Router::new().route(
+        "/{method}",
+        post({
+            let recorded = Arc::clone(&recorded_slack);
+            move |Path(method): Path<String>, body: Bytes| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    recorded.lock().push((method, parsed));
+                    Json(json!({ "ok": true }))
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let slack_base = format!("http://{}", listener.local_addr()?);
+    let _srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_slack).await;
+    });
+
+    let seeded = seed_workspace_project(
+        &pool,
+        "T_A4_17",
+        "U_A4_APPROVER",
+        "TENANT_A4_17",
+        "AAD_A4_APPROVER",
+        "http://127.0.0.1:1",
+    )
+    .await?;
+    let project_id = seeded.project_id;
+    let approver_id = seeded.user_id;
+    let author_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, email, name, slug, version) VALUES ($1, $2, 'Author', $3, 1)"#,
+    )
+    .bind(author_id)
+    .bind(format!("author-{author_id}@example.test"))
+    .bind(format!("author-{}", author_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // Seed Incident, IncidentState, IncidentSeverity, OnCallDutyPolicy, ScheduledMaintenance,
+    // PublicNoteApprovalStep, and a WaitingForApproval IncidentPublicNote.
+    let inc_state_id = Uuid::new_v4();
+    let inc_sev_id = Uuid::new_v4();
+    let inc_id = Uuid::new_v4();
+    let sm_sched_id = Uuid::new_v4();
+    let sm_ongoing_id = Uuid::new_v4();
+    let sm_ended_id = Uuid::new_v4();
+    let sm_id = Uuid::new_v4();
+    let policy_id = Uuid::new_v4();
+    let step_id = Uuid::new_v4();
+    let note_id = Uuid::new_v4();
+    let submitted_at = "2026-12-23T01:00:00.000Z";
+    let note_text = "We are investigating checkout errors.";
+
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" (_id, "projectId", name, slug, color, "order", "isCreatedState", version)
+           VALUES ($1, $2, 'Investigating', $3, '#f59e0b', 1, TRUE, 1)"#,
+    )
+    .bind(inc_state_id)
+    .bind(project_id)
+    .bind(format!("inv-{inc_state_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" (_id, "projectId", name, slug, color, "order", version)
+           VALUES ($1, $2, 'Critical', $3, '#ef4444', 1, 1)"#,
+    )
+    .bind(inc_sev_id)
+    .bind(project_id)
+    .bind(format!("crit-{inc_sev_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" (_id, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", version)
+           VALUES ($1, $2, 'Checkout outage', $3, $4, $5, 1)"#,
+    )
+    .bind(inc_id)
+    .bind(project_id)
+    .bind(format!("inc-{}", inc_id.simple()))
+    .bind(inc_state_id)
+    .bind(inc_sev_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState" (_id, "projectId", name, slug, color, "order", "isScheduledState", "isOngoingState", "isEndedState", version)
+           VALUES
+               ($1, $4, 'Scheduled', $5, '#3b82f6', 1, TRUE, FALSE, FALSE, 1),
+               ($2, $4, 'Ongoing', $6, '#f59e0b', 2, FALSE, TRUE, FALSE, 1),
+               ($3, $4, 'Ended', $7, '#10b981', 3, FALSE, FALSE, TRUE, 1)"#,
+    )
+    .bind(sm_sched_id)
+    .bind(sm_ongoing_id)
+    .bind(sm_ended_id)
+    .bind(project_id)
+    .bind(format!("sch-{sm_sched_id}"))
+    .bind(format!("ong-{sm_ongoing_id}"))
+    .bind(format!("end-{sm_ended_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance" (_id, "projectId", title, slug, "startsAt", "endsAt", "currentScheduledMaintenanceStateId", version)
+           VALUES ($1, $2, 'DB Upgrade', $3, NOW(), NOW() + INTERVAL '1 hour', $4, 1)"#,
+    )
+    .bind(sm_id)
+    .bind(project_id)
+    .bind(format!("sm-{}", sm_id.simple()))
+    .bind(sm_sched_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" (_id, "projectId", name, slug, version)
+           VALUES ($1, $2, 'Checkout On-Call', $3, 1)"#,
+    )
+    .bind(policy_id)
+    .bind(project_id)
+    .bind(format!("chk-{policy_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "PublicNoteApprovalStep" (_id, "projectId", "eventType", name, "order", version)
+           VALUES ($1, $2, 'Incident', 'Comms', 1, 1)"#,
+    )
+    .bind(step_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "PublicNoteApprovalStepUser" ("publicNoteApprovalStepId", "userId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(step_id)
+    .bind(approver_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentPublicNote" (
+               _id, "projectId", "incidentId", note, "postedAt", "isPublished",
+               "approvalStatus", approval, "createdByUserId", version
+           ) VALUES ($1, $2, $3, $4, NOW(), FALSE, 'WaitingForApproval', $5, $6, 1)"#,
+    )
+    .bind(note_id)
+    .bind(project_id)
+    .bind(inc_id)
+    .bind(note_text)
+    .bind(json!({
+        "submittedAt": submitted_at,
+        "submittedByUserId": author_id.to_string(),
+        "isEdit": false,
+        "approvals": []
+    }))
+    .bind(author_id)
+    .execute(&pool)
+    .await?;
+
+    let signing_key = "a4-t3-17-signing-key";
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let state = NotificationRouterState {
+        slack_signing_secret: Some(SLACK_SECRET.to_owned()),
+        slack_client: Some(Arc::new(SlackClient::new(&slack_base, false))),
+        token_signing_key: Some(signing_key.to_owned()),
+        ..NotificationRouterState::default()
+    }
+    .with_pg_stores(pool.clone(), Arc::clone(&service), None);
+    let app = router(state);
+
+    // 1. Legacy action ID `MarkScheduledMaintenanceAsOngoing` moves maintenance state!
+    let ongoing_payload = json!({
+        "type": "block_actions",
+        "team": { "id": "T_A4_17" },
+        "user": { "id": "U_A4_APPROVER" },
+        "actions": [{ "action_id": "MarkScheduledMaintenanceAsOngoing", "value": sm_id.to_string() }]
+    })
+    .to_string();
+    let r = signed_slack(
+        &app,
+        "/api/slack/actions",
+        "application/json",
+        &ongoing_payload,
+        101,
+    )
+    .await?;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.text().contains("Ongoing"), "got {}", r.text());
+
+    // 2. Legacy action ID `ViewAddIncidentNote` opens the note modal via `views.open`!
+    let note_payload = json!({
+        "type": "block_actions",
+        "team": { "id": "T_A4_17" },
+        "user": { "id": "U_A4_APPROVER" },
+        "trigger_id": "trig-note-1",
+        "actions": [{ "action_id": "ViewAddIncidentNote", "value": inc_id.to_string() }]
+    })
+    .to_string();
+    let r = signed_slack(
+        &app,
+        "/api/slack/actions",
+        "application/json",
+        &note_payload,
+        102,
+    )
+    .await?;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(
+        recorded_slack
+            .lock()
+            .iter()
+            .any(|(m, b)| m == "views.open" && b["trigger_id"] == "trig-note-1"),
+        "expected ViewAddIncidentNote to call views.open"
+    );
+
+    // 3. `ApprovePublicNote` verifies signed value & approves/publishes the waiting public note!
+    let signed_pna = ou_notifications::public_note_approval::encode_public_note_approval_value(
+        &ou_notifications::public_note_approval::PublicNoteApprovalValue {
+            kind: ou_notifications::public_note_approval::PublicNoteKind::Incident,
+            project_id,
+            record_id: inc_id,
+            note_id,
+            submitted_at: submitted_at.to_owned(),
+            step_id: step_id.to_string(),
+            is_final: true,
+            is_edit: false,
+            text_digest: ou_notifications::public_note_approval::public_note_text_digest(note_text),
+        },
+        signing_key,
+    );
+    let approve_payload = json!({
+        "type": "block_actions",
+        "team": { "id": "T_A4_17" },
+        "user": { "id": "U_A4_APPROVER" },
+        "actions": [{ "action_id": "ApprovePublicNote", "value": signed_pna }]
+    })
+    .to_string();
+    let r = signed_slack(
+        &app,
+        "/api/slack/actions",
+        "application/json",
+        &approve_payload,
+        103,
+    )
+    .await?;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.text().contains("approved"), "got {}", r.text());
+    let (published, app_status): (bool, String) = sqlx::query_as(
+        r#"SELECT "isPublished", "approvalStatus" FROM "IncidentPublicNote" WHERE _id = $1"#,
+    )
+    .bind(note_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(published);
+    assert_eq!(app_status, "Approved");
+
+    // 4. `/oneuptime declare Checkout down` with trigger_id opens Declare Incident modal!
+    let r = signed_slack(
+        &app,
+        "/api/slack/command",
+        "application/x-www-form-urlencoded",
+        "team_id=T_A4_17&user_id=U_A4_APPROVER&command=%2Foneuptime&text=declare+Checkout+down&trigger_id=trig-inc-1",
+        104,
+    )
+    .await?;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(
+        recorded_slack.lock().iter().any(|(m, b)| {
+            m == "views.open"
+                && b["trigger_id"] == "trig-inc-1"
+                && b["view"]["callback_id"] == "SubmitNewIncident"
+        }),
+        "expected /oneuptime declare to open SubmitNewIncident modal"
+    );
+
+    // 5. `/oneuptime page Checkout` with trigger_id opens Page Someone modal!
+    let r = signed_slack(
+        &app,
+        "/api/slack/command",
+        "application/x-www-form-urlencoded",
+        "team_id=T_A4_17&user_id=U_A4_APPROVER&command=%2Foneuptime&text=page+Checkout&trigger_id=trig-page-1",
+        105,
+    )
+    .await?;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(
+        recorded_slack.lock().iter().any(|(m, b)| {
+            m == "views.open"
+                && b["trigger_id"] == "trig-page-1"
+                && b["view"]["callback_id"] == "SubmitPageSomeone"
+        }),
+        "expected /oneuptime page to open SubmitPageSomeone modal"
+    );
+
+    // 6. Submitting `SubmitNewIncident` creates an Incident in PostgreSQL!
+    let submit_inc_payload = json!({
+        "type": "view_submission",
+        "team": { "id": "T_A4_17" },
+        "user": { "id": "U_A4_APPROVER" },
+        "view": {
+            "callback_id": "SubmitNewIncident",
+            "private_metadata": project_id.to_string(),
+            "state": {
+                "values": {
+                    "incidentTitle": { "incidentTitle": { "value": "Payments failing" } },
+                    "incidentDescription": { "incidentDescription": { "value": "500s on /pay" } },
+                    "incidentSeverity": { "incidentSeverity": { "selected_option": { "value": inc_sev_id.to_string() } } }
+                }
+            }
+        }
+    })
+    .to_string();
+    let r = signed_slack(
+        &app,
+        "/api/slack/actions",
+        "application/json",
+        &submit_inc_payload,
+        106,
+    )
+    .await?;
+    assert_eq!(r.status, StatusCode::OK);
+    let created_inc_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "Incident" WHERE "projectId" = $1 AND title = 'Payments failing'"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(created_inc_count, 1);
+
+    // 7. Submitting `SubmitPageSomeone` creates an OnCallDutyPolicyExecutionLog!
+    let submit_page_payload = json!({
+        "type": "view_submission",
+        "team": { "id": "T_A4_17" },
+        "user": { "id": "U_A4_APPROVER" },
+        "view": {
+            "callback_id": "SubmitPageSomeone",
+            "private_metadata": project_id.to_string(),
+            "state": {
+                "values": {
+                    "pageTargets": { "pageTargets": { "selected_option": { "value": policy_id.to_string(), "text": { "text": "Checkout On-Call" } } } },
+                    "pageMessage": { "pageMessage": { "value": "Need immediate help" } }
+                }
+            }
+        }
+    })
+    .to_string();
+    let r = signed_slack(
+        &app,
+        "/api/slack/actions",
+        "application/json",
+        &submit_page_payload,
+        107,
+    )
+    .await?;
+    assert_eq!(r.status, StatusCode::OK);
+    let page_log_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "OnCallDutyPolicyExecutionLog" WHERE "projectId" = $1 AND "onCallDutyPolicyId" = $2"#,
+    )
+    .bind(project_id)
+    .bind(policy_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(page_log_count, 1);
 
     Ok(())
 }

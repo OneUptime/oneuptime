@@ -35,6 +35,11 @@ use crate::playbook_approval::{
     read_press_value, slack_ticked_fields, target_field, ApprovalAnswer, ApprovalPress,
     ApproveSomeForm, PressOutcome, PressedIn, SUBMIT_APPROVE_SOME,
 };
+use crate::public_note_approval::{
+    decide_public_note_approval, read_public_note_approval_value, validate_reject_reason,
+    PublicNoteDecision, APPROVE_PUBLIC_NOTE, SUBMIT_REJECT_PUBLIC_NOTE,
+    UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE, VIEW_REJECT_PUBLIC_NOTE,
+};
 use crate::remediation_approval::{
     decode_slack_modal_metadata, parse_remediation_suggestion_id, RemediationApprovalDialog,
     RemediationPress, RemediationPressOutcome, SUBMIT_APPROVE_REMEDIATION,
@@ -44,18 +49,22 @@ use crate::slack::SlackClient;
 use crate::workspace_app_outcomes::{self};
 use crate::workspace_broken_state::{connections_of, mark_connections_broken, BrokenNotice};
 
-pub(super) const SLACK_SUBCOMMANDS: &[&str] =
-    &["incident", "maintenance", "oncall", "page", "ask", "help"];
+pub(super) const SLACK_SUBCOMMANDS: &[&str] = &[
+    "incident",
+    "incidents",
+    "new",
+    "declare",
+    "maintenance",
+    "oncall",
+    "page",
+    "ask",
+    "help",
+];
 
 /// What a question asked in Slack or Microsoft Teams is answered with on a server that does
 /// not answer it with OneUptime AI yet (#15091): said outright, never a summary of the
 /// person's records in its place.
 pub const CHAT_AI_NOT_AVAILABLE: &str = "OneUptime AI does not answer questions in chat on this OneUptime server yet. Ask OneUptime AI in the OneUptime Dashboard instead.";
-
-/// What `/oneuptime page` is answered with after the policy it names: paging from Slack is not
-/// done here.
-pub(super) const PAGING_FROM_SLACK_NOT_AVAILABLE: &str =
-    "Paging from Slack is not available on this server yet: page it from OneUptime.";
 
 /// The database the handlers act on, and the service every write as a member goes through.
 pub(super) fn database_of(state: &NotificationRouterState) -> Option<(&PgPool, &PgService)> {
@@ -189,16 +198,110 @@ pub(super) fn record_move(action_id: &str) -> Option<RecordMove> {
             alert_episode(ALERT_ACKNOWLEDGED, "acknowledge this alert episode")
         }
         "ResolveAlertEpisode" => alert_episode(ALERT_RESOLVED, "resolve this alert episode"),
-        "MarkAsOngoing" => maintenance(
+        "MarkAsOngoing" | "MarkScheduledMaintenanceAsOngoing" => maintenance(
             MAINTENANCE_ONGOING,
             "mark this scheduled maintenance event as ongoing",
         ),
-        "MarkAsComplete" => maintenance(
+        "MarkAsComplete" | "MarkScheduledMaintenanceAsComplete" => maintenance(
             MAINTENANCE_ENDED,
             "mark this scheduled maintenance event as complete",
         ),
         _ => return None,
     })
+}
+
+/// Outcome of a chat press on `ApprovePublicNote`, `ViewRejectPublicNote`, or `SubmitRejectPublicNote`.
+pub(super) enum PublicNoteApprovalPressed {
+    /// Decided, stale news, or refusal message to display to the user.
+    Answer(String),
+    /// Reject button pressed on a valid signed payload: open the Reject modal/card carrying `signed_value`.
+    OpenRejectForm {
+        project_id: Uuid,
+        signed_value: String,
+    },
+}
+
+/// Parameters for [`press_public_note_approval`] (`A4-T3-17`).
+pub(super) struct PublicNoteApprovalPress<'a> {
+    pub(super) workspace: ChatWorkspace<'a>,
+    pub(super) chat_user_id: &'a str,
+    pub(super) action_id: &'a str,
+    pub(super) signed_value: &'a str,
+    pub(super) reject_reason: Option<&'a str>,
+}
+
+/// Executes a Slack or Microsoft Teams public note approval press (`A4-T3-17`).
+pub(super) async fn press_public_note_approval(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    service: &PgService,
+    press: PublicNoteApprovalPress<'_>,
+) -> PublicNoteApprovalPressed {
+    let PublicNoteApprovalPress {
+        workspace,
+        chat_user_id,
+        action_id,
+        signed_value,
+        reject_reason,
+    } = press;
+    let key = state.token_signing_key.as_deref().unwrap_or("");
+    let Some(parsed) = read_public_note_approval_value(signed_value, key) else {
+        return PublicNoteApprovalPressed::Answer(
+            UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE.to_owned(),
+        );
+    };
+    let member = match member_in_project(
+        pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        parsed.project_id,
+        chat_user_id,
+    )
+    .await
+    {
+        Ok(member) => member,
+        Err(refusal) => return PublicNoteApprovalPressed::Answer(refusal.text(workspace)),
+    };
+
+    match action_id {
+        VIEW_REJECT_PUBLIC_NOTE => PublicNoteApprovalPressed::OpenRejectForm {
+            project_id: parsed.project_id,
+            signed_value: signed_value.to_owned(),
+        },
+        APPROVE_PUBLIC_NOTE => {
+            match decide_public_note_approval(
+                pool,
+                service,
+                &member,
+                &parsed,
+                PublicNoteDecision::Approve,
+            )
+            .await
+            {
+                Ok(out) => PublicNoteApprovalPressed::Answer(out.message),
+                Err(refusal) => PublicNoteApprovalPressed::Answer(refusal.text(workspace)),
+            }
+        }
+        SUBMIT_REJECT_PUBLIC_NOTE => {
+            let reason = match validate_reject_reason(reject_reason) {
+                Ok(r) => r,
+                Err(msg) => return PublicNoteApprovalPressed::Answer(msg),
+            };
+            match decide_public_note_approval(
+                pool,
+                service,
+                &member,
+                &parsed,
+                PublicNoteDecision::Reject { reason: &reason },
+            )
+            .await
+            {
+                Ok(out) => PublicNoteApprovalPressed::Answer(out.message),
+                Err(refusal) => PublicNoteApprovalPressed::Answer(refusal.text(workspace)),
+            }
+        }
+        _ => PublicNoteApprovalPressed::Answer(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE.to_owned()),
+    }
 }
 
 /// What a press on a playbook step's approval came to, for the chat to show.
