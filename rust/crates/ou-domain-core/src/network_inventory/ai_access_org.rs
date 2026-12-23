@@ -5,9 +5,10 @@
 use super::ai_access::emit_audit_update;
 use super::ai_access_status::iso_ms;
 use super::ai_access_types::{
-    aws_org_management_account_id, parse_resource_ai_target, AiResourceKind,
-    AI_ACCESS_ADMIN_PERMISSIONS, AI_AGENT_ONLINE_WINDOW_MINUTES, CLOUD_AI_AGENT_MAX_PENDING_KEYS,
-    CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_HOURS, CLOUD_ORGANIZATION_MAX_ACCOUNTS,
+    assert_ai_resource_product_is_on, aws_org_management_account_id, parse_resource_ai_target,
+    AiResourceKind, AI_ACCESS_ADMIN_PERMISSIONS, AI_AGENT_ONLINE_WINDOW_MINUTES,
+    CLOUD_AI_AGENT_MAX_PENDING_KEYS, CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_HOURS,
+    CLOUD_ORGANIZATION_MAX_ACCOUNTS,
 };
 use super::rbac::{
     assert_caller_may_read_row, assert_caller_may_update_row, caller_can_update_row,
@@ -146,6 +147,7 @@ pub(super) async fn resource_ai_agent_key(
 ) -> Result<Response, DomainError> {
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_ai_resource_product_is_on(&state, &payload).await?;
     let (kind, resource_id) = parse_resource_ai_target(&payload)?;
     assert_caller_may_read_row(
         &state,
@@ -520,6 +522,7 @@ pub(super) async fn resource_ai_organization_keys(
 ) -> Result<Response, DomainError> {
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_ai_resource_product_is_on(&state, &payload).await?;
     let (kind, resource_id) = parse_resource_ai_target(&payload)?;
     assert_caller_may_read_row(
         &state,

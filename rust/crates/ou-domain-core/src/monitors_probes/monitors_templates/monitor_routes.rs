@@ -170,9 +170,7 @@ pub(in super::super) async fn convert_query_with_ai(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     // `ServerProductRoutes.refuseWhileOff(ProductKey.Monitors)`, after the sign-in.
-    if let Some(pool) = state.store.pg_pool() {
-        assert_product_is_on(&state, pool, ProductKey::Monitors).await?;
-    }
+    assert_server_product_is_on(&state, ProductKey::Monitors).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_member(&props, &project_id)?;
     assert_credential_can_write(&props)?;

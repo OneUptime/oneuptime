@@ -58,6 +58,7 @@ pub(in super::super) async fn template_sync_linked(
     };
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
+    assert_server_product_is_on(&state, ProductKey::Monitors).await?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let fields = parse_template_sync_fields(&payload)?;
@@ -153,6 +154,7 @@ pub(in super::super) async fn template_sync_one(
     };
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
+    assert_server_product_is_on(&state, ProductKey::Monitors).await?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let fields = parse_template_sync_fields(&payload)?;
@@ -215,6 +217,7 @@ pub(in super::super) async fn template_link_monitor(
     };
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
+    assert_server_product_is_on(&state, ProductKey::Monitors).await?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;
@@ -307,6 +310,7 @@ pub(in super::super) async fn template_unlink_monitor(
     };
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
+    assert_server_product_is_on(&state, ProductKey::Monitors).await?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;

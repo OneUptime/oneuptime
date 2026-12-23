@@ -306,6 +306,9 @@ pub(super) async fn handle_openstack_cloud_action(
     let is_write = action == "storage-pool-ceph-confirm";
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, is_write).await?;
+    if is_write {
+        assert_server_product_is_on(&state, ProductKey::OpenStack).await?;
+    }
     check_dynamic_model_permission(
         "OpenStackCloud",
         &props,

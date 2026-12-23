@@ -8,14 +8,14 @@ use super::ai_access_status::{
     notify_runner_job_pending, K8sResolvedTarget,
 };
 use super::ai_access_types::{
-    cloud_write_path_message, parse_cloud_write_path_output, parse_resource_ai_target,
-    split_command_argv, AiResourceKind, AI_ACCESS_ADMIN_PERMISSIONS,
+    assert_ai_resource_product_is_on, cloud_write_path_message, parse_cloud_write_path_output,
+    parse_resource_ai_target, split_command_argv, AiResourceKind, AI_ACCESS_ADMIN_PERMISSIONS,
 };
 use super::rbac::{
     assert_caller_may_read_row, assert_caller_may_update_row, holds_unblocked_admin_permission,
     pg_service_for,
 };
-use super::{auth_person_request, check_dynamic_model_permission};
+use super::{assert_server_product_is_on, auth_person_request, check_dynamic_model_permission};
 use crate::state::{CoreDomainState, ResourceAiAgentRecord};
 use crate::{parse_uuid, DomainError};
 use axum::body::Bytes;
@@ -25,6 +25,7 @@ use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LockLease;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -824,6 +825,7 @@ pub(super) async fn k8s_ai_access_test(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Kubernetes).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -1048,6 +1050,7 @@ pub(super) async fn k8s_ai_access_reset_agent(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Kubernetes).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -1217,6 +1220,7 @@ pub(super) async fn resource_ai_test(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_ai_resource_product_is_on(&state, &payload).await?;
     let (kind, resource_id) = parse_resource_ai_target(&payload)?;
     assert_caller_may_update_row(
         &state,
@@ -1479,6 +1483,7 @@ pub(super) async fn resource_ai_reset_agent(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_ai_resource_product_is_on(&state, &payload).await?;
     let (kind, resource_id) = parse_resource_ai_target(&payload)?;
     if !holds_unblocked_admin_permission(&props, &project_id, AI_ACCESS_ADMIN_PERMISSIONS) {
         return Err(DomainError::NotAuthorized(format!(

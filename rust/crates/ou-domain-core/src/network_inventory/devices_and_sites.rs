@@ -57,6 +57,7 @@ pub(super) async fn network_device_refresh(
 ) -> Result<Json<Value>, DomainError> {
     let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     assert_permitted_in_project(
         &props,
         &project_id,
@@ -1602,6 +1603,7 @@ pub(super) async fn network_site_delete_empty_sites(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     assert_permitted_in_project(
         &props,
         &project_id,

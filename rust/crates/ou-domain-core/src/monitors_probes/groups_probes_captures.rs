@@ -178,6 +178,7 @@ pub(super) async fn monitor_group_switch_monitoring(
     let gid = parse_uuid(&group_id, "Invalid monitorGroupId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
+    assert_server_product_is_on(&state, ProductKey::Monitors).await?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
@@ -1132,6 +1133,7 @@ pub(super) async fn packet_capture_stop(
     let cid = parse_uuid(&capture_id, "Invalid packetCaptureId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     // Stopping mutates capture state: reject read-only credentials (e.g., read-only API key / MCP grant).
     assert_credential_can_write(&props)?;
     assert_permitted_in_project(

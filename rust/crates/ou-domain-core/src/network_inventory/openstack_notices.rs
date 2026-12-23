@@ -219,6 +219,7 @@ pub(super) async fn openstack_notice_turn_on(
     let nid = parse_uuid(&notice_id, "Invalid noticeId.")?;
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::OpenStack).await?;
     check_dynamic_model_permission(
         "OpenStackProjectNotice",
         &props,
@@ -377,6 +378,7 @@ pub(super) async fn openstack_notice_turn_off(
 ) -> Result<Json<Value>, DomainError> {
     let nid = parse_uuid(&notice_id, "Invalid noticeId.")?;
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::OpenStack).await?;
     check_dynamic_model_permission(
         "OpenStackProjectNotice",
         &props,
@@ -608,6 +610,9 @@ pub(super) async fn handle_openstack_notice_cloud_action(
     let is_write = action.starts_with("make-");
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, is_write).await?;
+    if is_write {
+        assert_server_product_is_on(&state, ProductKey::OpenStack).await?;
+    }
     check_dynamic_model_permission("OpenStackCloud", &props, DatabaseRequestType::Read)?;
 
     let Some(pool) = state.store.pg_pool() else {
