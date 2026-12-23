@@ -169,8 +169,8 @@ fn origin_decrypt_parse_and_mattermost_connection_helpers_work() {
     assert_eq!(
         verify_matrix_hs_token(Some("wrong"), Some("tok")),
         Err((
-            StatusCode::FORBIDDEN,
-            "M_FORBIDDEN",
+            StatusCode::UNAUTHORIZED,
+            "M_UNKNOWN_TOKEN",
             "Invalid Appservice hs_token.",
         ))
     );
@@ -986,8 +986,8 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         Some(json!({"events": []})),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN, "{j}");
-    assert_eq!(j["errcode"], json!("M_FORBIDDEN"));
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{j}");
+    assert_eq!(j["errcode"], json!("M_UNKNOWN_TOKEN"));
     let (st, _, j) = call_route(
         &app,
         Method::PUT,
@@ -1663,5 +1663,495 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         conns[0].get("connectionId").is_none(),
         "zoom-transcript-reconnect must emit _id matching VideoCallApi.ts"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    // Mock server handling BOTH Matrix homeserver (whoami + profile displayname) AND Mattermost dialog open.
+    let dialog_calls: Arc<parking_lot::Mutex<Vec<Value>>> =
+        Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let dialog_calls_ref = Arc::clone(&dialog_calls);
+    let mock = Router::new()
+        .route(
+            "/_matrix/client/v3/account/whoami",
+            get(|| async { Json(json!({ "user_id": "@ou-bot:matrix.test" })) }),
+        )
+        .route(
+            "/_matrix/client/v3/profile/{user_id}/displayname",
+            get(|| async { Json(json!({ "displayname": "OneUptime Bot" })) }),
+        )
+        .route(
+            "/api/v4/actions/dialogs/open",
+            post(move |body: Bytes| {
+                let dialog_calls_ref = Arc::clone(&dialog_calls_ref);
+                async move {
+                    if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                        dialog_calls_ref.lock().push(v);
+                    }
+                    Json(json!({ "status": "OK" }))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mock_base = format!("http://{}", listener.local_addr()?);
+    let _srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+    let _allow_priv = EnvVarGuard::set("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true");
+    let _allow_list = EnvVarGuard::set("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1");
+
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let author_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'A4 Workspaces', $2, NOW(), NOW(), 1)"#,
+    )
+    .bind(project_id)
+    .bind(format!("a4ws-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    for (uid, name) in [(user_id, "Approver"), (author_id, "Author")] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(uid)
+        .bind(name)
+        .bind(format!("{name}-{}@example.test", uid.simple()))
+        .bind(format!("u-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Owners', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("t-{}", team_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "projectId", "teamId", "permission", "isBlockPermission", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, 'ProjectOwner', FALSE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::default());
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_tenant_permissions(
+        user_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let bearer_tok = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: user_id.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let auth_val = format!("Bearer {bearer_tok}");
+    let proj_str = project_id.to_string();
+    let owner_refs = [
+        ("authorization", auth_val.as_str()),
+        ("tenantid", proj_str.as_str()),
+    ];
+    let auth_resolver: Arc<dyn AuthResolver> = resolver;
+
+    let cfg = crate::state::PlatformConfig {
+        encryption_secret: "a4-matrix-mm-enc-secret-0123456789".to_string(),
+        token_signing_key: "a4-matrix-mm-signing-key-0123456789".to_string(),
+        ..crate::state::PlatformConfig::default()
+    };
+    let store = Arc::new(crate::pg_store::PgPlatformStore::new(pool.clone(), &cfg));
+    let mut state_val = PlatformDomainState::in_memory();
+    state_val.config = cfg;
+    state_val.store = store;
+    state_val.auth_resolver = Some(Arc::clone(&auth_resolver));
+    let state = Arc::new(state_val);
+    let app = crate::build_api_router(Arc::clone(&state), crate::PlatformAuth::new(auth_resolver));
+
+    // --- A4-T3-18: Matrix connect normalizes URL, persists all fields, preserves workspaceProjectId ---
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/matrix/connect",
+        &owner_refs,
+        Some(json!({
+            "homeserverUrl": format!("{mock_base}///"),
+            "accessToken": "syt_matrix_bot_tok",
+            "appserviceHsToken": "hs-secret-a4",
+            "defaultRoomVisibility": "public",
+            "webClientUrl": "element.internal.example///"
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "matrix connect: {j}");
+    assert_eq!(j["homeserverUrl"], json!(mock_base));
+    assert_eq!(j["botUserId"], json!("@ou-bot:matrix.test"));
+    assert_eq!(j["botDisplayName"], json!("OneUptime Bot"));
+    assert_eq!(j["defaultRoomVisibility"], json!("public"));
+    assert_eq!(j["webClientUrl"], json!("https://element.internal.example"));
+    assert_eq!(j["appserviceConfigured"], json!(true));
+
+    let (stored_wpid, stored_auth, stored_misc): (String, String, Value) = sqlx::query_as(
+        r#"SELECT "workspaceProjectId", "authToken", "miscData"
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Matrix' AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored_wpid, mock_base);
+    assert_eq!(stored_misc["botDisplayName"], json!("OneUptime Bot"));
+    assert_eq!(stored_misc["defaultRoomVisibility"], json!("public"));
+    assert_eq!(
+        stored_misc["webClientUrl"],
+        json!("https://element.internal.example")
+    );
+    let decrypted_auth = super::decrypt_platform_secret(&state, &stored_auth);
+    let auth_json: Value = serde_json::from_str(&decrypted_auth)?;
+    assert_eq!(auth_json["defaultRoomVisibility"], json!("public"));
+    assert_eq!(
+        auth_json["webClientUrl"],
+        json!("https://element.internal.example")
+    );
+    assert_eq!(auth_json["appserviceHsToken"], json!("hs-secret-a4"));
+
+    // Preserve existing workspaceProjectId across reconnect even if homeserverUrl path changes.
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken"
+           SET "workspaceProjectId" = 'preserved-matrix-wpid'
+           WHERE "projectId" = $1 AND "workspaceType" = 'Matrix'"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let (st, _, _) = call_route(
+        &app,
+        Method::POST,
+        "/api/matrix/connect",
+        &owner_refs,
+        Some(json!({
+            "homeserverUrl": mock_base,
+            "accessToken": "syt_matrix_bot_tok_2",
+            "appserviceHsToken": "hs-secret-a4"
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let wpid_after: String = sqlx::query_scalar(
+        r#"SELECT "workspaceProjectId"
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Matrix' AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(wpid_after, "preserved-matrix-wpid");
+
+    // --- A4-T3-17 (Mattermost): legacy MarkScheduledMaintenanceAsOngoing & ApprovePublicNote ---
+    let mm_team = "mmteam00000000000000000002";
+    let mm_user = "mmuser00000000000000000002";
+    let mm_channel = "mmchan00000000000000000002";
+    let mm_enc = ou_crypto::encrypt(
+        &json!({ "serverUrl": mock_base, "accessToken": "mm-bot-tok" }).to_string(),
+        &state.config.encryption_secret,
+    );
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken" (
+               "_id", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, 'Mattermost', $3, $4, $5, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(mm_team)
+    .bind(mm_enc)
+    .bind(json!({ "serverUrl": mock_base, "teamId": mm_team }))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceUserAuthToken" (
+               "_id", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken", "miscData",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, $3, 'Mattermost', $4, 'mm-u-tok', '{}'::jsonb, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .bind(mm_user)
+    .execute(&pool)
+    .await?;
+
+    let sm_sched = Uuid::new_v4();
+    let sm_ongoing = Uuid::new_v4();
+    let sm_ended = Uuid::new_v4();
+    let sm_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState" (
+               "_id", "projectId", "name", "slug", "color", "order",
+               "isScheduledState", "isOngoingState", "isEndedState",
+               "createdAt", "updatedAt", "version"
+           ) VALUES
+               ($1, $4, 'Scheduled', $5, '#3b82f6', 1, TRUE, FALSE, FALSE, NOW(), NOW(), 1),
+               ($2, $4, 'Ongoing', $6, '#f59e0b', 2, FALSE, TRUE, FALSE, NOW(), NOW(), 1),
+               ($3, $4, 'Ended', $7, '#10b981', 3, FALSE, FALSE, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(sm_sched)
+    .bind(sm_ongoing)
+    .bind(sm_ended)
+    .bind(project_id)
+    .bind(format!("sch-{}", sm_sched.simple()))
+    .bind(format!("ong-{}", sm_ongoing.simple()))
+    .bind(format!("end-{}", sm_ended.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance" (
+               "_id", "projectId", "title", "slug", "startsAt", "endsAt",
+               "currentScheduledMaintenanceStateId", "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, 'MM Maintenance', $3, NOW(), NOW() + INTERVAL '1 hour', $4, NOW(), NOW(), 1)"#,
+    )
+    .bind(sm_id)
+    .bind(project_id)
+    .bind(format!("mm-sm-{}", sm_id.simple()))
+    .bind(sm_sched)
+    .execute(&pool)
+    .await?;
+
+    let signed_maint_ctx = sign_mattermost_action_context(
+        &state.config.token_signing_key,
+        &MattermostSignedActions {
+            team_id: mm_team.to_owned(),
+            channel_id: Some(mm_channel.to_owned()),
+            actions: vec![MattermostAction {
+                action_id: "MarkScheduledMaintenanceAsOngoing".to_owned(),
+                value: sm_id.to_string(),
+            }],
+        },
+    )
+    .into_iter()
+    .next()
+    .ok_or("signed maint ctx")?;
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/mattermost/interactive",
+        &[],
+        Some(json!({
+            "team_id": mm_team,
+            "channel_id": mm_channel,
+            "user_id": mm_user,
+            "context": signed_maint_ctx
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "mm maint: {j}");
+    assert_eq!(
+        j["ephemeral_text"],
+        json!("Scheduled maintenance marked as Ongoing.")
+    );
+    let sm_tl_state: Uuid = sqlx::query_scalar(
+        r#"SELECT "scheduledMaintenanceStateId"
+           FROM "ScheduledMaintenanceStateTimeline"
+           WHERE "scheduledMaintenanceId" = $1
+           ORDER BY "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(sm_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(sm_tl_state, sm_ongoing);
+
+    // Public note approval in Mattermost (`ApprovePublicNote`).
+    let inc_state = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    let inc_id = Uuid::new_v4();
+    let step_id = Uuid::new_v4();
+    let note_id = Uuid::new_v4();
+    let submitted_at = "2026-12-23T02:00:00.000Z";
+    let note_text = "Mattermost public note approval text.";
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Investigating', $3, '#f59e0b', 1, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(inc_state)
+    .bind(project_id)
+    .bind(format!("is-{}", inc_state.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Critical', $3, '#ef4444', 1, NOW(), NOW(), 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .bind(format!("isev-{}", inc_sev.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'MM Incident', $3, $4, $5, NOW(), NOW(), 1)"#,
+    )
+    .bind(inc_id)
+    .bind(project_id)
+    .bind(format!("mm-inc-{}", inc_id.simple()))
+    .bind(inc_state)
+    .bind(inc_sev)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "PublicNoteApprovalStep" ("_id", "projectId", "eventType", "name", "order", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Incident', 'Comms', 1, NOW(), NOW(), 1)"#,
+    )
+    .bind(step_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "PublicNoteApprovalStepUser" ("publicNoteApprovalStepId", "userId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(step_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentPublicNote" (
+               "_id", "projectId", "incidentId", "note", "postedAt", "isPublished",
+               "approvalStatus", "approval", "createdByUserId", "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, $3, $4, NOW(), FALSE, 'WaitingForApproval', $5, $6, NOW(), NOW(), 1)"#,
+    )
+    .bind(note_id)
+    .bind(project_id)
+    .bind(inc_id)
+    .bind(note_text)
+    .bind(json!({
+        "submittedAt": submitted_at,
+        "submittedByUserId": author_id.to_string(),
+        "isEdit": false,
+        "approvals": []
+    }))
+    .bind(author_id)
+    .execute(&pool)
+    .await?;
+
+    let signed_pna = ou_notifications::public_note_approval::encode_public_note_approval_value(
+        &ou_notifications::public_note_approval::PublicNoteApprovalValue {
+            kind: ou_notifications::public_note_approval::PublicNoteKind::Incident,
+            project_id,
+            record_id: inc_id,
+            note_id,
+            submitted_at: submitted_at.to_owned(),
+            step_id: step_id.to_string(),
+            is_final: true,
+            is_edit: false,
+            text_digest: ou_notifications::public_note_approval::public_note_text_digest(note_text),
+        },
+        &state.config.token_signing_key,
+    );
+
+    // Pressing ViewRejectPublicNote opens the Mattermost rejection dialog.
+    let signed_reject_ctx = sign_mattermost_action_context(
+        &state.config.token_signing_key,
+        &MattermostSignedActions {
+            team_id: mm_team.to_owned(),
+            channel_id: Some(mm_channel.to_owned()),
+            actions: vec![MattermostAction {
+                action_id: ou_notifications::public_note_approval::VIEW_REJECT_PUBLIC_NOTE
+                    .to_owned(),
+                value: signed_pna.clone(),
+            }],
+        },
+    )
+    .into_iter()
+    .next()
+    .ok_or("signed reject ctx")?;
+    let (st, _, _) = call_route(
+        &app,
+        Method::POST,
+        "/api/mattermost/interactive",
+        &[],
+        Some(json!({
+            "team_id": mm_team,
+            "channel_id": mm_channel,
+            "user_id": mm_user,
+            "trigger_id": "trig-mm-1",
+            "context": signed_reject_ctx
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dialog_calls.lock().len(), 1);
+
+    // Pressing ApprovePublicNote approves & publishes the note!
+    let signed_approve_ctx = sign_mattermost_action_context(
+        &state.config.token_signing_key,
+        &MattermostSignedActions {
+            team_id: mm_team.to_owned(),
+            channel_id: Some(mm_channel.to_owned()),
+            actions: vec![MattermostAction {
+                action_id: ou_notifications::public_note_approval::APPROVE_PUBLIC_NOTE.to_owned(),
+                value: signed_pna,
+            }],
+        },
+    )
+    .into_iter()
+    .next()
+    .ok_or("signed approve ctx")?;
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/mattermost/interactive",
+        &[],
+        Some(json!({
+            "team_id": mm_team,
+            "channel_id": mm_channel,
+            "user_id": mm_user,
+            "context": signed_approve_ctx
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "mm approve: {j}");
+    let (approval_status, is_published): (String, bool) = sqlx::query_as(
+        r#"SELECT "approvalStatus", "isPublished" FROM "IncidentPublicNote" WHERE "_id" = $1"#,
+    )
+    .bind(note_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(approval_status, "Approved");
+    assert!(is_published);
     Ok(())
 }

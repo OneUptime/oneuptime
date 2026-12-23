@@ -2159,7 +2159,7 @@ async fn r2_t3_13_workspaces_matrix_appservice_auth_mattermost_encoding_and_db_e
     assert_eq!(txn_missing.status, StatusCode::UNAUTHORIZED);
     assert_eq!(txn_missing.json()?["errcode"], json!("M_MISSING_TOKEN"));
 
-    // Wrong token -> 403 M_FORBIDDEN.
+    // Wrong token -> 401 M_UNKNOWN_TOKEN (A4-T3-18).
     let txn_wrong = send_json(
         &router,
         Method::PUT,
@@ -2168,8 +2168,8 @@ async fn r2_t3_13_workspaces_matrix_appservice_auth_mattermost_encoding_and_db_e
         &json!({ "events": [] }),
     )
     .await?;
-    assert_eq!(txn_wrong.status, StatusCode::FORBIDDEN);
-    assert_eq!(txn_wrong.json()?["errcode"], json!("M_FORBIDDEN"));
+    assert_eq!(txn_wrong.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(txn_wrong.json()?["errcode"], json!("M_UNKNOWN_TOKEN"));
 
     // Valid Bearer token -> 200 OK counting only valid non-bot room events; replay -> duplicate=true!
     let txn_payload = json!({

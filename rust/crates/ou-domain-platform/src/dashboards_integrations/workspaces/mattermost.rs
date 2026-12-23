@@ -19,8 +19,16 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_crypto::encrypt as encrypt_secret;
-use ou_notifications::chat_members::{member_for_record, ChatRecordKind, ChatWorkspace};
+use ou_notifications::chat_members::{
+    member_for_record, member_in_project, ChatRecordKind, ChatWorkspace,
+};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
+use ou_notifications::public_note_approval::{
+    decide_public_note_approval, is_public_note_approval_action, read_public_note_approval_value,
+    validate_reject_reason, PublicNoteDecision, APPROVE_PUBLIC_NOTE,
+    PUBLIC_NOTE_REJECT_REASON_FIELD, SUBMIT_REJECT_PUBLIC_NOTE,
+    UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE, VIEW_REJECT_PUBLIC_NOTE,
+};
 use ou_notifications::router::{
     add_chat_record_note, assert_may_add_chat_record_note, execute_chat_record_move,
     is_chat_record_move_action,
@@ -1092,11 +1100,11 @@ fn mattermost_action_record_kind(action_id: &str) -> Option<(ChatRecordKind, &'s
             "acknowledge this alert episode",
         ),
         "ResolveAlertEpisode" => (ChatRecordKind::AlertEpisode, "resolve this alert episode"),
-        "MarkAsOngoing" => (
+        "MarkAsOngoing" | "MarkScheduledMaintenanceAsOngoing" => (
             ChatRecordKind::ScheduledMaintenance,
             "mark this scheduled maintenance event as ongoing",
         ),
-        "MarkAsComplete" => (
+        "MarkAsComplete" | "MarkScheduledMaintenanceAsComplete" => (
             ChatRecordKind::ScheduledMaintenance,
             "mark this scheduled maintenance event as complete",
         ),
@@ -1143,6 +1151,135 @@ pub(in super::super) async fn mattermost_interactive(
     let Some(pool) = state.store.pg_pool() else {
         return MATTERMOST_PRESS.unavailable_response();
     };
+    let mm_user_id = payload
+        .get("user_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let workspace = ChatWorkspace::Mattermost(&press.team_id);
+
+    // Public note approval buttons (`ApprovePublicNote` / `ViewRejectPublicNote`, `A4-T3-17`).
+    if is_public_note_approval_action(&press.action_id) {
+        let Some(parsed) =
+            read_public_note_approval_value(&press.value, &state.config.token_signing_key)
+        else {
+            return Json(json!({ "ephemeral_text": UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE }))
+                .into_response();
+        };
+        let member = match member_in_project(
+            pool,
+            state.auth_resolver.as_deref(),
+            workspace,
+            parsed.project_id,
+            mm_user_id,
+        )
+        .await
+        {
+            Ok(member) => member,
+            Err(refusal) => {
+                return Json(json!({ "ephemeral_text": refusal.text(workspace) })).into_response();
+            }
+        };
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        if press.action_id == APPROVE_PUBLIC_NOTE {
+            let answer = match decide_public_note_approval(
+                pool,
+                service.as_ref(),
+                &member,
+                &parsed,
+                PublicNoteDecision::Approve,
+            )
+            .await
+            {
+                Ok(out) => out.message,
+                Err(refusal) => refusal.text(workspace),
+            };
+            return Json(json!({ "ephemeral_text": answer })).into_response();
+        }
+        if press.action_id == VIEW_REJECT_PUBLIC_NOTE {
+            let Some(trigger_id) = payload
+                .get("trigger_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return Json(json!({
+                    "ephemeral_text": "Mattermost did not include a trigger ID to open the rejection form."
+                }))
+                .into_response();
+            };
+            let row: Option<(String, Value)> = sqlx::query_as(
+                r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
+                   FROM "WorkspaceProjectAuthToken"
+                   WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
+                   ORDER BY "updatedAt" DESC LIMIT 1"#,
+            )
+            .bind(member.project_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            let Some((server_url, access_token, _, _)) =
+                row.and_then(|(tok, misc)| parse_mattermost_connection(&state, &tok, &misc))
+            else {
+                return Json(json!({ "ephemeral_text": MATTERMOST_NOT_CONNECTED_MESSAGE }))
+                    .into_response();
+            };
+            let Ok(dialog_state) = encode_mattermost_dialog_state(
+                &state.config.token_signing_key,
+                &MattermostPressedAction {
+                    team_id: press.team_id,
+                    channel_id: press.channel_id,
+                    action_id: SUBMIT_REJECT_PUBLIC_NOTE.to_owned(),
+                    value: press.value,
+                },
+            ) else {
+                return MATTERMOST_PRESS.unavailable_response();
+            };
+            let dialog_url = format!("{}/api/mattermost/dialog", platform_origin(&state));
+            let open_body = json!({
+                "trigger_id": trigger_id,
+                "url": dialog_url,
+                "dialog": {
+                    "callback_id": SUBMIT_REJECT_PUBLIC_NOTE,
+                    "title": "Reject Public Note",
+                    "elements": [{
+                        "display_name": "Reason for rejection",
+                        "name": PUBLIC_NOTE_REJECT_REASON_FIELD,
+                        "type": "textarea",
+                        "max_length": 1_000,
+                        "placeholder": "Explain what needs to change before this note can be published."
+                    }],
+                    "submit_label": "Reject Note",
+                    "notify_on_cancel": false,
+                    "state": dialog_state,
+                }
+            })
+            .to_string();
+            let policy = webhook_ssrf_policy_from_process_env();
+            return match pinned_json_call(
+                &policy,
+                Method::POST,
+                &format!("{server_url}/api/v4/actions/dialogs/open"),
+                Some(&access_token),
+                Some("application/json"),
+                Some(Bytes::from(open_body)),
+            )
+            .await
+            {
+                Ok((st, _)) if st.is_success() => Json(json!({})).into_response(),
+                Ok((st, _)) => Json(json!({
+                    "ephemeral_text": format!("Could not open rejection form in Mattermost (HTTP {st}).")
+                }))
+                .into_response(),
+                Err(err) => Json(json!({ "ephemeral_text": err })).into_response(),
+            };
+        }
+    }
+
     let Some((kind, action_label)) = mattermost_action_record_kind(&press.action_id) else {
         return Json(json!({ "ephemeral_text": MATTERMOST_UNSUPPORTED_PRESS_MESSAGE }))
             .into_response();
@@ -1150,12 +1287,6 @@ pub(in super::super) async fn mattermost_interactive(
     let Ok(record_id) = Uuid::try_parse(press.value.trim()) else {
         return Json(json!({ "ephemeral_text": "Invalid record ID." })).into_response();
     };
-    let mm_user_id = payload
-        .get("user_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let workspace = ChatWorkspace::Mattermost(&press.team_id);
     let member = match member_for_record(
         pool,
         state.auth_resolver.as_deref(),
@@ -1327,6 +1458,61 @@ pub(in super::super) async fn mattermost_dialog(
     let Some(pool) = state.store.pg_pool() else {
         return MATTERMOST_DIALOG.unavailable_response();
     };
+    if press.action_id == SUBMIT_REJECT_PUBLIC_NOTE {
+        let raw_reason = payload
+            .get("submission")
+            .and_then(|s| s.get(PUBLIC_NOTE_REJECT_REASON_FIELD))
+            .and_then(Value::as_str);
+        let reason = match validate_reject_reason(raw_reason) {
+            Ok(r) => r,
+            Err(err) => {
+                return Json(json!({ "errors": { PUBLIC_NOTE_REJECT_REASON_FIELD: err } }))
+                    .into_response();
+            }
+        };
+        let Some(parsed) =
+            read_public_note_approval_value(&press.value, &state.config.token_signing_key)
+        else {
+            return Json(json!({ "error": UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE }))
+                .into_response();
+        };
+        let mm_user_id = payload
+            .get("user_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let workspace = ChatWorkspace::Mattermost(&press.team_id);
+        let member = match member_in_project(
+            pool,
+            state.auth_resolver.as_deref(),
+            workspace,
+            parsed.project_id,
+            mm_user_id,
+        )
+        .await
+        {
+            Ok(member) => member,
+            Err(refusal) => {
+                return Json(json!({ "error": refusal.text(workspace) })).into_response();
+            }
+        };
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        return match decide_public_note_approval(
+            pool,
+            service.as_ref(),
+            &member,
+            &parsed,
+            PublicNoteDecision::Reject { reason: &reason },
+        )
+        .await
+        {
+            Ok(_) => Json(json!({})).into_response(),
+            Err(refusal) => Json(json!({ "error": refusal.text(workspace) })).into_response(),
+        };
+    }
     let (kind, action_label) = match press.action_id.as_str() {
         "SubmitIncidentNote" => (ChatRecordKind::Incident, "add a note to this incident"),
         "SubmitAlertNote" => (ChatRecordKind::Alert, "add a private note to this alert"),
