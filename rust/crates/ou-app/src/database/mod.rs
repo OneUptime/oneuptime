@@ -23,8 +23,10 @@
 //! ([`replica_router`]), in Valkey when there is one, so that the writes of
 //! every process count. Every other read goes to the primary.
 
+mod analytics_sink;
 mod hooks;
 
+pub use analytics_sink::LiveMeasurementAndAnalyticsSink;
 pub use hooks::*;
 
 use std::collections::HashSet;
@@ -63,6 +65,7 @@ use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};
+use ou_domain_incidents::hooks::{FormFollowUpStateChangeRelay, MeasurementAndAnalyticsSink};
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
 };
@@ -467,6 +470,35 @@ pub(super) struct HookRelays {
     pub(super) oneuptime_hosts: (String, String),
     /// Public & team message rate limits for `TeamMember` invitations.
     pub(super) message_limits: Option<Arc<MessageLimits>>,
+    /// Live measurement recomputation & ClickHouse analytics metric sink (`A4-T2-04`).
+    pub(super) analytics_sink: Option<Arc<dyn MeasurementAndAnalyticsSink>>,
+    /// Relay notifying public form followers when an incident, alert, or scheduled maintenance
+    /// moves to a new current state (`A4-T3-02`).
+    pub(super) form_follow_up_state_changes: FormFollowUpStateChangeRelay,
+}
+
+fn build_hook_relays(env: &EnvSource, datastores: &Datastores) -> HookRelays {
+    let message_limits = Arc::new(MessageLimits::new(
+        Arc::new(CacheRateLimitStore::new(datastores.app_cache())),
+        MessageLimitConfig::from_env(env),
+        ClientIpResolver::from_env(env),
+    ));
+    let analytics_sink: Arc<dyn MeasurementAndAnalyticsSink> =
+        Arc::new(LiveMeasurementAndAnalyticsSink::new(
+            datastores.postgres.clone(),
+            Some(datastores.clickhouse.clone()),
+        ));
+    HookRelays {
+        ip_whitelist: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
+        oneuptime_hosts: (
+            env.get_non_empty("HOST").unwrap_or_default(),
+            env.get_non_empty("STATUS_PAGE_CNAME_RECORD")
+                .unwrap_or_default(),
+        ),
+        message_limits: Some(message_limits),
+        analytics_sink: Some(analytics_sink),
+        ..HookRelays::default()
+    }
 }
 
 /// Reads the live collaborative postmortem Yjs state (base state + un-settled
@@ -519,7 +551,11 @@ pub(super) fn register_model_hooks_inner(
         .with_project_llm(relays.project_llm.clone())
         .with_schedule_change_teller(relays.schedule_change_teller.clone())
         .with_undelivered_levels(relays.undelivered_levels.clone())
-        .with_call_transcripts(relays.call_transcripts.clone());
+        .with_call_transcripts(relays.call_transcripts.clone())
+        .with_form_follow_up_state_changes(relays.form_follow_up_state_changes.clone());
+    if let Some(sink) = &relays.analytics_sink {
+        incidents = incidents.with_measurement_and_analytics_sink(Arc::clone(sink));
+    }
     if let Some(pool) = &deps.postgres {
         incidents = incidents
             .with_postgres(pool.clone())
@@ -910,21 +946,7 @@ impl AppDatabase {
         ));
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
-        let message_limits = Arc::new(MessageLimits::new(
-            Arc::new(CacheRateLimitStore::new(datastores.app_cache())),
-            MessageLimitConfig::from_env(env),
-            ClientIpResolver::from_env(env),
-        ));
-        let relays = HookRelays {
-            ip_whitelist: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
-            oneuptime_hosts: (
-                env.get_non_empty("HOST").unwrap_or_default(),
-                env.get_non_empty("STATUS_PAGE_CNAME_RECORD")
-                    .unwrap_or_default(),
-            ),
-            message_limits: Some(message_limits),
-            ..HookRelays::default()
-        };
+        let relays = build_hook_relays(env, datastores);
         let monitor_plans = MonitorPlanCheck::from_env(env, billing_enabled);
         register_model_hooks_inner(
             &mut hooks,
@@ -1350,6 +1372,13 @@ impl AppDatabase {
     /// confirmation or welcome, for the status page domain to fill.
     pub fn status_page_subscriber_messages(&self) -> StatusPageSubscriberMessagesRelay {
         self.status_page_subscriber_messages.clone()
+    }
+
+    /// Where incident, alert, and scheduled-maintenance state-timeline hooks find what notifies
+    /// followers of public form requests on a state move, for the platform domain to fill
+    /// (`A4-T3-02`).
+    pub fn form_follow_up_state_changes(&self) -> FormFollowUpStateChangeRelay {
+        self.relays.form_follow_up_state_changes.clone()
     }
 }
 

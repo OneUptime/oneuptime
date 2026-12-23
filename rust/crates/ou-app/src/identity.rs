@@ -24,7 +24,8 @@ use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::{AccountCreatedObserver, PgIdentityStore};
 use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
 use ou_auth::router::{
-    build_identity_router, CreatedUserEvent, IdentityAppState, UserCreatedObserver,
+    build_identity_router, CreatedUserEvent, IdentityAppState, SsoInviteMessageSource,
+    UserCreatedObserver,
 };
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_auth::store::UserRecord;
@@ -32,6 +33,7 @@ use ou_auth::two_factor_wrong_codes::{TwoFactorWrongCodes, WrongCodeCache};
 use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, AuthError, HttpProtocol};
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
+use ou_db_pg::enterprise_features::{help_and_support_is_active, EnterpriseFeatures};
 use ou_db_pg::DbError;
 use ou_domain_core::saas_analytics::{AttributionRow, SaasAnalytics};
 use ou_model_hooks::UserSeatLimitChecker;
@@ -46,7 +48,7 @@ use sqlx::PgPool;
 
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 
-use crate::enterprise::{self, EnterpriseContext};
+use crate::enterprise::{self, EnterpriseContext, EnterpriseModule};
 use crate::features::Context;
 use crate::keys::encryption_secret;
 use crate::licensing::{EnterpriseLicensing, LicensingRelay};
@@ -235,6 +237,13 @@ where
     if let Some(licensing) = licensing {
         state = state.with_seat_limit_checker(Arc::new(EnterpriseSeatLimitAdapter(licensing)));
     }
+    if let Some(module) = context.edition.module() {
+        state =
+            state.with_sso_invite_message_source(Arc::new(EnterpriseSsoInviteMessageSource::new(
+                Arc::clone(module),
+                context.database.enterprise_features(),
+            )));
+    }
     let operator_slack = OperatorSlackWebhooks::from_lookup(|name| env.get_non_empty(name));
     if operator_slack.on_created_user.is_some() {
         state = state.with_user_created_observer(Arc::new(OperatorSlackUserObserver {
@@ -393,14 +402,126 @@ impl SeatLimitChecker for LicensingRelaySeatLimitChecker {
     }
 }
 
+/// Bridges Enterprise `HelpAndSupport` settings into `ou-auth`'s [`SsoInviteMessageSource`]
+/// so Global SAML/OIDC refusal screens display the server's configured custom `inviteMessage`
+/// when `HelpAndSupport` is active (`#10865`, `A4-T1-10`).
+#[derive(Debug, Clone)]
+pub struct EnterpriseSsoInviteMessageSource {
+    module: Arc<dyn EnterpriseModule>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
+}
+
+impl EnterpriseSsoInviteMessageSource {
+    /// Creates a new custom SSO invite message source backed by `module` and `enterprise_features`.
+    pub fn new(
+        module: Arc<dyn EnterpriseModule>,
+        enterprise_features: Arc<dyn EnterpriseFeatures>,
+    ) -> Self {
+        Self {
+            module,
+            enterprise_features,
+        }
+    }
+}
+
+#[async_trait]
+impl SsoInviteMessageSource for EnterpriseSsoInviteMessageSource {
+    async fn custom_invite_message(&self) -> Option<String> {
+        if !help_and_support_is_active(self.enterprise_features.as_ref()) {
+            return None;
+        }
+        let settings = match self.module.help_and_support_settings().await {
+            Ok(Some(settings)) => settings,
+            Ok(None) => return None,
+            Err(err) => {
+                tracing::debug!(
+                    error = %err,
+                    "Enterprise help_and_support_settings unavailable for SSO invite refusal screen"
+                );
+                return None;
+            }
+        };
+        let entry = settings.get("inviteMessage")?.as_object()?;
+        if entry.get("choice").and_then(serde_json::Value::as_str) != Some("text") {
+            return None;
+        }
+        entry
+            .get("value")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .filter(|s| !s.trim().is_empty())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::enterprise::EnterpriseError;
     use ou_auth::attribution::{SignUpAttribution, UtmAttribution};
     use ou_config::EnvSource;
+    use ou_db_pg::enterprise_features::CommunityEditionFeatures;
+    use serde_json::{json, Value};
     use sqlx::postgres::PgPoolOptions;
     use std::time::Duration;
     use uuid::Uuid;
+
+    #[derive(Debug)]
+    struct StubHelpModule(Result<Option<Value>, String>);
+
+    #[async_trait]
+    impl EnterpriseModule for StubHelpModule {
+        fn name(&self) -> &str {
+            "stub-enterprise"
+        }
+
+        fn version(&self) -> &str {
+            "0.0.0"
+        }
+
+        async fn help_and_support_settings(&self) -> Result<Option<Value>, EnterpriseError> {
+            self.0.clone().map_err(EnterpriseError)
+        }
+    }
+
+    #[derive(Debug)]
+    struct AllFeaturesActive;
+
+    impl EnterpriseFeatures for AllFeaturesActive {
+        fn is_feature_active(&self, _feature_id: &str) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn enterprise_sso_invite_message_source_respects_feature_gate_and_choice() {
+        let active: Arc<dyn EnterpriseFeatures> = Arc::new(AllFeaturesActive);
+        let ce: Arc<dyn EnterpriseFeatures> = Arc::new(CommunityEditionFeatures);
+
+        let text_module: Arc<dyn EnterpriseModule> = Arc::new(StubHelpModule(Ok(Some(json!({
+            "inviteMessage": { "choice": "text", "value": "Ask IT at help@acme.test" }
+        })))));
+        let src_active =
+            EnterpriseSsoInviteMessageSource::new(Arc::clone(&text_module), Arc::clone(&active));
+        assert_eq!(
+            src_active.custom_invite_message().await.as_deref(),
+            Some("Ask IT at help@acme.test")
+        );
+
+        let src_ce = EnterpriseSsoInviteMessageSource::new(text_module, ce);
+        assert_eq!(src_ce.custom_invite_message().await, None);
+
+        let default_module: Arc<dyn EnterpriseModule> = Arc::new(StubHelpModule(Ok(Some(json!({
+            "inviteMessage": { "choice": "default" }
+        })))));
+        let src_default =
+            EnterpriseSsoInviteMessageSource::new(default_module, Arc::clone(&active));
+        assert_eq!(src_default.custom_invite_message().await, None);
+
+        let err_module: Arc<dyn EnterpriseModule> =
+            Arc::new(StubHelpModule(Err("db offline".into())));
+        let src_err = EnterpriseSsoInviteMessageSource::new(err_module, active);
+        assert_eq!(src_err.custom_invite_message().await, None);
+    }
 
     #[tokio::test]
     async fn identity_observers_and_seat_limit_error_mapping_cover_paths(
