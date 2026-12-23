@@ -89,11 +89,13 @@ async fn monitors_mod_covers_device_ping_icmp_fallback_and_status_code_range_par
         "http://127.0.0.1:9".to_string(),
     );
     let cfg = ProbeConfig::from_env(&EnvSource::from_pairs(env_map), None)?;
-    let mut executor = MonitorExecutor::from_config(&cfg);
-    executor.ssrf_policy.allowlist = ["127.0.0.1/32", "::1/128", "localhost"]
-        .into_iter()
-        .filter_map(AllowlistEntry::parse)
-        .collect();
+    let mut executor = MonitorExecutor::from_config(&cfg).with_ssrf_policy(SsrfPolicy {
+        allowlist: ["127.0.0.1/32", "::1/128", "localhost"]
+            .into_iter()
+            .filter_map(AllowlistEntry::parse)
+            .collect(),
+        ..SsrfPolicy::default()
+    });
     executor.icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(tcp_port);
     executor.icmp.decide_at_start(&executor.online_check).await;
 
@@ -386,15 +388,14 @@ async fn monitors_b8_covers_dispatch_port_ping_localhost_and_ssrf_private_hints(
         "http://127.0.0.1:9".to_string(),
     );
     let cfg = ProbeConfig::from_env(&EnvSource::from_pairs(env_map), None)?;
-    let mut executor = MonitorExecutor::from_config(&cfg);
-    executor.ssrf_policy = SsrfPolicy {
+    let mut executor = MonitorExecutor::from_config(&cfg).with_ssrf_policy(SsrfPolicy {
         allow_private_networks: true,
         allowlist: ["127.0.0.1", "localhost"]
             .into_iter()
             .filter_map(AllowlistEntry::parse)
             .collect(),
         ..Default::default()
-    };
+    });
     executor.icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(tcp_port);
     executor.icmp.decide_at_start(&executor.online_check).await;
 
@@ -443,8 +444,7 @@ async fn monitors_b8_covers_dispatch_port_ping_localhost_and_ssrf_private_hints(
     let _ = reach.is_online;
 
     // 4. DNSSEC resolver error branches (invalid syntax, refused private IP:port, unresolvable hostname)
-    let mut strict_exec = MonitorExecutor::from_config(&cfg);
-    strict_exec.ssrf_policy = SsrfPolicy::default();
+    let strict_exec = MonitorExecutor::from_config(&cfg).with_ssrf_policy(SsrfPolicy::default());
     for resolvers in [
         json!(["!bad resolver!"]),
         json!(["10.0.0.5:53"]),
@@ -565,8 +565,7 @@ async fn global_probe_ssrf_and_dns_rebinding_matrix_blocks_all_14_probe_executio
         }
     });
 
-    let mut executor = MonitorExecutor::from_config(&cfg);
-    executor.ssrf_policy = SsrfPolicy::default();
+    let mut executor = MonitorExecutor::from_config(&cfg).with_ssrf_policy(SsrfPolicy::default());
     executor.retry_limit = 0;
     executor.browser_runner = BrowserRunnerClient::new(
         Some(BrowserRunnerEndpoint::Http(format!(
@@ -1082,15 +1081,19 @@ async fn ping_and_snmp_pin_validated_ips_even_when_private_networks_allowed() ->
         }
         Ok::<(), std::io::Error>(())
     });
-    let mut allow_loopback_exec =
-        MonitorExecutor::from_config(&cfg).with_host_resolver(FixedPrivateResolver {
+    let allow_loopback_exec = MonitorExecutor::from_config(&cfg)
+        .with_host_resolver(FixedPrivateResolver {
             ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
             calls: AtomicUsize::new(0),
+        })
+        .with_ssrf_policy(SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: ["127.0.0.1/32"]
+                .into_iter()
+                .filter_map(AllowlistEntry::parse)
+                .collect(),
+            ..SsrfPolicy::default()
         });
-    allow_loopback_exec.ssrf_policy.allowlist = ["127.0.0.1/32"]
-        .into_iter()
-        .filter_map(AllowlistEntry::parse)
-        .collect();
     let snmp_pinned = json!({
         "_id": "m-snmp-pinned-priv",
         "monitorType": "SNMP",
@@ -1141,16 +1144,17 @@ async fn ssl_dnssec_and_snmp_suppress_failures_when_probe_offline_but_report_ssr
     drop(closed_tcp);
 
     let offline = OnlineCheck::asking(Vec::new()).connecting(Vec::new());
-    let mut exec = MonitorExecutor::from_config(&cfg).with_online_check(offline);
+    let mut exec = MonitorExecutor::from_config(&cfg)
+        .with_online_check(offline)
+        .with_ssrf_policy(SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: ["127.0.0.1/32"]
+                .into_iter()
+                .filter_map(AllowlistEntry::parse)
+                .collect(),
+            ..SsrfPolicy::default()
+        });
     exec.retry_limit = 0;
-    exec.ssrf_policy = SsrfPolicy {
-        allow_private_networks: true,
-        allowlist: ["127.0.0.1/32"]
-            .into_iter()
-            .filter_map(AllowlistEntry::parse)
-            .collect(),
-        ..SsrfPolicy::default()
-    };
 
     // 1. SSL Certificate failure while offline -> suppressed (empty results).
     let ssl_mon = json!({
