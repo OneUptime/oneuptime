@@ -69,14 +69,21 @@ pub(super) async fn openstack_notice_preview(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let nid = parse_uuid(&notice_id, "Invalid noticeId.")?;
-    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    rbac::assert_caller_may_read_row(
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::OpenStack).await?;
+    check_dynamic_model_permission(
+        "OpenStackProjectNotice",
+        &props,
+        DatabaseRequestType::Update,
+    )?;
+    rbac::assert_caller_may_update_row(
         &state,
         "OpenStackProjectNotice",
         &nid,
         &project_id,
         &props,
         "OpenStack project notice not found.",
+        "You do not have permission to edit this OpenStack project notice.",
     )
     .await?;
 
