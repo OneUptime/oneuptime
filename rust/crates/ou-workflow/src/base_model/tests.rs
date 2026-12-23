@@ -121,11 +121,17 @@ async fn run_label(store: &dyn BaseModelStore, action: &str, args: Value) -> (Va
 /// The labels the store shows in the run's project and in the other.
 async fn rows(store: &dyn BaseModelStore) -> Result<Vec<Value>, WorkflowError> {
     let mut rows = store
-        .find_many("Label", &principal(PROJECT), &Map::new(), usize::MAX)
+        .find_many("Label", &principal(PROJECT), &Map::new(), None, usize::MAX)
         .await?;
     rows.extend(
         store
-            .find_many("Label", &principal(OTHER_PROJECT), &Map::new(), usize::MAX)
+            .find_many(
+                "Label",
+                &principal(OTHER_PROJECT),
+                &Map::new(),
+                None,
+                usize::MAX,
+            )
             .await?,
     );
     Ok(rows)
@@ -159,6 +165,7 @@ impl BaseModelStore for BrokenStore {
         _: &str,
         _: &RunPrincipal,
         _: &Map<String, Value>,
+        _: Option<&Map<String, Value>>,
         _: usize,
     ) -> Result<Vec<Value>, WorkflowError> {
         Err(broken())
@@ -590,7 +597,7 @@ async fn create_takes_its_error_output_when_the_store_refuses_a_private_record(
     assert_eq!(outcome, error_port(&refusal));
     assert_eq!(logs, failed_log(&refusal));
     let incidents = store
-        .find_many("Incident", &principal(PROJECT), &Map::new(), 10)
+        .find_many("Incident", &principal(PROJECT), &Map::new(), None, 10)
         .await?;
     assert_eq!(
         incidents,
@@ -1606,36 +1613,36 @@ async fn the_store_finds_a_project_s_records_that_are_not_private() -> Result<()
     let store = mixed_store();
     let name_a = object(json!({ "name": "a" }));
     let found = store
-        .find_many("Label", &principal(PROJECT), &name_a, 10)
+        .find_many("Label", &principal(PROJECT), &name_a, None, 10)
         .await?;
     assert_eq!(found, [label(1, "a"), label(3, "a")]);
     assert_eq!(
         ids(&store
-            .find_many("Label", &principal(PROJECT), &name_a, 1)
+            .find_many("Label", &principal(PROJECT), &name_a, None, 1)
             .await?),
         [json!(uid(1))]
     );
     let by_alias = object(json!({ "id": uid(2) }));
     assert_eq!(
         ids(&store
-            .find_many("Label", &principal(PROJECT), &by_alias, 10)
+            .find_many("Label", &principal(PROJECT), &by_alias, None, 10)
             .await?),
         [json!(uid(2))]
     );
     let nothing = object(json!({ "color": "red" }));
     assert!(store
-        .find_many("Label", &principal(PROJECT), &nothing, 10)
+        .find_many("Label", &principal(PROJECT), &nothing, None, 10)
         .await?
         .is_empty());
     assert_eq!(
         ids(&store
-            .find_many("Monitor", &principal(PROJECT), &name_a, 10)
+            .find_many("Monitor", &principal(PROJECT), &name_a, None, 10)
             .await?),
         [json!(uid(7))]
     );
     assert_eq!(
         ids(&store
-            .find_many("Label", &principal(OTHER_PROJECT), &Map::new(), 10)
+            .find_many("Label", &principal(OTHER_PROJECT), &Map::new(), None, 10)
             .await?),
         [json!(uid(4))]
     );
@@ -1727,7 +1734,7 @@ async fn the_store_updates_a_project_s_records_but_not_their_id_or_project(
         [first, label(2, "b"), third, label(6, "c"), other]
     );
     let monitors = store
-        .find_many("Monitor", &principal(PROJECT), &Map::new(), 10)
+        .find_many("Monitor", &principal(PROJECT), &Map::new(), None, 10)
         .await?;
     assert_eq!(
         monitors,
@@ -1753,7 +1760,7 @@ async fn the_store_deletes_a_project_s_records_that_are_not_private() -> Result<
         3
     );
     assert!(store
-        .find_many("Label", &principal(PROJECT), &Map::new(), 10)
+        .find_many("Label", &principal(PROJECT), &Map::new(), None, 10)
         .await?
         .is_empty());
     assert_eq!(
@@ -1767,7 +1774,7 @@ async fn the_store_deletes_a_project_s_records_that_are_not_private() -> Result<
     assert_eq!(rows(&store).await?.len(), 1);
     assert_eq!(
         store
-            .find_many("Monitor", &principal(PROJECT), &Map::new(), 10)
+            .find_many("Monitor", &principal(PROJECT), &Map::new(), None, 10)
             .await?
             .len(),
         1

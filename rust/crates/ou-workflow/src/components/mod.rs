@@ -371,12 +371,15 @@ pub trait BaseModelStore: Send + Sync + Debug {
     ) -> Result<Value, WorkflowError>;
 
     /// Finds records in `table_name` matching `query` in the run's project, as the run's
-    /// caller (excluding private records).
+    /// caller (excluding private records). When `select` is `Some`, loads the requested
+    /// scalar columns and relation sub-selects (`m2o`/`m2m`) subject to per-column RBAC;
+    /// when `None`, loads all readable scalar columns.
     async fn find_many(
         &self,
         table_name: &str,
         principal: &RunPrincipal,
         query: &Map<String, Value>,
+        select: Option<&Map<String, Value>>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError>;
 
@@ -437,7 +440,7 @@ pub trait BaseModelStore: Send + Sync + Debug {
         } = req;
         let fetch_limit = skip.saturating_add(limit);
         let found = self
-            .find_many(table_name, principal, query, fetch_limit)
+            .find_many(table_name, principal, query, None, fetch_limit)
             .await?;
         let mut updated = Vec::new();
         for rec in found.into_iter().skip(skip).take(limit) {

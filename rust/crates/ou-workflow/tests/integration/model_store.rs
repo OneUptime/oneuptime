@@ -177,17 +177,20 @@ async fn a_run_reads_what_its_caller_reaches() -> TestResult {
     seed_label(pool, project, "a").await?;
     seed_label(pool, project, "bb").await?;
     seed_label(pool, &other, "theirs").await?;
-    let labels = store.store.find_many("Label", run, &Map::new(), 10).await?;
+    let labels = store
+        .store
+        .find_many("Label", run, &Map::new(), None, 10)
+        .await?;
     assert_eq!(names(&labels, "name"), ["a", "bb"].map(String::from).into());
     assert!(labels.iter().all(|label| label.get("color").is_some()));
     let one = store
         .store
-        .find_many("Label", run, &query(json!({ "name": "a" })), 10)
+        .find_many("Label", run, &query(json!({ "name": "a" })), None, 10)
         .await?;
     assert_eq!(names(&one, "name"), ["a"].map(String::from).into());
     assert!(store
         .store
-        .find_many("Label", run, &Map::new(), 0)
+        .find_many("Label", run, &Map::new(), None, 0)
         .await?
         .is_empty());
 
@@ -196,7 +199,7 @@ async fn a_run_reads_what_its_caller_reaches() -> TestResult {
     let gone = seed_incident(pool, project, "gone", false, true).await?;
     let incidents = store
         .store
-        .find_many("Incident", run, &Map::new(), 10)
+        .find_many("Incident", run, &Map::new(), None, 10)
         .await?;
     assert_eq!(
         names(&incidents, "title"),
@@ -207,7 +210,7 @@ async fn a_run_reads_what_its_caller_reaches() -> TestResult {
     seed_note(pool, project, &gone, "on the deleted one").await?;
     let notes = store
         .store
-        .find_many("IncidentInternalNote", run, &Map::new(), 10)
+        .find_many("IncidentInternalNote", run, &Map::new(), None, 10)
         .await?;
     assert_eq!(
         names(&notes, "note"),
@@ -218,7 +221,7 @@ async fn a_run_reads_what_its_caller_reaches() -> TestResult {
     seed_note(pool, project, &secret, "newest, secret").await?;
     let first = store
         .store
-        .find_many("IncidentInternalNote", run, &Map::new(), 1)
+        .find_many("IncidentInternalNote", run, &Map::new(), None, 1)
         .await?;
     assert_eq!(
         names(&first, "note"),
@@ -439,7 +442,7 @@ async fn a_run_keeps_to_what_its_workflow_runs_as() -> TestResult {
     };
     let refused = store
         .store
-        .find_many("Label", &unchecked, &Map::new(), 1)
+        .find_many("Label", &unchecked, &Map::new(), None, 1)
         .await
         .err()
         .ok_or("refused")?;
@@ -461,7 +464,7 @@ async fn a_store_that_cannot_reach_its_database_says_so() -> TestResult {
     assert!(store.store.is_private_record("Incident", &incident).await);
     assert!(store
         .store
-        .find_many("IncidentInternalNote", &store.run, &Map::new(), 1)
+        .find_many("IncidentInternalNote", &store.run, &Map::new(), None, 1)
         .await
         .is_err());
     let note = query(json!({ "incidentId": incident, "note": "x" }));
@@ -1138,6 +1141,7 @@ impl BaseModelStore for CapturingModelStore {
         _table_name: &str,
         _principal: &RunPrincipal,
         _query: &Map<String, Value>,
+        _select: Option<&Map<String, Value>>,
         _limit: usize,
     ) -> Result<Vec<Value>, ou_workflow::WorkflowError> {
         Ok(Vec::new())
@@ -1229,6 +1233,335 @@ async fn workflow_engine_passes_plan_unpaid_and_run_as_audit_to_model_store() ->
             ..RunAsAudit::default()
         }
     );
+
+    Ok(())
+}
+
+/// Regression for A4-T6-02: BaseModel triggers (`on-create`), `find-one`/`find-many`, and
+/// `IncidentTemplate` application must load requested M2O & M2M relations from PostgreSQL
+/// through `PgService::find_by` while enforcing per-column RBAC on nested relation fields.
+#[tokio::test]
+async fn base_model_triggers_find_and_incident_template_load_relations_with_rbac() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let (pool, project) = (&store.pool, store.project.as_str());
+
+    // Seed IncidentState ("Investigating"), IncidentSeverity ("SEV-1"), Label ("Production"),
+    // and an Incident linked to all three.
+    let state_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"IncidentState\" (\"_id\", version, \"projectId\", name, slug, color, \"order\") \
+         VALUES ($1::uuid, 1, $2::uuid, 'Investigating', $3, '#ff0000', 1)",
+    )
+    .bind(&state_id)
+    .bind(project)
+    .bind(format!("investigating-{state_id}"))
+    .execute(pool)
+    .await?;
+
+    let sev_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"IncidentSeverity\" (\"_id\", version, \"projectId\", name, slug, color, \"order\") \
+         VALUES ($1::uuid, 1, $2::uuid, 'SEV-1', $3, '#ff0000', 1)",
+    )
+    .bind(&sev_id)
+    .bind(project)
+    .bind(format!("sev1-{sev_id}"))
+    .execute(pool)
+    .await?;
+
+    let label_id = seed_label(pool, project, "Production").await?;
+
+    let inc_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"Incident\" (\"_id\", version, \"projectId\", title, slug, \
+         \"currentIncidentStateId\", \"incidentSeverityId\", \"isPrivate\") \
+         VALUES ($1::uuid, 1, $2::uuid, 'API Down', $3, $4::uuid, $5::uuid, false)",
+    )
+    .bind(&inc_id)
+    .bind(project)
+    .bind(format!("api-down-{inc_id}"))
+    .bind(&state_id)
+    .bind(&sev_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO \"IncidentLabel\" (\"incidentId\", \"labelId\") VALUES ($1::uuid, $2::uuid)",
+    )
+    .bind(&inc_id)
+    .bind(&label_id)
+    .execute(pool)
+    .await?;
+
+    // Build WorkflowEngine wired to real PgBaseModelStore.
+    let wf_store = Arc::new(ou_workflow::InMemoryWorkflowStore::default());
+    let mut engine = WorkflowEngine::in_memory(
+        Arc::clone(&wf_store) as Arc<dyn WorkflowStore>,
+        Arc::new(InMemoryWorkflowQueue::default()) as Arc<dyn WorkflowQueue>,
+    );
+    engine.model_store = Arc::new(store.store.clone()) as Arc<dyn BaseModelStore>;
+
+    // 1. Trigger `incident-on-create` with M2O + M2M select populates nested relation fields!
+    let trig_wf_id = Uuid::new_v4().to_string();
+    wf_store.upsert_workflow(WorkflowDefinition {
+        id: trig_wf_id.clone(),
+        project_id: project.to_string(),
+        name: "Trigger Relations".to_string(),
+        is_enabled: true,
+        is_archived: false,
+        trigger_id: Some("incident-on-create".to_string()),
+        trigger_arguments: Map::new(),
+        webhook_secret_key: None,
+        webhook_signing_secret: None,
+        incoming_email_secret_key: None,
+        run_as: WorkflowRunAs::Default,
+        graph: WorkflowGraph {
+            nodes: vec![
+                WorkflowNode {
+                    id: "t1".to_string(),
+                    component_id: "incident-on-create".to_string(),
+                    is_trigger: true,
+                    arguments: Map::from_iter([(
+                        "select".to_string(),
+                        json!({
+                            "title": true,
+                            "incidentSeverity": { "name": true },
+                            "currentIncidentState": { "name": true },
+                            "labels": { "name": true }
+                        }),
+                    )]),
+                    title: None,
+                },
+                WorkflowNode {
+                    id: "f1".to_string(),
+                    component_id: "incident-find-one".to_string(),
+                    is_trigger: false,
+                    arguments: Map::from_iter([
+                        ("query".to_string(), json!({ "_id": inc_id })),
+                        (
+                            "select".to_string(),
+                            json!({
+                                "title": true,
+                                "incidentSeverity": { "name": true },
+                                "labels": { "name": true }
+                            }),
+                        ),
+                    ]),
+                    title: None,
+                },
+                WorkflowNode {
+                    id: "fm1".to_string(),
+                    component_id: "incident-find-many".to_string(),
+                    is_trigger: false,
+                    arguments: Map::from_iter([
+                        ("query".to_string(), json!({ "_id": inc_id })),
+                        (
+                            "select".to_string(),
+                            json!({
+                                "title": true,
+                                "currentIncidentState": { "name": true }
+                            }),
+                        ),
+                    ]),
+                    title: None,
+                },
+            ],
+            edges: vec![
+                WorkflowEdge {
+                    source_node_id: "t1".to_string(),
+                    source_port_id: "success".to_string(),
+                    target_node_id: "f1".to_string(),
+                },
+                WorkflowEdge {
+                    source_node_id: "f1".to_string(),
+                    source_port_id: "success".to_string(),
+                    target_node_id: "fm1".to_string(),
+                },
+            ],
+        },
+    });
+
+    let log = engine
+        .execute(ExecuteWorkflowRequest {
+            workflow_id: trig_wf_id,
+            workflow_log_id: None,
+            data: json!({ "_id": inc_id }),
+            is_test_run: false,
+            is_dry_run: false,
+            call_chain: Vec::new(),
+            run_only_component_id: None,
+            pinned_step_outputs: Default::default(),
+            resume_state: None,
+            started_by_user_id: None,
+            caller_run_as: None,
+            timeout_ms: None,
+            fail_on_unresolved_references: false,
+        })
+        .await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Success, "{}", log.logs);
+
+    let t1 = log
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "t1")
+        .ok_or("missing t1")?;
+    assert_eq!(t1.return_values["model"]["title"], json!("API Down"));
+    assert_eq!(
+        t1.return_values["model"]["incidentSeverity"]["name"],
+        json!("SEV-1")
+    );
+    assert_eq!(
+        t1.return_values["model"]["currentIncidentState"]["name"],
+        json!("Investigating")
+    );
+    assert_eq!(
+        t1.return_values["model"]["labels"][0]["name"],
+        json!("Production")
+    );
+
+    let f1 = log
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "f1")
+        .ok_or("missing f1")?;
+    assert_eq!(
+        f1.return_values["model"]["incidentSeverity"]["name"],
+        json!("SEV-1")
+    );
+    assert_eq!(
+        f1.return_values["model"]["labels"][0]["name"],
+        json!("Production")
+    );
+
+    let fm1 = log
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "fm1")
+        .ok_or("missing fm1")?;
+    assert_eq!(
+        fm1.return_values["models"][0]["currentIncidentState"]["name"],
+        json!("Investigating")
+    );
+
+    // 2. Per-column RBAC on nested relation fields: a CustomRole that can read Incident
+    //    but CANNOT read IncidentSeverity must be refused when selecting incidentSeverity.name!
+    let restricted = raised(
+        &store.run,
+        RunAsGrant {
+            run_as: RunAsKind::CustomRole,
+            custom_role_id: Some(Uuid::new_v4().to_string()),
+            custom_role_name: Some("IncidentOnly".to_string()),
+            role_permissions: vec![UserPermission {
+                permission: "ReadIncident".to_string(),
+                label_ids: Vec::new(),
+                is_block_permission: false,
+                scope: Some(PermissionScope::All),
+                team_id: None,
+                team_name: None,
+            }],
+            ..RunAsGrant::default()
+        },
+    );
+    let rel_select = query(json!({
+        "title": true,
+        "incidentSeverity": { "name": true }
+    }));
+    let denied = store
+        .store
+        .find_many("Incident", &restricted, &Map::new(), Some(&rel_select), 1)
+        .await;
+    assert!(
+        matches!(denied, Err(ou_workflow::WorkflowError::NotAuthorized(_))),
+        "expected NotAuthorized when nested relation lacks RBAC permission, got: {denied:?}"
+    );
+
+    // 3. IncidentTemplate M2M relations (`labels`) are hydrated when declaring an Incident
+    //    via `incident-create-one` with `incidentTemplateId`!
+    let tpl_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"IncidentTemplate\" (\"_id\", version, \"projectId\", \"templateName\", \
+         \"templateDescription\", title, description, slug, \"incidentSeverityId\", \"initialIncidentStateId\") \
+         VALUES ($1::uuid, 1, $2::uuid, 'API Outage', 'desc', 'From Template', 'tpl body', $3, $4::uuid, $5::uuid)",
+    )
+    .bind(&tpl_id)
+    .bind(project)
+    .bind(format!("tpl-{tpl_id}"))
+    .bind(&sev_id)
+    .bind(&state_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO \"IncidentTemplateLabel\" (\"incidentTemplateId\", \"labelId\") \
+         VALUES ($1::uuid, $2::uuid)",
+    )
+    .bind(&tpl_id)
+    .bind(&label_id)
+    .execute(pool)
+    .await?;
+
+    let tpl_wf_id = Uuid::new_v4().to_string();
+    wf_store.upsert_workflow(WorkflowDefinition {
+        id: tpl_wf_id.clone(),
+        project_id: project.to_string(),
+        name: "Create From Template".to_string(),
+        is_enabled: true,
+        is_archived: false,
+        trigger_id: Some("manual".to_string()),
+        trigger_arguments: Map::new(),
+        webhook_secret_key: None,
+        webhook_signing_secret: None,
+        incoming_email_secret_key: None,
+        run_as: WorkflowRunAs::Default,
+        graph: WorkflowGraph {
+            nodes: vec![
+                WorkflowNode {
+                    id: "m1".to_string(),
+                    component_id: "manual".to_string(),
+                    is_trigger: true,
+                    arguments: Map::new(),
+                    title: None,
+                },
+                WorkflowNode {
+                    id: "c1".to_string(),
+                    component_id: "incident-create-one".to_string(),
+                    is_trigger: false,
+                    arguments: Map::from_iter([(
+                        "incidentTemplateId".to_string(),
+                        json!(tpl_id),
+                    )]),
+                    title: None,
+                },
+            ],
+            edges: vec![WorkflowEdge {
+                source_node_id: "m1".to_string(),
+                source_port_id: "out".to_string(),
+                target_node_id: "c1".to_string(),
+            }],
+        },
+    });
+    let tpl_log = run_workflow_once(&engine, &tpl_wf_id).await?;
+    assert_eq!(
+        tpl_log.workflow_status,
+        WorkflowStatus::Success,
+        "{}",
+        tpl_log.logs
+    );
+    let c1 = tpl_log
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "c1")
+        .ok_or("missing c1")?;
+    let created_inc_id = c1.return_values["model"]["_id"]
+        .as_str()
+        .ok_or("missing created incident id")?;
+    let attached_labels: Vec<String> = sqlx::query_scalar(
+        "SELECT \"labelId\"::text FROM \"IncidentLabel\" WHERE \"incidentId\" = $1::uuid",
+    )
+    .bind(created_inc_id)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(attached_labels, vec![label_id]);
 
     Ok(())
 }

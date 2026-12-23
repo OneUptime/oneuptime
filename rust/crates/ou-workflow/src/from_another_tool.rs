@@ -429,7 +429,7 @@ pub(crate) async fn run_from_another_tool(
 
     let existing = match ctx
         .model_store
-        .find_many(kind.table_name(), ctx.principal, &lookup_query, 1)
+        .find_many(kind.table_name(), ctx.principal, &lookup_query, None, 1)
         .await
     {
         Ok(rows) => rows.into_iter().next(),
@@ -596,7 +596,7 @@ async fn open_record(
     )]);
     let mut severity_rows = ctx
         .model_store
-        .find_many(kind.severity_table(), ctx.principal, &proj_query, 100)
+        .find_many(kind.severity_table(), ctx.principal, &proj_query, None, 100)
         .await
         .unwrap_or_default();
     severity_rows.sort_by_key(|row| {
@@ -790,7 +790,7 @@ async fn move_record_state(
     )]);
     let mut states = ctx
         .model_store
-        .find_many(kind.state_table(), ctx.principal, &proj_query, 100)
+        .find_many(kind.state_table(), ctx.principal, &proj_query, None, 100)
         .await?;
     states.sort_by_key(|s| {
         s.get("order")

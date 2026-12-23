@@ -134,6 +134,7 @@ impl BaseModelStore for InMemoryBaseModelStore {
         table_name: &str,
         principal: &RunPrincipal,
         query: &Map<String, Value>,
+        _select: Option<&Map<String, Value>>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError> {
         let project_id = principal.project_id.as_str();

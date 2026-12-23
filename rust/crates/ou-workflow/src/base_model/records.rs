@@ -12,7 +12,7 @@ async fn page_ids(
     page: Page,
 ) -> Result<Vec<Value>, StepError> {
     let found = store
-        .find_many(table.name(), principal, query, page.end())
+        .find_many(table.name(), principal, query, None, page.end())
         .await
         .map_err(store_failed)?;
     Ok(found
@@ -36,13 +36,13 @@ pub(super) async fn find(
     let numbers = many.then(|| PageNumbers::read(args, logs));
     // Node reads the select's keys after Skip and Limit, and checks those
     // numbers last.
-    let select = normalize_keys(keys_of(select)?, table);
+    let select = normalize_keys(normalize_select_booleans(keys_of(select)?), table);
     let page = match numbers {
         Some(numbers) => numbers.page()?,
         None => Page::FIRST,
     };
     let found = store
-        .find_many(table.name(), principal, &query, page.end())
+        .find_many(table.name(), principal, &query, Some(&select), page.end())
         .await
         .map_err(store_failed)?;
     let mut models = found
@@ -70,13 +70,14 @@ const AFFECTED_RESOURCE_TABLES: [(&str, &str); 6] = [
 ];
 
 /// Incident template fields applied onto a new Incident when not explicitly set in `json`.
-const INCIDENT_TEMPLATE_SCALAR_FIELDS: [(&str, &str); 6] = [
+const INCIDENT_TEMPLATE_SCALAR_FIELDS: [(&str, &str); 7] = [
     ("title", "title"),
     ("description", "description"),
     ("incidentSeverityId", "incidentSeverityId"),
     ("initialIncidentStateId", "currentIncidentStateId"),
     ("changeMonitorStatusToId", "changeMonitorStatusToId"),
     ("isVisibleOnStatusPage", "isVisibleOnStatusPage"),
+    ("isScopedToStatusPages", "isScopedToStatusPages"),
 ];
 
 /// Incident template relation lists copied when absent in `json`.
@@ -207,8 +208,34 @@ async fn apply_incident_template(
             Value::String(principal.project_id.clone()),
         ),
     ]);
+    // Request both scalar fields and all M2M relation lists on `IncidentTemplate` so
+    // `PgBaseModelStore` hydrates monitors, hosts, services, on-call policies, labels,
+    // and status pages (matching `IncidentService.createFromTemplate`).
+    let mut tpl_select = Map::new();
+    tpl_select.insert("_id".to_string(), Value::Bool(true));
+    let tpl_table = Table::find("IncidentTemplate");
+    let has_field = |col: &str| tpl_table.is_none_or(|t| t.is_column(col));
+    for (src_col, _) in INCIDENT_TEMPLATE_SCALAR_FIELDS {
+        if has_field(src_col) {
+            tpl_select.insert(src_col.to_string(), Value::Bool(true));
+        }
+    }
+    if has_field("customFields") {
+        tpl_select.insert("customFields".to_string(), Value::Bool(true));
+    }
+    for list_col in INCIDENT_TEMPLATE_LIST_FIELDS {
+        if has_field(list_col) {
+            tpl_select.insert(list_col.to_string(), json!({ "_id": true }));
+        }
+    }
     let found = store
-        .find_many("IncidentTemplate", principal, &tpl_query, 1)
+        .find_many(
+            "IncidentTemplate",
+            principal,
+            &tpl_query,
+            Some(&tpl_select),
+            1,
+        )
         .await
         .map_err(store_failed)?;
     let Some(template) = found
@@ -263,7 +290,13 @@ async fn apply_incident_template(
         ),
     ]);
     let tpl_user_ids: Vec<String> = store
-        .find_many("IncidentTemplateOwnerUser", principal, &owner_query, 100)
+        .find_many(
+            "IncidentTemplateOwnerUser",
+            principal,
+            &owner_query,
+            None,
+            100,
+        )
         .await
         .unwrap_or_default()
         .into_iter()
@@ -274,7 +307,13 @@ async fn apply_incident_template(
         })
         .collect();
     let tpl_team_ids: Vec<String> = store
-        .find_many("IncidentTemplateOwnerTeam", principal, &owner_query, 100)
+        .find_many(
+            "IncidentTemplateOwnerTeam",
+            principal,
+            &owner_query,
+            None,
+            100,
+        )
         .await
         .unwrap_or_default()
         .into_iter()
@@ -329,7 +368,7 @@ pub(crate) async fn link_affected_resources_setting(
     let mut candidates_by_rel: Vec<(&str, Vec<(String, String)>)> = Vec::new();
     for (res_table, rel_col) in &linkable {
         if let Ok(rows) = store
-            .find_many(res_table, principal, &proj_query, 1_000)
+            .find_many(res_table, principal, &proj_query, None, 1_000)
             .await
         {
             let items: Vec<(String, String)> = rows
@@ -479,7 +518,7 @@ async fn read_owners_on_create(
             ),
         ]);
         let found_teams = store
-            .find_many("Team", principal, &team_query, MAX_OWNERS_ON_CREATE)
+            .find_many("Team", principal, &team_query, None, MAX_OWNERS_ON_CREATE)
             .await
             .unwrap_or_default();
         if found_teams.is_empty() {
@@ -492,6 +531,7 @@ async fn read_owners_on_create(
                         "projectId".to_string(),
                         Value::String(principal.project_id.clone()),
                     )]),
+                    None,
                     1,
                 )
                 .await

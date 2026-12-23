@@ -924,6 +924,7 @@ async fn update_merges_custom_fields_4469_and_create_one_supports_template_owner
             "Incident",
             &principal,
             &json_map(json!({ "_id": inc_id })),
+            None,
             1,
         )
         .await?;

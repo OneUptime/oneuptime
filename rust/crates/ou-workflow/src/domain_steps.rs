@@ -568,7 +568,7 @@ async fn run_page_with_model_store(
             q.insert("_id".to_string(), Value::String(incident_id.clone()));
             let found = ctx
                 .model_store
-                .find_many("Incident", ctx.principal, &q, 1)
+                .find_many("Incident", ctx.principal, &q, None, 1)
                 .await?;
             if found.is_empty() {
                 return Ok(OnCallPageResult {
@@ -592,7 +592,7 @@ async fn run_page_with_model_store(
             q.insert("_id".to_string(), Value::String(alert_id.clone()));
             let found = ctx
                 .model_store
-                .find_many("Alert", ctx.principal, &q, 1)
+                .find_many("Alert", ctx.principal, &q, None, 1)
                 .await?;
             if found.is_empty() {
                 return Ok(OnCallPageResult {
@@ -660,7 +660,7 @@ async fn run_page_with_model_store(
                 q.insert("teamId".to_string(), Value::String(team_id.clone()));
                 let members = ctx
                     .model_store
-                    .find_many("TeamMember", ctx.principal, &q, 1000)
+                    .find_many("TeamMember", ctx.principal, &q, None, 1000)
                     .await
                     .unwrap_or_default();
                 for m in members {
@@ -709,7 +709,13 @@ async fn run_page_with_model_store(
                 );
                 let layer_users = ctx
                     .model_store
-                    .find_many("OnCallDutyPolicyScheduleLayerUser", ctx.principal, &q, 100)
+                    .find_many(
+                        "OnCallDutyPolicyScheduleLayerUser",
+                        ctx.principal,
+                        &q,
+                        None,
+                        100,
+                    )
                     .await
                     .unwrap_or_default();
                 for lu in layer_users {
@@ -754,7 +760,7 @@ async fn run_page_with_model_store(
                 q.insert("_id".to_string(), Value::String(policy_id.clone()));
                 let found = ctx
                     .model_store
-                    .find_many("OnCallDutyPolicy", ctx.principal, &q, 1)
+                    .find_many("OnCallDutyPolicy", ctx.principal, &q, None, 1)
                     .await
                     .unwrap_or_default();
                 if found.is_empty() {
@@ -1129,7 +1135,7 @@ async fn start_runbook_with_model_store(
     q.insert("_id".to_string(), Value::String(req.runbook_id.clone()));
     let found = ctx
         .model_store
-        .find_many("Runbook", ctx.principal, &q, 1)
+        .find_many("Runbook", ctx.principal, &q, None, 1)
         .await?;
     let Some(runbook) = found.first() else {
         return Ok(RunbookStartResult {
@@ -1787,6 +1793,7 @@ mod tests {
                     .as_object()
                     .cloned()
                     .unwrap_or_default(),
+                None,
                 1,
             )
             .await

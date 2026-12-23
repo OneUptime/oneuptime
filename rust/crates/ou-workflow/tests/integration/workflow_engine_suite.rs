@@ -1689,6 +1689,7 @@ async fn empty_value_options_are_restricted_to_non_table_text_arguments() -> Tes
                 ..Default::default()
             },
             &Map::new(),
+            None,
             10,
         )
         .await?;
@@ -1925,6 +1926,7 @@ impl BaseModelStore for TimedOutDatabase {
         _: &str,
         _: &RunPrincipal,
         _: &Map<String, Value>,
+        _: Option<&Map<String, Value>>,
         _: usize,
     ) -> Result<Vec<Value>, WorkflowError> {
         Err(WorkflowError::Timeout(

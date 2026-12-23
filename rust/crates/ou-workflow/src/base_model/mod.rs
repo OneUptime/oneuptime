@@ -250,11 +250,19 @@ impl Table {
                     })
                 })
                 .map(|(key, value)| {
+                    let nested_select = select
+                        .and_then(|s| s.get(&key))
+                        .and_then(Value::as_object);
                     let value = match (self.relation(&key), value) {
                         (Some((related, true)), Value::Array(items)) if !items.is_empty() => items
                             .into_iter()
-                            .map(|item| related.model(item, None))
+                            .map(|item| related.model(item, nested_select))
                             .collect(),
+                        (Some((related, false)), Value::Object(obj))
+                            if nested_select.is_some() =>
+                        {
+                            related.model(Value::Object(obj), nested_select)
+                        }
                         (_, value) => value,
                     };
                     (key, value)
@@ -774,6 +782,23 @@ fn stop(
     err(message)
 }
 
+/// Converts string `"true"` / `"false"` values inside a workflow `select` object into
+/// booleans recursively so nested relation sub-selects work identically to top-level keys.
+fn normalize_select_booleans(select: Map<String, Value>) -> Map<String, Value> {
+    select
+        .into_iter()
+        .map(|(key, value)| {
+            let normalized = match value {
+                Value::String(ref s) if s == "true" => Value::Bool(true),
+                Value::String(ref s) if s == "false" => Value::Bool(false),
+                Value::Object(nested) => Value::Object(normalize_select_booleans(nested)),
+                other => other,
+            };
+            (key, normalized)
+        })
+        .collect()
+}
+
 /// `OnTriggerBaseModel.run`: the record the event carried, or, when the
 /// trigger names fields to pass on, those fields read again from the
 /// store. A private record (or one that is part of one) stops the run.
@@ -828,18 +853,11 @@ async fn run_trigger(
                 }
                 other => other.clone(),
             };
-            // "true" and "false" written as text are read as true and false.
-            let select = entries_of(select)
-                .into_iter()
-                .map(|(key, value)| match value.as_str() {
-                    Some("true") => (key, Value::Bool(true)),
-                    Some("false") => (key, Value::Bool(false)),
-                    _ => (key, value),
-                })
-                .collect();
+            // "true" and "false" written as text are read as true and false (including nested).
+            let select = normalize_select_booleans(entries_of(select));
             let select = normalize_keys(select, table);
             let found = store
-                .find_many(table.name(), principal, &by_id(json!(id)), 1)
+                .find_many(table.name(), principal, &by_id(json!(id)), Some(&select), 1)
                 .await?;
             let Some(record) = found.into_iter().next() else {
                 let not_found = if PRIVATE_RECORD_TABLES.contains(&table.name()) {

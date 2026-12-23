@@ -242,6 +242,7 @@ async fn run_in_memory_fallback(
             "AutoRemediationSuggestion",
             ctx.principal,
             &Map::new(),
+            None,
             OPEN_PROPOSALS_TO_READ,
         )
         .await
@@ -603,7 +604,7 @@ async fn resolve_cloud(
         q.insert("_id".to_string(), Value::String(cloud_id.to_string()));
         let clouds = ctx
             .model_store
-            .find_many("OpenStackCloud", ctx.principal, &q, 1)
+            .find_many("OpenStackCloud", ctx.principal, &q, None, 1)
             .await
             .map_err(|e| format!("Could not read OpenStack Cloud: {e}"))?;
         if let Some(cloud) = clouds.first() {
@@ -622,7 +623,7 @@ async fn resolve_cloud(
         q.insert("_id".to_string(), Value::String(aid.to_string()));
         let alerts = ctx
             .model_store
-            .find_many("Alert", ctx.principal, &q, 1)
+            .find_many("Alert", ctx.principal, &q, None, 1)
             .await
             .map_err(|e| format!("Could not read Alert: {e}"))?;
         if alerts.is_empty() {
@@ -634,7 +635,7 @@ async fn resolve_cloud(
         q.insert("_id".to_string(), Value::String(iid.to_string()));
         let incidents = ctx
             .model_store
-            .find_many("Incident", ctx.principal, &q, 1)
+            .find_many("Incident", ctx.principal, &q, None, 1)
             .await
             .map_err(|e| format!("Could not read Incident: {e}"))?;
         if incidents.is_empty() {
@@ -644,7 +645,7 @@ async fn resolve_cloud(
 
     let clouds = ctx
         .model_store
-        .find_many("OpenStackCloud", ctx.principal, &Map::new(), 2)
+        .find_many("OpenStackCloud", ctx.principal, &Map::new(), None, 2)
         .await
         .unwrap_or_default();
     if clouds.len() == 1 {
@@ -777,7 +778,7 @@ mod tests {
         // Verify exact Node schema columns on both AIRun and AutoRemediationSuggestion.
         let runs = harness
             .models
-            .find_many("AIRun", &harness.principal, &Map::new(), 10)
+            .find_many("AIRun", &harness.principal, &Map::new(), None, 10)
             .await
             .unwrap_or_default();
         assert_eq!(runs.len(), 1);
@@ -795,6 +796,7 @@ mod tests {
                 "AutoRemediationSuggestion",
                 &harness.principal,
                 &Map::new(),
+                None,
                 10,
             )
             .await

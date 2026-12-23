@@ -321,7 +321,7 @@ async fn load_record_as_caller(
     query.insert("_id".to_string(), Value::String(record_id.to_string()));
     let rows = ctx
         .model_store
-        .find_many(record_type, ctx.principal, &query, 1)
+        .find_many(record_type, ctx.principal, &query, None, 1)
         .await?;
     Ok(rows.into_iter().next().and_then(|v| v.as_object().cloned()))
 }
