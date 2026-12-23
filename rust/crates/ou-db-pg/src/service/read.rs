@@ -8,6 +8,7 @@ use crate::hooks::{
 use crate::metadata::{
     find_column, find_relation, find_table, is_count_by_group_column, join_table_columns,
 };
+use crate::pending_invitee_profiles::{self, MembershipRecord, ProfileReader, WithheldProfile};
 use crate::project_references::{self};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, TakenBy};
 use crate::query::{
@@ -31,7 +32,11 @@ pub(super) struct ReadRowsRequest<'a> {
     pub(super) props: &'a InteractionProps,
     pub(super) include_deleted: bool,
     pub(super) use_read_replica: bool,
+    pub(super) audience_project_id: Option<Uuid>,
 }
+
+type WithheldProfilesFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<HashMap<Uuid, WithheldProfile>, DbError>> + Send + 'a>>;
 
 impl PgService {
     /// Queries paginated rows with full RBAC, `PagedFind`, decryption, M2M hydration,
@@ -148,6 +153,7 @@ impl PgService {
                 props,
                 include_deleted: find_by.include_deleted,
                 use_read_replica: use_replica,
+                audience_project_id: find_by.audience_project_id,
             })
             .await?;
 
@@ -192,6 +198,7 @@ impl PgService {
             props,
             include_deleted,
             use_read_replica,
+            audience_project_id,
         } = req;
         let plan = compile_paged_find_with_sort_keys(
             table,
@@ -219,8 +226,14 @@ impl PgService {
                 use_read_replica,
             })
             .await?;
-        self.load_relations(table, &mut rows, &plan.select_plan, props)
-            .await?;
+        self.load_relations(
+            table,
+            &mut rows,
+            &plan.select_plan,
+            props,
+            audience_project_id,
+        )
+        .await?;
         for row in &mut rows {
             self.decrypt_row(table, row);
             for retired_col in &plan.select_plan.retired_columns {
@@ -243,6 +256,7 @@ impl PgService {
         rows: &mut [PgRow],
         plan: &SelectPlan,
         props: &InteractionProps,
+        audience_project_id: Option<Uuid>,
     ) -> Result<(), DbError> {
         let many_to_one = plan
             .m2o_relations
@@ -251,9 +265,20 @@ impl PgService {
         for (rel, fk, target) in many_to_one {
             let fk_of = |row: &PgRow| row.get(fk).and_then(|v| extract_uuid(v).ok());
             let ids = rows.iter().filter_map(fk_of).collect();
-            let mut related = self.read_related(target, plan, rel, ids).await?;
+            let mut related = self
+                .read_related(target, plan, rel, ids, audience_project_id)
+                .await?;
             self.seen_related(table, (rel, target), plan, props, &mut related)
                 .await?;
+            self.withhold_pending_user_rows(
+                target,
+                rel,
+                plan,
+                props,
+                audience_project_id,
+                &mut related,
+            )
+            .await?;
             let keep_fk = plan.select_map.contains_key(fk);
             for row in rows.iter_mut() {
                 let found = fk_of(row).and_then(|id| related.get(&id)).cloned();
@@ -287,9 +312,20 @@ impl PgService {
                 .read_m2m_pairs(join_table, &src_col, &dst_col, &row_ids)
                 .await?;
             let ids = pairs.iter().map(|(_, dst)| *dst).collect();
-            let mut related = self.read_related(target, plan, rel, ids).await?;
+            let mut related = self
+                .read_related(target, plan, rel, ids, audience_project_id)
+                .await?;
             self.seen_related(table, (rel, target), plan, props, &mut related)
                 .await?;
+            self.withhold_pending_user_rows(
+                target,
+                rel,
+                plan,
+                props,
+                audience_project_id,
+                &mut related,
+            )
+            .await?;
             let mut lists: HashMap<Uuid, Vec<Value>> = HashMap::new();
             for (src, dst) in pairs {
                 if let Some(found) = related.get(&dst) {
@@ -309,6 +345,203 @@ impl PgService {
             }
         }
         Ok(())
+    }
+
+    /// Redacts hydrated `User` relation rows (`PendingInviteeProfiles.withholdFromRows`): strips
+    /// account date columns for non-self users and replaces pending-only invitees' profile fields
+    /// with their invitation's `inviteeName` (or `null`) and `inviteeEmail`.
+    async fn withhold_pending_user_rows(
+        &self,
+        target: &'static PgTableDescriptor,
+        rel: &SelectedRelation,
+        plan: &SelectPlan,
+        props: &InteractionProps,
+        audience_project_id: Option<Uuid>,
+        related: &mut HashMap<Uuid, PgRow>,
+    ) -> Result<(), DbError> {
+        if related.is_empty()
+            || target.table_name != pending_invitee_profiles::USER_TABLE_NAME
+            || pending_invitee_profiles::sees_every_profile_for_audience(props, audience_project_id)
+        {
+            return Ok(());
+        }
+        let reads_beyond_id = plan
+            .select_map
+            .get(rel.property_name)
+            .and_then(Value::as_object)
+            .is_some_and(|select| {
+                select
+                    .iter()
+                    .any(|(key, wanted)| key != "_id" && project_references::is_truthy(wanted))
+            });
+        if !reads_beyond_id {
+            return Ok(());
+        }
+
+        let reader_user_id = pending_invitee_profiles::reader_user_id(props, audience_project_id);
+        let reader = pending_invitee_profiles::profile_reader(props, None, audience_project_id);
+        let preferred_project_id =
+            pending_invitee_profiles::reader_project_id(props, None, audience_project_id);
+
+        let withheld = match reader {
+            Some(reader) => {
+                let candidate_ids: Vec<Uuid> = related
+                    .keys()
+                    .copied()
+                    .filter(|id| reader_user_id != Some(*id))
+                    .collect();
+                if candidate_ids.is_empty() {
+                    HashMap::new()
+                } else {
+                    self.read_withheld_user_profiles(
+                        candidate_ids,
+                        reader,
+                        reader_user_id,
+                        preferred_project_id,
+                    )
+                    .await?
+                }
+            }
+            None => HashMap::new(),
+        };
+
+        for (&person_id, person) in related.iter_mut() {
+            pending_invitee_profiles::withhold_from_person(
+                person_id,
+                person,
+                reader_user_id,
+                &withheld,
+            );
+        }
+        Ok(())
+    }
+
+    fn read_withheld_user_profiles<'a>(
+        &'a self,
+        candidate_ids: Vec<Uuid>,
+        reader: ProfileReader,
+        reader_user_id: Option<Uuid>,
+        preferred_project_id: Option<Uuid>,
+    ) -> WithheldProfilesFuture<'a> {
+        Box::pin(async move {
+            let Some(tm_table) = find_table("TeamMember") else {
+                return Ok(HashMap::new());
+            };
+            let reader_projects: Vec<Uuid> = match reader {
+                ProfileReader::Project(pid) => vec![pid],
+                ProfileReader::User(uid) => {
+                    let mut query = Map::new();
+                    query.insert("userId".to_string(), Value::String(uid.to_string()));
+                    let mut select = Map::new();
+                    select.insert("_id".to_string(), Value::Bool(true));
+                    select.insert("projectId".to_string(), Value::Bool(true));
+                    let branch = ScopedQueryBranch {
+                        query,
+                        scope_predicates: Vec::new(),
+                    };
+                    let (rows, _) = self
+                        .read_rows(ReadRowsRequest {
+                            table: tm_table,
+                            branches: vec![branch],
+                            raw_select: Some(&select),
+                            raw_sort: None,
+                            sort_keys: None,
+                            page: (0, 10_000),
+                            props: &unhooked_root(),
+                            include_deleted: false,
+                            use_read_replica: false,
+                            audience_project_id: None,
+                        })
+                        .await?;
+                    let mut pids: Vec<Uuid> =
+                        rows.iter().filter_map(|r| id_in(r, "projectId")).collect();
+                    pids.sort_unstable();
+                    pids.dedup();
+                    pids
+                }
+            };
+            if reader_projects.is_empty() {
+                return Ok(HashMap::new());
+            }
+
+            let mut query = Map::new();
+            query.insert(
+                "userId".to_string(),
+                json!({
+                    "_type": "Includes",
+                    "value": candidate_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                }),
+            );
+            query.insert(
+                "projectId".to_string(),
+                json!({
+                    "_type": "Includes",
+                    "value": reader_projects.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                }),
+            );
+            let mut select = Map::new();
+            for col in [
+                "_id",
+                "userId",
+                "projectId",
+                "hasAcceptedInvitation",
+                "inviteeName",
+                "inviteeEmail",
+                "createdAt",
+            ] {
+                select.insert(col.to_string(), Value::Bool(true));
+            }
+            let branch = ScopedQueryBranch {
+                query,
+                scope_predicates: Vec::new(),
+            };
+            let (rows, _) = self
+                .read_rows(ReadRowsRequest {
+                    table: tm_table,
+                    branches: vec![branch],
+                    raw_select: Some(&select),
+                    raw_sort: None,
+                    sort_keys: None,
+                    page: (0, 10_000),
+                    props: &unhooked_root(),
+                    include_deleted: false,
+                    use_read_replica: false,
+                    audience_project_id: None,
+                })
+                .await?;
+
+            let memberships: Vec<MembershipRecord> = rows
+                .iter()
+                .filter_map(|row| {
+                    Some(MembershipRecord {
+                        user_id: id_in(row, "userId")?,
+                        project_id: id_in(row, "projectId")?,
+                        has_accepted_invitation: row
+                            .get("hasAcceptedInvitation")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        invitee_name: row
+                            .get("inviteeName")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        invitee_email: row
+                            .get("inviteeEmail")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        created_at: row
+                            .get("createdAt")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    })
+                })
+                .collect();
+
+            Ok(pending_invitee_profiles::resolve_withheld_profiles(
+                &memberships,
+                reader_user_id,
+                preferred_project_id,
+            ))
+        })
     }
 
     /// Of `related` - the records of `target` the relation `rel` of `table` reached - the ones
@@ -376,6 +609,7 @@ impl PgService {
                     props: &unhooked_root(),
                     include_deleted: true,
                     use_read_replica: false,
+                    audience_project_id: None,
                 })
                 .await?;
             Ok(rows.iter().filter_map(|row| id_in(row, "_id")).collect())
@@ -390,6 +624,7 @@ impl PgService {
         plan: &'a SelectPlan,
         rel: &'a SelectedRelation,
         mut ids: Vec<Uuid>,
+        audience_project_id: Option<Uuid>,
     ) -> RelatedRows<'a> {
         Box::pin(async move {
             if ids.is_empty() {
@@ -425,6 +660,7 @@ impl PgService {
                     props: &root,
                     include_deleted: false,
                     use_read_replica: false,
+                    audience_project_id,
                 })
                 .await?;
             Ok(rows
@@ -661,6 +897,7 @@ impl PgService {
                 props,
                 include_deleted,
                 use_read_replica: false,
+                audience_project_id: None,
             })
             .await?;
         Ok(rows
@@ -867,6 +1104,7 @@ impl PgService {
                 props,
                 include_deleted,
                 use_read_replica: false,
+                audience_project_id: None,
             })
             .await?;
         Ok(rows)

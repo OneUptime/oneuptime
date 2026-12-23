@@ -107,6 +107,8 @@ impl PgService {
         statement: &mut FailedStatement,
     ) -> Result<u64, DbError> {
         let table = ctx.table;
+        RbacEngine::assert_credential_can_write(&update_by.props, DatabaseRequestType::Update)?;
+        boxed(|| self.assert_product_is_on_for_write(table, &update_by.props)).await?;
         let hooks = hooks.filter(|_| !update_by.props.ignore_hooks);
         let privacy = privacy_narrowing(table, &update_by.props, ServiceRequest::Update);
         update_by.narrowed_by.extend(privacy);
@@ -738,6 +740,8 @@ impl PgService {
         statement: &mut FailedStatement,
     ) -> Result<u64, DbError> {
         let table = ctx.table;
+        RbacEngine::assert_credential_can_write(&delete_by.props, DatabaseRequestType::Delete)?;
+        boxed(|| self.assert_product_is_on_for_write(table, &delete_by.props)).await?;
         let hooks = hooks.filter(|_| !delete_by.props.ignore_hooks);
         let privacy = privacy_narrowing(table, &delete_by.props, ServiceRequest::Delete);
         delete_by.narrowed_by.extend(privacy);
@@ -1111,6 +1115,8 @@ impl PgService {
         place_of_id: Uuid,
         props: &InteractionProps,
     ) -> Result<MoveInListResult, DbError> {
+        RbacEngine::assert_credential_can_write(props, DatabaseRequestType::Update)?;
+        boxed(|| self.assert_product_is_on_for_write(table, props)).await?;
         let spec = list_order_spec(table.table_name).ok_or_else(|| {
             DbError::BadData(format!(
                 "{} does not support MoveInList ordering.",

@@ -185,6 +185,8 @@ impl PgService {
             server_set_columns,
             caller_holds_follow_up,
         } = create_by;
+        RbacEngine::assert_credential_can_write(&props, DatabaseRequestType::Create)?;
+        boxed(|| self.assert_product_is_on_for_write(table, &props)).await?;
         enforce_tenant_relation_matches_scalar(table, &mut raw_data, &props)?;
         fill_id_columns_from_relations(
             table,

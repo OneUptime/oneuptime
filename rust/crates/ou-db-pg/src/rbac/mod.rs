@@ -18,6 +18,7 @@ use crate::metadata::{
     BillingPlanGateRegistry, OwnerTableEntry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
 };
 use crate::owned_scope::{has_owners, narrows_records, owned_records_condition, owned_through};
+use crate::pending_invitee_profiles;
 use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission,
     UserTenantAccessPermission, UserType,
@@ -26,9 +27,10 @@ use crate::query::{
     extract_uuid, sanitize_retired_query, validate_uuid, ScopePredicate, ScopedQueryBranch,
 };
 use crate::related_columns::{
-    check_owner_only_columns, check_select_depth, is_held_to_its_own_read,
+    check_owner_only_columns, check_select_depth, is_held_to_caller, is_held_to_its_own_read,
     is_read_by_every_reader_of_relation, related_reach,
 };
+use crate::server_products::ServerProducts;
 use crate::table_permission::{
     block_refusal_clause, column_query_refusal, column_select_refusal, column_sort_refusal,
     column_write_refusal, deep_relation_sort_outside_reach_refusal,
@@ -1200,4 +1202,6 @@ pub struct RbacEngine {
     pub is_billing_enabled: bool,
     /// Optional live Enterprise Edition / license write gate (wired by `ou-app`).
     pub edition_gate: Option<Arc<dyn EditionWriteGate>>,
+    /// Optional server-wide product switches (`ServerProducts`, #7479).
+    pub(super) server_products: Option<ServerProducts>,
 }

@@ -33,6 +33,7 @@ pub mod named_records;
 pub mod on_call_run_feed;
 pub mod owned_scope;
 mod parent_write;
+pub mod pending_invitee_profiles;
 pub mod permission_refresh;
 pub mod private_user_invitations;
 pub mod project_people;
@@ -91,6 +92,11 @@ pub use owned_scope::{
     has_owners, leaves_reads_alone, narrows_records, owned_only_team_ids, owned_records_condition,
     owned_through, tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners,
     TableOwnedThrough, OWNED_THROUGH,
+};
+pub use pending_invitee_profiles::{
+    ProfileReader, WithheldProfile, ACCOUNT_DATES_THROUGH_RELATION_REFUSED_MESSAGE,
+    ACCOUNT_DATE_COLUMNS, ADDRESS_COLUMN, COLUMNS_ORDERED_AS_SHOWN,
+    PROFILE_COLUMNS_SHOWN_ONCE_JOINED, USER_TABLE_NAME,
 };
 pub use permission_refresh::{PermissionRefreshRelay, PermissionRefresher};
 pub use project_references::{

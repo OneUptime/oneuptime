@@ -586,6 +586,7 @@ impl ReadAudience {
     pub fn find_by(&self, table: &PgTableDescriptor, query: Map<String, Value>) -> FindBy {
         let mut find_by = FindBy::new(query, self.read_props());
         find_by.narrowed_by = self.conditions(table);
+        find_by.audience_project_id = Some(self.project_id);
         find_by
     }
 

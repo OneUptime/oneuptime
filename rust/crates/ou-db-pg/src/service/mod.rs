@@ -21,6 +21,7 @@ use crate::read_replica::ReadReplicaRouter;
 use crate::record_privacy::{
     read_through, service_narrowing, write_narrowing, PrivateRecordColumn, ServiceRequest,
 };
+use crate::server_products::ServerProducts;
 use crate::table_permission::column_write_refusal;
 use chrono::{DateTime, Utc};
 use ou_crypto::{
@@ -213,6 +214,7 @@ pub struct PgService {
     hooks: PgHookRegistry,
     access_changes: Option<AccessChangeRelay>,
     milestones: ProjectMilestonesRelay,
+    server_products: Option<ServerProducts>,
 }
 
 impl std::fmt::Debug for PgService {
@@ -476,7 +478,40 @@ impl PgService {
             hooks,
             access_changes: None,
             milestones: ProjectMilestonesRelay::new(),
+            server_products: None,
         }
+    }
+
+    /// Attaches server-wide product switches (`ServerProducts`, #7479) so non-root writes to
+    /// tables of switched-off products are refused with `403 Forbidden`.
+    pub fn with_server_products(mut self, server_products: ServerProducts) -> Self {
+        self.server_products = Some(server_products);
+        self
+    }
+
+    /// Returns the configured [`ServerProducts`] switches, if any (from this service or its
+    /// [`RbacEngine`]).
+    pub fn server_products(&self) -> Option<&ServerProducts> {
+        self.server_products
+            .as_ref()
+            .or_else(|| self.config.rbac.server_products())
+    }
+
+    /// Refuses non-root writes to any record table whose product(s) are switched off on the
+    /// server (Node's `ProductWriteRefusal.refuseWhileProductIsOff`, #7479). Enforced even for
+    /// `is_master_admin`; bypassed only by `is_root`.
+    pub(crate) async fn assert_product_is_on_for_write(
+        &self,
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if props.is_root {
+            return Ok(());
+        }
+        if let Some(products) = self.server_products() {
+            products.assert_record_table_is_on(table.table_name).await?;
+        }
+        Ok(())
     }
 
     /// Wires an [`AccessChangeRelay`] so creating the first record of a product
@@ -843,6 +878,7 @@ impl PgService {
                         props: &InteractionProps::root(),
                         include_deleted: true,
                         use_read_replica: false,
+                        audience_project_id: None,
                     })
                     .await?;
                 for row in &found {

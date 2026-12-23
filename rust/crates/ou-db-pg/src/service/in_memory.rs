@@ -5,6 +5,7 @@ use crate::labelled_references::LabelJoin;
 use crate::metadata::{
     find_link_table_relation, find_relation, target_table_of, OwnerTableRegistry,
 };
+use crate::pending_invitee_profiles::{self, MembershipRecord, ProfileReader, WithheldProfile};
 use crate::props::{DbError, InteractionProps};
 use crate::query::{
     compile_m2m_batch_read, extract_uuid, glob_to_like_pattern, sanitize_retired_query,
@@ -429,6 +430,7 @@ pub(super) fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePr
         ScopePredicate::AiRun(_) => false,
         // Nor as a subject's readers' rule reads them: it keeps every row from the run.
         ScopePredicate::ReadAudience(_) => false,
+        ScopePredicate::NotPendingInvitee(reader) => eval_not_pending_invitee(state, row, *reader),
         ScopePredicate::Or(items) => items.iter().any(|p| eval_scope_pred(state, row, p)),
         ScopePredicate::And(items) => items.iter().all(|p| eval_scope_pred(state, row, p)),
     }
@@ -492,6 +494,74 @@ fn eval_private_record(
             })
         }
     }
+}
+
+/// Evaluates `ScopePredicate::NotPendingInvitee` in memory over seeded `TeamMember` rows.
+fn eval_not_pending_invitee(state: &InMemoryState, row: &PgRow, reader: ProfileReader) -> bool {
+    let Some(person_id) = id_in(row, "_id") else {
+        return true;
+    };
+    in_memory_withheld_profile(state, person_id, reader, None).is_none()
+}
+
+/// Resolves a single person's withheld profile in memory for `reader` (matching Postgres).
+fn in_memory_withheld_profile(
+    state: &InMemoryState,
+    person_id: Uuid,
+    reader: ProfileReader,
+    preferred_project_id: Option<Uuid>,
+) -> Option<WithheldProfile> {
+    let reader_user_id = match reader {
+        ProfileReader::User(uid) => Some(uid),
+        ProfileReader::Project(_) => None,
+    };
+    if reader_user_id == Some(person_id) {
+        return None;
+    }
+    let reader_projects: HashSet<Uuid> = match reader {
+        ProfileReader::Project(pid) => [pid].into_iter().collect(),
+        ProfileReader::User(uid) => live_rows(state, "TeamMember")
+            .filter(|tm| id_in(tm, "userId") == Some(uid))
+            .filter_map(|tm| id_in(tm, "projectId"))
+            .collect(),
+    };
+    if reader_projects.is_empty() {
+        return None;
+    }
+    let memberships: Vec<MembershipRecord> = live_rows(state, "TeamMember")
+        .filter(|tm| {
+            id_in(tm, "userId") == Some(person_id)
+                && id_in(tm, "projectId").is_some_and(|pid| reader_projects.contains(&pid))
+        })
+        .filter_map(|tm| {
+            Some(MembershipRecord {
+                user_id: id_in(tm, "userId")?,
+                project_id: id_in(tm, "projectId")?,
+                has_accepted_invitation: tm
+                    .get("hasAcceptedInvitation")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                invitee_name: tm
+                    .get("inviteeName")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                invitee_email: tm
+                    .get("inviteeEmail")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                created_at: tm
+                    .get("createdAt")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            })
+        })
+        .collect();
+    pending_invitee_profiles::resolve_withheld_profiles(
+        &memberships,
+        reader_user_id,
+        preferred_project_id,
+    )
+    .remove(&person_id)
 }
 
 /// Whether `row` is a private record.
@@ -810,39 +880,80 @@ pub(super) fn eval_field_cond(
                 return eval_scalar_cond(row.get(fk), cond);
             }
             if let (Some(target), Some(nested)) = (target_table_of(rel), cond.as_object()) {
-                let Some(fk_id) = row.get(fk).and_then(|v| extract_uuid(v).ok()) else {
-                    return false;
-                };
-                let fk_s = fk_id.to_string();
-                // The related records a filter through a relation to private records matches
-                // are those the caller sees (`record_privacy::relation_conditions`); a level
-                // deeper is no filter of the request's own, whatever its hooks.
-                let mut seen = relation_conditions(table, key, props, true);
-                // And where they read what it compares (`related_columns::filter_conditions`).
-                seen.extend(filter_conditions(target, nested, props, None));
-                let mut deeper = props.clone();
-                deeper.ignore_hooks = false;
-                return state.tables.get(target.table_name).is_some_and(|trows| {
-                    trows.iter().any(|tr| {
-                        tr.get("_id")
-                            .and_then(Value::as_str)
-                            .map(str::to_ascii_lowercase)
-                            .as_deref()
-                            == Some(fk_s.as_str())
-                            && nested
-                                .iter()
-                                .all(|(nk, nv)| eval_field_cond(state, target, tr, nk, nv, &deeper))
-                            && seen
-                                .iter()
-                                .all(|condition| eval_scope_pred(state, tr, condition))
-                    })
-                });
+                return eval_m2o_nested_relation(state, table, row, key, fk, target, nested, props);
             }
         }
         _ => {}
     }
 
     eval_scalar_cond(row.get(key), cond)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_m2o_nested_relation(
+    state: &InMemoryState,
+    table: &PgTableDescriptor,
+    row: &PgRow,
+    key: &str,
+    fk: &str,
+    target: &PgTableDescriptor,
+    nested: &Map<String, Value>,
+    props: &InteractionProps,
+) -> bool {
+    let Some(fk_id) = row.get(fk).and_then(|v| extract_uuid(v).ok()) else {
+        return false;
+    };
+    let fk_s = fk_id.to_string();
+    // The related records a filter through a relation to private records matches
+    // are those the caller sees (`record_privacy::relation_conditions`); a level
+    // deeper is no filter of the request's own, whatever its hooks.
+    let mut seen = relation_conditions(table, key, props, true);
+    // And where they read what it compares (`related_columns::filter_conditions`).
+    seen.extend(filter_conditions(target, nested, props, None));
+    let pending_reader = if target.table_name == pending_invitee_profiles::USER_TABLE_NAME
+        && !pending_invitee_profiles::sees_every_profile(props)
+    {
+        pending_invitee_profiles::profile_reader(props, None, None)
+    } else {
+        None
+    };
+    if let Some(reader) = pending_reader {
+        if pending_invitee_profiles::filter_targets_profile_columns(nested) {
+            seen.push(ScopePredicate::NotPendingInvitee(reader));
+        }
+    }
+    let preferred_project_id = pending_invitee_profiles::reader_project_id(props, None, None);
+    let mut deeper = props.clone();
+    deeper.ignore_hooks = false;
+    state.tables.get(target.table_name).is_some_and(|trows| {
+        trows.iter().any(|tr| {
+            tr.get("_id")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+                == Some(fk_s.as_str())
+                && nested.iter().all(|(nk, nv)| {
+                    if nk == pending_invitee_profiles::ADDRESS_COLUMN && !nv.is_null() {
+                        if let Some(reader) = pending_reader {
+                            let shown = in_memory_withheld_profile(
+                                state,
+                                fk_id,
+                                reader,
+                                preferred_project_id,
+                            )
+                            .and_then(|p| p.invitee_email)
+                            .map(Value::String);
+                            let cell = shown.as_ref().or_else(|| tr.get(nk));
+                            return eval_scalar_cond(cell, nv);
+                        }
+                    }
+                    eval_field_cond(state, target, tr, nk, nv, &deeper)
+                })
+                && seen
+                    .iter()
+                    .all(|condition| eval_scope_pred(state, tr, condition))
+        })
+    })
 }
 
 pub(super) fn eval_scalar_cond(cell: Option<&Value>, cond: &Value) -> bool {

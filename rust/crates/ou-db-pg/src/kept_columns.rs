@@ -27,9 +27,10 @@ use crate::owned_scope::{
 use crate::props::{DatabaseRequestType, InteractionProps, UserPermission};
 use crate::query::ScopePredicate;
 use crate::rbac::{
-    column_wildcard_for, effective_column_permissions, label_join_of, HeldPermissions, RbacEngine,
+    column_wildcard_for, effective_column_permissions, effective_relation_permissions,
+    label_join_of, HeldPermissions, RbacEngine,
 };
-use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
+use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -169,16 +170,15 @@ fn kept_to_labels(
 /// by grants scoped to Owned, and their read of the table reaches records those grants' teams do
 /// not own. None of a table without owners, and none for a caller with a grant over the whole
 /// project, or limited to labels, that reads it.
-fn kept_to_owners(
+fn kept_to_owners_for_permissions(
     table: &PgTableDescriptor,
-    column: &PgColumnDescriptor,
+    readers: &[&str],
     props: &InteractionProps,
     held: &HeldPermissions,
 ) -> Option<BTreeSet<Uuid>> {
     if !has_owners(table) {
         return None;
     }
-    let readers = effective_column_permissions(table, column, DatabaseRequestType::Read);
     let changers = RbacEngine::table_permissions(table, DatabaseRequestType::Update);
     if readers.is_empty() || !readers.iter().all(|reader| changers.contains(reader)) {
         return None;
@@ -207,6 +207,49 @@ fn kept_to_owners(
         Some(read_teams) => !read_teams.iter().all(|team| column_teams.contains(team)),
     };
     is_kept.then_some(column_teams)
+}
+
+fn kept_to_owners(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    props: &InteractionProps,
+    held: &HeldPermissions,
+) -> Option<BTreeSet<Uuid>> {
+    let readers = effective_column_permissions(table, column, DatabaseRequestType::Read);
+    kept_to_owners_for_permissions(table, &readers, props, held)
+}
+
+/// Refusal when a related column is kept to owners (`QueryPermission.checkRelationFilterPermission`).
+pub(crate) fn kept_to_owners_column_refusal(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    props: &InteractionProps,
+    held: &HeldPermissions,
+) -> Option<String> {
+    if props.is_root || props.is_master_admin {
+        return None;
+    }
+    kept_to_owners(table, column, props, held).map(|_| kept_to_owners_refusal(table, column))
+}
+
+/// Refusal when a related relation is kept to owners (`QueryPermission.checkRelationFilterPermission`).
+pub(crate) fn kept_to_owners_relation_refusal(
+    table: &PgTableDescriptor,
+    rel: &PgRelationDescriptor,
+    props: &InteractionProps,
+    held: &HeldPermissions,
+) -> Option<String> {
+    if props.is_root || props.is_master_admin {
+        return None;
+    }
+    let readers = effective_relation_permissions(table, rel, DatabaseRequestType::Read);
+    kept_to_owners_for_permissions(table, &readers, props, held).map(|_| {
+        let title = rel.title.unwrap_or(rel.property_name);
+        let plural = table.plural_name;
+        format!(
+            "Your access lets you read the {title} only of the {plural} you or your teams own, so you cannot sort or filter {plural} by it."
+        )
+    })
 }
 
 /// What a refusal calls `column`: its title, or its name.
