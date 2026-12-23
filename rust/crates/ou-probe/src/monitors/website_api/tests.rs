@@ -1732,13 +1732,15 @@ async fn pre_dns_validation_blocks_disallowed_schemes_and_internal_hosts_with_ze
     assert_eq!(priv_err.failure_cause, "Target could not be reached.");
 
     // End-to-end execute_http_monitor with retries=2 must perform exactly 1 attempt for both
-    // forbidden/private names and NXDOMAIN under opaque_errors=true (no retry-count oracle).
-    for url in [
-        "ftp://example.com/",
-        "http://metadata.google.internal/",
-        "http://foo.cluster.local/",
-        "http://redis/",
-        "http://definitely-nonexistent-r2-t8-07.invalid./",
+    // forbidden/private names and NXDOMAIN under opaque_errors=true (no retry-count oracle),
+    // and A4-T7-08: zero `response_time_in_ms` on sanitized Refusal::Unreachable refusals to
+    // close the DNS timing oracle.
+    for (url, expect_zero_timing) in [
+        ("ftp://example.com/", false),
+        ("http://metadata.google.internal/", true),
+        ("http://foo.cluster.local/", true),
+        ("http://redis/", true),
+        ("http://definitely-nonexistent-r2-t8-07.invalid./", true),
     ] {
         let mut cfg = HttpMonitorRequestConfig::website(url, false, opaque_policy.clone());
         cfg.retries = 2;
@@ -1752,6 +1754,22 @@ async fn pre_dns_validation_blocks_disallowed_schemes_and_internal_hosts_with_ze
             out.probe_attempts.len()
         );
         assert_eq!(out.total_attempts, 1);
+        if expect_zero_timing {
+            assert_eq!(
+                out.refusal,
+                Some(Refusal::Unreachable),
+                "expected Refusal::Unreachable for {url}"
+            );
+            assert_eq!(
+                out.response_time_in_ms, 0.0,
+                "sanitized SSRF refusal must zero outcome response_time_in_ms for {url}"
+            );
+            assert_eq!(
+                out.probe_attempts[0].response_time_in_ms,
+                Some(0.0),
+                "sanitized SSRF refusal must zero attempt response_time_in_ms for {url}"
+            );
+        }
     }
 
     Ok(())
