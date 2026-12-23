@@ -97,6 +97,18 @@ pub const AUDIT_LOG_ROOT_RESOURCE_TABLES: &[&str] = &[
     "XcpNgPool",
 ];
 
+/// The tables whose model says itself which record each of theirs belongs to
+/// (`@EnableAuditLog({ rootResource })`), where its name does not: the type that record's entries
+/// are stored under, and the column that names it.
+const DECLARED_ROOT_RESOURCES: &[(&str, (&str, &str))] = &[
+    ("ApiKeyCustomRole", ("API Key", "apiKeyId")),
+    ("SecurityPlaybookRun", ("Security Case", "securityCaseId")),
+    (
+        "SecurityWatchlistItem",
+        ("Watchlist", "securityWatchlistId"),
+    ),
+];
+
 /// Project-scoped tables excluded from automatic CRUD audit logging (`AUDIT_LOG_EXEMPT_TABLES`).
 pub const AUDIT_LOG_EXEMPT_TABLES: &[&str] = &[
     // Logs of messages
@@ -467,14 +479,21 @@ const SECRET_NAME_PARTS: &[&str] = &[
     "cookie",
 ];
 
-/// Per-operation audit exclusions from Node `@EnableAuditLog({ create: false, ... })`.
+/// Whether the audit log leaves out every `action` the database service does in `table_name`
+/// (Node's `@EnableAuditLog({ create: false, ... })`): OneUptime's own bookkeeping, which would
+/// bury what people do there.
 pub fn is_operation_excluded_from_audit(table_name: &str, action: &str) -> bool {
-    matches!(
-        (table_name, action),
-        ("InventoryItem", "Create")
-            | ("SecurityEntityRisk", "Create")
-            | ("SecurityEntityRisk", "Update")
-    )
+    match action {
+        "Create" => matches!(
+            table_name,
+            "DataStoreFinding" | "InventoryItem" | "SecurityEntityRisk"
+        ),
+        "Update" => matches!(
+            table_name,
+            "McpOAuthGrant" | "PacketCapture" | "SecurityEntityRisk"
+        ),
+        _ => false,
+    }
 }
 
 /// Returns `true` if `table_name` is excluded from automatic CRUD audit logging.
@@ -530,34 +549,50 @@ pub fn is_audit_reported_column(table_name: &str, col_name: &str) -> bool {
             .any(|(t, cols)| *t == table_name && cols.contains(&col_name))
 }
 
-/// Returns `true` if `(table_name, col_name)` is listed in `AUDIT_LOG_SECRET_COLUMNS`
-/// or carries a secret name/flag (excluding ObjectID `*Id` columns).
+/// Whether an entry never holds the value of `col_name`: a column listed in
+/// `AUDIT_LOG_SECRET_COLUMNS`, one kept as a secret, or one whose name says it holds one, on a
+/// type that can (`looksLikeSecretColumn`).
 pub fn is_audit_secret_column(
     table_name: &str,
     col_name: &str,
     col: Option<&PgColumnDescriptor>,
 ) -> bool {
-    if AUDIT_LOG_SECRET_COLUMNS
+    let is_listed = AUDIT_LOG_SECRET_COLUMNS
         .iter()
-        .any(|(t, cols)| *t == table_name && cols.contains(&col_name))
-    {
-        return true;
-    }
-    if let Some(c) = col {
-        if c.secret
-            || c.encrypted
-            || c.hashed
-            || matches!(c.column_type, Some("Hashed String" | "One Time Password"))
-        {
-            return true;
-        }
-        if matches!(c.column_type, Some("Object ID" | "ObjectID" | "Entity"))
-            && (col_name.ends_with("Id") || col_name.ends_with("ID"))
-        {
-            return false;
-        }
-    }
-    looks_like_secret_name(col_name)
+        .any(|(table, columns)| *table == table_name && columns.contains(&col_name));
+    let is_kept_as_one = col.is_some_and(|it| {
+        it.secret
+            || it.encrypted
+            || it.hashed
+            || matches!(it.column_type, Some("Hashed String" | "One Time Password"))
+    });
+    is_listed
+        || is_kept_as_one
+        || (!col.is_some_and(holds_no_secret) && looks_like_secret_name(col_name))
+}
+
+/// Whether nothing `column` can hold is a secret, whatever it is called: a switch, a number, a
+/// date, a record's id, or one of the values its model lists (`VALUE_TYPES_THAT_HOLD_NO_SECRET`,
+/// `holdsOnlyListedValues`).
+fn holds_no_secret(column: &PgColumnDescriptor) -> bool {
+    let is_records_id = column.column_type == Some("Object ID")
+        && (column.name.ends_with("Id") || column.name.ends_with("ID"));
+    let is_plain_value = matches!(
+        column.column_type,
+        Some(
+            "Boolean"
+                | "Date"
+                | "Number"
+                | "Small Number"
+                | "Big Number"
+                | "Positive Number"
+                | "Small Positive Number"
+                | "Big Positive Number"
+                | "Color"
+                | "Version"
+        )
+    );
+    is_records_id || is_plain_value || !column.allowed_values().is_empty()
 }
 
 /// Returns per-table custom resource name columns from `AUDIT_LOG_RESOURCE_NAME_COLUMNS`.
@@ -566,6 +601,25 @@ pub fn resource_name_columns_for_table(table_name: &str) -> Option<&'static [&'s
         .iter()
         .find(|(t, _)| *t == table_name)
         .map(|(_, cols)| *cols)
+}
+
+/// The relation whose record names a row that has no name of its own (`resourceNameRelation`):
+/// the one its model says, else the person, else the team, the row is about.
+pub fn resource_name_relation(table: &PgTableDescriptor) -> Option<&'static str> {
+    match table.table_name {
+        "ApiKeyCustomRole" | "TeamCustomRole" => return Some("customRole"),
+        "SecurityPlaybookRun" => return Some("securityPlaybook"),
+        _ => {}
+    }
+    let has_name = ["name", "title", "displayName"]
+        .iter()
+        .any(|column| table.find_column(column).is_some());
+    let names_a_record = |relation: &&str| {
+        let mut relations = table.relations().iter();
+        relations.any(|it| it.property_name == *relation && it.join_column.is_some())
+    };
+    let mut candidates = ["user", "team"].into_iter().filter(|_| !has_name);
+    candidates.find(names_a_record)
 }
 
 /// Helper to insert a header value when valid.
@@ -638,6 +692,7 @@ fn infer_root_resource_from_relations<'a>(
 /// Infers `(root_resource_type, fk_column_name)` for `table` using Node's exact
 /// `inferRootResource` rules (`packages/Common/Types/AuditLog/AuditLogCoverage.ts`):
 ///
+/// - A table in `DECLARED_ROOT_RESOURCES` belongs to what its model says.
 /// - A table in [`AUDIT_LOG_ROOT_RESOURCE_TABLES`] is ALWAYS its own root (`None`).
 /// - Otherwise, searches `many-to-one` relations pointing to a table in
 ///   [`AUDIT_LOG_ROOT_RESOURCE_TABLES`] whose table name is a prefix of `table.table_name`,
@@ -645,6 +700,10 @@ fn infer_root_resource_from_relations<'a>(
 pub fn infer_root_resource_column(
     table: &PgTableDescriptor,
 ) -> Option<(&'static str, &'static str)> {
+    let mut declared = DECLARED_ROOT_RESOURCES.iter();
+    if let Some((_, root)) = declared.find(|(name, _)| *name == table.table_name) {
+        return Some(*root);
+    }
     let rels: Vec<(&'static str, &'static str, Option<&'static str>)> = table
         .relations()
         .iter()
@@ -894,12 +953,26 @@ mod tests {
         assert!(is_audit_table_exempt("UserNotificationRule"));
         assert!(!is_audit_table_exempt("Monitor"));
 
-        assert!(is_operation_excluded_from_audit("InventoryItem", "Create"));
-        assert!(is_operation_excluded_from_audit(
-            "SecurityEntityRisk",
-            "Update"
-        ));
-        assert!(!is_operation_excluded_from_audit("Monitor", "Create"));
+        // What only OneUptime does there, by the thousand, and nothing else of the same table.
+        for (table, action, is_left_out) in [
+            ("DataStoreFinding", "Create", true),
+            ("DataStoreFinding", "Update", false),
+            ("InventoryItem", "Create", true),
+            ("InventoryItem", "Update", false),
+            ("McpOAuthGrant", "Create", false),
+            ("McpOAuthGrant", "Update", true),
+            ("McpOAuthGrant", "Delete", false),
+            ("Monitor", "Create", false),
+            ("Monitor", "Update", false),
+            ("PacketCapture", "Create", false),
+            ("PacketCapture", "Update", true),
+            ("PacketCapture", "Download", false),
+            ("SecurityEntityRisk", "Create", true),
+            ("SecurityEntityRisk", "Update", true),
+        ] {
+            let left_out = is_operation_excluded_from_audit(table, action);
+            assert_eq!(left_out, is_left_out, "{action} of {table}");
+        }
 
         assert!(is_worker_timestamp_name("lastPingAt"));
         assert!(is_worker_timestamp_name("nextSendAt"));
@@ -946,6 +1019,34 @@ mod tests {
         let sp_domain = find_table("StatusPageDomain").ok_or("StatusPageDomain")?;
         let inferred = infer_root_resource_column(sp_domain);
         assert_eq!(inferred.map(|(_, fk)| fk), Some("statusPageId"));
+
+        // What a model says its records belong to, under the name that record's entries go by.
+        for (table, (root_type, column)) in DECLARED_ROOT_RESOURCES {
+            let child = find_table(table).ok_or(*table)?;
+            assert_eq!(
+                infer_root_resource_column(child),
+                Some((*root_type, *column))
+            );
+            let mut relations = child.relations().iter();
+            let relation = relations.find(|it| it.join_column == Some(column));
+            let root = relation.and_then(|it| find_table(it.target_table));
+            assert_eq!(root.map(|it| it.singular_name), Some(*root_type));
+        }
+
+        // An owner is named after the person or the team, and a record with a name after itself.
+        for (table, relation) in [
+            ("IncidentOwnerTeam", Some("team")),
+            ("IncidentOwnerUser", Some("user")),
+            ("Monitor", None),
+            ("SecurityPlaybookRun", Some("securityPlaybook")),
+            ("TeamCustomRole", Some("customRole")),
+            ("TeamMember", Some("user")),
+            ("TeamPermission", Some("team")),
+        ] {
+            let table = find_table(table).ok_or(table)?;
+            let named_by = resource_name_relation(table);
+            assert_eq!(named_by, relation, "{}", table.table_name);
+        }
 
         let inc_ep_member = find_table("IncidentEpisodeMember").ok_or("IncidentEpisodeMember")?;
         // Longest prefix wins: IncidentEpisode beats Incident!

@@ -692,11 +692,28 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
             .record_event_with_before(&update_event, Some(&before_label), now)
             .await?
     );
+    // The label is gone when its delete is recorded, so all its entry says comes with it.
+    sqlx::query(r#"DELETE FROM "Label" WHERE _id = $1"#)
+        .bind(label_id)
+        .execute(&pool)
+        .await?;
     let delete_event = AuditEvent {
         operation: "delete".into(),
         ..label_event.clone()
     };
-    assert!(recorder.record_event(&delete_event, now).await?);
+    let deleted_label = json!({
+        "_id": label_id.to_string(),
+        "projectId": project_id.to_string(),
+        "project": { "_id": project_id.to_string(), "name": "HookProjA" },
+        "name": "E2E Audited Label",
+        "color": "#ff0000",
+        "description": null,
+        "createdByUserId": user_id.to_string(),
+        "createdByUser": { "_id": user_id.to_string(), "name": "Owner One" },
+    });
+    recorder
+        .record_delete(delete_event, serde_json::from_value(deleted_label)?)
+        .await;
 
     // Child resource: MonitorStatusTimeline pointing at Monitor -> rootResourceType == "Monitor"!
     let ms_id = Uuid::new_v4();
@@ -753,11 +770,19 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
             && c["oldValue"] == "Old Label Name"
             && c["newValue"] == "E2E Audited Label"
     }));
-    let del_changes: Vec<Value> =
+    assert_eq!(all_rows[2]["action"], "Delete");
+    assert_eq!(all_rows[2]["resourceName"], "E2E Audited Label");
+    let del_changes: Value =
         serde_json::from_str(all_rows[2]["changes"].as_str().ok_or("del changes")?)?;
-    assert!(del_changes
-        .iter()
-        .any(|c| c["field"] == "name" && c["oldValue"] == "E2E Audited Label"));
+    assert_eq!(
+        del_changes,
+        json!([
+            { "field": "color", "oldValue": "#ff0000" },
+            { "field": "createdByUser", "oldValue": { "_id": user_id.to_string(), "name": "Owner One" } },
+            { "field": "name", "oldValue": "E2E Audited Label" },
+            { "field": "project", "oldValue": { "_id": project_id.to_string(), "name": "HookProjA" } },
+        ])
+    );
     assert_eq!(all_rows[3]["resourceType"], "Monitor Status Event");
     assert_eq!(all_rows[3]["rootResourceType"], "Monitor");
     assert_eq!(all_rows[3]["rootResourceId"], mon_id.to_string());

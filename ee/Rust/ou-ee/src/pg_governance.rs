@@ -9,9 +9,9 @@
 
 use crate::audit_export::{
     build_session_audit_changes, build_sign_in_failure_changes, infer_root_resource_column,
-    is_audit_reported_column, is_audit_secret_column, is_audit_table_exempt,
-    is_operation_excluded_from_audit, limit_audit_value, looks_like_secret_name,
-    resource_name_columns_for_table, AUDIT_NAME_LIKE_COLUMNS,
+    is_audit_secret_column, is_audit_table_exempt, is_operation_excluded_from_audit,
+    limit_audit_value, looks_like_secret_name, resource_name_columns_for_table,
+    resource_name_relation, AUDIT_NAME_LIKE_COLUMNS,
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use async_trait::async_trait;
@@ -41,10 +41,12 @@ use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+mod audited_fields;
 mod branding_help;
 mod routes;
 mod settings_cache;
 mod store_and_export;
+use audited_fields::{AuditedFields, Held};
 pub use branding_help::ShownBranding;
 pub use routes::*;
 pub use settings_cache::{
@@ -81,20 +83,6 @@ pub const IDLE_TIMEOUT_SWEEP_MARGIN_MINUTES: i64 = 30;
 
 /// Redaction placeholder matching Node's `AUDIT_LOG_REDACTED_VALUE`.
 pub const AUDIT_LOG_REDACTED_VALUE: &str = "[REDACTED]";
-
-/// Columns never recorded in audit log `changes` (`AUDIT_LOG_UNRECORDED_COLUMNS` + bookkeeping).
-const AUDIT_SKIPPED_COLUMNS: &[&str] = &[
-    "_id",
-    "id",
-    "createdAt",
-    "updatedAt",
-    "deletedAt",
-    "version",
-    "slug",
-    "projectId",
-    "createdByUserId",
-    "deletedByUserId",
-];
 
 /// Candidate display-name columns checked after `TableDescriptor.display_name_column`
 /// (`AUDIT_LOG_NAME_COLUMNS`).
@@ -212,24 +200,19 @@ fn redact_json_value(value: &Value) -> Value {
     }
 }
 
-fn shape_audit_column_value(
-    table_name: &str,
-    col_name: &str,
-    col: Option<&PgColumnDescriptor>,
-    value: &Value,
-) -> Value {
-    if value.is_null() {
-        return Value::Null;
+/// A field's value as an entry holds it: nothing where there was nothing.
+fn shape_audited_value(held: Held, value: &Value) -> Value {
+    match held {
+        _ if value.is_null() => Value::Null,
+        Held::Marker => Value::String(AUDIT_LOG_REDACTED_VALUE.to_string()),
+        Held::Value => limit_audit_value(redact_json_value(value)),
     }
-    if is_audit_secret_column(table_name, col_name, col) {
-        return Value::String(AUDIT_LOG_REDACTED_VALUE.to_string());
-    }
-    limit_audit_value(redact_json_value(value))
 }
 
 /// Resolves `(resource_type, resource_name, root_resource_type, root_resource_id)` from
 /// schema metadata and a PostgreSQL row snapshot using Node's exact `AUDIT_LOG_ROOT_RESOURCE_TABLES`
-/// and `inferRootResource` rules (`#14481` Finding 3).
+/// and `inferRootResource` rules (`#14481` Finding 3). A row with no name of its own is named
+/// after the person, or the other record, it is about, where `row` holds what its relations name.
 pub fn resolve_audit_resource_metadata(
     table: Option<&PgTableDescriptor>,
     table_name: &str,
@@ -264,7 +247,9 @@ pub fn resolve_audit_resource_metadata(
                 return Some(text.to_string());
             }
         }
-        None
+        let named_after = map.get(resource_name_relation(table?)?)?;
+        let name = named_after.get("name").and_then(Value::as_str);
+        name.map(str::to_string)
     });
 
     let root = table.zip(row).and_then(|(t, map)| {
@@ -302,43 +287,24 @@ pub fn build_redacted_audit_changes_including(
     after: Option<&Map<String, Value>>,
     include_columns: &[&str],
 ) -> Vec<Value> {
-    let table_name = table.map(|t| t.table_name).unwrap_or_default();
-    let root_fk = table.and_then(infer_root_resource_column).map(|(_, fk)| fk);
+    let fields = AuditedFields::of(table, include_columns);
     let mut changes = Vec::new();
-    let include_col = |name: &str| -> (bool, Option<&PgColumnDescriptor>) {
-        if AUDIT_SKIPPED_COLUMNS.contains(&name) {
-            return (false, None);
-        }
-        let col = table.and_then(|t| t.find_column(name));
-        let explicitly_included = include_columns.contains(&name);
-        if col.is_some_and(|c| c.volatile || (!explicitly_included && is_unreadable_column(c))) {
-            return (false, col);
-        }
-        if root_fk != Some(name)
-            && !explicitly_included
-            && is_audit_reported_column(table_name, name)
-        {
-            return (false, col);
-        }
-        (true, col)
-    };
 
     if action == "Update" {
         if let (Some(old_map), Some(new_map)) = (before, after) {
             let mut keys: BTreeSet<&str> = old_map.keys().map(String::as_str).collect();
             keys.extend(new_map.keys().map(String::as_str));
             for key in keys {
-                let (keep, col) = include_col(key);
-                if !keep {
+                let Some(held) = fields.held(key) else {
                     continue;
-                }
+                };
                 let old_raw = old_map.get(key).unwrap_or(&Value::Null);
                 let new_raw = new_map.get(key).unwrap_or(&Value::Null);
                 if old_raw != new_raw {
                     changes.push(serde_json::json!({
                         "field": key,
-                        "oldValue": shape_audit_column_value(table_name, key, col, old_raw),
-                        "newValue": shape_audit_column_value(table_name, key, col, new_raw),
+                        "oldValue": shape_audited_value(held, old_raw),
+                        "newValue": shape_audited_value(held, new_raw),
                     }));
                 }
             }
@@ -354,17 +320,13 @@ pub fn build_redacted_audit_changes_including(
     if let Some(map) = snapshot {
         let keys: BTreeSet<&str> = map.keys().map(String::as_str).collect();
         for key in keys {
-            let (keep, col) = include_col(key);
-            if !keep {
-                continue;
-            }
             let raw = &map[key];
-            if raw.is_null() {
+            let Some(held) = fields.held(key).filter(|_| !raw.is_null()) else {
                 continue;
-            }
+            };
             changes.push(serde_json::json!({
                 "field": key,
-                value_key: shape_audit_column_value(table_name, key, col, raw),
+                value_key: shape_audited_value(held, raw),
             }));
         }
     }
@@ -780,7 +742,8 @@ impl PgAuditLogRecorder {
     /// `AuditLogRecorder.recordUpdate`): its changes are the columns `update.after` holds, from
     /// their values in `update.before`, its `include_columns` recorded even where the audit
     /// defaults leave them out. Nothing is written when it changed nothing the audit trail
-    /// tracks.
+    /// tracks, nor of a table whose updates it leaves out - unless the write names its columns, as
+    /// one does that a person asked for and that records itself.
     pub async fn record_update_event(
         &self,
         update: &AuditUpdate,
@@ -788,6 +751,11 @@ impl PgAuditLogRecorder {
     ) -> Result<bool, String> {
         let include_columns: Vec<&str> =
             update.include_columns.iter().map(String::as_str).collect();
+        if include_columns.is_empty()
+            && is_operation_excluded_from_audit(&update.event.table_name, "Update")
+        {
+            return Ok(false);
+        }
         let changes = build_redacted_audit_changes_including(
             "Update",
             find_table(&update.event.table_name),
@@ -816,13 +784,21 @@ impl PgAuditLogRecorder {
             return Ok(false);
         }
         let action = normalize_audit_action(&event.operation);
-        if is_operation_excluded_from_audit(&event.table_name, action) {
+        // A packet capture asked to stop, which its route records itself: the one update of a
+        // capture that is told without what it changed (`PacketCaptureService.requestStop`).
+        let is_stopped_capture = event.table_name == "PacketCapture" && action == "Update";
+        if given_changes.is_none()
+            && !is_stopped_capture
+            && is_operation_excluded_from_audit(&event.table_name, action)
+        {
             return Ok(false);
         }
 
         let table = find_table(&event.table_name);
+        // Nothing is left to read of a deleted record that came with what it held.
+        let is_told = action == "Delete" && before.is_some();
         let current_row = match (table, Uuid::parse_str(&event.record_id).ok()) {
-            (Some(t), Some(rid)) => self.fetch_row_snapshot(t, rid).await,
+            (Some(t), Some(rid)) if !is_told => self.fetch_row_snapshot(t, rid).await,
             _ => None,
         };
 
@@ -1250,6 +1226,13 @@ impl AuditEmitter for PgAuditLogRecorder {
     async fn record_update(&self, update: AuditUpdate) {
         if let Err(err) = self.record_update_event(&update, Utc::now()).await {
             tracing::warn!(%err, table = %update.event.table_name, "AuditLog: failed to record update event");
+        }
+    }
+
+    async fn record_delete(&self, event: AuditEvent, before: Map<String, Value>) {
+        let recorded = self.record_event_with_before(&event, Some(&before), Utc::now());
+        if let Err(err) = recorded.await {
+            tracing::warn!(%err, table = %event.table_name, "AuditLog: failed to record delete event");
         }
     }
 }
