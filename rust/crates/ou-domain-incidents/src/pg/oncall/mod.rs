@@ -109,19 +109,33 @@ pub(super) struct MethodTable {
 }
 
 impl MethodTable {
-    /// The methods of this kind `$1`'s person `$2` may be paged on in project `$1`.
-    pub(super) fn usable(&self) -> String {
+    /// The methods of this kind `$1`'s person `$2` may be paged on in project `$1`, honoring
+    /// `GlobalConfig.allowUnverifiedAdminPhoneNotifications` for SMS/Call (`#12627`, `#16605`)
+    /// and `custom_channels_are_active` for `CustomNotificationChannel`.
+    pub(super) fn usable(
+        &self,
+        allow_unverified_admin_phone: bool,
+        custom_channels_active: bool,
+    ) -> String {
         if !self.personal {
+            if !custom_channels_active {
+                return format!(
+                    r#"SELECT '{}'::text AS channel, NULL::text AS id WHERE FALSE"#,
+                    self.channel
+                );
+            }
             return format!(
                 r#"SELECT '{}' AS channel, m."_id"::text AS id FROM "{}" m
                    WHERE m."isEnabled" AND m."deletedAt" IS NULL"#,
                 self.channel, self.table
             );
         }
-        let verified = if self.verified {
-            r#" AND m."isVerified""#
-        } else {
+        let verified = if !self.verified {
             ""
+        } else if allow_unverified_admin_phone && matches!(self.channel, "SMS" | "Call") {
+            r#" AND (m."isVerified" OR COALESCE(m."isAddedByAdmin", FALSE))"#
+        } else {
+            r#" AND m."isVerified""#
         };
         format!(
             r#"SELECT '{}' AS channel, m."_id"::text AS id FROM "{}" m WHERE m."projectId" = $1
@@ -552,7 +566,22 @@ impl PgOnCallStore {
         project_id: Uuid,
         user_id: Uuid,
     ) -> Result<BTreeMap<String, BTreeSet<String>>, DomainError> {
-        let selects: Vec<String> = METHOD_TABLES.iter().map(MethodTable::usable).collect();
+        let allow_unverified_admin_phone: bool = sqlx::query_scalar(
+            r#"SELECT COALESCE("allowUnverifiedAdminPhoneNotifications", FALSE)
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+        let custom_channels_active = custom_channels_are_active(self.enterprise_features.as_ref());
+        let selects: Vec<String> = METHOD_TABLES
+            .iter()
+            .map(|table| table.usable(allow_unverified_admin_phone, custom_channels_active))
+            .collect();
         let rows: Vec<(String, String)> =
             sqlx::query_as(sqlx::AssertSqlSafe(selects.join(" UNION ALL ")))
                 .bind(project_id)
@@ -1071,6 +1100,10 @@ impl OnCallStore for PgOnCallStore {
         )
         .await?;
         Ok((has_sms, has_call))
+    }
+
+    fn custom_channels_are_active(&self) -> bool {
+        custom_channels_are_active(self.enterprise_features.as_ref())
     }
 
     async fn refresh_schedule_roster_snapshot(

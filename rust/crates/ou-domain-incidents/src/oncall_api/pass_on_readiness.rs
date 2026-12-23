@@ -87,6 +87,7 @@ pub(super) async fn page_write_caller(
     assert_credentials_present(&props)?;
     state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     let kind = TriggeredRecordKind::from_route_slug(record_type)?;
     let rid = parse_uuid(record_id, "The record id is not a valid id.")?;
     Ok((project_id, user_id, kind, rid))
@@ -594,6 +595,7 @@ pub(super) async fn readiness_send_setup_reminder(
     assert_credentials_present(&props)?;
     state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     if !holds_any_permission(&props, &project_id, ACT_ON_MEMBER_PERMS) {
         return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
     }

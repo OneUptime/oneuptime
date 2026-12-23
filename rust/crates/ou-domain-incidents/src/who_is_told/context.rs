@@ -280,8 +280,15 @@ async fn read_channels(
     project: Uuid,
     row: Option<&ProjectRow>,
 ) -> Result<Channels, DomainError> {
+    let previous_secret = server.env.previous_encryption_secret();
     let has_own = |is_call: bool| {
-        has_project_default_twilio_account(pool, project, is_call, &state.encryption_secret, None)
+        has_project_default_twilio_account(
+            pool,
+            project,
+            is_call,
+            &state.encryption_secret,
+            previous_secret.as_deref(),
+        )
     };
     let mut channels = Channels {
         is_billing_enabled: server.is_billing_enabled,

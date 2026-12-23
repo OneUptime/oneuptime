@@ -262,6 +262,51 @@ async fn a_read_only_credential_sends_no_test_page_and_saves_no_ladder() -> Test
     Ok(())
 }
 
+/// Regression test for `#16609` (`R3-T7-12`):
+/// Read-only credentials (`is_read_only_credential = true`) are rejected with `422`
+/// (`READ_ONLY_CREDENTIAL_MESSAGE`) on all 4 mutating page/reminder routes:
+/// `POST /on-call-page/pass-on/{recordType}/{recordId}`,
+/// `POST /on-call-page/acknowledge/{recordType}/{recordId}`,
+/// `POST /on-call-page/seen/{recordType}/{recordId}`, and
+/// `POST /on-call-readiness/send-setup-reminder`.
+async fn a_read_only_credential_is_refused_on_page_writes_and_setup_reminders() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[ADMIN]).await?;
+    let run = w.start(INCIDENT).await?;
+    let before_sent = w.dispatcher.sent().len();
+
+    let writes: [(&str, Value); 4] = [
+        (
+            &format!("/on-call-page/pass-on/incident/{INCIDENT}"),
+            json!({ "reason": "stepping away" }),
+        ),
+        (
+            &format!("/on-call-page/acknowledge/incident/{INCIDENT}"),
+            json!({}),
+        ),
+        (
+            &format!("/on-call-page/seen/incident/{INCIDENT}"),
+            json!({}),
+        ),
+        (
+            "/on-call-readiness/send-setup-reminder",
+            json!({ "userIds": [MEMBER] }),
+        ),
+    ];
+    for (uri, body) in writes {
+        let (status, answer) = w.post(uri, Who::ReadOnlyAdmin, body).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {answer}");
+        assert_eq!(message_of(&answer), READ_ONLY, "{uri}");
+    }
+    // Zero side effects: execution log stays unacknowledged and zero reminder emails sent.
+    let after = w.run(&run.id).await?;
+    assert_eq!(after.status, OnCallDutyPolicyStatus::Executing);
+    assert!(after.acknowledged_at.is_none());
+    assert_eq!(w.dispatcher.sent().len(), before_sent);
+    Ok(())
+}
+
 // ============================================================================
 // Permissions, as Node names them (Types/Permission.ts and each model's lists)
 // ============================================================================
@@ -809,6 +854,7 @@ ou_domain_incidents::twin_tests!(
     a_test_page_is_written_before_it_is_sent_and_says_whom_it_reached,
     a_test_page_result_is_read_only_of_a_test_page_by_who_may_read_it,
     a_read_only_credential_sends_no_test_page_and_saves_no_ladder,
+    a_read_only_credential_is_refused_on_page_writes_and_setup_reminders,
     time_logs_and_schedule_layers_ask_their_tables_permissions,
     a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project,
     a_ladder_and_a_holiday_calendar_ask_who_may_change_them,

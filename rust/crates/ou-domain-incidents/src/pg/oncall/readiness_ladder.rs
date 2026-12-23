@@ -665,7 +665,25 @@ impl PgOnCallStore {
         .await
         .map_err(failed)?;
 
-        // Resolve usable methods for every step before mutating so invalid methods fail cleanly.
+        // Whether this server pages admin-added SMS/Call numbers before verification
+        // (`GlobalConfig.allowUnverifiedAdminPhoneNotifications`, `#12627`, `#16605`).
+        // A read that fails defaults to `false` so unverified numbers are never silently saved.
+        let allow_unverified_admin_phone: bool = sqlx::query_scalar(
+            r#"SELECT COALESCE("allowUnverifiedAdminPhoneNotifications", FALSE)
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(&mut *tx)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+        let custom_channels_active = custom_channels_are_active(self.enterprise_features.as_ref());
+
+        // Resolve usable methods for every step before mutating so invalid/unverified/cross-user
+        // methods fail with 400 BadData BEFORE any DELETE touches existing rules (#16605).
+        const PAGING_LADDER_METHOD_NOT_USABLE_MESSAGE: &str = "A step names a notification method that is not verified, or is not theirs in this project. Verify it in Notification Methods, or choose another method, then save.";
         let mut resolved_steps: Vec<(&MethodTable, Vec<Uuid>, &PagingLadderSaveStep)> =
             Vec::with_capacity(steps.len());
         for step in steps {
@@ -678,7 +696,7 @@ impl PgOnCallStore {
             let methods: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT u.id::uuid FROM ({}) u WHERE $3::uuid IS NULL OR u.id::uuid = $3
                    ORDER BY u.id"#,
-                table.usable()
+                table.usable(allow_unverified_admin_phone, custom_channels_active)
             )))
             .bind(project_id)
             .bind(user_id)
@@ -686,6 +704,11 @@ impl PgOnCallStore {
             .fetch_all(&mut *tx)
             .await
             .map_err(failed)?;
+            if step.method_id.is_some() && methods.is_empty() {
+                return Err(DomainError::BadData(
+                    PAGING_LADDER_METHOD_NOT_USABLE_MESSAGE.to_string(),
+                ));
+            }
             resolved_steps.push((table, methods, step));
         }
 

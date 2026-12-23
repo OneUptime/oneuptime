@@ -40,11 +40,56 @@ const POLICY_2: &str = "62222222-2222-4222-8222-222222222222";
 const POLICY_3: &str = "63333333-3333-4333-8333-333333333333";
 const GROUP_1: &str = "64444444-4444-4444-8444-444444444444";
 
+/// Seeds a live `IncidentSeverity` (and optional `MonitorGroup`) in Postgres when running the
+/// twin suite against PG, matching a real OneUptime project where default severities exist.
+async fn seed_who_is_told_pg_rows(w: &World, group: Option<(&str, &str)>) -> TestResult {
+    let Some(pool) = w.store.pg_pool() else {
+        return Ok(());
+    };
+    let proj_uuid = uuid::Uuid::parse_str(PROJ)?;
+    let sev_uuid = uuid::Uuid::parse_str(SEV_1)?;
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Twin Project', $2, NOW(), NOW())
+           ON CONFLICT ("_id") DO UPDATE SET "deletedAt" = NULL"#,
+    )
+    .bind(proj_uuid)
+    .bind(format!("proj-{}", proj_uuid.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'SEV1', $3, '#dc2626', 1)
+           ON CONFLICT ("_id") DO UPDATE SET "deletedAt" = NULL"#,
+    )
+    .bind(sev_uuid)
+    .bind(proj_uuid)
+    .bind(format!("sev-{}", sev_uuid.simple()))
+    .execute(pool)
+    .await?;
+    if let Some((group_id, group_name)) = group {
+        let group_uuid = uuid::Uuid::parse_str(group_id)?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorGroup" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $4)
+               ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name", "deletedAt" = NULL"#,
+        )
+        .bind(group_uuid)
+        .bind(proj_uuid)
+        .bind(group_name)
+        .bind(format!("grp-{}", group_uuid.simple()))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
 /// `WhoIsToldService.getForMonitor` reads the monitor with the caller's props: a caller who
 /// may not read monitors is refused, and one of no monitor of the project is told so as bad
 /// data. Only the project's own policies are read.
 async fn who_is_told_reads_the_monitor_as_the_caller() -> TestResult {
     let w = World::new().await?;
+    seed_who_is_told_pg_rows(&w, None).await?;
     policy(&w, POLICY_1, PROJ, 2).await?;
     policy(&w, POLICY_2, OTHER_PROJ, 1).await?;
     let mut watched = monitor(MON_1, PROJ, &[SP_1]);
@@ -83,13 +128,29 @@ async fn who_is_told_reads_the_monitor_as_the_caller() -> TestResult {
         "Name the monitor by its ID.",
     );
 
+    // MonitorViewer can read the monitor, while policies they cannot read stay hidden (no name leak).
+    let (status, viewer_body) = w.get(&uri, &monitor_viewer).await?;
+    assert_eq!(status, StatusCode::OK, "{viewer_body}");
+    assert_eq!(viewer_body["monitorId"], MON_1);
+    assert_eq!(viewer_body["monitorName"], "Checkout API");
+    assert_eq!(viewer_body["policies"], json!([]));
+    assert_eq!(
+        viewer_body["criteria"][0]["events"][0]["policies"][0]["isHidden"],
+        json!(true)
+    );
+    assert_eq!(
+        viewer_body["criteria"][0]["events"][0]["policies"][0]["name"],
+        json!("")
+    );
+
+    let owner = w.owner()?;
     for (query, refreshed) in [
         ("", false),
         ("?refresh=TRUE", true),
         ("?refresh=1", true),
         ("?refresh=no", false),
     ] {
-        let (status, body) = w.get(&format!("{uri}{query}"), &monitor_viewer).await?;
+        let (status, body) = w.get(&format!("{uri}{query}"), &owner).await?;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["monitorId"], MON_1);
         assert_eq!(body["monitorName"], "Checkout API");
@@ -191,6 +252,7 @@ async fn oneuptime_ai_is_told_who_a_monitor_tells_as_its_page_says_it() -> TestR
 /// only the group's monitors the caller may read.
 async fn who_is_told_for_a_group_lists_the_monitors_the_caller_may_read() -> TestResult {
     let w = World::new().await?;
+    seed_who_is_told_pg_rows(&w, Some((GROUP_1, "Core APIs"))).await?;
     let mut grouped = monitor(MON_1, PROJ, &[SP_1]);
     grouped.monitor_group_ids = vec![GROUP_1.to_uppercase()];
     grouped.on_call_policy_ids = vec![POLICY_1.to_string()];
@@ -213,14 +275,15 @@ async fn who_is_told_for_a_group_lists_the_monitors_the_caller_may_read() -> Tes
 
     let group_reader = w.sign_in(MEMBER, &["ProjectUser", "ReadMonitorGroup"])?;
     let (status, body) = w.get(&uri, &group_reader).await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["monitorGroupId"], GROUP_1);
-    assert_eq!(body["monitorCount"], 0);
+    assert_eq!(body["monitorCount"], 1);
+    assert_eq!(body["readableMonitorCount"], 0);
     assert_eq!(body["monitors"], json!([]));
     assert!(body["checkedAt"].is_string());
 
     let (status, body) = w.get(&format!("{uri}?refresh=true"), &w.owner()?).await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["monitorGroupId"], GROUP_1);
     assert_eq!(body["monitorCount"], 1);
     assert_eq!(body["readableMonitorCount"], 1);
@@ -238,6 +301,7 @@ async fn who_is_told_for_a_group_lists_the_monitors_the_caller_may_read() -> Tes
 /// monitor not saved yet, what creating one takes.
 async fn who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes() -> TestResult {
     let w = World::new().await?;
+    seed_who_is_told_pg_rows(&w, None).await?;
     policy(&w, POLICY_1, PROJ, 1).await?;
     policy(&w, POLICY_2, OTHER_PROJ, 1).await?;
     w.store.upsert_monitor(monitor(MON_1, PROJ, &[])).await?;
@@ -256,14 +320,26 @@ async fn who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes() ->
         }
         body
     };
-    let assert_draft_ok = |(status, body): (StatusCode, Value)| {
+    let assert_draft_ok = |(status, body): (StatusCode, Value), can_read_policies: bool| {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["monitorType"], "API");
         assert_eq!(body["name"], "Checkout");
-        assert_eq!(
-            body["policies"],
-            json!([{ "policyId": POLICY_1, "policyName": "Policy 61", "levelCount": 1 }])
-        );
+        if can_read_policies {
+            assert_eq!(
+                body["policies"],
+                json!([{ "policyId": POLICY_1, "policyName": "Policy 61", "levelCount": 1 }])
+            );
+        } else {
+            assert_eq!(body["policies"], json!([]));
+            assert_eq!(
+                body["criteria"][0]["events"][0]["policies"][0]["isHidden"],
+                json!(true)
+            );
+            assert_eq!(
+                body["criteria"][0]["events"][0]["policies"][0]["name"],
+                json!("")
+            );
+        }
         assert!(body["criteria"].is_array());
         assert!(body["breaks"].is_array());
         assert!(body["channels"].is_object());
@@ -324,6 +400,7 @@ async fn who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes() ->
     assert_draft_ok(
         w.post("/who-is-told/draft", &monitor_viewer, saved.clone())
             .await?,
+        false,
     );
     let incident_viewer = w.sign_in(LIMITED, &["ProjectUser", "IncidentViewer"])?;
     assert_refused(
@@ -345,7 +422,7 @@ async fn who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes() ->
         draft(&[("monitorId", Value::Null)]),
         draft(&[("monitorId", json!(""))]),
     ] {
-        assert_draft_ok(w.post("/who-is-told/draft", &owner, unsaved).await?);
+        assert_draft_ok(w.post("/who-is-told/draft", &owner, unsaved).await?, true);
     }
     assert_refused(
         &w.post("/who-is-told/draft", &monitor_viewer, draft(&[])).await?,

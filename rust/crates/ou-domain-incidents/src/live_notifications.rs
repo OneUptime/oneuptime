@@ -1057,6 +1057,145 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         })
     }
 
+    async fn dispatch_admin_notification_rule_change(
+        &self,
+        project_id: &str,
+        actor_user_id: &str,
+        target_user_id: &str,
+        action: &str,
+    ) -> Result<(), DomainError> {
+        let Some(mail) = &self.mail_service else {
+            return Ok(());
+        };
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return Ok(());
+        };
+        let Ok(actor_uuid) = Uuid::parse_str(actor_user_id.trim()) else {
+            return Ok(());
+        };
+        let Ok(target_uuid) = Uuid::parse_str(target_user_id.trim()) else {
+            return Ok(());
+        };
+        let owner_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "name", "email" FROM "User"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(target_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(pg_err("live_notifications"))?;
+        let Some((_, owner_email_opt)) = owner_row else {
+            return Ok(());
+        };
+        let owner_email = owner_email_opt
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        if owner_email.is_empty() {
+            return Ok(());
+        }
+        let actor_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "name", "email" FROM "User"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(actor_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(pg_err("live_notifications"))?;
+        let actor_description = match actor_row {
+            Some((name, email)) => {
+                let n = name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("A Project Admin");
+                let e = email
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(actor_user_id);
+                format!("{n} ({e})")
+            }
+            None => format!("A Project Admin ({actor_user_id})"),
+        };
+        let project_name: String = sqlx::query_scalar(
+            r#"SELECT "name" FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(pg_err("live_notifications"))?
+        .unwrap_or_else(|| "your project".to_string());
+
+        let verb = match action {
+            "Create" => "added",
+            "Delete" => "deleted",
+            _ => "changed",
+        };
+        let subject = format!("Your on-call notification rules were {verb} by an administrator");
+        let consequence = if action == "Delete" {
+            "Your notification rules decide how OneUptime reaches you when you are paged. With them removed you may no longer be notified when you are on call, so add new rules if this was not what you expected, and tell your Project Owners."
+        } else {
+            "Your notification rules decide how OneUptime reaches you when you are paged. If you were not expecting this change, review your rules now and tell your Project Owners."
+        };
+        let trimmed_base = self.public_base_url.trim();
+        let settings_link = (!trimmed_base.is_empty()).then(|| {
+            format!(
+                "{}/dashboard/{}/user-settings/notification-rules",
+                trimmed_base.trim_end_matches('/'),
+                project_uuid
+            )
+        });
+        let link_html = settings_link
+            .as_deref()
+            .map(|href| {
+                format!(
+                    r#"<br/><br/><a href="{}">Review your notification rules</a>"#,
+                    escape_html(href)
+                )
+            })
+            .unwrap_or_default();
+        let message = format!(
+            "{} {verb} your on-call notification rules in {}.<br/><br/>{consequence}{link_html}",
+            escape_html(&actor_description),
+            escape_html(&project_name),
+        );
+
+        let mut vars = Map::new();
+        vars.insert("subject".to_string(), json!(subject));
+        vars.insert("message".to_string(), json!(message));
+        let email = OutgoingEmail {
+            to_email: owner_email,
+            envelope: EmailEnvelope {
+                subject,
+                is_subject_literal: true,
+                template_type: Some("SimpleMessage.hbs".to_string()),
+                vars,
+                ..EmailEnvelope::default()
+            },
+            ..OutgoingEmail::default()
+        };
+        let options = EmailSendOptions {
+            project_id: Some(project_uuid.to_string()),
+            about: EmailAbout {
+                user_id: Some(target_uuid.to_string()),
+                ..EmailAbout::default()
+            },
+            ..EmailSendOptions::default()
+        };
+        if let Err(err) = mail.send(&email, &options).await {
+            tracing::warn!(
+                error = %err,
+                project_id = %project_uuid,
+                target_user_id = %target_uuid,
+                "could not send admin notification rule change email"
+            );
+        }
+        Ok(())
+    }
+
     async fn refresh_holiday_calendar(
         &self,
         calendar: &HolidayCalendarRecord,

@@ -9,6 +9,8 @@ mod episodes_alerts;
 mod incidents;
 mod postmortem_calls;
 mod who_is_told;
+mod who_is_told_pg;
+mod who_is_told_serialize;
 mod who_was_told;
 
 use ai_activity::*;

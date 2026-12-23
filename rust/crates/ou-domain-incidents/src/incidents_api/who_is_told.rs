@@ -551,13 +551,6 @@ async fn evaluate_who_is_told_policy(
     } = *ctx;
     let key = pol.id.to_lowercase();
     let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
-    if acc.seen_compat_policies.insert(key) {
-        acc.compat_policies.push(json!({
-            "policyId": pol.id,
-            "policyName": pol.name,
-            "levelCount": rules.len(),
-        }));
-    }
     if is_hidden {
         acc.has_hidden_policy = true;
         return Ok(json!({
@@ -570,6 +563,13 @@ async fn evaluate_who_is_told_policy(
             "levelCount": rules.len(),
             "people": [],
             "notPaged": [],
+        }));
+    }
+    if acc.seen_compat_policies.insert(key) {
+        acc.compat_policies.push(json!({
+            "policyId": pol.id,
+            "policyName": pol.name,
+            "levelCount": rules.len(),
         }));
     }
     if acc.seen_policy_names.insert(pol.name.clone()) {
@@ -761,9 +761,32 @@ pub(super) async fn build_full_who_is_told_json(
     props: &InteractionProps,
     project_id: &str,
     monitor: &MonitorSummary,
+    is_draft: bool,
     refreshed: bool,
     extra_fields: Option<(&str, &str)>,
 ) -> Result<(Value, Vec<Value>, Vec<String>, bool, usize), DomainError> {
+    if let Some(pool) = state.incidents_store.pg_pool() {
+        let summary = who_is_told_pg::resolve_monitor_who_is_told_pg(
+            pool,
+            state,
+            props,
+            who_is_told_pg::WhoIsToldMonitorRequest {
+                project_id,
+                monitor,
+                is_draft,
+                refreshed,
+                extra_fields,
+            },
+        )
+        .await?;
+        return Ok((
+            summary.payload,
+            summary.breaks,
+            summary.visible_policy_names,
+            summary.has_hidden_policy,
+            summary.reachable_people_count,
+        ));
+    }
     let now = state.clock.now();
     let policies_list = state.oncall_store.list_policies(project_id).await?;
     let policies_by_id: HashMap<String, OnCallPolicyRecord> = policies_list
@@ -1016,6 +1039,10 @@ pub(super) async fn who_is_told_draft(
     // seeing who a new one tells takes what creating it takes (`checkCallerMayCreate`).
     let existing_monitor = if let Some(ref monitor_id) = saved_monitor_id {
         MONITOR_READ.assert_held(&props, &project_id, "read")?;
+        assert_record_readable_via_pg(&state, &props, &project_id, "Monitor", monitor_id, || {
+            DomainError::BadData("Monitor not found.".to_string())
+        })
+        .await?;
         Some(
             state
                 .incidents_store
@@ -1062,6 +1089,7 @@ pub(super) async fn who_is_told_draft(
         &props,
         &project_id,
         &draft_monitor,
+        true,
         false,
         Some((monitor_type, &draft_name)),
     )
@@ -1090,6 +1118,10 @@ pub(super) async fn who_is_told_monitor(
     // `WhoIsToldService.getForMonitor` reads the monitor with the caller's props: refused
     // without a permission to read monitors, and bad data when it is none of the project's.
     MONITOR_READ.assert_held(&props, &project_id, "read")?;
+    assert_record_readable_via_pg(&state, &props, &project_id, "Monitor", &monitor_id, || {
+        DomainError::BadData("Monitor not found.".to_string())
+    })
+    .await?;
     let monitor = state
         .incidents_store
         .get_monitor(&monitor_id)
@@ -1100,8 +1132,16 @@ pub(super) async fn who_is_told_monitor(
     let refreshed = query
         .get("refresh")
         .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-    let (result, _, _, _, _) =
-        build_full_who_is_told_json(&state, &props, &project_id, &monitor, refreshed, None).await?;
+    let (result, _, _, _, _) = build_full_who_is_told_json(
+        &state,
+        &props,
+        &project_id,
+        &monitor,
+        false,
+        refreshed,
+        None,
+    )
+    .await?;
 
     Ok(json_no_cache(&result))
 }
@@ -1117,6 +1157,10 @@ pub(crate) async fn monitor_who_is_told(
     monitor_id: &str,
 ) -> Result<Value, DomainError> {
     MONITOR_READ.assert_held(props, project_id, "read")?;
+    assert_record_readable_via_pg(state, props, project_id, "Monitor", monitor_id, || {
+        DomainError::BadData("Monitor not found.".to_string())
+    })
+    .await?;
     let monitor = state
         .incidents_store
         .get_monitor(monitor_id)
@@ -1124,7 +1168,7 @@ pub(crate) async fn monitor_who_is_told(
         .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
         .ok_or_else(|| DomainError::BadData("Monitor not found.".to_string()))?;
     let (result, _, _, _, _) =
-        build_full_who_is_told_json(state, props, project_id, &monitor, false, None).await?;
+        build_full_who_is_told_json(state, props, project_id, &monitor, false, false, None).await?;
     Ok(result)
 }
 
@@ -1148,12 +1192,21 @@ pub(super) async fn who_is_told_monitor_group(
     // `WhoIsToldService.getForMonitorGroup` reads the group with the caller's props, and of
     // its monitors only those the caller may read (`WhoIsToldMonitorGroupResult`, `#14416`).
     MONITOR_GROUP_READ.assert_held(&props, &project_id, "read")?;
-    let readable = if MONITOR_READ.is_held(&props, &project_id) {
-        state.incidents_store.list_monitors(&project_id).await?
-    } else {
-        Vec::new()
-    };
-    let monitors: Vec<_> = readable
+    if let Some(pool) = state.incidents_store.pg_pool() {
+        let result = who_is_told_pg::resolve_monitor_group_who_is_told_pg(
+            pool,
+            &state,
+            &props,
+            &project_id,
+            &group_id,
+        )
+        .await?;
+        return Ok(json_no_cache(&result));
+    }
+    let all_in_group: Vec<_> = state
+        .incidents_store
+        .list_monitors(&project_id)
+        .await?
         .into_iter()
         .filter(|m| {
             m.monitor_group_ids
@@ -1161,14 +1214,20 @@ pub(super) async fn who_is_told_monitor_group(
                 .any(|g| g.eq_ignore_ascii_case(&group_id))
         })
         .collect();
+    let monitor_count = all_in_group.len();
+    let monitors: Vec<_> = if MONITOR_READ.is_held(&props, &project_id) {
+        all_in_group
+    } else {
+        Vec::new()
+    };
 
     let checked_at = state.clock.now().to_rfc3339();
-    let monitor_count = monitors.len();
     let mut monitors_with_breaks_count = 0usize;
-    let mut monitor_results = Vec::with_capacity(monitor_count);
+    let mut monitor_results = Vec::with_capacity(monitors.len());
     for m in monitors {
         let (_, breaks, policy_names, has_hidden_policy, reachable_people_count) =
-            build_full_who_is_told_json(&state, &props, &project_id, &m, false, None).await?;
+            build_full_who_is_told_json(&state, &props, &project_id, &m, false, false, None)
+                .await?;
         if !breaks.is_empty() {
             monitors_with_breaks_count = monitors_with_breaks_count.saturating_add(1);
         }
@@ -1194,7 +1253,7 @@ pub(super) async fn who_is_told_monitor_group(
         "monitorGroupName": "",
         "checkedAt": checked_at,
         "monitorCount": monitor_count,
-        "readableMonitorCount": monitor_count,
+        "readableMonitorCount": monitor_results.len(),
         "monitorsWithBreaksCount": monitors_with_breaks_count,
         "monitors": monitor_results,
     })))
