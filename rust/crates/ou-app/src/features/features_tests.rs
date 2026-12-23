@@ -501,13 +501,12 @@ async fn what_is_written_behind_is_written_before_the_server_stops(
     let (_db, clickhouse) =
         ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["MonitorLogV4"]).await?);
     let handles = |clickhouse: &ClickHouseClient| {
-        Mutex::new(BackgroundHandles {
-            written_behind: Some(WrittenBehind {
-                clickhouse: clickhouse.clone(),
-                metrics: None,
-            }),
-            ..BackgroundHandles::default()
-        })
+        let mut handles = BackgroundHandles::default();
+        handles.written_behind = Some(WrittenBehind {
+            clickhouse: clickhouse.clone(),
+            metrics: None,
+        });
+        Mutex::new(handles)
     };
     let row = serde_json::to_vec(&json!({ "projectId": "p", "monitorId": "m", "logBody": "{}" }))?;
     let clickhouse = clickhouse.writing_behind();
