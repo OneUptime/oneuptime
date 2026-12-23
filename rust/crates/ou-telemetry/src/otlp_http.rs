@@ -69,10 +69,10 @@ pub(super) use crate::otlp_codec::{
 };
 pub(super) use crate::pipelines::{
     is_reserved_metric_name, with_own_phone_and_ssn_patterns, CompiledDropFilter, DropFilterRule,
-    LlmModelPrice, LogDropFilterService, LogPipeline, LogPipelineService, LogScrubRuleService,
-    MetricPipelineRule, MetricPipelineRuleService, ScrubRuleStore, ScrubRulesUnreadableError,
-    ScrubSidecars, TraceDropFilterService, TracePipeline, TracePipelineService,
-    TraceScrubRuleService,
+    LlmModelPrice, LlmModelPriceService, LogDropFilterService, LogPipeline, LogPipelineService,
+    LogScrubRuleService, MetricPipelineRule, MetricPipelineRuleService, ScrubRuleStore,
+    ScrubRulesUnreadableError, ScrubSidecars, TraceDropFilterService, TracePipeline,
+    TracePipelineService, TraceScrubRuleService,
 };
 pub(super) use crate::security_vault::{
     flush_security_vaults, hashes_ip_addresses, hashes_users, reads_project_telemetry,
