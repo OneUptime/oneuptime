@@ -15,10 +15,8 @@ use crate::criteria::{
 use crate::infra_scoping::aggregation_bucket_seconds;
 use crate::json::truthy;
 use crate::metric_eval::{
-    convert_metric_unit, evaluate_anomaly_value_with_options, evaluate_count_anomaly_with_options,
-    evaluate_metric_forecast, metric_window_shortfall, parse_learned_baseline, AnomalyEvalOptions,
-    EverySeriesTimes, MetricForecastInput, MetricSeriesArrival, MetricWindowCoverageInput,
-    WindowShortfall,
+    convert_metric_unit, evaluate_metric_forecast, metric_window_shortfall, EverySeriesTimes,
+    MetricForecastInput, MetricSeriesArrival, MetricWindowCoverageInput, WindowShortfall,
 };
 use crate::server_process_watch::{
     find_process, normalize as normalize_process_value, reported_processes, ProcessFilterKind,
@@ -1212,9 +1210,12 @@ fn judge_external_status_page_filter(
     }
 }
 
+mod anomalies;
 mod infra_and_network;
 mod telemetry;
 
+pub(crate) use anomalies::{interfaces_with_utilization, judge_interface_anomaly};
+use anomalies::{judge_count_anomaly, judge_exception_anomaly, judge_metric_anomaly, Counted};
 use infra_and_network::*;
 pub use infra_and_network::{
     compute_disk_usage_percent, find_disk_metric, normalize_disk_path, normalize_snmp_oid,
@@ -1226,8 +1227,8 @@ pub(crate) use infra_and_network::{
 };
 use telemetry::*;
 pub(crate) use telemetry::{
-    every_series_times, extract_anomaly_options, is_anomaly_filter_type, judges_freshness,
-    option_number, percentile_of, waits_for_window, DEFAULT_PERCENTILE, EVERY_SERIES_TIMES,
+    every_series_times, is_anomaly_filter_type, judges_freshness, option_number, percentile_of,
+    query_of_condition, waits_for_window, DEFAULT_PERCENTILE, EVERY_SERIES_TIMES,
 };
 
 #[cfg(test)]

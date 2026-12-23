@@ -2,6 +2,7 @@
 //! groups of a log or trace search. All of them are judged, however many there are.
 
 use super::*;
+use crate::anomaly::payload::METRIC_BASELINES;
 
 /// How many series are judged before other work of the server gets its turn.
 const SERIES_BETWEEN_TURNS: usize = 64;
@@ -49,12 +50,11 @@ impl GroupedCheck {
             Self::Metric => &[
                 "metricResult",
                 "metricResultArrivals",
-                "metricBaseline",
-                "metricBaselinesByAlias",
+                METRIC_BASELINES,
                 "seriesLabels",
             ],
-            Self::Logs => &["logCount", "countBaseline", "seriesLabels", "groupContext"],
-            Self::Spans => &["spanCount", "countBaseline", "seriesLabels", "groupContext"],
+            Self::Logs => &["logCount", "seriesLabels", "groupContext"],
+            Self::Spans => &["spanCount", "seriesLabels", "groupContext"],
         }
     }
 

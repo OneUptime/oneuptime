@@ -147,8 +147,8 @@ impl ModelHooks for RecordStateHooks {
     }
 }
 
-struct SeededProject {
-    project_id: Uuid,
+pub(super) struct SeededProject {
+    pub(super) project_id: Uuid,
     online_status_id: Uuid,
     offline_status_id: Uuid,
     incident_severity_id: Uuid,
@@ -156,7 +156,7 @@ struct SeededProject {
     incident_resolved_state_id: Uuid,
 }
 
-async fn seed_project_fixture(pool: &PgPool) -> Result<SeededProject, sqlx::Error> {
+pub(super) async fn seed_project_fixture(pool: &PgPool) -> Result<SeededProject, sqlx::Error> {
     let project_id = Uuid::new_v4();
     let online_status_id = Uuid::new_v4();
     let offline_status_id = Uuid::new_v4();
@@ -268,7 +268,7 @@ async fn seed_project_fixture(pool: &PgPool) -> Result<SeededProject, sqlx::Erro
     })
 }
 
-fn build_evaluator_and_store(
+pub(super) fn build_evaluator_and_store(
     pool: &PgPool,
     lock: Arc<dyn DistributedLock>,
 ) -> Result<(PgMonitorEvaluator, Arc<InMemoryCoreStore>), Box<dyn Error + Send + Sync>> {
@@ -309,7 +309,7 @@ fn build_evaluator_and_store(
     Ok((evaluator, store))
 }
 
-async fn seed_monitor(
+pub(super) async fn seed_monitor(
     pool: &PgPool,
     store: &Arc<InMemoryCoreStore>,
     seeded: &SeededProject,
@@ -407,7 +407,7 @@ async fn attach_probe(
     Ok(())
 }
 
-fn single_criteria_steps(
+pub(super) fn single_criteria_steps(
     step_id: &str,
     criteria_id: &str,
     seeded: &SeededProject,

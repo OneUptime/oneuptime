@@ -1,10 +1,7 @@
-//! Metric unit conversion, anomaly baseline evaluation, OLS forecasting, and
-//! metric window coverage (`#14431` Finding 2, matching Node's `MetricUnitUtil.ts`,
-//! `MetricHourBaseline.ts`, `CountAnomaly.ts`, `MetricForecast.ts`, and
-//! `MetricWindowCoverage.ts`).
+//! Metric unit conversion, OLS forecasting, and metric window coverage (`#14431` Finding 2,
+//! matching Node's `MetricUnitUtil.ts`, `MetricForecast.ts`, and `MetricWindowCoverage.ts`).
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 // ============================================================================
@@ -87,307 +84,7 @@ pub fn unit_conversion_factor(from_unit: Option<&str>, to_unit: Option<&str>) ->
 }
 
 // ============================================================================
-// 2. ClickHouse Hour-of-Week Translation (`MetricHourBaseline.ts:953-983`)
-// ============================================================================
-
-/// Translates ISO UTC hour-of-week (`0..167`, Monday 00:00 = 0) into the wrapped `UInt8`
-/// value stored by ClickHouse's `MetricBaselineHourly` / `LogCountBaseline` / `SpanCountBaseline`
-/// materialized views (`(toDayOfWeek(time, 1) - 1) * 24 + toHour(time)` where Monday=0 wraps to 232..255).
-pub fn to_stored_hour_of_week(iso_hour_of_week: u8) -> u8 {
-    (((u16::from(iso_hour_of_week)) + 256 - 24) % 256) as u8
-}
-
-/// Translates the wrapped `UInt8` stored by ClickHouse's baseline MVs back into ISO UTC
-/// hour-of-week (`0..167`, Monday 00:00 = 0).
-pub fn from_stored_hour_of_week(stored: u8) -> u8 {
-    (((u16::from(stored)) + 24) % 256) as u8
-}
-
-/// Computes ISO UTC hour-of-week (`0..167`, Monday 00:00 = 0) for a UTC timestamp.
-pub fn iso_hour_of_week(ts: chrono::DateTime<chrono::Utc>) -> u8 {
-    use chrono::{Datelike, Timelike};
-    let dow = ts.weekday().num_days_from_monday(); // 0..=6
-    (dow * 24 + ts.hour()) as u8
-}
-
-// ============================================================================
-// 3. Anomaly Detection (`MetricHourBaseline.ts`, `CountAnomaly.ts`)
-// ============================================================================
-
-/// Learned baseline statistics for a metric or count series (stored on the response by
-/// `telemetry_monitor.rs` or computed inline from historical points).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LearnedBaseline {
-    pub sample_count: u64,
-    pub mean: f64,
-    pub stddev: f64,
-    pub median: Option<f64>,
-    pub mad: Option<f64>,
-    pub min: Option<f64>,
-    pub max: Option<f64>,
-    pub earlier_weeks: u32,
-    pub is_learning: bool,
-    pub is_flat_history: bool,
-    pub level_variance: f64,
-}
-
-/// Sensitivity -> sigma threshold (`MetricMonitorCriteria.ts`).
-pub fn anomaly_sigma(sensitivity: Option<&str>) -> f64 {
-    match sensitivity.map(str::trim).unwrap_or("Medium") {
-        "High" | "high" => 2.0,
-        "Low" | "low" => 4.0,
-        _ => 3.0,
-    }
-}
-
-/// Options controlling anomaly evaluation (`metricMonitorOptions.anomalyDetection`).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct AnomalyEvalOptions<'a> {
-    pub sensitivity: Option<&'a str>,
-    pub method: Option<&'a str>,
-    pub sigma_count: Option<f64>,
-    pub min_samples: Option<u64>,
-    pub minimum_count: Option<f64>,
-    pub allow_low: bool,
-    pub unit_scale_factor: f64,
-}
-
-/// Evaluates an anomaly filter (`Anomalously High`, `Anomalously Low`, `Anomalous`)
-/// against `current_value` and `baseline`.
-#[allow(clippy::too_many_arguments)]
-pub fn evaluate_anomaly_value(
-    subject: &str,
-    current_value: f64,
-    baseline: &LearnedBaseline,
-    filter_type: &str,
-    sensitivity: Option<&str>,
-    method: Option<&str>,
-    minimum_count: Option<f64>,
-    allow_low: bool,
-    unit_scale_factor: f64,
-) -> Option<String> {
-    evaluate_anomaly_value_with_options(
-        subject,
-        current_value,
-        baseline,
-        filter_type,
-        AnomalyEvalOptions {
-            sensitivity,
-            method,
-            sigma_count: None,
-            min_samples: None,
-            minimum_count,
-            allow_low,
-            unit_scale_factor,
-        },
-    )
-}
-
-/// Evaluates an anomaly filter with full `metricMonitorOptions.anomalyDetection` options
-/// (including `sigmaCount`, `minSamples`, and `"Median & MAD"`).
-pub fn evaluate_anomaly_value_with_options(
-    subject: &str,
-    current_value: f64,
-    baseline: &LearnedBaseline,
-    filter_type: &str,
-    options: AnomalyEvalOptions<'_>,
-) -> Option<String> {
-    let min_samples = options.min_samples.unwrap_or(5).max(1);
-    if !current_value.is_finite() || baseline.is_learning || baseline.sample_count < min_samples {
-        return None;
-    }
-
-    let sigma = options
-        .sigma_count
-        .filter(|s| s.is_finite() && *s > 0.0)
-        .unwrap_or_else(|| anomaly_sigma(options.sensitivity));
-    let use_median_mad = options.method.map(str::trim).is_some_and(|m| {
-        m.eq_ignore_ascii_case("Median & MAD")
-            || m.eq_ignore_ascii_case("MedianMad")
-            || m.eq_ignore_ascii_case("Median + MAD")
-    });
-
-    let scale = if options.unit_scale_factor == 0.0 {
-        1.0
-    } else {
-        options.unit_scale_factor
-    };
-    let center = if use_median_mad {
-        baseline.median.unwrap_or(baseline.mean) * scale
-    } else {
-        baseline.mean * scale
-    };
-    let raw_spread = if use_median_mad {
-        baseline.mad.map(|m| m * 1.4826).unwrap_or(baseline.stddev)
-    } else {
-        baseline.stddev
-    };
-    let total_spread =
-        (raw_spread * raw_spread + baseline.level_variance.max(0.0)).sqrt() * scale.abs();
-
-    // Flat history rule (`leftFlatHistory`): if earlier values were identical (spread == 0),
-    // do not alert while staying at that value; alert once current leaves `center ± |center|*1e-9`.
-    let band = if total_spread <= 1e-12 {
-        let eps = center.abs() * 1e-9;
-        if (current_value - center).abs() <= eps.max(1e-12) {
-            return None;
-        }
-        eps
-    } else {
-        sigma * total_spread
-    };
-
-    let upper = center + band;
-    let lower = center - band;
-
-    let is_high = current_value > upper
-        && options
-            .minimum_count
-            .is_none_or(|min_c| current_value >= min_c);
-    let is_low = options.allow_low && current_value < lower;
-
-    let matched = match filter_type {
-        "Anomalously High" => is_high,
-        "Anomalously Low" => is_low,
-        "Anomalous" => is_high || is_low,
-        _ => false,
-    };
-
-    matched.then(|| {
-        let dir = if is_high { "above" } else { "below" };
-        format!(
-            "{subject} value {:.4} is anomalously {dir} baseline {:.4} (band [{:.4}, {:.4}]).",
-            current_value, center, lower, upper
-        )
-    })
-}
-
-/// Evaluates count anomaly (`CountAnomaly.ts`) with Poisson counting noise floor
-/// `sqrt(max(mean, 1.0))` applied to spread.
-pub fn evaluate_count_anomaly(
-    subject: &str,
-    current_count: f64,
-    baseline: &LearnedBaseline,
-    filter_type: &str,
-    sensitivity: Option<&str>,
-    method: Option<&str>,
-    minimum_count: Option<f64>,
-) -> Option<String> {
-    evaluate_count_anomaly_with_options(
-        subject,
-        current_count,
-        baseline,
-        filter_type,
-        AnomalyEvalOptions {
-            sensitivity,
-            method,
-            sigma_count: None,
-            min_samples: None,
-            minimum_count,
-            allow_low: true,
-            unit_scale_factor: 1.0,
-        },
-    )
-}
-
-/// Evaluates count anomaly (`CountAnomaly.ts`) with full `AnomalyEvalOptions`
-/// (`sigmaCount`, `minSamples`, `"Median & MAD"`, `minimumCount`).
-pub fn evaluate_count_anomaly_with_options(
-    subject: &str,
-    current_count: f64,
-    baseline: &LearnedBaseline,
-    filter_type: &str,
-    options: AnomalyEvalOptions<'_>,
-) -> Option<String> {
-    let min_samples = options.min_samples.unwrap_or(5).max(1);
-    if baseline.is_learning || baseline.sample_count < min_samples {
-        return None;
-    }
-    let mut adjusted = baseline.clone();
-    let poisson_floor = adjusted.mean.max(1.0).sqrt();
-    if adjusted.stddev < poisson_floor {
-        adjusted.stddev = poisson_floor;
-    }
-    if let Some(mad) = adjusted.mad {
-        if mad * 1.4826 < poisson_floor {
-            adjusted.mad = Some(poisson_floor / 1.4826);
-        }
-    }
-    evaluate_anomaly_value_with_options(
-        subject,
-        current_count,
-        &adjusted,
-        filter_type,
-        AnomalyEvalOptions {
-            allow_low: true,
-            unit_scale_factor: 1.0,
-            ..options
-        },
-    )
-}
-
-/// Computes a `LearnedBaseline` from a slice of earlier historical samples (e.g. from ClickHouse).
-pub fn build_baseline_from_samples(
-    samples: &[f64],
-    earlier_weeks: u32,
-    min_samples: u64,
-) -> LearnedBaseline {
-    let mut finite: Vec<f64> = samples.iter().copied().filter(|v| v.is_finite()).collect();
-    let n = finite.len() as u64;
-    if n < min_samples || finite.is_empty() {
-        return LearnedBaseline {
-            sample_count: n,
-            earlier_weeks,
-            is_learning: true,
-            ..LearnedBaseline::default()
-        };
-    }
-    let mean = finite.iter().sum::<f64>() / (n as f64);
-    let variance = finite
-        .iter()
-        .map(|v| {
-            let d = *v - mean;
-            d * d
-        })
-        .sum::<f64>()
-        / (n as f64);
-    let stddev = variance.sqrt();
-    finite.sort_by(|a, b| a.total_cmp(b));
-    let min = finite.first().copied();
-    let max = finite.last().copied();
-    let median = if finite.len() % 2 == 1 {
-        finite[finite.len() / 2]
-    } else {
-        (finite[finite.len() / 2 - 1] + finite[finite.len() / 2]) / 2.0
-    };
-    let mut abs_devs: Vec<f64> = finite.iter().map(|v| (*v - median).abs()).collect();
-    abs_devs.sort_by(|a, b| a.total_cmp(b));
-    let mad = if abs_devs.len() % 2 == 1 {
-        abs_devs[abs_devs.len() / 2]
-    } else {
-        (abs_devs[abs_devs.len() / 2 - 1] + abs_devs[abs_devs.len() / 2]) / 2.0
-    };
-    let is_flat = min
-        .zip(max)
-        .is_some_and(|(lo, hi)| (hi - lo).abs() <= 1e-12);
-    LearnedBaseline {
-        sample_count: n,
-        mean,
-        stddev,
-        median: Some(median),
-        mad: Some(mad),
-        min,
-        max,
-        earlier_weeks,
-        is_learning: false,
-        is_flat_history: is_flat,
-        level_variance: 0.0,
-    }
-}
-
-// ============================================================================
-// 4. When a series' data arrived (`MetricSeriesArrivalUtil.ts`)
+// 2. When a series' data arrived (`MetricSeriesArrivalUtil.ts`)
 // ============================================================================
 
 /// How many times how often a series reports, or its data arrives, it may go without before it
@@ -471,7 +168,7 @@ impl MetricSeriesArrival {
 }
 
 // ============================================================================
-// 5. OLS Linear Forecast (`MetricForecast.ts`)
+// 3. OLS Linear Forecast (`MetricForecast.ts`)
 // ============================================================================
 
 /// Minimum share of window duration spanned by data points before forecasting.
@@ -586,7 +283,7 @@ pub fn evaluate_metric_forecast(subject: &str, input: &MetricForecastInput<'_>) 
 }
 
 // ============================================================================
-// 6. Metric Window Coverage (`MetricWindowCoverage.ts`, `WindowCoverage.ts`)
+// 4. Metric Window Coverage (`MetricWindowCoverage.ts`, `WindowCoverage.ts`)
 // ============================================================================
 
 /// How far apart the data points of every series of one query or formula are, and how far they
@@ -760,12 +457,6 @@ pub fn metric_window_shortfall(input: &MetricWindowCoverageInput<'_>) -> Option<
         return None;
     }
     Some(shortfall)
-}
-
-/// Parses a `LearnedBaseline` from a JSON value embedded in a monitor response.
-pub fn parse_learned_baseline(val: Option<&Value>) -> Option<LearnedBaseline> {
-    let v = val?;
-    serde_json::from_value::<LearnedBaseline>(v.clone()).ok()
 }
 
 #[cfg(test)]
@@ -1023,49 +714,6 @@ mod tests {
         assert!((convert_metric_unit(42.0, Some("B"), Some("ms")) - 42.0).abs() < 1e-9);
     }
 
-    #[test]
-    fn stored_hour_of_week_roundtrips_including_monday_wrap() {
-        // Monday 00:00 (ISO 0) wraps to 232 in ClickHouse MV!
-        assert_eq!(to_stored_hour_of_week(0), 232);
-        assert_eq!(from_stored_hour_of_week(232), 0);
-        // Tuesday 00:00 (ISO 24) stores as 0!
-        assert_eq!(to_stored_hour_of_week(24), 0);
-        assert_eq!(from_stored_hour_of_week(0), 24);
-        for h in 0..168u8 {
-            assert_eq!(from_stored_hour_of_week(to_stored_hour_of_week(h)), h);
-        }
-    }
-
-    #[test]
-    fn an_anomaly_is_outside_the_band_of_its_history() {
-        let base = build_baseline_from_samples(&[10.0, 11.0, 9.0, 10.5, 9.5, 10.0], 2, 5);
-        assert!(!base.is_learning);
-        assert!(evaluate_anomaly_value(
-            "CPU",
-            25.0,
-            &base,
-            "Anomalously High",
-            Some("Medium"),
-            None,
-            None,
-            true,
-            1.0
-        )
-        .is_some());
-        assert!(evaluate_anomaly_value(
-            "CPU",
-            10.2,
-            &base,
-            "Anomalously High",
-            Some("Medium"),
-            None,
-            None,
-            true,
-            1.0
-        )
-        .is_none());
-    }
-
     /// Ten hours of data that grows by ten an hour, forecast two hours on: 120.
     #[test]
     fn a_forecast_follows_the_trend_to_its_horizon() {
@@ -1150,85 +798,5 @@ mod tests {
         assert!(!is_met(arrived(33.0, 1.0)));
         assert!(is_met(arrived(44.0, 30.0)));
         assert!(!is_met(arrived(46.0, 30.0)));
-    }
-
-    #[test]
-    fn anomaly_honors_median_and_mad_ampersand_sigma_count_and_min_samples() {
-        // Skewed baseline: mean=100, stddev=80 (wide mean band), median=10, mad=1 (tight median band).
-        let skewed = LearnedBaseline {
-            sample_count: 8,
-            mean: 100.0,
-            stddev: 80.0,
-            median: Some(10.0),
-            mad: Some(1.0),
-            min: Some(8.0),
-            max: Some(800.0),
-            earlier_weeks: 2,
-            is_learning: false,
-            is_flat_history: false,
-            level_variance: 0.0,
-        };
-        // Under Mean & Std Dev, value 25 is well inside 100 ± 240.
-        assert!(evaluate_anomaly_value_with_options(
-            "Latency",
-            25.0,
-            &skewed,
-            "Anomalously High",
-            AnomalyEvalOptions {
-                sensitivity: Some("Medium"),
-                method: Some("Mean & Std Dev"),
-                allow_low: true,
-                unit_scale_factor: 1.0,
-                ..AnomalyEvalOptions::default()
-            }
-        )
-        .is_none());
-        // Under canonical "Median & MAD" (with ampersand), band is 10 ± 3*1.4826 = [5.55, 14.45] -> 25 fires!
-        assert!(evaluate_anomaly_value_with_options(
-            "Latency",
-            25.0,
-            &skewed,
-            "Anomalously High",
-            AnomalyEvalOptions {
-                sensitivity: Some("Medium"),
-                method: Some("Median & MAD"),
-                allow_low: true,
-                unit_scale_factor: 1.0,
-                ..AnomalyEvalOptions::default()
-            }
-        )
-        .is_some());
-        // Custom `sigma_count = 12.0` widens Median & MAD band to 10 ± 17.79 = 27.79 -> 25 does NOT fire!
-        assert!(evaluate_anomaly_value_with_options(
-            "Latency",
-            25.0,
-            &skewed,
-            "Anomalously High",
-            AnomalyEvalOptions {
-                sensitivity: Some("High"),
-                method: Some("Median & MAD"),
-                sigma_count: Some(12.0),
-                allow_low: true,
-                unit_scale_factor: 1.0,
-                ..AnomalyEvalOptions::default()
-            }
-        )
-        .is_none());
-        // Custom `min_samples = 10` suppresses alert because sample_count is 8 < 10!
-        assert!(evaluate_anomaly_value_with_options(
-            "Latency",
-            25.0,
-            &skewed,
-            "Anomalously High",
-            AnomalyEvalOptions {
-                sensitivity: Some("Medium"),
-                method: Some("Median & MAD"),
-                min_samples: Some(10),
-                allow_low: true,
-                unit_scale_factor: 1.0,
-                ..AnomalyEvalOptions::default()
-            }
-        )
-        .is_none());
     }
 }

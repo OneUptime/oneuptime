@@ -26,12 +26,15 @@
 pub mod types;
 
 use self::types::{
-    device_says_nothing_of, every_series_times, extra_check_on, extract_anomaly_options,
-    find_disk_metric, interface_matches_scope, is_anomaly_filter_type,
-    is_metric_backed_monitor_type, is_only_missed, monitor_type, normalize_snmp_oid,
-    row_index_of_scope, snmp_table_row_matches, to_agent_disk_path, EVERY_SERIES_TIMES,
+    device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
+    interface_matches_scope, interfaces_with_utilization, is_anomaly_filter_type,
+    is_metric_backed_monitor_type, is_only_missed, judge_interface_anomaly, monitor_type,
+    normalize_snmp_oid, row_index_of_scope, snmp_table_row_matches, to_agent_disk_path,
+    EVERY_SERIES_TIMES,
 };
 use crate::active_hours::is_criteria_active;
+use crate::anomaly::hour_baseline::BaselineWindow;
+use crate::anomaly::settings::AnomalySettings;
 use crate::evaluation_summary::{
     MonitorEvaluationCriteriaResult, MonitorEvaluationFilterResult, MonitorEvaluationSeries,
     MonitorEvaluationSeriesRow, MonitorEvaluationSummary,
@@ -42,15 +45,13 @@ use crate::history::{
     is_judged_check_by_check, judge_counted_checks, judge_match_history, judge_window,
     match_history_filter_key, metric_name_for_filter, to_recovery_criteria, without_window,
     CheckJudgement, CheckMatch, CriteriaInEffect, FilterWindow, InMemoryMonitorSeriesReader,
-    JudgedCheck, MonitorSeriesReader, MonitorStepSeriesScope, NoDataPolicy, OverTimeOutcome,
-    OverTimeType, PreviousCheckComparison, DISK_PATH_ATTRIBUTE,
+    InterfaceHistoryQuery, JudgedCheck, MonitorSeriesReader, MonitorStepSeriesScope, NoDataPolicy,
+    OverTimeOutcome, OverTimeType, PreviousCheckComparison, DISK_PATH_ATTRIBUTE,
 };
-use crate::infra_scoping::{metric_baseline_to_json, MAX_ANOMALY_WINDOW_DAYS};
 use crate::js_expression::evaluate_javascript_expression;
-use crate::metric_eval::{build_baseline_from_samples, iso_hour_of_week};
-use crate::monitor_metrics::{dns_answer_fingerprint, names as metric_names};
+use crate::monitor_metrics::dns_answer_fingerprint;
 use crate::receiving_coverage::{ReceivingCoverage, ReceivingSilence};
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};

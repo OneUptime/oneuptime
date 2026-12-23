@@ -1,0 +1,460 @@
+//! Anomaly conditions of the telemetry monitors, end to end: the earlier weeks are written as
+//! telemetry is, and a monitor opens an incident for what is far from the same hour of the two
+//! weeks before, and for nothing while it has only one of them.
+
+use crate::complete_monitoring::{
+    build_evaluator_and_store, seed_monitor, seed_project_fixture, single_criteria_steps,
+    SeededProject,
+};
+use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_db_ch::testing::fresh_clickhouse;
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::testing::fresh_pool;
+use ou_domain_core::InMemoryCoreStore;
+use ou_monitor::criteria_types::monitor_type;
+use ou_monitor::telemetry_monitor::TelemetryMonitorEvaluator;
+use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::error::Error;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestError = Box<dyn Error + Send + Sync>;
+type TestResult = Result<(), TestError>;
+
+/// A project whose telemetry is judged now.
+struct Project {
+    _databases: (TestPgDatabase, TestClickHouseDatabase),
+    pool: PgPool,
+    clickhouse: ClickHouseClient,
+    seeded: SeededProject,
+    store: Arc<InMemoryCoreStore>,
+    telemetry: TelemetryMonitorEvaluator,
+    now: DateTime<Utc>,
+}
+
+impl Project {
+    async fn open() -> Result<Option<Self>, TestError> {
+        let Some((pg_database, pool)) = fresh_pool().await? else {
+            return Ok(None);
+        };
+        let Some((ch_database, clickhouse)) = fresh_clickhouse().await? else {
+            return Ok(None);
+        };
+        let seeded = seed_project_fixture(&pool).await?;
+        let lock = Arc::new(LocalCacheBackend::new(100));
+        let (evaluator, store) = build_evaluator_and_store(&pool, lock)?;
+        Ok(Some(Self {
+            telemetry: TelemetryMonitorEvaluator::new(pool.clone(), clickhouse.clone(), evaluator),
+            _databases: (pg_database, ch_database),
+            pool,
+            clickhouse,
+            seeded,
+            store,
+            now: Utc::now(),
+        }))
+    }
+
+    /// A row of one of the telemetry tables, with `fields` of its own.
+    fn row(&self, service: Uuid, time_column: &str, at: DateTime<Utc>, fields: Value) -> Value {
+        let of_second = |time: DateTime<Utc>| time.format("%Y-%m-%d %H:%M:%S").to_string();
+        let mut row = json!({
+            "_id": Uuid::now_v7().to_string(),
+            "createdAt": of_second(at),
+            "projectId": self.seeded.project_id.to_string(),
+            "primaryEntityId": service.to_string(),
+            "primaryEntityType": "Service",
+            "retentionDate": of_second(at + ChronoDuration::days(30)),
+        });
+        row[time_column] = json!(at.format("%Y-%m-%d %H:%M:%S%.9f").to_string());
+        if let (Some(row), Some(fields)) = (row.as_object_mut(), fields.as_object()) {
+            row.extend(fields.clone());
+        }
+        row
+    }
+
+    async fn insert(&self, table: &str, rows: &[Value]) -> TestResult {
+        let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        self.clickhouse
+            .insert_json_each_row_bytes(table, lines.as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// How many incidents a new monitor opens now, by one condition on the step's `config`.
+    async fn incidents_of(
+        &self,
+        monitor_type: &str,
+        config: (&str, Value),
+        condition: Value,
+    ) -> Result<usize, TestError> {
+        let conditions = json!([condition]);
+        let steps =
+            single_criteria_steps("step", "unusual", &self.seeded, conditions, Some(config));
+        let (pool, store, seeded) = (&self.pool, &self.store, &self.seeded);
+        let monitor = seed_monitor(pool, store, seeded, monitor_type, steps, None, true).await?;
+        let judged = self.telemetry.evaluate_monitor(monitor, self.now).await?;
+        Ok(judged.incidents_opened.len())
+    }
+}
+
+/// `count` times, evenly over the five minutes before `end`.
+fn over_five_minutes(end: DateTime<Utc>, count: i32) -> impl Iterator<Item = DateTime<Utc>> {
+    let step = ChronoDuration::minutes(5) / count;
+    (1..=count).map(move |number| end - step * number)
+}
+
+/// The hour and a half around the time `weeks` ago, five minutes at a time.
+fn around_weeks_ago(now: DateTime<Utc>, weeks: i64) -> impl Iterator<Item = DateTime<Utc>> {
+    let last_end = now - ChronoDuration::weeks(weeks) + ChronoDuration::minutes(45);
+    (0..18).map(move |number| last_end - ChronoDuration::minutes(5 * number))
+}
+
+fn unusual(check_on: &str, filter_type: &str) -> Value {
+    json!({
+        "checkOn": check_on,
+        "filterType": filter_type,
+        "metricMonitorOptions": { "metricAlias": "a", "anomalyDetection": { "windowDays": 14 } }
+    })
+}
+
+/// A metric step over the five minutes before now.
+fn averages_of(service: Uuid, metric: &str, group_by: &[&str]) -> (&'static str, Value) {
+    let config = json!({
+        "rollingTime": "Past 5 Minutes",
+        "telemetryServiceIds": [service.to_string()],
+        "metricViewConfig": {
+            "queryConfigs": [{
+                "metricAliasData": { "metricVariable": "a" },
+                "metricQueryData": {
+                    "filterData": { "metricName": metric, "aggegationType": "Avg" },
+                    "groupByAttributeKeys": group_by
+                }
+            }]
+        }
+    });
+    ("metricMonitor", config)
+}
+
+/// What is judged is compared with its own history: that of the metric, of the hour of the week
+/// and of the series. One baseline for all series says that a queue of a thousand is normal
+/// because another one always is that long.
+#[tokio::test]
+async fn a_metric_is_judged_by_its_own_hour_of_the_weeks_before() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let service = Uuid::new_v4();
+    let reading = project.now - ChronoDuration::seconds(90);
+    let hour = reading
+        - ChronoDuration::minutes(i64::from(reading.minute()))
+        - ChronoDuration::seconds(i64::from(reading.second()));
+    let gauge = |name: &str, queue: Option<&str>, value: f64, at: DateTime<Utc>| {
+        let attributes = queue.map_or_else(|| json!({}), |queue| json!({ "queue": queue }));
+        let gauge = json!({
+            "name": name, "metricPointType": "Gauge", "value": value, "attributes": attributes,
+        });
+        project.row(service, "time", at, gauge)
+    };
+    let mut rows = Vec::new();
+    for (weeks, minute) in [1, 2]
+        .into_iter()
+        .flat_map(|weeks| (0..12).map(move |n| (weeks, n * 5)))
+    {
+        let at = hour - ChronoDuration::weeks(weeks) + ChronoDuration::minutes(minute);
+        // 98 to 102, and ten times as much in one of the queues.
+        let moves = (minute / 5 % 5 - 2) as f64;
+        rows.push(gauge("memory.used", None, 100.0 + moves, at));
+        rows.push(gauge("memory.steady", None, 100.0 + moves, at));
+        rows.push(gauge("queue.size", Some("orders"), 100.0 + moves, at));
+        rows.push(gauge(
+            "queue.size",
+            Some("mail"),
+            1_000.0 + 10.0 * moves,
+            at,
+        ));
+        // Another hour of the same day held 400.
+        rows.push(gauge(
+            "memory.used",
+            None,
+            400.0,
+            at - ChronoDuration::hours(3),
+        ));
+        if weeks == 1 {
+            rows.push(gauge("memory.new", None, 100.0 + moves, at));
+            rows.push(gauge("queue.size", Some("new"), 1.0, at));
+        }
+    }
+    for (name, queue, value) in [
+        ("memory.used", None, 400.0),
+        ("memory.steady", None, 101.0),
+        ("memory.new", None, 400.0),
+        ("queue.size", Some("orders"), 1_000.0),
+        ("queue.size", Some("mail"), 1_000.0),
+        ("queue.size", Some("new"), 1_000.0),
+    ] {
+        rows.push(gauge(name, queue, value, reading));
+    }
+    project.insert("MetricItemV3", &rows).await?;
+
+    for (metric, group_by, filter_type, incidents, case) in [
+        (
+            "memory.used",
+            None,
+            "Anomalously High",
+            1,
+            "four times as much",
+        ),
+        (
+            "memory.used",
+            None,
+            "Anomalous",
+            1,
+            "four times as much, either way",
+        ),
+        ("memory.used", None, "Anomalously Low", 0, "not low"),
+        ("memory.steady", None, "Anomalous", 0, "as every week"),
+        ("memory.new", None, "Anomalous", 0, "one week is too few"),
+        (
+            "queue.size",
+            Some("queue"),
+            "Anomalously High",
+            1,
+            "of three queues, orders",
+        ),
+    ] {
+        let step = averages_of(service, metric, group_by.as_slice());
+        let condition = unusual("Metric Value", filter_type);
+        let opened = project
+            .incidents_of(monitor_type::METRICS, step, condition)
+            .await?;
+        assert_eq!(opened, incidents, "{metric}, {filter_type}: {case}");
+    }
+    let of_orders: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT "seriesLabels" FROM "Incident" WHERE "seriesLabels" IS NOT NULL"#,
+    )
+    .fetch_all(&project.pool)
+    .await?;
+    assert!(
+        of_orders.iter().any(|labels| labels["queue"] == "orders")
+            && of_orders
+                .iter()
+                .all(|labels| labels["queue"] != "mail" && labels["queue"] != "new"),
+        "{of_orders:?}"
+    );
+    Ok(())
+}
+
+/// Windows of the monitor's own length, around the same time of the weeks before, and of what the
+/// monitor counts: errors that mention a timeout are not compared with everything that is logged.
+#[tokio::test]
+async fn a_count_of_logs_or_spans_is_judged_by_the_windows_of_the_weeks_before() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let (known, new) = (Uuid::new_v4(), Uuid::new_v4());
+    // A log and a span: `is_odd` ones mention a timeout and have failed.
+    let log = |service: Uuid, is_odd: bool, at: DateTime<Utc>| {
+        let body = if is_odd {
+            "timeout of a request"
+        } else {
+            "a request"
+        };
+        let log = json!({ "severityText": "Information", "severityNumber": 9, "body": body });
+        project.row(service, "time", at, log)
+    };
+    let span = |service: Uuid, is_odd: bool, at: DateTime<Utc>| {
+        let name = if is_odd { "GET /slow" } else { "GET /" };
+        let span = json!({
+            "endTime": at.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
+            "traceId": "t", "spanId": "s", "name": name, "statusCode": if is_odd { 2 } else { 1 },
+            "durationUnixNano": 1_000_000,
+        });
+        project.row(service, "startTime", at, span)
+    };
+    let (mut logs, mut spans) = (Vec::new(), Vec::new());
+    let mut add = |service: Uuid, is_odd: bool, at: DateTime<Utc>| {
+        logs.push(log(service, is_odd, at));
+        spans.push(span(service, is_odd, at));
+    };
+    // In five minutes there are 20 of a service, 4 of them odd.
+    for (service, weeks) in [(known, 1), (known, 2), (new, 1)] {
+        for end in around_weeks_ago(project.now, weeks) {
+            for at in over_five_minutes(end, 16) {
+                add(service, false, at);
+            }
+            for at in over_five_minutes(end, 4) {
+                add(service, true, at);
+            }
+        }
+    }
+    // Now there are 22, 20 of them odd. Of the new service there are 200.
+    for at in over_five_minutes(project.now, 2) {
+        add(known, false, at);
+    }
+    for at in over_five_minutes(project.now, 20) {
+        add(known, true, at);
+    }
+    for at in over_five_minutes(project.now, 200) {
+        add(new, false, at);
+    }
+    project.insert("LogItemV3", &logs).await?;
+    project.insert("SpanItemV3", &spans).await?;
+
+    let silent = Uuid::new_v4();
+    let counted = |service: Uuid, seconds: &str, filters: Value| {
+        let mut config = json!({ "telemetryServiceIds": [service.to_string()] });
+        config[seconds] = json!(300);
+        if let (Some(config), Some(filters)) = (config.as_object_mut(), filters.as_object()) {
+            config.extend(filters.clone());
+        }
+        config
+    };
+    for (service, filters, filter_type, incidents, case) in [
+        (known, json!({}), "Anomalous", 0, "22 where there are 20"),
+        (
+            known,
+            json!({ "body": "TIMEOUT" }),
+            "Anomalously High",
+            1,
+            "20 where there are 4",
+        ),
+        (
+            known,
+            json!({ "body": "TIMEOUT" }),
+            "Anomalously Low",
+            0,
+            "not low",
+        ),
+        (new, json!({}), "Anomalous", 0, "one week is too few"),
+        (silent, json!({}), "Anomalous", 0, "never heard of"),
+    ] {
+        let step = (
+            "logMonitor",
+            counted(service, "lastXSecondsOfLogs", filters),
+        );
+        let condition = unusual("Log Count", filter_type);
+        let opened = project
+            .incidents_of(monitor_type::LOGS, step, condition)
+            .await?;
+        assert_eq!(opened, incidents, "logs, {filter_type}: {case}");
+    }
+    for (service, filters, filter_type, incidents, case) in [
+        (known, json!({}), "Anomalous", 0, "22 where there are 20"),
+        // The rollup knows the status, and not the name.
+        (
+            known,
+            json!({ "spanStatuses": [2] }),
+            "Anomalously High",
+            1,
+            "20 failed where 4 do",
+        ),
+        (
+            known,
+            json!({ "spanStatuses": [1] }),
+            "Anomalously Low",
+            1,
+            "2 good where 16 are",
+        ),
+        (
+            known,
+            json!({ "spanName": "slow" }),
+            "Anomalously High",
+            1,
+            "20 where there are 4",
+        ),
+        (new, json!({}), "Anomalous", 0, "one week is too few"),
+    ] {
+        let step = (
+            "traceMonitor",
+            counted(service, "lastXSecondsOfSpans", filters),
+        );
+        let condition = unusual("Span Count", filter_type);
+        let opened = project
+            .incidents_of(monitor_type::TRACES, step, condition)
+            .await?;
+        assert_eq!(opened, incidents, "spans, {filter_type}: {case}");
+    }
+    Ok(())
+}
+
+/// An hour without an exception is the usual case, so the windows that held none count too: ten
+/// exceptions in a service that throws none are a spike. A resolved one is in neither count, and
+/// a service that is new is learned first.
+#[tokio::test]
+async fn a_burst_of_exceptions_is_judged_by_the_quiet_weeks_before() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let (quiet, busy, new) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for (service, days) in [(quiet, 60), (busy, 60), (new, 3)] {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "createdAt")
+               VALUES ($1, 1, $2, $3, $3, $4)"#,
+        )
+        .bind(service)
+        .bind(project.seeded.project_id)
+        .bind(service.to_string())
+        .bind(project.now - ChronoDuration::days(days))
+        .execute(&project.pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" (
+               "_id", "version", "projectId", "primaryEntityId", "fingerprint", "exceptionType",
+               "message", "isResolved", "isArchived", "unhandled", "occuranceCount", "errorClass",
+               "errorClassSource", "firstSeenAt", "lastSeenAt"
+           )
+           VALUES ($1, 1, $2, $3, 'resolved', 'TypeError', 'known', true, false, true, 1,
+                   'unknown', 'rule', $4, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project.seeded.project_id)
+    .bind(quiet)
+    .bind(project.now - ChronoDuration::days(20))
+    .execute(&project.pool)
+    .await?;
+
+    let exception = |service: Uuid, fingerprint: &str, at: DateTime<Utc>| {
+        let exception = json!({
+            "fingerprint": fingerprint, "exceptionType": "TypeError", "message": "it is null",
+        });
+        project.row(service, "time", at, exception)
+    };
+    let mut rows = Vec::new();
+    for end in [1, 2]
+        .into_iter()
+        .flat_map(|weeks| around_weeks_ago(project.now, weeks))
+    {
+        for at in over_five_minutes(end, 5) {
+            rows.push(exception(busy, "daily", at));
+            rows.push(exception(quiet, "resolved", at));
+        }
+    }
+    for service in [quiet, busy, new] {
+        for at in over_five_minutes(project.now, 12) {
+            rows.push(exception(service, "null", at));
+        }
+    }
+    project.insert("ExceptionItemV3", &rows).await?;
+
+    for (service, is_met, case) in [
+        (quiet, 1, "12 where only a resolved one was thrown"),
+        (busy, 0, "12 in a quarter of an hour that had 15"),
+        (new, 0, "three days say nothing of an hour of the week"),
+    ] {
+        let config = json!({
+            "lastXSecondsOfExceptions": 900,
+            "telemetryServiceIds": [service.to_string()],
+        });
+        let step = ("exceptionMonitor", config);
+        let condition = unusual("Exception Count", "Anomalously High");
+        let opened = project
+            .incidents_of(monitor_type::EXCEPTIONS, step, condition)
+            .await?;
+        assert_eq!(opened, is_met, "{case}");
+    }
+    Ok(())
+}

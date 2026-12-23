@@ -14,16 +14,12 @@ use ou_monitor::history::{
 use ou_monitor::infra_scoping::{
     aggregation_bucket_seconds, build_scalar_metric_sql, compile_security_watchlist_clauses,
     convert_value_for_legend, default_metric_lookback_seconds, extract_group_by_keys,
-    extract_lookback_seconds_with_default, fetch_count_anomaly_baseline,
-    fetch_kubernetes_finished_pod_uids, fetch_metric_anomaly_baseline, load_absent_series_labels,
-    metric_config_for_step, parse_rolling_time_seconds, resolve_infra_scope,
-    step_anomaly_window_days, string_list, AbsenceKind,
+    extract_lookback_seconds_with_default, fetch_kubernetes_finished_pod_uids,
+    load_absent_series_labels, metric_config_for_step, parse_rolling_time_seconds,
+    resolve_infra_scope, string_list, AbsenceKind,
 };
 use ou_monitor::metric_eval::{
-    build_baseline_from_samples, convert_metric_unit, evaluate_anomaly_value,
-    evaluate_count_anomaly, evaluate_metric_forecast, from_stored_hour_of_week, iso_hour_of_week,
-    parse_learned_baseline, to_stored_hour_of_week, unit_conversion_factor, LearnedBaseline,
-    MetricForecastInput,
+    convert_metric_unit, evaluate_metric_forecast, unit_conversion_factor, MetricForecastInput,
 };
 use ou_monitor::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, parse_promql_duration_secs,
@@ -446,17 +442,8 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
     );
     assert!((convert_value_for_legend(1024.0, Some("KiB"), Some("MiB")) - 1.0).abs() < 1e-6);
     assert_eq!(convert_value_for_legend(5.0, None, Some("MiB")), 5.0);
-    assert_eq!(
-        step_anomaly_window_days(&as_obj(json!({
-            "monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [
-                {"value": {"isEnabled": false, "filters": [{"filterType": "Anomalously High", "anomalyOptions": {"windowDays": 30}}]}},
-                {"value": {"isEnabled": true, "recoveryFilters": [{"filterType": "Anomalous", "metricMonitorOptions": {"anomalyOptions": {"windowDays": 21}}}]}}
-            ]}}
-        }))),
-        Some(21)
-    );
 
-    // 3. metric_eval.rs: all unit families, anomaly high/low/flat/median-mad/count, forecast, coverage
+    // 3. metric_eval.rs: all unit families and the forecast
     for (val, from, to, expect) in [
         (1000.0, "B", "kB", 1.0),
         (1000.0, "kB", "MB", 1.0),
@@ -487,84 +474,7 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
     assert_eq!(convert_metric_unit(5.0, Some(""), Some("kB")), 5.0);
     assert_eq!(convert_metric_unit(5.0, Some("s"), Some("B")), 5.0);
     assert_eq!(unit_conversion_factor(Some("B"), Some("B")), 1.0);
-    let iso = iso_hour_of_week(now);
-    assert_eq!(from_stored_hour_of_week(to_stored_hour_of_week(iso)), iso);
 
-    let baseline = build_baseline_from_samples(&[10.0, 12.0, 11.0, 9.0, 10.0, 11.0], 2, 5);
-    assert!(!baseline.is_learning);
-    assert!(build_baseline_from_samples(&[1.0, 2.0], 1, 5).is_learning);
-    assert!(evaluate_anomaly_value(
-        "CPU",
-        50.0,
-        &baseline,
-        "Anomalously High",
-        Some("High"),
-        Some("MedianMad"),
-        Some(10.0),
-        true,
-        1.0
-    )
-    .is_some());
-    assert!(evaluate_anomaly_value(
-        "CPU",
-        -10.0,
-        &baseline,
-        "Anomalously Low",
-        Some("Low"),
-        Some("MeanStd"),
-        None,
-        true,
-        1.0
-    )
-    .is_some());
-    assert!(evaluate_anomaly_value(
-        "CPU",
-        50.0,
-        &baseline,
-        "Anomalous",
-        None,
-        None,
-        None,
-        true,
-        1.0
-    )
-    .is_some());
-    assert!(
-        evaluate_anomaly_value("CPU", 50.0, &baseline, "Other", None, None, None, true, 1.0)
-            .is_none()
-    );
-    let flat = build_baseline_from_samples(&[5.0, 5.0, 5.0, 5.0, 5.0], 2, 5);
-    assert!(
-        evaluate_anomaly_value("CPU", 5.0, &flat, "Anomalous", None, None, None, true, 1.0)
-            .is_none()
-    );
-    assert!(
-        evaluate_anomaly_value("CPU", 6.0, &flat, "Anomalous", None, None, None, true, 1.0)
-            .is_some()
-    );
-    assert!(evaluate_count_anomaly(
-        "Logs",
-        40.0,
-        &flat,
-        "Anomalously High",
-        Some("High"),
-        Some("MedianMad"),
-        None
-    )
-    .is_some());
-    assert!(evaluate_count_anomaly(
-        "Logs",
-        40.0,
-        &LearnedBaseline {
-            is_learning: true,
-            ..Default::default()
-        },
-        "Anomalously High",
-        None,
-        None,
-        None
-    )
-    .is_none());
     let pts: Vec<(i64, f64)> = (0..6)
         .map(|i| (now.timestamp_millis() + i * 60_000, 50.0 + i as f64 * 10.0))
         .collect();
@@ -586,7 +496,6 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         ..forecast
     };
     assert!(evaluate_metric_forecast("Disk", &forecast_below).is_none());
-    assert!(parse_learned_baseline(Some(&serde_json::to_value(&baseline)?)).is_some());
 
     // 4. monitor_metrics.rs: extract points for HTTP/Port/Ping/SSL/DNS/NTP/DB/SQL/CustomCode/Synthetic/SNMP/Server/ProbeStatus
     let rich_probe_resp = json!({
@@ -831,13 +740,13 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         assert!(!loaded_cie.is_in_effect(&as_obj(json!({"id": "none", "createAlerts": true}))));
     }
 
-    // 6. Live ClickHouse: PromQL range/scalar/agg/binary/unary + anomaly baselines + finished pods + metric formulas
+    // 6. Live ClickHouse: PromQL range/scalar/agg/binary/unary, finished pods and metric formulas
     let Some(ch) = TestClickHouse::open().await? else {
         return Ok(());
     };
     let start = now - ChronoDuration::minutes(10);
     let mut rows_ndjson = String::new();
-    // Insert current-window counter & gauge points for two hosts + finished pod phase + earlier-days baseline points
+    // Insert current-window counter & gauge points for two hosts and a finished pod's phase
     for (idx, val) in [(0, 10.0), (1, 20.0), (2, 5.0), (3, 35.0)] {
         let ts = start + ChronoDuration::minutes(idx * 2 + 1);
         for (host, mult) in [("h1", 1.0), ("h2", 2.0)] {
@@ -878,22 +787,6 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         monitor_step_id: None,
         retention_days: 7,
     }]));
-    // Earlier-days baseline samples (same hour of week & other days)
-    for d in 1..=6 {
-        let ts = now - ChronoDuration::days(d);
-        rows_ndjson.push_str(&serialize_metric_points_ndjson(&[MonitorMetricPoint {
-            project_id: pid,
-            primary_entity_id: mid,
-            primary_entity_type: "Monitor",
-            name: "baseline_metric".to_string(),
-            point_type: "Gauge",
-            time: ts,
-            value: 10.0 + d as f64,
-            attributes: BTreeMap::new(),
-            monitor_step_id: None,
-            retention_days: 30,
-        }]));
-    }
     ch.client
         .insert_json_each_row_bytes(MONITOR_METRIC_TABLE, rows_ndjson.as_bytes())
         .await?;
@@ -902,70 +795,6 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
     let finished =
         fetch_kubernetes_finished_pod_uids(&ch.client, pid, Some("cl-1"), start, now).await;
     assert_eq!(finished, vec!["pod-uid-done".to_string()]);
-
-    // Metric anomaly baseline (raw earlier days + MV fallback on empty metric)
-    let b_raw = fetch_metric_anomaly_baseline(
-        &ch.client,
-        pid,
-        "baseline_metric",
-        &[
-            format!("projectId = '{}'", pid),
-            "name = 'baseline_metric'".to_string(),
-        ],
-        14,
-        now,
-    )
-    .await;
-    assert!(b_raw.is_some());
-    assert!(fetch_metric_anomaly_baseline(
-        &ch.client,
-        pid,
-        "no_such_metric",
-        &[
-            format!("projectId = '{}'", pid),
-            "name = 'no_such_metric'".to_string()
-        ],
-        14,
-        now
-    )
-    .await
-    .is_none());
-
-    // Count anomaly baseline against LogItemV3
-    let mut log_ndjson = String::new();
-    for d in 1..=6 {
-        let ts = now - ChronoDuration::days(d);
-        log_ndjson.push_str(&json!({
-            "_id": Uuid::now_v7().to_string(),
-            "createdAt": ts.format("%Y-%m-%d %H:%M:%S").to_string(),
-            "projectId": pid.to_string(),
-            "primaryEntityId": mid.to_string(),
-            "time": ts.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
-            "timeUnixNano": ts.timestamp_nanos_opt().unwrap_or(0).max(0) as u64,
-            "severityText": "ERROR",
-            "severityNumber": 17,
-            "body": "err",
-            "traceId": "",
-            "spanId": "",
-            "attributes": {},
-            "retentionDate": (now + ChronoDuration::days(7)).format("%Y-%m-%d %H:%M:%S").to_string()
-        }).to_string());
-        log_ndjson.push('\n');
-    }
-    ch.client
-        .insert_json_each_row_bytes("LogItemV3", log_ndjson.as_bytes())
-        .await?;
-    let cnt_bl = fetch_count_anomaly_baseline(
-        &ch.client,
-        "LogItemV3",
-        "time",
-        &[format!("projectId = '{}'", pid)],
-        300,
-        14,
-        now,
-    )
-    .await;
-    assert!(cnt_bl.is_some());
 
     // PromQL full expression matrix against live ClickHouse
     assert_eq!(parse_promql_duration_secs("5m"), Some(300));

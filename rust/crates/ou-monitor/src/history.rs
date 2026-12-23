@@ -12,10 +12,12 @@
 //! `Server/Utils/Monitor/CriteriaInEffect.ts`, `Server/Utils/Monitor/CriteriaRecovery.ts` and
 //! the window readers in `Server/Utils/Monitor/Criteria`.
 
+use crate::anomaly::hour_baseline::{BaselineWindow, JudgedHour};
+use crate::anomaly::metric_history::{HistoryQuery, KeptBaselines, MetricHistory};
 use crate::criteria::{check_on, js_number, stored_id};
 use crate::criteria_types::{extra_check_on, percentile_of};
 use crate::evaluation_summary::MonitorEvaluationCriteriaResult;
-use crate::grouping::WHOLE_MONITOR_FINGERPRINT;
+use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::infra_scoping::{ch_quote, ch_ts};
 use crate::json::truthy;
 use crate::monitor_metrics::{
@@ -29,8 +31,10 @@ use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
+use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 mod checks;
@@ -40,6 +44,7 @@ mod over_time;
 mod previous_check;
 mod window_options;
 
+pub use crate::anomaly::hour_baseline::HourBaseline;
 pub use checks::{CheckComparison, CheckCondition, CheckQuery, CheckSummary, PreviousCheck};
 pub(crate) use checks::{CheckJudgement, CheckMatch, JudgedCheck};
 pub(crate) use counted_checks::judge_counted_checks;
@@ -65,6 +70,10 @@ pub const PROBE_ID_ATTRIBUTE: &str = "probeId";
 pub const DNS_ANSWER_TEXT_ATTRIBUTE: &str = "dnsAnswer";
 /// Attribute key naming the disk a check of its usage is of.
 pub(crate) const DISK_PATH_ATTRIBUTE: &str = "diskPath";
+/// Attribute key naming the interface a check of its traffic is of.
+const INTERFACE_NAME_ATTRIBUTE: &str = "interfaceName";
+/// The share an interface carries is measured once a minute at most.
+const INTERFACE_DATA_POINT_SECS: i64 = 60;
 /// Default match-history retention in days.
 const MATCH_HISTORY_RETENTION_DAYS: i64 = 30;
 /// The most checks read one by one: the newest of them when there are more.
@@ -230,6 +239,22 @@ pub struct WindowAggregate {
     pub percentile_value: Option<f64>,
 }
 
+/// The interfaces of a network device whose history is asked for, and the hour they are judged in.
+#[derive(Debug, Clone, Copy)]
+pub struct InterfaceHistoryQuery<'a> {
+    pub project_id: Uuid,
+    pub monitor_id: Uuid,
+    pub step_scope: &'a MonitorStepSeriesScope,
+    /// By the names the walk gave them: "" is one it gave none.
+    pub interfaces: &'a BTreeSet<&'a str>,
+    /// When they were measured. The same hour of the week is read of the weeks before.
+    pub measured_at: DateTime<Utc>,
+    /// How many days back it reads.
+    pub window_days: u32,
+    /// How many samples it takes to say what is normal.
+    pub min_samples: f64,
+}
+
 /// Pluggable reader/writer for monitor metric series and filter match history
 /// (ClickHouse `MetricItemV3` in production; in-memory mocks in unit tests).
 #[async_trait]
@@ -300,6 +325,16 @@ pub trait MonitorSeriesReader: Send + Sync + fmt::Debug {
         Ok(PreviousCheck::newest_before(checks, query.to))
     }
 
+    /// What share of its speed each interface normally carries in the hour it is judged in, by
+    /// its name. One that is missing has no history to compare with.
+    async fn read_interface_baselines(
+        &self,
+        query: &InterfaceHistoryQuery<'_>,
+    ) -> Result<BTreeMap<String, HourBaseline>, String> {
+        let _ = query;
+        Ok(BTreeMap::new())
+    }
+
     /// Writes match-history rows (`oneuptime.monitor.criteria.filter.matched`) to storage.
     async fn record_match_history(
         &self,
@@ -321,6 +356,7 @@ pub trait MonitorSeriesReader: Send + Sync + fmt::Debug {
 #[derive(Clone)]
 pub struct ClickHouseMonitorSeriesReader {
     client: ClickHouseClient,
+    kept_baselines: Arc<KeptBaselines>,
 }
 
 impl fmt::Debug for ClickHouseMonitorSeriesReader {
@@ -333,7 +369,10 @@ impl fmt::Debug for ClickHouseMonitorSeriesReader {
 impl ClickHouseMonitorSeriesReader {
     /// Creates a ClickHouse-backed monitor series reader targeting `client`.
     pub fn new(client: ClickHouseClient) -> Self {
-        Self { client }
+        Self {
+            client,
+            kept_baselines: Arc::default(),
+        }
     }
 }
 
@@ -545,6 +584,49 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
         }))
     }
 
+    /// Each interface by its own rows on the step that measured it
+    /// (`SnmpMonitorCriteria.getUtilizationBaselineQuery`).
+    async fn read_interface_baselines(
+        &self,
+        query: &InterfaceHistoryQuery<'_>,
+    ) -> Result<BTreeMap<String, HourBaseline>, String> {
+        let entity_clauses = [of_monitor(query.monitor_id)];
+        let scope_clauses = [of_steps(query.step_scope)];
+        let series_label = [INTERFACE_NAME_ATTRIBUTE.to_string()];
+        let history = HistoryQuery {
+            project_id: query.project_id,
+            metric_name: metric_names::SNMP_INTERFACE_UTILIZATION,
+            entity_clauses: &entity_clauses,
+            scope_clauses: &scope_clauses,
+            aggregation: Some("Max"),
+            group_by: &series_label,
+            labels: &series_label,
+            data_point_secs: INTERFACE_DATA_POINT_SECS,
+            series: query.interfaces.len(),
+            // The rows of all interfaces together are this step's own on a monitor with one step.
+            reads_only_own_rows: !query.step_scope.reads_rows_without_step,
+            window: Duration::ZERO,
+        };
+        let window = BaselineWindow {
+            days: query.window_days,
+            min_samples: query.min_samples,
+        };
+        let reader = MetricHistory {
+            clickhouse: &self.client,
+            kept: &self.kept_baselines,
+        };
+        let baselines = reader
+            .read(&history, JudgedHour::of(query.measured_at), window)
+            .await
+            .map_err(|error| error.to_string())?;
+        let named = query.interfaces.iter().filter_map(|name| {
+            let labels = Map::from_iter([(INTERFACE_NAME_ATTRIBUTE.to_string(), json!(name))]);
+            let normal = baselines.of_series(&compute_series_fingerprint(&labels))?;
+            Some(((*name).to_string(), normal))
+        });
+        Ok(named.collect())
+    }
+
     async fn record_match_history(
         &self,
         project_id: Uuid,
@@ -625,23 +707,28 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
     }
 }
 
+/// The rows a monitor's checks wrote.
+fn of_monitor(monitor_id: Uuid) -> String {
+    format!("primaryEntityId = {}", ch_quote(&monitor_id.to_string()))
+}
+
+/// The rows the checks of a step wrote.
+fn of_steps(scope: &MonitorStepSeriesScope) -> String {
+    let steps: Vec<String> = scope.step_values().into_iter().map(ch_quote).collect();
+    format!("monitorStepId IN ({})", steps.join(", "))
+}
+
 /// The rows of the checks `query` asks for, up to its end as `end` compares with it.
 fn series_where(query: &CheckQuery<'_>, end: &str) -> String {
     let mut clauses = vec![
         format!("projectId = {}", ch_quote(&query.project_id.to_string())),
-        format!(
-            "primaryEntityId = {}",
-            ch_quote(&query.monitor_id.to_string())
-        ),
+        of_monitor(query.monitor_id),
         format!("name = {}", ch_quote(query.metric_name)),
         format!("time >= {}", ch_ts(query.from)),
         format!("time {end} {}", ch_ts(query.to)),
         "value IS NOT NULL".to_string(),
     ];
-    if let Some(scope) = query.step_scope {
-        let vals: Vec<String> = scope.step_values().into_iter().map(ch_quote).collect();
-        clauses.push(format!("monitorStepId IN ({})", vals.join(", ")));
-    }
+    clauses.extend(query.step_scope.map(of_steps));
     for (k, v) in query.attributes {
         clauses.push(format!("attributes[{}] = {}", ch_quote(k), ch_quote(v)));
     }

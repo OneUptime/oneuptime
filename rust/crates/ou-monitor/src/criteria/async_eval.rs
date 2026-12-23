@@ -18,8 +18,8 @@ pub struct AsyncJudgeContext<'a> {
 }
 
 /// Evaluates one filter instantaneously (ignoring `evaluateOverTime`), handling
-/// JavaScript expressions via `ou-sandbox`, receiving-aware silence filters,
-/// SNMP interface utilization anomaly baseline lookups, and all standard & extended checks.
+/// JavaScript expressions via `ou-sandbox`, receiving-aware silence filters, interfaces judged
+/// by their own history, and all standard & extended checks.
 pub(super) async fn judge_filter_instantaneous(
     ctx: &AsyncJudgeContext<'_>,
     step_scope: &MonitorStepSeriesScope,
@@ -134,23 +134,8 @@ pub(super) async fn judge_filter_instantaneous(
     if ctx.monitor.monitor_type == monitor_type::NETWORK_DEVICE
         && check_on_str == extra_check_on::SNMP_INTERFACE_UTILIZATION
         && is_anomaly_filter_type(text_of(effective_filter, "filterType"))
-        && response.get("snmpInterfaceBaselines").is_none()
-        && response
-            .pointer("/snmpResponse/interfaceBaselines")
-            .is_none()
-        && ctx.series_reader.is_some()
     {
-        if let Some(enriched) =
-            attach_snmp_interface_utilization_baselines(ctx, step_scope, response, effective_filter)
-                .await
-        {
-            return judge_filter_with_in_effect(
-                ctx.monitor,
-                &enriched,
-                effective_filter,
-                criteria_already_in_effect,
-            );
-        }
+        return Ok(judge_interfaces_by_history(ctx, step_scope, response, effective_filter).await);
     }
 
     judge_filter_with_in_effect(
@@ -161,106 +146,40 @@ pub(super) async fn judge_filter_instantaneous(
     )
 }
 
-/// Loads per-interface historical utilization baselines from `ctx.series_reader`
-/// (`oneuptime.monitor.snmp.interface.utilization.percent`) for SNMP interface
-/// utilization anomaly evaluation (`SnmpMonitorCriteria.ts:210-310`).
-async fn attach_snmp_interface_utilization_baselines(
+/// Whether an interface carries more or less than is normal for it in this hour of the week
+/// (`SnmpMonitorCriteria.evaluateUtilizationAnomaly`).
+async fn judge_interfaces_by_history(
     ctx: &AsyncJudgeContext<'_>,
     step_scope: &MonitorStepSeriesScope,
     response: &Value,
     filter: &Map<String, Value>,
-) -> Option<Value> {
+) -> Option<String> {
     let reader = ctx.series_reader?;
-    let snmp = response.get("snmpResponse")?;
-    let ifaces = snmp.get("interfaces").and_then(Value::as_array)?;
-    let iface_scope = filter
-        .get("snmpMonitorOptions")
-        .and_then(|o| o.get("interfaceName"))
-        .and_then(Value::as_str);
-    let anom = extract_anomaly_options(filter);
-    let window_days = anom
-        .window_days
-        .unwrap_or(14)
-        .clamp(1, MAX_ANOMALY_WINDOW_DAYS);
-    let min_samples = anom.min_samples.unwrap_or(5).max(1);
-    let judged_day_start = ctx.monitor.now.date_naive().and_hms_opt(0, 0, 0)?.and_utc();
-    let history_start = judged_day_start - ChronoDuration::days(window_days);
-    let current_hour = iso_hour_of_week(ctx.monitor.now);
-
-    let mut baselines = Map::new();
-    for iface in ifaces {
-        if !interface_matches_scope(iface, iface_scope) {
-            continue;
-        }
-        let Some(observed) = iface.get("utilizationPercent").and_then(Value::as_f64) else {
-            continue;
-        };
-        if !observed.is_finite() {
-            continue;
-        }
-        let Some(name) = iface
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if baselines.contains_key(name) {
-            continue;
-        }
-        let extra = vec![("interfaceName".to_string(), name.to_string())];
-        let Ok(samples) = reader
-            .read_window_samples(
-                ctx.project_id,
-                ctx.monitor_id,
-                metric_names::SNMP_INTERFACE_UTILIZATION,
-                history_start,
-                judged_day_start,
-                Some(step_scope),
-                &extra,
-            )
-            .await
-        else {
-            continue;
-        };
-        let mut same_hour_vals = Vec::new();
-        let mut same_hour_weeks = HashSet::new();
-        let mut all_vals = Vec::new();
-        let mut all_weeks = HashSet::new();
-        for s in samples {
-            if !s.value.is_finite() || s.time >= judged_day_start {
-                continue;
-            }
-            let wk = s.time.iso_week().week();
-            all_vals.push(s.value);
-            all_weeks.insert(wk);
-            if iso_hour_of_week(s.time) == current_hour {
-                same_hour_vals.push(s.value);
-                same_hour_weeks.insert(wk);
-            }
-        }
-        let baseline = if same_hour_vals.len() as u64 >= min_samples {
-            build_baseline_from_samples(&same_hour_vals, same_hour_weeks.len() as u32, min_samples)
-        } else if all_vals.len() as u64 >= min_samples {
-            build_baseline_from_samples(&all_vals, all_weeks.len() as u32, min_samples)
-        } else {
-            continue;
-        };
-        baselines.insert(name.to_string(), metric_baseline_to_json(&baseline));
-    }
-
-    if baselines.is_empty() {
+    let interfaces = interfaces_with_utilization(response, filter);
+    if interfaces.is_empty() {
         return None;
     }
-    let mut enriched = response.clone();
-    if let Some(obj) = enriched.as_object_mut() {
-        obj.insert(
-            "snmpInterfaceBaselines".to_string(),
-            Value::Object(baselines),
-        );
+    let window = BaselineWindow::of(&AnomalySettings::of(filter));
+    let query = InterfaceHistoryQuery {
+        project_id: ctx.project_id,
+        monitor_id: ctx.monitor_id,
+        step_scope,
+        interfaces: &interfaces,
+        measured_at: ctx.monitor.now,
+        window_days: window.days,
+        min_samples: window.min_samples,
+    };
+    match reader.read_interface_baselines(&query).await {
+        Ok(normal) => judge_interface_anomaly(response, filter, &normal),
+        Err(error) => {
+            tracing::warn!(
+                monitor_id = %ctx.monitor_id,
+                %error,
+                "the earlier weeks of a device's interfaces could not be read"
+            );
+            None
+        }
     }
-    Some(enriched)
 }
 
 /// Resolves entity-pinning ClickHouse metric attributes (`extra_attrs`) for over-time

@@ -611,7 +611,7 @@ pub(super) fn judge_network_device_filter(
         | extra_check_on::SNMP_INTERFACE_UTILIZATION
         | extra_check_on::SNMP_INTERFACE_ERRORS
         | extra_check_on::SNMP_FIBRE_CHANNEL_COUNTER => {
-            judge_snmp_interface_filter(response, snmp, filter, check_on, ft, threshold)
+            judge_snmp_interface_filter(snmp, filter, check_on, ft, threshold)
         }
         extra_check_on::SNMP_TABLE_ROW_COUNT
         | extra_check_on::SNMP_TABLE_VALUE
@@ -712,7 +712,6 @@ fn judge_snmp_oid_filter(
 }
 
 fn judge_snmp_interface_filter(
-    response: &Value,
     snmp: Option<&Value>,
     filter: &Map<String, Value>,
     check_on: &str,
@@ -777,11 +776,6 @@ fn judge_snmp_interface_filter(
             }
         }
         extra_check_on::SNMP_INTERFACE_UTILIZATION => {
-            if is_anomaly_filter_type(ft) {
-                return judge_snmp_interface_utilization_anomaly(
-                    response, snmp, &in_scope, filter, ft,
-                );
-            }
             let worst = in_scope
                 .iter()
                 .filter_map(|i| {
@@ -807,113 +801,6 @@ fn judge_snmp_interface_filter(
         }
         _ => None,
     }
-}
-
-/// Evaluates per-interface SNMP utilization anomalies (`SnmpMonitorCriteria.ts:210-310`),
-/// comparing each in-scope interface against its own learned baseline and naming the
-/// interface furthest outside its expected band.
-fn judge_snmp_interface_utilization_anomaly(
-    response: &Value,
-    snmp: Option<&Value>,
-    in_scope: &[&Value],
-    filter: &Map<String, Value>,
-    ft: &str,
-) -> Option<String> {
-    let baselines_map = response
-        .get("snmpInterfaceBaselines")
-        .or_else(|| snmp.and_then(|s| s.get("interfaceBaselines")))
-        .and_then(Value::as_object);
-    let anom = extract_anomaly_options(filter);
-    let use_median_mad = anom.method.map(str::trim).is_some_and(|m| {
-        m.eq_ignore_ascii_case("Median & MAD")
-            || m.eq_ignore_ascii_case("MedianMad")
-            || m.eq_ignore_ascii_case("Median + MAD")
-    });
-
-    let mut breaches: Vec<(&str, f64, String)> = Vec::new();
-    for iface in in_scope {
-        let Some(observed) = iface
-            .get("utilizationPercent")
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
-        else {
-            continue;
-        };
-        let name = iface
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("interface");
-        let baseline_val = iface.get("utilizationBaseline").or_else(|| {
-            baselines_map.and_then(|m| {
-                m.get(name).or_else(|| {
-                    m.iter()
-                        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
-                        .map(|(_, v)| v)
-                })
-            })
-        });
-        let Some(baseline) = parse_learned_baseline(baseline_val) else {
-            continue;
-        };
-        let Some(msg) = evaluate_anomaly_value_with_options(
-            extra_check_on::SNMP_INTERFACE_UTILIZATION,
-            observed,
-            &baseline,
-            ft,
-            AnomalyEvalOptions {
-                sensitivity: anom.sensitivity,
-                method: anom.method,
-                sigma_count: anom.sigma_count,
-                min_samples: anom.min_samples,
-                minimum_count: anom.minimum_count,
-                allow_low: true,
-                unit_scale_factor: 1.0,
-            },
-        ) else {
-            continue;
-        };
-
-        let center = if use_median_mad {
-            baseline.median.unwrap_or(baseline.mean)
-        } else {
-            baseline.mean
-        };
-        let raw_spread = if use_median_mad {
-            baseline.mad.map(|m| m * 1.4826).unwrap_or(baseline.stddev)
-        } else {
-            baseline.stddev
-        };
-        let total_spread = (raw_spread * raw_spread + baseline.level_variance.max(0.0)).sqrt();
-        let sigmas_away = if total_spread <= 1e-12 {
-            f64::INFINITY
-        } else {
-            (observed - center).abs() / total_spread
-        };
-        breaches.push((name, sigmas_away, msg));
-    }
-
-    if breaches.is_empty() {
-        return None;
-    }
-    breaches.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let (worst_name, _, worst_msg) = &breaches[0];
-    let others = if breaches.len() > 1 {
-        let extra_names: Vec<&str> = breaches[1..breaches.len().min(6)]
-            .iter()
-            .map(|(n, _, _)| *n)
-            .collect();
-        let ellipsis = if breaches.len() > 6 { ", …" } else { "" };
-        format!(
-            " {} more interface(s) are outside their own baselines too: {}{ellipsis}.",
-            breaches.len() - 1,
-            extra_names.join(", ")
-        )
-    } else {
-        String::new()
-    };
-    Some(format!("Interface {worst_name}: {worst_msg}{others}"))
 }
 
 fn judge_snmp_table_filter(

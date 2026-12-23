@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `ou-monitor` (#15509).
 
+mod anomalies;
 mod claimed_monitor;
 mod complete_monitoring;
 mod coverage_criteria_and_telemetry;

@@ -356,17 +356,17 @@ async fn a_server_is_judged_on_each_of_its_disks_once() -> TestResult {
 /// What the series share is in the view of each, and nothing of one is left in the next one's.
 #[test]
 fn a_series_sees_what_is_shared_and_what_is_its_own() -> TestResult {
-    let shared = json!({ "projectId": "project", "metricBaseline": { "median": 1 } });
+    let shared = json!({ "projectId": "project", "metricBaselines": [1] });
     let shared = shared.as_object().ok_or("an object")?.clone();
-    let mut view = SeriesView::new(shared, &["metricResult", "metricBaseline"]);
-    let own = json!({ "metricResult": [7], "metricBaseline": { "median": 9 } });
+    let mut view = SeriesView::new(shared, &["metricResult", "metricBaselines"]);
+    let own = json!({ "metricResult": [7], "metricBaselines": [9] });
     assert_eq!(
         *view.of(|key| own.get(key).cloned()),
-        json!({ "projectId": "project", "metricResult": [7], "metricBaseline": { "median": 9 } })
+        json!({ "projectId": "project", "metricResult": [7], "metricBaselines": [9] })
     );
     assert_eq!(
         *view.of(|_| None),
-        json!({ "projectId": "project", "metricBaseline": { "median": 1 } })
+        json!({ "projectId": "project", "metricBaselines": [1] })
     );
     Ok(())
 }

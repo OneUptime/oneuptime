@@ -9,64 +9,7 @@ pub(crate) const DEFAULT_FORECAST_HORIZON_IN_HOURS: f64 = 168.0;
 /// Default percentile for `EvaluateOverTimeType.Percentile` (`CompareCriteria.ts`).
 pub(crate) const DEFAULT_PERCENTILE: f64 = 95.0;
 
-/// Extracted anomaly configuration from `metricMonitorOptions.anomalyDetection`
-/// (with fallback to legacy `anomalyOptions` / `anomalySensitivity` / `anomalyMethod`).
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ExtractedAnomalyOptions<'a> {
-    pub(crate) sensitivity: Option<&'a str>,
-    pub(crate) method: Option<&'a str>,
-    pub(crate) window_days: Option<i64>,
-    pub(crate) min_samples: Option<u64>,
-    pub(crate) sigma_count: Option<f64>,
-    pub(crate) minimum_count: Option<f64>,
-}
-
-/// Reads anomaly options from canonical `metricMonitorOptions.anomalyDetection`,
-/// falling back to legacy keys only when absent.
-pub(crate) fn extract_anomaly_options(filter: &Map<String, Value>) -> ExtractedAnomalyOptions<'_> {
-    let mm_opts = filter
-        .get("metricMonitorOptions")
-        .and_then(Value::as_object);
-    let anom_opts = mm_opts
-        .and_then(|o| o.get("anomalyDetection"))
-        .or_else(|| filter.get("anomalyOptions"))
-        .or_else(|| mm_opts.and_then(|o| o.get("anomalyOptions")))
-        .and_then(Value::as_object);
-    let sensitivity = anom_opts
-        .and_then(|o| o.get("sensitivity"))
-        .or_else(|| mm_opts.and_then(|o| o.get("anomalySensitivity")))
-        .and_then(Value::as_str);
-    let method = anom_opts
-        .and_then(|o| o.get("method"))
-        .or_else(|| mm_opts.and_then(|o| o.get("anomalyMethod")))
-        .and_then(Value::as_str);
-    let window_days = anom_opts
-        .and_then(|o| o.get("windowDays"))
-        .and_then(|v| convert_to_number(Some(v)))
-        .filter(|n| n.is_finite() && *n >= 1.0)
-        .map(|n| n.round() as i64);
-    let min_samples = anom_opts
-        .and_then(|o| o.get("minSamples"))
-        .and_then(|v| convert_to_number(Some(v)))
-        .filter(|n| n.is_finite() && *n >= 1.0)
-        .map(|n| n.round() as u64);
-    let sigma_count = anom_opts
-        .and_then(|o| o.get("sigmaCount"))
-        .and_then(|v| convert_to_number(Some(v)))
-        .filter(|n| n.is_finite() && *n > 0.0);
-    let minimum_count = anom_opts
-        .and_then(|o| o.get("minimumCount"))
-        .and_then(|v| convert_to_number(Some(v)));
-    ExtractedAnomalyOptions {
-        sensitivity,
-        method,
-        window_days,
-        min_samples,
-        sigma_count,
-        minimum_count,
-    }
-}
-
+/// Whether a condition compares with what is normal.
 pub(crate) fn is_anomaly_filter_type(ft: &str) -> bool {
     matches!(
         ft,
@@ -83,33 +26,19 @@ pub(super) fn is_forecast_filter_type(ft: &str) -> bool {
     )
 }
 
-pub(super) fn judge_count_with_anomaly(
-    subject: &str,
+/// The count of a Logs or Traces check, by its threshold or by what is normal for it.
+fn judge_count(
+    counted: Counted,
     count: f64,
     response: &Value,
     filter: &Map<String, Value>,
 ) -> Option<String> {
     let ft = text_of(filter, "filterType");
     if is_anomaly_filter_type(ft) {
-        let baseline = parse_learned_baseline(response.get("countBaseline"))?;
-        let anom = extract_anomaly_options(filter);
-        return evaluate_count_anomaly_with_options(
-            subject,
-            count,
-            &baseline,
-            ft,
-            AnomalyEvalOptions {
-                sensitivity: anom.sensitivity,
-                method: anom.method,
-                sigma_count: anom.sigma_count,
-                min_samples: anom.min_samples,
-                minimum_count: anom.minimum_count,
-                allow_low: true,
-                unit_scale_factor: 1.0,
-            },
-        );
+        return judge_count_anomaly(counted, count, response, filter);
     }
-    cmp_num(subject, Some(count), parse_float(filter.get("value")), ft)
+    let check_on = text_of(filter, "checkOn");
+    cmp_num(check_on, Some(count), parse_float(filter.get("value")), ft)
 }
 
 pub(super) fn judge_log_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
@@ -126,7 +55,11 @@ pub(super) fn judge_log_filter(response: &Value, filter: &Map<String, Value>) ->
         .get("logCount")
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
-    judge_count_with_anomaly(check_on, count, response, filter)
+    let counted = Counted {
+        subject: "Log count",
+        per_minute: "logs/min",
+    };
+    judge_count(counted, count, response, filter)
 }
 
 pub(super) fn judge_trace_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
@@ -143,7 +76,11 @@ pub(super) fn judge_trace_filter(response: &Value, filter: &Map<String, Value>) 
         .get("spanCount")
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
-    judge_count_with_anomaly(check_on, count, response, filter)
+    let counted = Counted {
+        subject: "Span count",
+        per_minute: "spans/min",
+    };
+    judge_count(counted, count, response, filter)
 }
 
 pub(super) fn judge_exception_filter(
@@ -192,7 +129,7 @@ pub(super) fn judge_exception_filter(
         }
     };
     if check_on == extra_check_on::EXCEPTION_COUNT && is_anomaly_filter_type(ft) {
-        return judge_count_with_anomaly(check_on, val.unwrap_or(0.0), response, filter);
+        return judge_exception_anomaly(val.unwrap_or(0.0), response, filter);
     }
     cmp_num(check_on, val, parse_float(filter.get("value")), ft)
 }
@@ -281,6 +218,7 @@ pub(super) fn judge_llm_filter(response: &Value, filter: &Map<String, Value>) ->
 pub(super) struct MetricAliasMeta {
     pub(super) index: Option<usize>,
     pub(super) is_formula: bool,
+    pub(super) metric_name: Option<String>,
     pub(super) legend_unit: Option<String>,
     pub(super) native_unit: Option<String>,
     pub(super) query_aggregation_type: Option<String>,
@@ -301,6 +239,7 @@ pub(super) fn resolve_metric_alias_meta(response: &Value, alias: Option<&str>) -
     let wanted = alias.map(|a| a.trim().trim_start_matches('$'));
     let mut index: Option<usize> = None;
     let mut is_formula = false;
+    let mut metric_name: Option<String> = None;
     let mut legend_unit: Option<String> = None;
     let mut native_unit: Option<String> = None;
     let mut query_agg: Option<String> = None;
@@ -323,10 +262,12 @@ pub(super) fn resolve_metric_alias_meta(response: &Value, alias: Option<&str>) -
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            let metric_name = qc
+            metric_name = qc
                 .pointer("/metricQueryData/filterData/metricName")
-                .and_then(Value::as_str);
+                .and_then(Value::as_str)
+                .map(str::to_string);
             native_unit = metric_name
+                .as_deref()
                 .and_then(|mn| native_units.and_then(|nu| nu.get(mn)))
                 .and_then(Value::as_str)
                 .map(str::trim)
@@ -373,10 +314,19 @@ pub(super) fn resolve_metric_alias_meta(response: &Value, alias: Option<&str>) -
     MetricAliasMeta {
         index,
         is_formula,
+        metric_name,
         legend_unit,
         native_unit,
         query_aggregation_type: query_agg,
     }
+}
+
+/// The place of the query an anomaly condition is about: the first one's when it names none of
+/// the step's, and none when it is about a formula, which has no history of its own.
+pub(crate) fn query_of_condition(check: &Value, condition: &Map<String, Value>) -> Option<usize> {
+    let alias = option_text(condition.get("metricMonitorOptions"), "metricAlias");
+    let meta = resolve_metric_alias_meta(check, alias);
+    (!meta.is_formula).then(|| meta.index.unwrap_or(0))
 }
 
 pub(super) fn extract_metric_timestamped_points(
@@ -535,17 +485,17 @@ pub(crate) fn judges_freshness(filter: &Map<String, Value>) -> bool {
 
 /// The window a metric response was read over, in milliseconds (`MetricWindowCoverage.getWindow`).
 #[derive(Debug, Clone, Copy)]
-struct ReadWindow {
-    start_ms: i64,
-    end_ms: i64,
+pub(super) struct ReadWindow {
+    pub(super) start_ms: i64,
+    pub(super) end_ms: i64,
     /// Where its data is whole from: its start, or later when a read was cut at its row limit.
     complete_from_ms: i64,
     /// How long one data point stands for: the width of the time buckets.
-    data_point_ms: i64,
+    pub(super) data_point_ms: i64,
 }
 
 /// `None` when the response does not say what window it read: nothing can be judged against it.
-fn read_window(response: &Value) -> Option<ReadWindow> {
+pub(super) fn read_window(response: &Value) -> Option<ReadWindow> {
     let time = |pointer: &str| rfc3339_ms(response.pointer(pointer)?.as_str()?);
     let start_ms = time("/startAndEndDate/startValue")?;
     let end_ms = time("/startAndEndDate/endValue")?;
@@ -720,7 +670,7 @@ pub(super) fn judge_metric_filter(
     if is_anomaly_filter_type(ft) {
         return match (points.is_empty(), no_data_policy) {
             (false, _) => judge_metric_anomaly(response, filter, &meta, &points),
-            (true, "Trigger") => no_data(),
+            (true, "Trigger") if !meta.is_formula => no_data(),
             (true, _) => None,
         };
     }
@@ -808,54 +758,4 @@ pub(super) fn judge_metric_filter(
         }
     }
     Some(finding)
-}
-
-/// Whether any value is outside the band its history expects (`evaluateAnomaly`).
-fn judge_metric_anomaly(
-    response: &Value,
-    filter: &Map<String, Value>,
-    meta: &MetricAliasMeta,
-    points: &[(Option<i64>, f64)],
-) -> Option<String> {
-    // A formula has no history of its own to compare with.
-    if meta.is_formula {
-        return None;
-    }
-    let alias = option_text(filter.get("metricMonitorOptions"), "metricAlias");
-    let baseline = alias
-        .and_then(|alias| {
-            let baselines = response.get("metricBaselinesByAlias")?;
-            baselines.get(alias.trim_start_matches('$'))
-        })
-        .or_else(|| response.get("metricBaseline"));
-    let baseline = parse_learned_baseline(baseline)?;
-    let anomaly = extract_anomaly_options(filter);
-    let is_total = matches!(
-        meta.query_aggregation_type.as_deref(),
-        Some("Sum" | "Count")
-    );
-    let window = read_window(response);
-    points.iter().find_map(|(time, value)| {
-        // A sum or a count is what has arrived so far, so only a bucket inside the window with a
-        // whole bucket after it can read low.
-        let allow_low = match (time, window) {
-            (Some(time), Some(window)) if is_total => {
-                *time >= window.start_ms && *time + 2 * window.data_point_ms <= window.end_ms
-            }
-            _ => true,
-        };
-        evaluate_anomaly_value_with_options(
-            alias.unwrap_or(extra_check_on::METRIC_VALUE),
-            *value,
-            &baseline,
-            text_of(filter, "filterType"),
-            AnomalyEvalOptions {
-                sensitivity: anomaly.sensitivity,
-                min_samples: anomaly.min_samples,
-                allow_low,
-                unit_scale_factor: 1.0,
-                ..AnomalyEvalOptions::default()
-            },
-        )
-    })
 }

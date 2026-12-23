@@ -6,7 +6,7 @@
 //!   + Host & IoT Device absence series (`Is Empty` firing for silent resources)
 //! - Histogram P95 / P75 / weighted average (never false-firing on sum `value`), unit conversion
 //!   (`thresholdUnit: "GB"` vs bytes), `Is Empty`/`Is Not Empty`, `Forecast Above`, `Anomalously High`
-//!   against earlier-days ClickHouse baseline, and 20 `RollingTime` windows
+//!   against the same hour of the two weeks before, and 20 `RollingTime` windows
 //! - Non-metric telemetry monitors: Logs (`entityKeys`, `groupByAttributes`, `resolvedByAttributes`),
 //!   Traces (`minimumDurationInMs`, `entityKeys`, `groupByAttributes`), Exceptions (`environments`,
 //!   `unhandledOnly`, `includeResolved = false`, 24h-scaled Increase %), Profiles (filtered share),
@@ -15,7 +15,7 @@
 //! - Keyset-paginated sweep enqueueing > 100 due telemetry monitors in a single sweep!
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
@@ -1355,7 +1355,7 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
         "10 GB must exceed 8 GB"
     );
 
-    // 3. Forecast Above + Anomaly (`Anomalously High`) against earlier-days baseline in ClickHouse!
+    // 3. Forecast Above + Anomaly (`Anomalously High`) against the same hour of the two weeks before!
     let mut fc_rows = Vec::new();
     for mins_ago in [50, 40, 30, 20, 10, 1] {
         // Rising linearly from 20 -> 70 over 50 minutes (~1/min -> projects > 100 within 1h!).
@@ -1369,25 +1369,23 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
             now - ChronoDuration::minutes(mins_ago),
         ));
     }
-    // Earlier-days baseline (days 2..10 ago: steady ~10.0) + current spike (90.0) for anomaly!
-    for day in 2..=10 {
-        fc_rows.push(metric_row(
-            env.project_id,
-            "anom-svc",
-            "custom.orders.latency",
-            10.0 + (day % 2) as f64 * 0.5,
-            json!({}),
-            now - ChronoDuration::days(day),
-        ));
+    // The spike (90) and its hour a week and two weeks ago, steady around 10. In another region the
+    // metric is always that high, which is not what the monitor reads.
+    let spike = now - ChronoDuration::seconds(30);
+    let hour_of_spike = spike - ChronoDuration::minutes(i64::from(spike.minute()));
+    let latency = |region: &str, value: f64, at: DateTime<Utc>| {
+        let attributes = json!({ "region": region });
+        let metric = "custom.orders.latency";
+        metric_row(env.project_id, "anom-svc", metric, value, attributes, at)
+    };
+    for week in 1..=2 {
+        for (minute, value) in [(5, 9.5), (25, 10.0), (45, 10.5)] {
+            let at = hour_of_spike - ChronoDuration::weeks(week) + ChronoDuration::minutes(minute);
+            fc_rows.push(latency("eu", value, at));
+            fc_rows.push(latency("us", 90.0, at));
+        }
     }
-    fc_rows.push(metric_row(
-        env.project_id,
-        "anom-svc",
-        "custom.orders.latency",
-        90.0,
-        json!({}),
-        now - ChronoDuration::seconds(30),
-    ));
+    fc_rows.push(latency("eu", 90.0, spike));
     insert_metric_rows(&ch.client, &fc_rows).await?;
 
     let m_fc = insert_mon(
@@ -1436,15 +1434,21 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
             "metricViewConfig": {
                 "queryConfigs": [{
                     "metricAliasData": { "metricVariable": "a" },
-                    "metricQueryData": { "filterData": { "metricName": "custom.orders.latency", "aggegationType": "Avg" } }
+                    "metricQueryData": { "filterData": {
+                        "metricName": "custom.orders.latency",
+                        "aggegationType": "Avg",
+                        "attributes": { "region": "eu" }
+                    } }
                 }]
             }
         }),
         json!([{
             "checkOn": "Metric Value",
             "filterType": "Anomalously High",
-            "metricMonitorOptions": { "metricAlias": "a" },
-            "anomalyOptions": { "windowDays": 14, "sensitivity": "Medium", "minSamples": 5 }
+            "metricMonitorOptions": {
+                "metricAlias": "a",
+                "anomalyDetection": { "windowDays": 14, "sensitivity": "Medium", "minSamples": 5 }
+            }
         }]),
         "Anomalous spike",
     )

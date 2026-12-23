@@ -7,17 +7,17 @@
 
 use crate::coverage_history_infra_formula::TestClickHouse;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 use ou_monitor::criteria::{
     convert_to_number, format_milliseconds, js_number, judge_certificate_filter, judge_criteria,
     judge_filter, judge_step, judge_step_async, redact_destination, AsyncJudgeContext,
     JudgedMonitor, NotJudged, REQUEST_MONITOR_TYPES, SSL_CERTIFICATE,
 };
 use ou_monitor::history::{
-    match_history_filter_key, ClickHouseMonitorSeriesReader, CriteriaInEffect, MonitorSeriesReader,
-    MonitorStepSeriesScope, SeriesSample, WindowAggregate,
+    match_history_filter_key, ClickHouseMonitorSeriesReader, CriteriaInEffect, HourBaseline,
+    InterfaceHistoryQuery, MonitorSeriesReader, MonitorStepSeriesScope, SeriesSample,
+    WindowAggregate,
 };
-use ou_monitor::infra_scoping::step_anomaly_window_days;
 use ou_monitor::monitor_metrics::{
     extract_monitor_metric_points, names as metric_names, MonitorMetricPoint,
 };
@@ -884,6 +884,10 @@ struct RecordingSeriesReader {
     samples: Vec<SeriesSample>,
     recorded_extra_attrs: parking_lot::Mutex<RecordedExtraAttrs>,
     match_history_writes: parking_lot::Mutex<usize>,
+    /// What is normal for each interface of a device.
+    interfaces: BTreeMap<String, HourBaseline>,
+    /// How many days back, and how many samples, what is normal for them was asked for with.
+    interface_reads: parking_lot::Mutex<Vec<(u32, f64)>>,
 }
 
 #[async_trait::async_trait]
@@ -932,6 +936,18 @@ impl MonitorSeriesReader for RecordingSeriesReader {
             .lock()
             .push((metric_name.to_string(), extra_attributes.to_vec()));
         Ok(self.samples.clone())
+    }
+
+    async fn read_interface_baselines(
+        &self,
+        query: &InterfaceHistoryQuery<'_>,
+    ) -> Result<BTreeMap<String, HourBaseline>, String> {
+        self.interface_reads
+            .lock()
+            .push((query.window_days, query.min_samples));
+        let mut normal = self.interfaces.clone();
+        normal.retain(|name, _| query.interfaces.contains(name.as_str()));
+        Ok(normal)
     }
 
     async fn record_match_history(
@@ -1711,107 +1727,156 @@ async fn audit5_metric_coverage_anomaly_forecast_percentile_and_snmp_utilization
     );
 
     // ------------------------------------------------------------------
-    // A5-T7-03: Canonical `metricMonitorOptions.anomalyDetection` + `Median & MAD`
-    // + `step_anomaly_window_days` + SNMP interface utilization anomaly.
+    // A5-T7-03: anomaly conditions with their options where the Dashboard saves them
+    // (`metricMonitorOptions.anomalyDetection`).
     // ------------------------------------------------------------------
-    let anom_step = json!({
-        "monitorCriteria": {
-            "value": {
-                "monitorCriteriaInstanceArray": [{
-                    "value": {
-                        "filters": [{
-                            "checkOn": "Metric Value",
-                            "filterType": "Anomalously High",
-                            "metricMonitorOptions": {
-                                "metricAlias": "a",
-                                "anomalyDetection": {
-                                    "sensitivity": "Medium",
-                                    "method": "Median & MAD",
-                                    "windowDays": 28,
-                                    "minSamples": 6,
-                                    "sigmaCount": 3.0
-                                }
-                            }
-                        }]
-                    }
-                }]
-            }
-        }
-    });
-    assert_eq!(
-        step_anomaly_window_days(anom_step.as_object().ok_or("anom step")?),
-        Some(28),
-        "step_anomaly_window_days must read metricMonitorOptions.anomalyDetection.windowDays"
-    );
-    let skewed_metric_resp = json!({
-        "metricResult": [{ "alias": "a", "data": [{ "timestamp": now.to_rfc3339(), "value": 25.0 }] }],
-        "metricViewConfig": { "queryConfigs": [{ "metricAliasData": { "metricVariable": "a" } }] },
-        "metricBaselinesByAlias": {
-            "a": {
-                "sampleCount": 8,
-                "mean": 100.0,
-                "stddev": 80.0,
-                "median": 10.0,
-                "mad": 1.0,
-                "earlierWeeks": 2,
-                "isLearning": false,
-                "isFlatHistory": false,
-                "levelVariance": 0.0
-            }
-        }
-    });
-    let anom_filter = &anom_step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]
-        ["value"]["filters"][0];
-    assert!(
-        judge_filter(
-            JudgedMonitor {
-                monitor_type: "Metrics",
-                now
+    // A queue that swings: 100 at this hour of the week, 80 from it as a rule.
+    let queue_of = |size: f64| {
+        json!({
+            "metricResult": [{
+                "alias": "a",
+                "data": [{ "timestamp": now.to_rfc3339(), "value": size }]
+            }],
+            "metricViewConfig": {
+                "queryConfigs": [{ "metricAliasData": { "metricVariable": "a" } }]
             },
-            &skewed_metric_resp,
-            anom_filter.as_object().ok_or("anom filter")?
-        )?
-        .is_some(),
-        "canonical metricMonitorOptions.anomalyDetection with 'Median & MAD' must fire on skewed baseline"
+            "metricBaselines": [{
+                "query": 0,
+                "window": { "days": 28, "minSamples": 6.0 },
+                // A Monday, 12:00.
+                "hour": { "day": "2026-06-15", "hourOfWeek": 12 },
+                "normal": {
+                    "sampleCount": 480.0,
+                    "mean": 100.0,
+                    "stddev": 80.0,
+                    "isReliable": true,
+                    "leftFlatHistory": false
+                }
+            }]
+        })
+    };
+    let anomaly_of_queue = |size: f64, options: Value| {
+        let condition = json!({
+            "checkOn": "Metric Value",
+            "filterType": "Anomalously High",
+            "metricMonitorOptions": { "metricAlias": "a", "anomalyDetection": options }
+        });
+        let metrics = JudgedMonitor {
+            monitor_type: "Metrics",
+            now,
+        };
+        let condition = condition.as_object().cloned().unwrap_or_default();
+        judge_filter(metrics, &queue_of(size), &condition)
+    };
+    let of_four_weeks = |more: Value| {
+        let mut options = json!({ "windowDays": 28, "minSamples": 6 });
+        if let (Some(options), Some(more)) = (options.as_object_mut(), more.as_object()) {
+            options.extend(more.clone());
+        }
+        options
+    };
+    let found = anomaly_of_queue(400.0, of_four_weeks(json!({})))?;
+    assert_eq!(
+        found.as_deref(),
+        Some(
+            "Metric value 400 is 3.75σ above the same-hour baseline (mean 100, σ 80, 480 samples \
+             over 28 days, sensitivity Medium)."
+        )
     );
+    assert_eq!(anomaly_of_queue(300.0, of_four_weeks(json!({})))?, None);
+    // How far from normal is up to the sensitivity.
+    let low = of_four_weeks(json!({ "sensitivity": "Low" }));
+    assert_eq!(anomaly_of_queue(400.0, low)?, None);
+    let high = of_four_weeks(json!({ "sensitivity": "High" }));
+    assert!(anomaly_of_queue(300.0, high)?.is_some());
+    // The method and a threshold of its own are options of counts. A value is judged by its mean.
+    let of_counts = of_four_weeks(json!({ "method": "Median & MAD", "sigmaCount": 1 }));
+    assert_eq!(anomaly_of_queue(300.0, of_counts.clone())?, None);
+    assert_eq!(anomaly_of_queue(400.0, of_counts)?, found);
+    // A condition that asks for another window learns until that one is read.
+    assert_eq!(anomaly_of_queue(1e9, json!({ "windowDays": 14 }))?, None);
 
-    // SNMP interface utilization anomaly (synchronous with pre-attached per-interface baselines).
-    let snmp_anom_resp = json!({
-        "isOnline": true,
-        "snmpResponse": {
-            "isOnline": true,
-            "interfaces": [
-                { "name": "eth0", "utilizationPercent": 22.0 },
-                { "name": "eth1", "utilizationPercent": 88.0 }
-            ]
-        },
-        "snmpInterfaceBaselines": {
-            "eth0": { "sampleCount": 10, "mean": 20.0, "stddev": 3.0, "median": 20.0, "mad": 2.0, "earlierWeeks": 2, "isLearning": false, "isFlatHistory": false, "levelVariance": 0.0 },
-            "eth1": { "sampleCount": 10, "mean": 15.0, "stddev": 2.0, "median": 15.0, "mad": 1.0, "earlierWeeks": 2, "isLearning": false, "isFlatHistory": false, "levelVariance": 0.0 }
-        }
-    });
-    let snmp_anom_filter = json!({
-        "checkOn": "SNMP Interface Utilization (in %)",
-        "filterType": "Anomalously High",
-        "snmpMonitorOptions": { "interfaceName": "*" },
-        "metricMonitorOptions": {
-            "anomalyDetection": {
-                "sensitivity": "Medium",
-                "method": "Median & MAD"
-            }
-        }
-    });
-    let snmp_hit = judge_filter(
-        JudgedMonitor {
+    // An interface is judged by its own history: 88 % is normal for an uplink, not for eth1.
+    let usual = |mean: f64, stddev: f64| HourBaseline {
+        sample_count: 240.0,
+        mean,
+        stddev,
+        is_reliable: true,
+        left_flat_history: false,
+    };
+    let history = RecordingSeriesReader {
+        interfaces: BTreeMap::from([
+            ("uplink".to_string(), usual(85.0, 4.0)),
+            ("eth1".to_string(), usual(15.0, 2.0)),
+        ]),
+        ..RecordingSeriesReader::default()
+    };
+    let device_context = AsyncJudgeContext {
+        monitor: JudgedMonitor {
             monitor_type: "Network Device",
             now,
         },
-        &snmp_anom_resp,
-        snmp_anom_filter.as_object().ok_or("snmp anom filter")?,
-    )?;
+        series_reader: Some(&history),
+        ..ctx_not_in_effect
+    };
+    let device = |eth1: f64| {
+        json!({
+            "isOnline": true,
+            "snmpResponse": {
+                "isOnline": true,
+                "interfaces": [
+                    { "name": "uplink", "utilizationPercent": 88.0 },
+                    { "name": "eth1", "utilizationPercent": eth1 }
+                ]
+            }
+        })
+    };
+    let device_step = |scope: Value| {
+        let condition = json!({
+            "checkOn": "SNMP Interface Utilization (in %)",
+            "filterType": "Anomalously High",
+            "snmpMonitorOptions": scope,
+            "metricMonitorOptions": {
+                "anomalyDetection": { "windowDays": 28, "minSamples": 6, "method": "Median & MAD" }
+            }
+        });
+        let criteria = json!({
+            "id": "crit-ports",
+            "name": "Busy port",
+            "changeMonitorStatus": true,
+            "monitorStatusId": status_id.to_string(),
+            "filterCondition": "All",
+            "filters": [condition]
+        });
+        let criteria =
+            json!({ "value": { "monitorCriteriaInstanceArray": [{ "value": criteria }] } });
+        json!({ "id": "step-ports", "monitorCriteria": criteria })
+    };
+    // Any interface, each of them on its own, and one of them.
+    for scope in [
+        json!({}),
+        json!({ "interfaceName": "*" }),
+        json!({ "interfaceName": "eth1" }),
+    ] {
+        let step = device_step(scope.clone());
+        let step = step.as_object().ok_or("device step")?;
+        let (busy, _) = judge_step_async(&device_context, step, &device(88.0)).await?;
+        let met = busy.first_met.ok_or(format!("88 % on eth1 with {scope}"))?;
+        assert_eq!(met.criteria_id, "crit-ports");
+        assert!(
+            met.root_cause.contains(
+                "SNMP interface eth1 utilization 88.00% is 36.50σ above its same-hour baseline"
+            ) && !met.root_cause.contains("uplink"),
+            "{scope}: {}",
+            met.root_cause
+        );
+        let (usual, _) = judge_step_async(&device_context, step, &device(16.0)).await?;
+        assert!(usual.first_met.is_none(), "16 % on eth1 with {scope}");
+    }
+    let reads = std::mem::take(&mut *history.interface_reads.lock());
     assert!(
-        snmp_hit.as_deref().is_some_and(|m| m.contains("eth1")),
-        "SNMP interface utilization anomaly must fire naming breaching eth1: {snmp_hit:?}"
+        !reads.is_empty() && reads.iter().all(|read| *read == (28, 6.0)),
+        "{reads:?}"
     );
 
     // ------------------------------------------------------------------
@@ -2101,24 +2166,31 @@ async fn audit5_live_clickhouse_dns_previous_check_snmp_anomaly_and_probe_scoped
     // ------------------------------------------------------------------
     // A5-T7-03 (Live ClickHouse): SNMP Interface Utilization Anomaly via ClickHouse history
     // ------------------------------------------------------------------
+    // This hour a week and two weeks ago, a reading every five minutes. Of eth1 only the last week.
+    let this_hour = now
+        - ChronoDuration::minutes(i64::from(now.minute()))
+        - ChronoDuration::seconds(i64::from(now.second()));
     let mut snmp_hist_pts = Vec::new();
-    for day in 1..=7 {
-        let hist_t = now - ChronoDuration::days(day);
-        snmp_hist_pts.push(MonitorMetricPoint {
-            project_id,
-            primary_entity_id: snmp_monitor_id,
-            primary_entity_type: "Monitor",
-            name: metric_names::SNMP_INTERFACE_UTILIZATION.to_string(),
-            point_type: "Gauge",
-            time: hist_t,
-            value: 15.0 + (day as f64 % 3.0),
-            attributes: BTreeMap::from([
-                ("monitorStepId".to_string(), step_id.to_string()),
-                ("interfaceName".to_string(), "eth0".to_string()),
-            ]),
-            monitor_step_id: Some(step_id.to_string()),
-            retention_days: 30,
-        });
+    for (interface, weeks_ago) in [("eth0", 1), ("eth0", 2), ("eth1", 1)] {
+        for reading in 0..12 {
+            let hist_t =
+                this_hour - ChronoDuration::weeks(weeks_ago) + ChronoDuration::minutes(5 * reading);
+            snmp_hist_pts.push(MonitorMetricPoint {
+                project_id,
+                primary_entity_id: snmp_monitor_id,
+                primary_entity_type: "Monitor",
+                name: metric_names::SNMP_INTERFACE_UTILIZATION.to_string(),
+                point_type: "Gauge",
+                time: hist_t,
+                value: 15.0 + (reading % 3) as f64,
+                attributes: BTreeMap::from([
+                    ("monitorStepId".to_string(), step_id.to_string()),
+                    ("interfaceName".to_string(), interface.to_string()),
+                ]),
+                monitor_step_id: Some(step_id.to_string()),
+                retention_days: 30,
+            });
+        }
     }
     ch_reader.write_monitor_metrics(&snmp_hist_pts).await?;
 
@@ -2142,7 +2214,6 @@ async fn audit5_live_clickhouse_dns_previous_check_snmp_anomaly_and_probe_scoped
                             "metricMonitorOptions": {
                                 "anomalyDetection": {
                                     "sensitivity": "Medium",
-                                    "method": "Median & MAD",
                                     "windowDays": 14,
                                     "minSamples": 5
                                 }
@@ -2168,24 +2239,32 @@ async fn audit5_live_clickhouse_dns_previous_check_snmp_anomaly_and_probe_scoped
         criteria_in_effect: None,
         receiving_coverage: None,
     };
-    let snmp_spike = json!({
-        "isOnline": true,
-        "snmpResponse": {
+    let snmp_step = snmp_step.as_object().ok_or("snmp step")?;
+    for (interface, used, is_met, case) in [
+        (
+            "eth0",
+            92.0,
+            true,
+            "far from the 16 % of the two weeks before",
+        ),
+        ("eth0", 17.0, false, "as it was in the two weeks before"),
+        ("eth1", 92.0, false, "one week says too little of it"),
+        ("eth9", 92.0, false, "nothing is known of it"),
+    ] {
+        let walk = json!({
             "isOnline": true,
-            "interfaces": [{ "name": "eth0", "utilizationPercent": 92.0 }]
-        }
-    });
-    let (v_snmp, _) = judge_step_async(
-        &snmp_ctx,
-        snmp_step.as_object().ok_or("snmp step")?,
-        &snmp_spike,
-    )
-    .await?;
-    assert_eq!(
-        v_snmp.first_met.as_ref().map(|m| m.criteria_id.as_str()),
-        Some("crit-snmp-anom"),
-        "live ClickHouse SNMP interface utilization anomaly must fire on 92% vs ~16% baseline"
-    );
+            "snmpResponse": {
+                "isOnline": true,
+                "interfaces": [{ "name": interface, "utilizationPercent": used }]
+            }
+        });
+        let (v_snmp, _) = judge_step_async(&snmp_ctx, snmp_step, &walk).await?;
+        assert_eq!(
+            v_snmp.first_met.as_ref().map(|m| m.criteria_id.as_str()),
+            is_met.then_some("crit-snmp-anom"),
+            "{interface} at {used} %: {case}"
+        );
+    }
 
     // ------------------------------------------------------------------
     // A5-T7-06 (Live ClickHouse): Multi-probe probeId scoping + match-history Count/Percentage/Previous Check

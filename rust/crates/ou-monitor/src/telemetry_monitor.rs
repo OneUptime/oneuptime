@@ -7,6 +7,9 @@
 //! and infrastructure monitor types and feeds the resulting check payload into
 //! [`PgMonitorEvaluator::evaluate_telemetry_response`].
 
+use crate::anomaly::count_history::KeptCounts;
+use crate::anomaly::exception_reads::KeptExceptions;
+use crate::anomaly::metric_history::KeptBaselines;
 use crate::criteria::stored_id;
 use crate::criteria_types::TELEMETRY_MONITOR_TYPES;
 use crate::evaluator::{
@@ -34,8 +37,10 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
+mod count_baselines;
 mod extra_monitors;
 mod metric_arrivals;
+mod metric_baselines;
 mod metric_queries;
 mod queries;
 mod workflow_email;
@@ -106,6 +111,10 @@ pub struct TelemetryMonitorEvaluator {
     pool: PgPool,
     clickhouse: ClickHouseClient,
     evaluator: PgMonitorEvaluator,
+    /// What was read of the earlier weeks, for the checks of the hours to come.
+    kept_baselines: Arc<KeptBaselines>,
+    kept_counts: Arc<KeptCounts>,
+    kept_exceptions: Arc<KeptExceptions>,
 }
 
 impl fmt::Debug for TelemetryMonitorEvaluator {
@@ -143,6 +152,9 @@ impl TelemetryMonitorEvaluator {
             pool,
             clickhouse,
             evaluator,
+            kept_baselines: Arc::default(),
+            kept_counts: Arc::default(),
+            kept_exceptions: Arc::default(),
         }
     }
 

@@ -1,7 +1,10 @@
 //! ClickHouse queries for profiles, security events, LLM, and metric/infrastructure monitors.
 
 use super::metric_arrivals::{slot_arrivals, step_judges_freshness, ArrivalQuery, QueryArrivals};
+use super::metric_baselines::{hours_of, BaselinesAsked, JudgedQuery, StepBaselines};
 use super::*;
+use crate::anomaly::metric_history::HistoryQuery;
+use crate::anomaly::payload::{add_baselines, METRIC_BASELINES};
 use crate::criteria_types::monitor_type;
 use crate::evaluator::EvaluationError;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
@@ -9,11 +12,11 @@ use crate::infra_scoping::{
     aggregation_bucket_seconds, build_distribution_metric_sql, build_scalar_metric_sql, ch_in_list,
     ch_quote, ch_ts, compile_security_watchlist_clauses, convert_value_for_legend,
     default_metric_lookback_seconds, extract_group_by_keys, extract_lookback_seconds_with_default,
-    fetch_kubernetes_finished_pod_uids, fetch_metric_anomaly_baseline, load_absent_series_labels,
-    load_native_units_for_metrics, metric_baseline_to_json, metric_config_for_step, non_empty_str,
-    resolve_infra_scope, step_anomaly_window_days, string_list, ResolvedInfraScope,
-    DEFAULT_LLM_LOOKBACK_SECONDS, DEFAULT_PROFILES_LOOKBACK_SECONDS,
-    DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS, MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS,
+    fetch_kubernetes_finished_pod_uids, load_absent_series_labels, load_native_units_for_metrics,
+    metric_config_for_step, names_services, non_empty_str, of_services, resolve_infra_scope,
+    string_list, ResolvedInfraScope, DEFAULT_LLM_LOOKBACK_SECONDS,
+    DEFAULT_PROFILES_LOOKBACK_SECONDS, DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS,
+    MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS,
 };
 use crate::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, promql_result_to_payload, MetricPoint,
@@ -123,7 +126,7 @@ struct MetricSeriesBreakdownInput<'a> {
     per_query_series: &'a [(String, SeriesByFingerprint)],
     parsed_formulas: &'a [(String, String)],
     query_arrivals: &'a [(String, Option<QueryArrivals>)],
-    baselines_by_alias: &'a Map<String, Value>,
+    baselines: &'a StepBaselines,
     judge_latest_reading: bool,
     now: DateTime<Utc>,
 }
@@ -141,7 +144,7 @@ struct MetricStepRead<'a> {
     data_point_ms: i64,
     native_units: &'a HashMap<String, String>,
     judge_latest_reading: bool,
-    anomaly_days: Option<i64>,
+    baselines_asked: &'a BaselinesAsked,
     judges_freshness: bool,
 }
 
@@ -150,7 +153,6 @@ struct MetricQueryRead {
     scope: ResolvedInfraScope,
     points: Vec<MetricPoint>,
     arrivals: Option<QueryArrivals>,
-    baseline: Option<Value>,
     complete_from_ms: Option<i64>,
 }
 
@@ -171,8 +173,9 @@ struct AggregatedMetricQuery<'a> {
 struct AggregatedMetricRead {
     /// The oldest first.
     points: Vec<MetricPoint>,
-    /// The filters they were read with.
+    /// The filters they were read with, and those of them that narrow the metric.
     where_clauses: Vec<String>,
+    narrowed_by: Vec<String>,
     /// From when on they are whole, when the read was cut at its row limit.
     complete_from_ms: Option<i64>,
 }
@@ -661,6 +664,7 @@ impl TelemetryMonitorEvaluator {
             load_native_units_for_metrics(&self.pool, project_id, &all_metric_names).await;
 
         let specs = extract_metric_query_specs(query_configs, cfg, mtype);
+        let baselines_asked = BaselinesAsked::by_step(step, view_config);
         let step_read = MetricStepRead {
             project_id,
             mtype,
@@ -671,7 +675,7 @@ impl TelemetryMonitorEvaluator {
             data_point_ms: bucket_secs.unwrap_or(lookback).saturating_mul(1_000),
             native_units: &native_units,
             judge_latest_reading,
-            anomaly_days: step_anomaly_window_days(step),
+            baselines_asked: &baselines_asked,
             judges_freshness: step_judges_freshness(step),
         };
         let mut metric_results = Vec::new();
@@ -681,13 +685,13 @@ impl TelemetryMonitorEvaluator {
         let mut query_group_keys: Vec<String> = Vec::new();
         let mut per_query_series: Vec<(String, SeriesByFingerprint)> = Vec::new();
         let any_grouped = specs.iter().any(|spec| !spec.group_by.is_empty());
-        let mut baselines_by_alias: Map<String, Value> = Map::new();
+        let mut baselines = StepBaselines::default();
         let mut first_scope = resolve_infra_scope(&self.pool, project_id, mtype, cfg, None).await;
         let mut finished_pods: Option<Vec<String>> = None;
 
-        for spec in &specs {
+        for (place, spec) in specs.iter().enumerate() {
             let read = self
-                .read_metric_query(&step_read, spec, &mut finished_pods)
+                .read_metric_query(&step_read, place, spec, &mut finished_pods, &mut baselines)
                 .await?;
             if first_scope.absence_kind.is_none() && read.scope.absence_kind.is_some() {
                 first_scope = read.scope;
@@ -695,9 +699,6 @@ impl TelemetryMonitorEvaluator {
             // The latest of them: past it, every query's data is whole.
             complete_from_ms = complete_from_ms.max(read.complete_from_ms);
             query_arrivals.push((spec.alias.clone(), read.arrivals));
-            if let Some(baseline) = read.baseline {
-                baselines_by_alias.insert(spec.alias.clone(), baseline);
-            }
             if !spec.group_by.is_empty() {
                 if query_group_keys.is_empty() {
                     query_group_keys = spec.group_by.clone();
@@ -735,7 +736,7 @@ impl TelemetryMonitorEvaluator {
                 per_query_series: &per_query_series,
                 parsed_formulas: &parsed_formulas,
                 query_arrivals: &query_arrivals,
-                baselines_by_alias: &baselines_by_alias,
+                baselines: &baselines,
                 judge_latest_reading,
                 now,
             })
@@ -775,26 +776,21 @@ impl TelemetryMonitorEvaluator {
                     Value::Array(series_breakdown),
                 );
             }
-            if !baselines_by_alias.is_empty() {
-                if let Some(first_b) = baselines_by_alias.values().next() {
-                    obj.insert("metricBaseline".to_string(), first_b.clone());
-                }
-                obj.insert(
-                    "metricBaselinesByAlias".to_string(),
-                    Value::Object(baselines_by_alias),
-                );
-            }
         }
+        let normal = baselines.of_series(WHOLE_MONITOR_FINGERPRINT);
+        add_baselines(&mut payload, METRIC_BASELINES, &normal);
         Ok(payload)
     }
 
-    /// Reads one query of a metric step: its data points, when its series got their data and what
-    /// is normal for it, as far as a criteria of the step asks.
+    /// Reads the query of a metric step at `place`: its data points, when its series got their
+    /// data and what is normal for it, as far as a criteria of the step asks.
     async fn read_metric_query(
         &self,
         step: &MetricStepRead<'_>,
+        place: usize,
         spec: &MetricQuerySpec<'_>,
         finished_pods: &mut Option<Vec<String>>,
+        baselines: &mut StepBaselines,
     ) -> Result<MetricQueryRead, EvaluationError> {
         let metric_name = spec.metric_name.as_deref();
         let scope = resolve_infra_scope(
@@ -810,7 +806,6 @@ impl TelemetryMonitorEvaluator {
                 scope,
                 points: Vec::new(),
                 arrivals: None,
-                baseline: None,
                 complete_from_ms: None,
             });
         };
@@ -856,6 +851,7 @@ impl TelemetryMonitorEvaluator {
         let AggregatedMetricRead {
             mut points,
             where_clauses,
+            narrowed_by,
             complete_from_ms,
         } = self
             .query_metric_points_aggregated(&AggregatedMetricQuery {
@@ -897,29 +893,44 @@ impl TelemetryMonitorEvaluator {
             points = retain_latest_per_series(points);
         }
 
-        let mut baseline = None;
-        if let Some(days) = step.anomaly_days {
-            let stats = fetch_metric_anomaly_baseline(
-                &self.clickhouse,
-                step.project_id,
-                name,
-                &where_clauses,
-                days,
-                step.now,
-            )
-            .await;
-            baseline = stats.map(|mut stats| {
-                if let Some(legend) = legend_unit {
-                    convert_baseline_for_legend(&mut stats, native_unit, legend);
+        let windows = step.baselines_asked.of_query(place);
+        if !windows.is_empty() {
+            let is_grouped = !spec.group_by.is_empty();
+            let hours = hours_of(&points, |point| {
+                if is_grouped {
+                    compute_series_fingerprint(&labels_of(point))
+                } else {
+                    WHOLE_MONITOR_FINGERPRINT.to_string()
                 }
-                metric_baseline_to_json(&stats)
             });
+            let (entity_clauses, scope_clauses): (Vec<String>, Vec<String>) = narrowed_by
+                .into_iter()
+                .partition(|clause| names_services(clause));
+            let judged = JudgedQuery {
+                place,
+                history: HistoryQuery {
+                    project_id: step.project_id,
+                    metric_name: name,
+                    entity_clauses: &entity_clauses,
+                    scope_clauses: &scope_clauses,
+                    aggregation: spec.agg_type.as_deref(),
+                    group_by: &group_by,
+                    labels: &spec.group_by,
+                    data_point_secs: step.data_point_ms / 1_000,
+                    series: hours.values().flatten().collect::<HashSet<_>>().len(),
+                    reads_only_own_rows: false,
+                    window: (step.now - step.start).to_std().unwrap_or_default(),
+                },
+                hours,
+                native_unit,
+                legend_unit,
+            };
+            self.read_query_baselines(&judged, windows, baselines).await;
         }
         Ok(MetricQueryRead {
             scope,
             points,
             arrivals,
-            baseline,
             complete_from_ms,
         })
     }
@@ -972,7 +983,7 @@ impl TelemetryMonitorEvaluator {
             per_query_series,
             parsed_formulas,
             query_arrivals,
-            baselines_by_alias,
+            baselines,
             judge_latest_reading,
             now,
         } = *input;
@@ -1061,13 +1072,8 @@ impl TelemetryMonitorEvaluator {
                 if let Some(arrivals) = slot_arrivals(query_arrivals, parsed_formulas, &fp) {
                     obj.insert("arrivals".to_string(), arrivals);
                 }
-                if !baselines_by_alias.is_empty() {
-                    obj.insert(
-                        "metricBaselinesByAlias".to_string(),
-                        Value::Object(baselines_by_alias.clone()),
-                    );
-                }
             }
+            add_baselines(&mut entry, METRIC_BASELINES, &baselines.of_series(&fp));
             series_breakdown.push(entry);
         }
         series_breakdown
@@ -1093,13 +1099,7 @@ impl TelemetryMonitorEvaluator {
             group_by,
             labels,
         } = *query;
-        let mut clauses = vec![
-            format!("projectId = {}", ch_quote(&project_id.to_string())),
-            format!("name = {}", ch_quote(metric_name)),
-            format!("time >= {}", ch_ts(start)),
-            format!("time < {}", ch_ts(now)),
-        ];
-        clauses.extend(extra_scope_clauses.iter().cloned());
+        let mut narrowed_by = extra_scope_clauses.to_vec();
         if let Some(fd) = filter_data {
             let entities = string_list(
                 fd.get("primaryEntityIds")
@@ -1107,10 +1107,17 @@ impl TelemetryMonitorEvaluator {
                     .or_else(|| fd.get("telemetryServiceIds")),
             );
             if !entities.is_empty() {
-                clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&entities)));
+                narrowed_by.push(of_services(&entities));
             }
-            push_attribute_clauses(&mut clauses, fd.get("attributes"));
+            push_attribute_clauses(&mut narrowed_by, fd.get("attributes"));
         }
+        let metric_in_window = [
+            format!("projectId = {}", ch_quote(&project_id.to_string())),
+            format!("name = {}", ch_quote(metric_name)),
+            format!("time >= {}", ch_ts(start)),
+            format!("time < {}", ch_ts(now)),
+        ];
+        let clauses = [&metric_in_window, narrowed_by.as_slice()].concat();
 
         let dist_sql =
             build_distribution_metric_sql(&clauses, aggregation_type, group_by, bucket_secs, now);
@@ -1157,6 +1164,7 @@ impl TelemetryMonitorEvaluator {
         Ok(AggregatedMetricRead {
             points,
             where_clauses: clauses,
+            narrowed_by,
             complete_from_ms,
         })
     }
@@ -1294,34 +1302,18 @@ fn extract_metric_query_specs<'a>(
     specs
 }
 
-fn convert_baseline_for_legend(
-    stats: &mut crate::metric_eval::LearnedBaseline,
-    native_unit: Option<&str>,
-    legend: &str,
-) {
-    stats.mean = convert_value_for_legend(stats.mean, native_unit, Some(legend));
-    stats.stddev = convert_value_for_legend(stats.stddev, native_unit, Some(legend));
-    stats.median = stats
-        .median
-        .map(|v| convert_value_for_legend(v, native_unit, Some(legend)));
-    stats.mad = stats
-        .mad
-        .map(|v| convert_value_for_legend(v, native_unit, Some(legend)));
-    stats.min = stats
-        .min
-        .map(|v| convert_value_for_legend(v, native_unit, Some(legend)));
-    stats.max = stats
-        .max
-        .map(|v| convert_value_for_legend(v, native_unit, Some(legend)));
+/// The labels of the series a data point is of.
+fn labels_of(point: &MetricPoint) -> Map<String, Value> {
+    let labels = point.attributes.iter();
+    labels
+        .map(|(label, value)| (label.clone(), Value::String(value.clone())))
+        .collect()
 }
 
 fn group_points_by_fingerprint(points: &[MetricPoint]) -> SeriesByFingerprint {
     let mut grouped_map: SeriesByFingerprint = BTreeMap::new();
     for pt in points {
-        let mut label_map = Map::new();
-        for (k, v) in &pt.attributes {
-            label_map.insert(k.clone(), Value::String(v.clone()));
-        }
+        let label_map = labels_of(pt);
         let fp = compute_series_fingerprint(&label_map);
         grouped_map
             .entry(fp)
@@ -1373,26 +1365,9 @@ fn evaluate_metric_formulas(
 #[cfg(test)]
 mod metric_queries_unit_tests {
     use super::*;
-    use crate::metric_eval::LearnedBaseline;
 
     #[test]
-    fn convert_baseline_group_points_and_formula_eval_cover_helpers() {
-        let mut bl = LearnedBaseline {
-            sample_count: 10,
-            mean: 1_048_576.0,
-            stddev: 1024.0,
-            median: Some(1_048_576.0),
-            mad: Some(512.0),
-            min: Some(0.0),
-            max: Some(2_097_152.0),
-            earlier_weeks: 2,
-            is_learning: false,
-            is_flat_history: false,
-            level_variance: 100.0,
-        };
-        convert_baseline_for_legend(&mut bl, Some("bytes"), "MB");
-        assert!(bl.mean > 0.0);
-
+    fn group_points_and_formula_eval_cover_helpers() {
         let pts = vec![MetricPoint {
             timestamp: Utc::now().to_rfc3339(),
             value: 10.0,

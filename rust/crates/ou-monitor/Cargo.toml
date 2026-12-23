@@ -28,6 +28,7 @@ ou-monitor-text.workspace = true
 ou-network-events.workspace = true
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
+ou-telemetry.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }

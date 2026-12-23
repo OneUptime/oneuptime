@@ -6,8 +6,8 @@
 //! - `records/store.rs` (`resolve_network_device_owners` + `with_run_feed`)
 //! - `evaluator/{held,helpers}.rs` (verdict cache hit, last_log_fence skip, paused monitor `record_not_evaluated`, raw filters)
 //! - `telemetry_monitor/{mod,metric_queries,queries}.rs` (LLM minimal SpanItemV3 fallback, Exceptions installs/exclusions,
-//!   Metrics baseline unit conversion, deferred ReceivingCoverage plan)
-//! - `infra_scoping.rs` (MetricBaselineHourly MV fallback, all 12 resource tables, watchlist target* & glob escaping)
+//!   deferred ReceivingCoverage plan)
+//! - `infra_scoping.rs` (all 12 resource tables, watchlist target* & glob escaping)
 //! - `metric_formula.rs`, `history.rs`, `monitor_metrics.rs`, `probe_store.rs`, `probe_extras.rs`,
 //!   `probe_agreement.rs`, `probe_behind.rs`, `syslog_device_matcher.rs`, `probe_flow_syslog.rs`,
 //!   `subscription_confirmation.rs`, `evidence_redaction.rs`, `grouping.rs`, `receiving_coverage.rs`
@@ -43,11 +43,8 @@ use ou_monitor::incoming_request_stores::{
     PendingRequestLimits,
 };
 use ou_monitor::incoming_secrets::SecretGate;
-use ou_monitor::infra_scoping::{
-    compile_security_watchlist_clauses, fetch_metric_anomaly_baseline, resolve_infra_scope,
-};
+use ou_monitor::infra_scoping::{compile_security_watchlist_clauses, resolve_infra_scope};
 use ou_monitor::js_expression::evaluate_javascript_expression;
-use ou_monitor::metric_eval::{iso_hour_of_week, to_stored_hour_of_week};
 use ou_monitor::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, MetricPoint, NamedMetricSeries,
 };
@@ -559,8 +556,8 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
 // ============================================================================
 // 2. Live PG + CH: NetworkInterface INSERT/UPDATE, SNMP trap DNS/engineId,
 //    resolve_network_device_owners, verdict cache + last_log_fence + paused monitor,
-//    MetricBaselineHourly MV fallback, all 12 infra_scoping resource tables,
-//    TelemetryMonitorEvaluator (LLM minimal fallback, Exceptions, Metrics baselines,
+//    all 12 infra_scoping resource tables,
+//    TelemetryMonitorEvaluator (LLM minimal fallback, Exceptions, Metrics,
 //    deferred ReceivingCoverage), ProbeBehindExecutor, PgProbeStore extras, syslog relay
 // ============================================================================
 
@@ -701,8 +698,7 @@ impl ModelHooks for StateHooks6 {
 }
 
 #[tokio::test]
-async fn live_pg_ch_network_walk_traps_mv_baseline_telemetry_and_probe_store_extras() -> TestResult
-{
+async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> TestResult {
     let Some((_pg_guard, pool)) = fresh_pool().await? else {
         return Ok(());
     };
@@ -1046,34 +1042,7 @@ async fn live_pg_ch_network_walk_traps_mv_baseline_telemetry_and_probe_store_ext
         }
     }
 
-    // --- 3. infra_scoping: MetricBaselineHourly MV fallback + all remaining resource tables + watchlist target* & glob escaping ---
-    let stored_hour = to_stored_hour_of_week(iso_hour_of_week(now));
-    let day_str = (now - ChronoDuration::days(7))
-        .format("%Y-%m-%d")
-        .to_string();
-    ch.client
-        .execute(&format!(
-            "INSERT INTO MetricBaselineHourly
-             (projectId, name, hourOfWeek, day, sampleCountState, meanState, stddevState, medianState, minObsState, maxObsState)
-             SELECT '{project_id}', 'mv_only_metric', {stored_hour}, toDate('{day_str}'),
-                    countState(v), avgState(v), stddevPopState(v), quantileBFloat16State(0.5)(v), minState(v), maxState(v)
-             FROM (SELECT arrayJoin([10.0, 20.0, 30.0, 40.0, 50.0, 60.0]) AS v)"
-        ))
-        .await?;
-    let mv_bl = fetch_metric_anomaly_baseline(
-        &ch.client,
-        project_id,
-        "mv_only_metric",
-        &[
-            format!("projectId = '{project_id}'"),
-            "name = 'mv_only_metric'".to_string(),
-        ],
-        14,
-        now,
-    )
-    .await;
-    assert!(mv_bl.is_some());
-
+    // --- 3. infra_scoping: all remaining resource tables + watchlist target* & glob escaping ---
     let fake_rid = Uuid::new_v4().to_string();
     for mtype in [
         monitor_type::DOCKER,
@@ -1317,7 +1286,7 @@ async fn live_pg_ch_network_walk_traps_mv_baseline_telemetry_and_probe_store_ext
         Some("fp-cie")
     ));
 
-    // --- 7. Precision tail: standalone minimal CH (unknown-column fallbacks + Exceptions + Metrics baseline legend + deferred ReceivingCoverage + superseded probe response + verdict change + disconnected Valkey stores) ---
+    // --- 7. Precision tail: standalone minimal CH (unknown-column fallbacks + Exceptions + Metrics legend + deferred ReceivingCoverage + superseded probe response + verdict change + disconnected Valkey stores) ---
     if let Ok(ch_url) = std::env::var("OU_TEST_CLICKHOUSE_URL") {
         if !ch_url.trim().is_empty() {
             // In the database every server has: a test server may have no `oneuptime`.
@@ -1356,7 +1325,7 @@ async fn live_pg_ch_network_walk_traps_mv_baseline_telemetry_and_probe_store_ext
             ] {
                 min_ch.execute(ddl).await?;
             }
-            // Seed earlier-day + current metric points so baseline + P50/P75/P90 + legend conversion run
+            // Seed earlier-day + current metric points so P50/P75/P90 + legend conversion run
             let mut m_ndjson = String::new();
             for d in 0..=6 {
                 let ts = if d == 0 {
@@ -1401,7 +1370,7 @@ async fn live_pg_ch_network_walk_traps_mv_baseline_telemetry_and_probe_store_ext
             // (a) LLM monitor against minimal SpanItemV3 -> hits unknown-column fallback!
             let _ = min_tel.evaluate_monitor(llm_mon, now).await;
 
-            // (b) Metrics monitor with P50/P75/P90 + groupBy + legend "MB" + anomaly baseline
+            // (b) Metrics monitor with P50/P75/P90 + groupBy + legend "MB"
             for agg in ["P50", "P75", "P90"] {
                 let m_id = Uuid::new_v4();
                 let m_steps = json!({

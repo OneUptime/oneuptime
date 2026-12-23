@@ -26,6 +26,7 @@
 pub use ou_monitor_text::{json, record_text};
 
 pub mod active_hours;
+mod anomaly;
 pub mod check_secret_values;
 pub mod claimed_monitor;
 pub mod criteria;
