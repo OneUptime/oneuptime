@@ -14,12 +14,14 @@ use crate::compatible_decoders::{
     datadog_tags_to_key_values, decode_datadog_series_proto, decode_datadog_sketches_proto,
     decode_datadog_traces_payload, decode_prometheus_remote_write, is_prometheus_v2_content_type,
     normalize_hex_id, translate_sentry_check_in, translate_sentry_event_value,
-    translate_sentry_feedback, translate_sentry_log_item, DecodedSentryPayload,
+    translate_sentry_feedback, translate_sentry_log_item, translate_sentry_profile_item,
+    translate_sentry_span_item, DecodedSentryPayload,
 };
 use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_metrics,
-    ingest_otlp_traces, kv_str, materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json,
-    service_name_header, OverBudget, DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
+    ingest_otlp_profiles, ingest_otlp_traces, kv_str, materialize_otlp_logs_to_json,
+    materialize_otlp_metrics_to_json, service_name_header, OverBudget,
+    DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{

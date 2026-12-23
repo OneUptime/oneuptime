@@ -685,6 +685,17 @@ pub(super) async fn write_sentry_decoded(
             )
             .await?;
         }
+        if !decoded.profiles.resource_profiles.is_empty() {
+            ingest_otlp_profiles(
+                state,
+                policy,
+                headers,
+                &decoded.profiles,
+                payload_bytes,
+                OverBudget::Dropped,
+            )
+            .await?;
+        }
         return Ok(());
     }
 
@@ -855,6 +866,18 @@ pub(super) async fn write_sentry_decoded(
         }
     }
 
+    if !decoded.profiles.resource_profiles.is_empty() {
+        ingest_otlp_profiles(
+            state,
+            policy,
+            headers,
+            &decoded.profiles,
+            payload_bytes,
+            OverBudget::Dropped,
+        )
+        .await?;
+    }
+
     Ok(())
 }
 
@@ -988,6 +1011,7 @@ pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload
 
     let mut pos = (first_nl + 1).min(bytes.len());
     let mut item_number = 0usize;
+    let mut deferred_profiles: Vec<(Value, bool)> = Vec::new();
     while pos < bytes.len() {
         while pos < bytes.len() && (bytes[pos] == b'\n' || bytes[pos] == b'\r') {
             pos += 1;
@@ -1052,6 +1076,9 @@ pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload
                 }
                 translate_sentry_event_value(&tx_val, Some(&env_hdr), now, &mut parsed);
             }
+            "span" => translate_sentry_span_item(&item_json, Some(&env_hdr), now, &mut parsed),
+            "profile" => deferred_profiles.push((item_json, false)),
+            "profile_chunk" => deferred_profiles.push((item_json, true)),
             "log" => translate_sentry_log_item(&item_json, Some(&env_hdr), now, &mut parsed),
             "check_in" => translate_sentry_check_in(&item_json, Some(&env_hdr), now, &mut parsed),
             "feedback" | "user_report" => {
@@ -1059,6 +1086,11 @@ pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload
             }
             _ => {}
         }
+    }
+
+    // Translate deferred profiles AFTER all transactions so transaction_id -> (trace_id, span_id) correlates.
+    for (prof_json, is_chunk) in deferred_profiles {
+        translate_sentry_profile_item(&prof_json, is_chunk, Some(&env_hdr), now, &mut parsed);
     }
 
     Ok(parsed)
