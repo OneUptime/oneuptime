@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::InMemoryAuthResolver;
-use ou_cache::LocalCacheBackend;
+use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::testing::{fresh_clickhouse, TestingError};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
@@ -42,7 +42,7 @@ use ou_monitor::telemetry_monitor::{
     should_process_server_monitor, step_lookback_seconds, unwrap_server_monitor_payload,
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ProbeStatusMonitorSweepExecutor, ServerMonitorIngestJob, TelemetryMonitorEvaluationJob,
-    TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
+    TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor, WorkflowSubscriptionPlan,
 };
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobKind, JobSpec};
 use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
@@ -2865,14 +2865,20 @@ impl TestClickHouse {
                     "CREATE TABLE ProfileItemV3 (
                         _id String, createdAt DateTime, projectId String, primaryEntityId String,
                         profileId String, startTime DateTime64(9), profileType String,
+                        unit String DEFAULT '', sampleCount Int32 DEFAULT 0,
                         attributes Map(String, String), entityKeys Array(String),
                         retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, startTime)",
                     "CREATE TABLE ProfileSampleItemV3 (
                         _id String, createdAt DateTime, projectId String, profileId String,
                         time DateTime64(9), value Int64, stacktrace Array(String),
+                        stacktraceHash String DEFAULT '',
                         retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, time)",
+                    "CREATE TABLE ProfileStackV1 (
+                        projectId String, stacktraceHash String, stacktrace Array(String),
+                        retentionDate DateTime
+                    ) ENGINE = MergeTree() ORDER BY (projectId, stacktraceHash)",
                     "CREATE TABLE SecurityEventItemV1 (
                         _id String, createdAt DateTime, projectId String, primaryEntityId String,
                         time DateTime64(9), severityName String, categoryName String,
@@ -3657,5 +3663,303 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
     let ps_sweep = ProbeStatusMonitorSweepExecutor::new(Arc::clone(&ps_eval));
     let _ = ps_sweep.execute(&DUMMY_SPEC, &ctx_sweep).await?;
 
+    Ok(())
+}
+
+/// A4-T4-09 [ou-monitor]: Profile monitor function-share hydrates deduplicated `ProfileStackV1`
+/// frames, enforces `retentionDate >= now()`, and narrows mixed-unit `profileTypes` to one unit.
+#[tokio::test]
+async fn profile_monitor_hydrates_profile_stack_enforces_retention_and_narrows_units() -> TestResult
+{
+    let Some((_pg_guard, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(ch) = TestClickHouse::open().await? else {
+        return Ok(());
+    };
+
+    let (project_id, op_id, down_id) = seed_project_and_statuses(&pool).await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let core_store = Arc::new(InMemoryCoreStore::new());
+    let core = Arc::new(CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig::default(),
+        Arc::new(InMemoryAuthResolver::new("prof-share-jwt")),
+        core_store.clone(),
+    ));
+    let evaluator = PgMonitorEvaluator::new(
+        pool.clone(),
+        Arc::new(CoreStatusWriter::new(core)),
+        MonitorRecords::new(pool.clone(), service, &EnvSource::new()),
+        Arc::new(LocalCacheBackend::new(1024)),
+    );
+    let tel = TelemetryMonitorEvaluator::new(pool.clone(), ch.client.clone(), evaluator);
+
+    let now = Utc::now();
+    let created_str = now.format("%Y-%m-%d %H:%M:%S").to_string();
+    let recent_ts = (now - ChronoDuration::seconds(30))
+        .format("%Y-%m-%d %H:%M:%S%.9f")
+        .to_string();
+    let active_ret = (now + ChronoDuration::days(1))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let expired_ret = (now - ChronoDuration::days(2))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let svc_id = Uuid::new_v4().to_string();
+    let prof_cpu = Uuid::new_v4().to_string();
+    let prof_samples = Uuid::new_v4().to_string();
+    let prof_expired = Uuid::new_v4().to_string();
+
+    ch.client
+        .execute(&format!(
+            "INSERT INTO ProfileItemV3 (_id, createdAt, projectId, primaryEntityId, profileId, startTime, profileType, unit, sampleCount, attributes, entityKeys, retentionDate) VALUES \
+             ('{i1}', '{created_str}', '{project_id}', '{svc_id}', '{prof_cpu}', '{recent_ts}', 'cpu', 'nanoseconds', 200, {{}}, [], '{active_ret}'), \
+             ('{i2}', '{created_str}', '{project_id}', '{svc_id}', '{prof_samples}', '{recent_ts}', 'samples', 'count', 10, {{}}, [], '{active_ret}'), \
+             ('{i3}', '{created_str}', '{project_id}', '{svc_id}', '{prof_expired}', '{recent_ts}', 'cpu', 'nanoseconds', 500, {{}}, [], '{expired_ret}')",
+            i1 = Uuid::new_v4(),
+            i2 = Uuid::new_v4(),
+            i3 = Uuid::new_v4(),
+        ))
+        .await?;
+    ch.client
+        .execute(&format!(
+            "INSERT INTO ProfileStackV1 (projectId, stacktraceHash, stacktrace, retentionDate) VALUES \
+             ('{project_id}', 'hash-hot', ['main', 'hot_worker@svc.rs:42'], '{active_ret}'), \
+             ('{project_id}', 'hash-cold', ['main', 'idle@svc.rs:10'], '{active_ret}')"
+        ))
+        .await?;
+    ch.client
+        .execute(&format!(
+            "INSERT INTO ProfileSampleItemV3 (_id, createdAt, projectId, profileId, time, value, stacktrace, stacktraceHash, retentionDate) VALUES \
+             ('{s1}', '{created_str}', '{project_id}', '{prof_cpu}', '{recent_ts}', 750, [], 'hash-hot', '{active_ret}'), \
+             ('{s2}', '{created_str}', '{project_id}', '{prof_cpu}', '{recent_ts}', 250, [], 'hash-cold', '{active_ret}'), \
+             ('{s3}', '{created_str}', '{project_id}', '{prof_cpu}', '{recent_ts}', 5000, [], 'hash-cold', '{expired_ret}'), \
+             ('{s4}', '{created_str}', '{project_id}', '{prof_samples}', '{recent_ts}', 99999, ['main', 'other'], '', '{active_ret}')",
+            s1 = Uuid::new_v4(),
+            s2 = Uuid::new_v4(),
+            s3 = Uuid::new_v4(),
+            s4 = Uuid::new_v4(),
+        ))
+        .await?;
+
+    let prof_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "s-prof-a4",
+                    "profileMonitor": {
+                        "telemetryServiceIds": [svc_id],
+                        "profileTypes": ["cpu", "samples"],
+                        "functionName": "hot_worker",
+                        "lastXSecondsOfProfiles": 300
+                    },
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "c-prof-hot",
+                                    "name": "Hot Worker Share High",
+                                    "changeMonitorStatus": true,
+                                    "monitorStatusId": down_id.to_string(),
+                                    "filterCondition": "All",
+                                    "filters": [{
+                                        "checkOn": extra_check_on::PROFILE_FUNCTION_SHARE,
+                                        "filterType": filter_type::GREATER_THAN,
+                                        "value": 70
+                                    }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+    let m_prof =
+        insert_monitor(&pool, project_id, op_id, monitor_type::PROFILES, prof_steps).await?;
+    core_store
+        .upsert_monitor(MonitorRecord {
+            id: m_prof.to_string(),
+            project_id: project_id.to_string(),
+            name: "M-Profiles-A4".to_string(),
+            monitor_type: monitor_type::PROFILES.to_string(),
+            current_monitor_status_id: op_id.to_string(),
+            is_active: true,
+            is_monitoring_off: false,
+            ..MonitorRecord::default()
+        })
+        .await?;
+    let eval = tel.evaluate_monitor(m_prof, now).await?;
+    assert_eq!(
+        eval.criteria_met_id.as_deref(),
+        Some("c-prof-hot"),
+        "expected deduplicated ProfileStackV1 share (75%) to trip >70% criteria: {eval:?}"
+    );
+    Ok(())
+}
+
+/// A4-T6-13: Incoming-email workflow delivery enforces billing plan limits, unpaid
+/// subscription lockouts, and rolling 30-day workflow quota + cache accounting.
+#[tokio::test]
+async fn incoming_email_workflow_delivery_enforces_plan_unpaid_and_30d_quota() -> TestResult {
+    let Some((_pg_guard, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, _op_id, _down_id) = seed_project_and_statuses(&pool).await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let core = Arc::new(CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig::default(),
+        Arc::new(InMemoryAuthResolver::new("wf-quota-jwt")),
+        Arc::new(InMemoryCoreStore::new()),
+    ));
+    let evaluator = PgMonitorEvaluator::new(
+        pool.clone(),
+        Arc::new(CoreStatusWriter::new(core)),
+        MonitorRecords::new(pool.clone(), service, &EnvSource::new()),
+        Arc::new(LocalCacheBackend::new(1024)),
+    );
+    let keys = MonitorKeys::new(pool.clone(), KeySecrets::new("wf-quota-secret", None));
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    let wf_id = Uuid::new_v4();
+    let wf_key = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "isEnabled", "isArchived", "triggerId", "incomingEmailSecretKey", "graph", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'QuotaWF', $3, true, false, 'incoming-email', $4, '{}'::jsonb, NOW(), NOW())"#,
+    )
+    .bind(wf_id)
+    .bind(project_id)
+    .bind(format!("quotawf-{}", wf_id.simple()))
+    .bind(wf_key)
+    .execute(&pool)
+    .await?;
+
+    let plans = vec![
+        WorkflowSubscriptionPlan {
+            name: "Free".to_string(),
+            monthly_plan_id: "plan-free-m".to_string(),
+            yearly_plan_id: "plan-free-y".to_string(),
+        },
+        WorkflowSubscriptionPlan {
+            name: "Growth".to_string(),
+            monthly_plan_id: "plan-growth-m".to_string(),
+            yearly_plan_id: "plan-growth-y".to_string(),
+        },
+    ];
+    let cache = Arc::new(LocalCacheBackend::new(256));
+    let email_job = IncomingEmailIngestJob::new(evaluator, keys)
+        .with_billing_config(true, plans)
+        .with_workflow_quota_cache(
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>,
+            std::time::Duration::from_secs(300),
+        );
+    let email_payload = json!({
+        "workflowSecretKey": wf_key.to_string(),
+        "emailFrom": "sender@example.com",
+        "emailSubject": "Hello workflow"
+    });
+    let quota_key = format!("oneuptime:workflow:quota:30d:{project_id}");
+
+    // 1. Free plan -> refused with Workflow Count Exceeded, 0 jobs enqueued.
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderPlanId" = 'plan-free-m',
+               "paymentProviderSubscriptionStatus" = 'active',
+               "paymentProviderMeteredSubscriptionStatus" = 'active'
+           WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    email_job.apply(&email_payload).await?;
+    let (free_status, free_logs): (String, String) = sqlx::query_as(
+        r#"SELECT "workflowStatus", "logs" FROM "WorkflowLog" WHERE "workflowId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(wf_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(free_status, "Workflow Count Exceeded");
+    assert!(free_logs.contains("Workflows do not run on the Free plan"));
+
+    // 2. Unpaid subscription on Growth plan -> refused with unpaid message, 0 jobs enqueued.
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderPlanId" = 'plan-growth-m',
+               "paymentProviderSubscriptionStatus" = 'unpaid',
+               "paymentProviderMeteredSubscriptionStatus" = 'active'
+           WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    email_job.apply(&email_payload).await?;
+    let (unpaid_status, unpaid_logs): (String, String) = sqlx::query_as(
+        r#"SELECT "workflowStatus", "logs" FROM "WorkflowLog" WHERE "workflowId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(wf_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(unpaid_status, "Workflow Count Exceeded");
+    assert!(unpaid_logs.contains("subscription is unpaid"));
+
+    // 3. Active Growth plan at 500/500 cached 30-day runs -> refused, no job enqueued.
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderSubscriptionStatus" = 'active'
+           WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    cache
+        .set(
+            &quota_key,
+            "500".to_string(),
+            std::time::Duration::from_secs(300),
+        )
+        .await?;
+    email_job.apply(&email_payload).await?;
+    let (limit_status, limit_logs): (String, String) = sqlx::query_as(
+        r#"SELECT "workflowStatus", "logs" FROM "WorkflowLog" WHERE "workflowId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(wf_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(limit_status, "Workflow Count Exceeded");
+    assert!(limit_logs.contains("already ran 500 in the last 30 days"));
+    let scheduled_before: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "WorkflowLog" WHERE "workflowId" = $1 AND "workflowStatus" = 'Scheduled'"#,
+    )
+    .bind(wf_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(scheduled_before, 0);
+
+    // 4. Active Growth plan under limit (cache cleared -> seeded from PG count 0, then incremented to 1).
+    cache.delete(&quota_key).await?;
+    email_job.apply(&email_payload).await?;
+    let scheduled_after: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "WorkflowLog" WHERE "workflowId" = $1 AND "workflowStatus" = 'Scheduled'"#,
+    )
+    .bind(wf_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(scheduled_after, 1);
+    assert_eq!(
+        cache.get(&quota_key).await?.as_deref(),
+        Some("1"),
+        "quota cache must be seeded to 0 and incremented to 1 after scheduling"
+    );
     Ok(())
 }

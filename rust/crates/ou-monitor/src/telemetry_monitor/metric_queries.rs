@@ -20,8 +20,97 @@ use crate::metric_formula::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ProfileValueUnit {
+    Nanoseconds,
+    Bytes,
+    Count,
+}
+
+impl ProfileValueUnit {
+    const fn preference(self) -> u8 {
+        match self {
+            Self::Nanoseconds => 0,
+            Self::Bytes => 1,
+            Self::Count => 2,
+        }
+    }
+}
+
+struct ProfileTypeActivityRow {
+    profile_type: String,
+    unit: Option<String>,
+    sample_count: f64,
+}
+
+/// Maps a raw profile type (falling back to its declared unit) to one of the three
+/// canonical profile units (`ProfileTypes.ts:getProfileValueUnit`).
+fn profile_value_unit(raw_type: &str, declared_unit: Option<&str>) -> ProfileValueUnit {
+    match raw_type.trim().to_ascii_lowercase().as_str() {
+        "cpu" | "process_cpu" | "cpu_time" | "wall" | "delay" | "lock_time" | "mutex" | "block"
+        | "contention" => ProfileValueUnit::Nanoseconds,
+        "inuse_space" | "heap" | "space" | "alloc_space" | "alloc_size" => ProfileValueUnit::Bytes,
+        "samples" | "inuse_objects" | "objects" | "alloc_objects" | "alloc_samples"
+        | "contentions" | "lock_count" | "goroutine" | "goroutines" => ProfileValueUnit::Count,
+        _ => match declared_unit
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "nanoseconds" | "nanosecond" | "ns" => ProfileValueUnit::Nanoseconds,
+            "bytes" | "byte" => ProfileValueUnit::Bytes,
+            _ => ProfileValueUnit::Count,
+        },
+    }
+}
+
+/// Narrows `types` to the subset that has activity in a single unit — the unit with the
+/// most samples among them (tie-breaking nanoseconds < bytes < count) — so a function-share
+/// sum never mixes SDK nanoseconds with eBPF sample counts (`ProfileTypes.ts:386-447`).
+fn narrow_profile_types_to_one_unit(
+    types: &[String],
+    activity: &[ProfileTypeActivityRow],
+) -> Vec<String> {
+    let wanted: HashSet<&str> = types.iter().map(String::as_str).collect();
+    let mut by_unit: HashMap<ProfileValueUnit, (Vec<String>, f64)> = HashMap::new();
+
+    for row in activity {
+        let raw_type = row.profile_type.trim();
+        if !wanted.contains(raw_type) || row.sample_count <= 0.0 || !row.sample_count.is_finite() {
+            continue;
+        }
+        let unit = profile_value_unit(raw_type, row.unit.as_deref());
+        let entry = by_unit.entry(unit).or_insert_with(|| (Vec::new(), 0.0));
+        if !entry.0.iter().any(|t| t == raw_type) {
+            entry.0.push(raw_type.to_string());
+        }
+        entry.1 += row.sample_count;
+    }
+
+    let mut best: Option<(ProfileValueUnit, Vec<String>, f64)> = None;
+    for (unit, (mut group_types, samples)) in by_unit {
+        let is_better = match &best {
+            None => true,
+            Some((best_unit, _, best_samples)) => {
+                samples > *best_samples
+                    || (samples == *best_samples && unit.preference() < best_unit.preference())
+            }
+        };
+        if is_better {
+            group_types.sort();
+            best = Some((unit, group_types, samples));
+        }
+    }
+
+    match best {
+        Some((_, types, _)) => types,
+        None => types.to_vec(),
+    }
+}
 
 struct MetricSeriesBreakdownInput<'a> {
     project_id: Uuid,
@@ -65,38 +154,45 @@ impl TelemetryMonitorEvaluator {
         );
         let start = now - ChronoDuration::seconds(lookback);
 
-        let mut clauses = vec![
+        let mut base_clauses = vec![
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("startTime >= {}", ch_ts(start)),
             format!("startTime < {}", ch_ts(now)),
+            "retentionDate >= now()".to_string(),
         ];
+        let mut service_ids: Vec<String> = Vec::new();
+        let mut pt_search: Option<&str> = None;
+        let mut profile_types: Vec<String> = Vec::new();
         if let Some(cfg) = cfg {
-            let service_ids = string_list(cfg.get("telemetryServiceIds"));
+            service_ids = string_list(cfg.get("telemetryServiceIds"));
             if !service_ids.is_empty() {
-                clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+                base_clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
             }
             let entity_keys = string_list(cfg.get("entityKeys"));
             if !entity_keys.is_empty() {
-                clauses.push(format!(
+                base_clauses.push(format!(
                     "hasAny(entityKeys, [{}])",
                     ch_in_list(&entity_keys)
                 ));
             }
-            if let Some(pt_search) = non_empty_str(cfg.get("profileType")) {
-                clauses.push(format!(
-                    "positionCaseInsensitiveUTF8(ifNull(profileType, ''), {}) > 0",
-                    ch_quote(pt_search)
-                ));
-            } else {
-                let profile_types = string_list(cfg.get("profileTypes"));
-                if !profile_types.is_empty() {
-                    clauses.push(format!("profileType IN ({})", ch_in_list(&profile_types)));
-                }
+            pt_search = non_empty_str(cfg.get("profileType"));
+            if pt_search.is_none() {
+                profile_types = string_list(cfg.get("profileTypes"));
             }
-            push_attribute_clauses(&mut clauses, cfg.get("attributes"));
+            push_attribute_clauses(&mut base_clauses, cfg.get("attributes"));
         }
 
-        let profile_where = clauses.join(" AND ");
+        let mut profile_clauses = base_clauses.clone();
+        if let Some(pt_search) = pt_search {
+            profile_clauses.push(format!(
+                "positionCaseInsensitiveUTF8(ifNull(profileType, ''), {}) > 0",
+                ch_quote(pt_search)
+            ));
+        } else if !profile_types.is_empty() {
+            profile_clauses.push(format!("profileType IN ({})", ch_in_list(&profile_types)));
+        }
+
+        let profile_where = profile_clauses.join(" AND ");
         let sql = format!("SELECT count() AS cnt FROM ProfileItemV3 WHERE {profile_where}");
         let count = self.query_single_u64(&sql, "cnt").await?;
 
@@ -106,22 +202,96 @@ impl TelemetryMonitorEvaluator {
         });
 
         if let Some(func_name) = cfg.and_then(|c| non_empty_str(c.get("functionName"))) {
-            // Scope `ProfileSampleItemV3` to matching `ProfileItemV3.profileId`s so
-            // `telemetryServiceIds`, `entityKeys`, `profileTypes`/`profileType`, and `attributes`
-            // all filter the function share (`ProfileMonitorShare.ts`, `#14431` Finding 3).
+            // Narrow `profileTypes` to one unit before summing sample values so SDK
+            // nanoseconds and eBPF sample counts are never added together
+            // (`ProfileMonitorShare.ts:80-108`).
+            let mut share_profile_clauses = base_clauses;
+            if let Some(pt_search) = pt_search {
+                share_profile_clauses.push(format!(
+                    "positionCaseInsensitiveUTF8(ifNull(profileType, ''), {}) > 0",
+                    ch_quote(pt_search)
+                ));
+            } else if !profile_types.is_empty() {
+                let mut activity_clauses = vec![
+                    format!("projectId = {}", ch_quote(&project_id.to_string())),
+                    format!("startTime >= {}", ch_ts(start)),
+                    format!("startTime < {}", ch_ts(now)),
+                    "retentionDate >= now()".to_string(),
+                ];
+                if !service_ids.is_empty() {
+                    activity_clauses
+                        .push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+                }
+                let activity_sql = format!(
+                    "SELECT profileType, any(unit) AS unit, \
+                            toFloat64(sum(sampleCount)) AS totalSampleCount \
+                     FROM ProfileItemV3 \
+                     WHERE {} \
+                     GROUP BY profileType \
+                     ORDER BY totalSampleCount DESC \
+                     LIMIT 100",
+                    activity_clauses.join(" AND ")
+                );
+                let narrowed_types = if let Ok(rows) = self.query_rows(&activity_sql).await {
+                    let activity: Vec<ProfileTypeActivityRow> = rows
+                        .iter()
+                        .filter_map(|r| {
+                            let pt = r.get("profileType").and_then(Value::as_str)?.to_string();
+                            let unit = r
+                                .get("unit")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string);
+                            let sc = json_f64(r.get("totalSampleCount")).unwrap_or(0.0);
+                            Some(ProfileTypeActivityRow {
+                                profile_type: pt,
+                                unit,
+                                sample_count: sc,
+                            })
+                        })
+                        .collect();
+                    narrow_profile_types_to_one_unit(&profile_types, &activity)
+                } else {
+                    profile_types.clone()
+                };
+                share_profile_clauses
+                    .push(format!("profileType IN ({})", ch_in_list(&narrowed_types)));
+            }
+            let share_profile_where = share_profile_clauses.join(" AND ");
+
+            // Hydrate deduplicated `ProfileStackV1` frames for rows written with
+            // `empty(stacktrace)` and enforce `retentionDate >= now()` on samples and
+            // profiles (`ProfileAggregationService.ts:2419-2439,2666-2716`).
             let sample_start = start - ChronoDuration::minutes(5);
             let sample_end = now + ChronoDuration::minutes(5);
-            let sample_sql = format!(
-                "SELECT toFloat64(sum(value)) AS totalVal, \
-                        toFloat64(sumIf(value, arrayExists(f -> positionCaseInsensitiveUTF8(f, {}) > 0, stacktrace))) AS matchedVal, \
-                        count() AS sampleCnt \
-                 FROM ProfileSampleItemV3 \
-                 WHERE projectId = {} AND time >= {} AND time <= {} \
-                   AND profileId GLOBAL IN (SELECT profileId FROM ProfileItemV3 WHERE {profile_where})",
-                ch_quote(func_name),
-                ch_quote(&project_id.to_string()),
+            let project_lit = ch_quote(&project_id.to_string());
+            let samples_where = format!(
+                "projectId = {project_lit} AND time >= {} AND time <= {} AND retentionDate >= now()",
                 ch_ts(sample_start),
                 ch_ts(sample_end),
+            );
+            let frames_filter = format!(
+                "arrayExists(f -> positionCaseInsensitiveUTF8(f, {}) > 0, stacktrace)",
+                ch_quote(func_name),
+            );
+            let sample_sql = format!(
+                "SELECT toFloat64(sum(value)) AS totalVal, \
+                        toFloat64(sumIf(value, \
+                            ({frames_filter} OR (empty(stacktrace) AND stacktraceHash GLOBAL IN (\
+                                SELECT stacktraceHash FROM ProfileStackV1 \
+                                WHERE projectId = {project_lit} \
+                                  AND stacktraceHash GLOBAL IN (\
+                                      SELECT stacktraceHash FROM ProfileSampleItemV3 \
+                                      WHERE {samples_where} AND empty(stacktrace) \
+                                      GROUP BY stacktraceHash\
+                                  ) \
+                                  AND {frames_filter} \
+                                GROUP BY stacktraceHash\
+                            ))) \
+                        )) AS matchedVal, \
+                        count() AS sampleCnt \
+                 FROM ProfileSampleItemV3 \
+                 WHERE {samples_where} \
+                   AND profileId GLOBAL IN (SELECT profileId FROM ProfileItemV3 WHERE {share_profile_where})"
             );
             if let Ok(rows) = self.query_rows(&sample_sql).await {
                 if let Some(r) = rows.first() {
@@ -137,6 +307,7 @@ impl TelemetryMonitorEvaluator {
                         obj.insert(
                             "functionShare".to_string(),
                             json!({
+                                "functionName": func_name,
                                 "windowSampleCount": samples,
                                 "sharePercent": share,
                             }),
@@ -1143,5 +1314,75 @@ mod metric_queries_unit_tests {
             evaluate_metric_formulas(Some(&formulas), true, true, &mut results, &mut named);
         assert!(parsed.is_ok());
         assert_eq!(results.len(), 1);
+    }
+
+    #[test]
+    fn narrow_profile_types_to_one_unit_picks_busiest_unit_and_breaks_ties_consistently() {
+        let types = vec![
+            "cpu".to_string(),
+            "process_cpu".to_string(),
+            "samples".to_string(),
+        ];
+        // Nanoseconds (cpu + process_cpu = 150) beats Count (samples = 80).
+        let activity = vec![
+            ProfileTypeActivityRow {
+                profile_type: "cpu".to_string(),
+                unit: Some("nanoseconds".to_string()),
+                sample_count: 100.0,
+            },
+            ProfileTypeActivityRow {
+                profile_type: "process_cpu".to_string(),
+                unit: Some("nanoseconds".to_string()),
+                sample_count: 50.0,
+            },
+            ProfileTypeActivityRow {
+                profile_type: "samples".to_string(),
+                unit: Some("count".to_string()),
+                sample_count: 80.0,
+            },
+        ];
+        assert_eq!(
+            narrow_profile_types_to_one_unit(&types, &activity),
+            vec!["cpu".to_string(), "process_cpu".to_string()]
+        );
+
+        // Count (samples = 500) beats Nanoseconds (cpu = 100).
+        let count_wins = vec![
+            ProfileTypeActivityRow {
+                profile_type: "cpu".to_string(),
+                unit: Some("nanoseconds".to_string()),
+                sample_count: 100.0,
+            },
+            ProfileTypeActivityRow {
+                profile_type: "samples".to_string(),
+                unit: Some("count".to_string()),
+                sample_count: 500.0,
+            },
+        ];
+        assert_eq!(
+            narrow_profile_types_to_one_unit(&types, &count_wins),
+            vec!["samples".to_string()]
+        );
+
+        // Exact tie breaks Nanoseconds < Bytes < Count.
+        let tied = vec![
+            ProfileTypeActivityRow {
+                profile_type: "samples".to_string(),
+                unit: Some("count".to_string()),
+                sample_count: 100.0,
+            },
+            ProfileTypeActivityRow {
+                profile_type: "cpu".to_string(),
+                unit: Some("nanoseconds".to_string()),
+                sample_count: 100.0,
+            },
+        ];
+        assert_eq!(
+            narrow_profile_types_to_one_unit(&types, &tied),
+            vec!["cpu".to_string()]
+        );
+
+        // No matching activity preserves original list unchanged.
+        assert_eq!(narrow_profile_types_to_one_unit(&types, &[]), types);
     }
 }

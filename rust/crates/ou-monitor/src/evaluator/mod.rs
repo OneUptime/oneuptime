@@ -76,7 +76,7 @@ use crate::retry_hints::has_recovery_condition;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fred::prelude::Client as ValkeyClient;
-use ou_cache::{CacheBackend, DistributedLock};
+use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::milestones::ActivationMilestone;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
@@ -780,6 +780,8 @@ pub struct PgMonitorEvaluator {
     /// Optional steady-state write fence throttling redundant `MonitorProbe.lastMonitoringLog`
     /// JSONB TOAST updates (`MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS`, `#14693`).
     last_log_fence: Option<ProbeLastLogWriteFence>,
+    /// Optional raw Valkey client attached via [`Self::with_valkey`].
+    valkey_client: Option<ValkeyClient>,
     /// Per-project generation-keyed cache of resources inside ongoing scheduled maintenance
     /// windows (`MonitorMaintenanceSuppression`, `#11746`).
     maintenance_suppression: MaintenanceSuppressionCache,
@@ -842,6 +844,7 @@ impl PgMonitorEvaluator {
             probe_result_order: ProbeResultOrderTracker::new(),
             secret_reader: None,
             last_log_fence: None,
+            valkey_client: None,
             maintenance_suppression: MaintenanceSuppressionCache::new(),
         }
     }
@@ -936,8 +939,25 @@ impl PgMonitorEvaluator {
     /// Valkey compact probe verdict caching ([`ValkeyProbeVerdictStore`]).
     pub fn with_valkey(mut self, client: ValkeyClient) -> Self {
         self.lock_renewer = Some(Arc::new(ValkeyLockRenewer::new(client.clone())));
-        self.verdict_store = Some(Arc::new(ValkeyProbeVerdictStore::new(client)));
+        self.verdict_store = Some(Arc::new(ValkeyProbeVerdictStore::new(client.clone())));
+        self.valkey_client = Some(client);
         self
+    }
+
+    pub(crate) fn is_billing_enabled(&self) -> bool {
+        self.records.is_billing_enabled()
+    }
+
+    pub(crate) fn quota_cache_backends(
+        &self,
+    ) -> Option<(Arc<dyn CacheBackend>, Arc<dyn AtomicCacheBackend>)> {
+        self.last_log_fence
+            .as_ref()
+            .map(|fence| (Arc::clone(fence.cache()), Arc::clone(fence.atomic())))
+    }
+
+    pub(crate) fn valkey_client(&self) -> Option<&ValkeyClient> {
+        self.valkey_client.as_ref()
     }
 
     /// Whether a `MonitorLogV4` writer is currently attached.
