@@ -275,6 +275,28 @@ pub struct UserTenantAccessPermission {
     pub is_sso_sign_in_awaited: bool,
 }
 
+/// What a workflow's step ran as, and with whose permissions, for the audit log (Node's
+/// `WorkflowRunAsAudit`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowRunAsAudit {
+    /// What the workflow ran as (`Default`, `ProjectOwner` or `CustomRole`).
+    #[serde(default)]
+    pub run_as: String,
+    /// The custom role's name, when it ran as one.
+    #[serde(default)]
+    pub custom_role_name: Option<String>,
+    /// The person whose permissions it ran with.
+    #[serde(default)]
+    pub given_by_user_id: Option<String>,
+    /// The API key that gave it its permissions, instead of a person.
+    #[serde(default)]
+    pub given_by_api_key_id: Option<String>,
+    /// That person's or API key's name.
+    #[serde(default)]
+    pub given_by_name: Option<String>,
+}
+
 /// Complete caller context matching OneUptime's `DatabaseCommonInteractionProps`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -341,6 +363,10 @@ pub struct InteractionProps {
     /// Workflow name for audit attribution.
     #[serde(default)]
     pub workflow_name: Option<String>,
+    /// What a workflow's step ran as, and with whose permissions, for the audit log
+    /// (`workflowRunAsAudit`).
+    #[serde(default)]
+    pub workflow_run_as_audit: Option<WorkflowRunAsAudit>,
     /// Inbound request correlation ID.
     #[serde(default)]
     pub request_id: Option<String>,
@@ -384,6 +410,7 @@ impl InteractionProps {
             mcp_client_name: None,
             workflow_id: None,
             workflow_name: None,
+            workflow_run_as_audit: None,
             request_id: None,
             use_read_replica: false,
         }
@@ -432,6 +459,7 @@ impl InteractionProps {
             mcp_client_name: None,
             workflow_id: None,
             workflow_name: None,
+            workflow_run_as_audit: None,
             request_id: None,
             use_read_replica: false,
         }
@@ -510,6 +538,7 @@ impl InteractionProps {
             mcp_client_name: self.mcp_client_name.clone(),
             workflow_id: self.workflow_id.clone(),
             workflow_name: self.workflow_name.clone(),
+            workflow_run_as_audit: self.workflow_run_as_audit.clone(),
             ..Self::root()
         }
     }

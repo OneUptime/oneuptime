@@ -2,7 +2,7 @@
 
 use super::PgRow;
 use crate::metadata::find_column;
-use crate::props::{DbError, InteractionProps};
+use crate::props::{DbError, InteractionProps, WorkflowRunAsAudit};
 use crate::session_audit::{SessionAuditEvent, SignInFailureAuditEvent};
 use async_trait::async_trait;
 use ou_cache::PubSubBackend;
@@ -170,6 +170,9 @@ pub struct AuditEvent {
     pub mcp_client_name: Option<String>,
     /// Workflow name, if used.
     pub workflow_name: Option<String>,
+    /// What a workflow's step ran as, and with whose permissions.
+    #[serde(default)]
+    pub workflow_run_as_audit: Option<WorkflowRunAsAudit>,
 }
 
 /// One person's saved sign-in settings cleared, as the audit log records it

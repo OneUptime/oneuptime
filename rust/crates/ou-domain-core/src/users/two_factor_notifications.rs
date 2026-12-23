@@ -474,6 +474,7 @@ async fn emit_admin_method_audit_log(
             api_key_name: props.api_key_name.clone(),
             mcp_client_name: props.mcp_client_name.clone(),
             workflow_name: props.workflow_name.clone(),
+            workflow_run_as_audit: props.workflow_run_as_audit.clone(),
         })
         .await;
 }
