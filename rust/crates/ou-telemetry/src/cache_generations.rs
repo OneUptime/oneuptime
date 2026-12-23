@@ -20,6 +20,7 @@ use ou_cache::generations::{
     GenerationBumpListener,
 };
 use ou_cache::{CacheBackend, CacheError, PubSubBackend};
+use ou_runtime::faults::caught;
 use parking_lot::Mutex;
 use rand::RngCore;
 use std::fmt;
@@ -238,7 +239,7 @@ impl CacheGenerations {
                 };
                 if let Some((ns, key, token)) = parse_bump_message(&payload) {
                     if ns == inner.namespace {
-                        inner.apply_remote_bump(&key, &token);
+                        let _ = caught(async { inner.apply_remote_bump(&key, &token) }).await;
                     }
                 }
             }

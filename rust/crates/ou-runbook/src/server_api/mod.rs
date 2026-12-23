@@ -24,6 +24,7 @@ use crate::pg_store::{
 use axum::{
     extract::DefaultBodyLimit,
     http::{HeaderMap, StatusCode},
+    middleware::from_fn,
     response::Response,
     routing::post,
     Router,
@@ -35,6 +36,7 @@ use ou_crypto::timing_safe_equal;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::AuditEmitter;
 use ou_runtime::log_level::{RaisedLogLevel, RAISED_LOG_LEVEL_KEY_PREFIX};
+use ou_runtime::requests::end_with_client;
 use ou_security::{
     count_rate_limit_refusal, count_rate_limit_unavailable, seconds_until_window_end,
     window_index_for, RateLimitStore, WrongComponentKeyLimit, RATE_LIMIT_TTL_MULTIPLIER,
@@ -1337,6 +1339,8 @@ pub fn build_router(state: Arc<RunbookServerState>) -> Router {
             post(handle_reset_webhook_secret),
         );
 
+    // A claim that waits for a job ends with its agent, so none is handed to nobody
+    // (`AgentClaimLongPoll.abortWhenClientLeaves`).
     let runner_ingest = build_runner_ingest_router(false)
         .layer(DefaultBodyLimit::max(MAX_INGEST_DECOMPRESSED_BODY_BYTES));
     let legacy_runner_ingest = build_runner_ingest_router(true)
@@ -1345,7 +1349,10 @@ pub fn build_router(state: Arc<RunbookServerState>) -> Router {
     let k8s_ai_ingest = Router::new()
         .route("/register", post(handle_k8s_ai_register))
         .route("/heartbeat", post(handle_k8s_ai_heartbeat))
-        .route("/claim-next-job", post(handle_k8s_ai_claim_next_job))
+        .route(
+            "/claim-next-job",
+            post(handle_k8s_ai_claim_next_job).layer(from_fn(end_with_client)),
+        )
         .route("/job/{jobId}/heartbeat", post(handle_k8s_ai_job_heartbeat))
         .route("/job/{jobId}/result", post(handle_k8s_ai_job_result))
         .route("/disconnect", post(handle_k8s_ai_disconnect))
@@ -1354,7 +1361,10 @@ pub fn build_router(state: Arc<RunbookServerState>) -> Router {
     let resource_ai_ingest = Router::new()
         .route("/register", post(handle_resource_ai_register))
         .route("/heartbeat", post(handle_resource_ai_heartbeat))
-        .route("/claim-next-job", post(handle_resource_ai_claim_next_job))
+        .route(
+            "/claim-next-job",
+            post(handle_resource_ai_claim_next_job).layer(from_fn(end_with_client)),
+        )
         .route(
             "/job/{jobId}/heartbeat",
             post(handle_resource_ai_job_heartbeat),
@@ -1368,7 +1378,10 @@ pub fn build_router(state: Arc<RunbookServerState>) -> Router {
     let host_ai_ingest = Router::new()
         .route("/register", post(handle_host_ai_register))
         .route("/heartbeat", post(handle_resource_ai_heartbeat))
-        .route("/claim-next-job", post(handle_resource_ai_claim_next_job))
+        .route(
+            "/claim-next-job",
+            post(handle_resource_ai_claim_next_job).layer(from_fn(end_with_client)),
+        )
         .route(
             "/job/{jobId}/heartbeat",
             post(handle_resource_ai_job_heartbeat),
@@ -1401,7 +1414,8 @@ pub(super) fn build_runner_ingest_router(is_legacy: bool) -> Router<Arc<RunbookS
             "/claim-next-job",
             post(move |st, client, hdrs, body| {
                 handle_runner_claim_next_job(st, client, hdrs, body, is_legacy)
-            }),
+            })
+            .layer(from_fn(end_with_client)),
         )
         .route(
             "/job/{jobId}/heartbeat",

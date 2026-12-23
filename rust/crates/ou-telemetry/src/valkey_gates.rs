@@ -28,6 +28,7 @@ use ou_admin::telemetry_refusals::{
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseError};
+use ou_runtime::faults::caught;
 use parking_lot::RwLock;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -868,7 +869,7 @@ impl ValkeyQueueShedder {
             loop {
                 tokio::select! {
                     _ = ticker.tick() => {
-                        shedder.refresh().await;
+                        let _ = caught(shedder.refresh()).await;
                     }
                     _ = shutdown.changed() => {
                         if *shutdown.borrow() {

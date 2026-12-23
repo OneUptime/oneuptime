@@ -20,6 +20,7 @@ use fred::cmd;
 use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
 use fred::types::Value as FredValue;
 use ou_config::{ConfigWarning, EnvSource};
+use ou_wire::read_stored_json;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -744,7 +745,7 @@ impl IncomingRequestLatestPayloadStore {
                 let (Some(payload_id), Some(payload_json)) = (payload_id, payload_json) else {
                     return Ok(None);
                 };
-                match serde_json::from_str::<Value>(&payload_json) {
+                match read_stored_json(&payload_json) {
                     Ok(payload) if payload.is_object() => Ok(Some(LatestIncomingRequestPayload {
                         payload_id,
                         payload,
@@ -1700,7 +1701,7 @@ impl IncomingRequestPendingStore {
             let Some((request_id, payload_json, failures, waiting, skipped)) = candidate else {
                 return Ok(None);
             };
-            match serde_json::from_str::<Value>(&payload_json) {
+            match read_stored_json(&payload_json) {
                 Ok(payload) if payload.is_object() => {
                     return Ok(Some(PendingIncomingRequest {
                         request_id,
@@ -1908,7 +1909,19 @@ mod tests {
         // Clearing p2 succeeds and empties the slot.
         assert!(store.clear_if_unchanged(&key, "p2").await);
         assert!(store.get_latest(&key).await?.is_none());
+
+        let deep = deepest_request();
+        store.store(&key, "p3", &deep).await?;
+        let got = store.get_latest(&key).await?.ok_or("p3")?;
+        assert_eq!(got.payload, deep);
         Ok(())
+    }
+
+    /// A request whose body nests as deep as a request's JSON is read, kept
+    /// with what else is known of it, one level further down (#16911).
+    fn deepest_request() -> Value {
+        let body = (0..127).fold(json!(1), |inner, _| json!({ "a": inner }));
+        json!({ "requestBody": body })
     }
 
     async fn exercise_pending_store(store: IncomingRequestPendingStore) -> TestResult {
@@ -2004,6 +2017,12 @@ mod tests {
         store
             .acknowledge_skipped(&byte_hash, &b_oldest.skipped)
             .await;
+
+        let deep = deepest_request();
+        store.push(&key, "deep", &deep, None).await?;
+        let waiting = store.peek_oldest(&hash).await?.ok_or("deep")?;
+        assert_eq!(waiting.payload, deep);
+        assert!(store.remove(&hash, "deep").await?);
         Ok(())
     }
 

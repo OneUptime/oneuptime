@@ -1791,7 +1791,7 @@ Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALK
 
 그 줄이 가리키는 것을 고친 다음 `npm start`를 실행하세요. 일정 시간이 지나면 앱이 멈추게 하려면 `config.env`의 `DATASTORE_BOOT_WAIT_TIMEOUT_MS`를 그 시간(밀리초)으로 설정하세요.
 
-An error that the app's code does not handle (a panic) stops the app at once, and Docker starts it again: the app cannot know what the error left half done. Its log then has a line with `panicked at` that says where in the code the error happened. `npm run doctor -- --logs` shows it.
+An error that the app's code does not handle (a panic) ends the request or the job it happened in, and the app keeps running: the request is answered with an error, and the job is tried again like any job that failed. Only when it ends a part the app cannot do without, such as what takes the queued jobs, does the app finish what it can for up to 10 seconds and exit with code 1, and Docker starts it again. Its log has a line with `panicked at` that says where in the code the error happened. `npm run doctor -- --logs` shows it.
 
 ## 문제 해결
 

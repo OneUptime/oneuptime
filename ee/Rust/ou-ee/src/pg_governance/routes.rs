@@ -185,7 +185,7 @@ pub fn build_pg_admin_health_router(state: Arc<PgGovernanceApiState>, auth: EeAu
     with_callers(router, auth)
 }
 
-pub(crate) fn gov_db_error(err: sqlx::Error) -> Response {
+pub(crate) fn gov_db_error(err: impl fmt::Display) -> Response {
     tracing::error!(%err, "Governance PostgreSQL query failed");
     thrown(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -983,7 +983,7 @@ async fn pg_admin_health_failed_jobs(
         .map_err(gov_db_error)?;
     let failed_jobs = admin_health::failed_jobs_for_queue(pool, queue)
         .await
-        .map_err(|ou_jobs::JobError::Sqlx(err)| gov_db_error(err))?;
+        .map_err(gov_db_error)?;
     let stats = counts.get(queue).copied().unwrap_or_default().to_json();
     Ok(Json(serde_json::json!({
         "name": queue,

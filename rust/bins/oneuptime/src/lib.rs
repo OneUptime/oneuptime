@@ -16,6 +16,8 @@ use ou_app::datastore_wait::DatastoreWait;
 use ou_app::EnterpriseModule;
 use ou_cache::CacheMode;
 use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
+use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
+use ou_runtime::requests::AtWork;
 use ou_runtime::{
     init_tracing_on, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
     ShutdownController, ShutdownSignal, StartupGate,
@@ -637,7 +639,8 @@ pub async fn serve_router_with_timeouts(
 
 /// `axum::serve`, with a timer for each HTTP/1 connection so a request's head is read within
 /// `header_read_timeout`: accepts connections until `shutdown_signal` fires, then tells each
-/// to finish what it is doing and waits for them.
+/// to finish what it is doing and waits for them, and for the requests whose client left
+/// ([`AtWork`]).
 async fn serve_http(
     listener: TcpListener,
     router: Router,
@@ -661,14 +664,16 @@ async fn serve_http(
             },
             () = signal_tx.closed() => break,
         };
+        let signal_tx = signal_tx.clone();
+        let close_rx = close_rx.clone();
+        let at_work = AtWork::new(close_rx.clone());
         let service = TowerToHyperService::new(router.clone().map_request(
             move |mut request: http::Request<Incoming>| {
                 request.extensions_mut().insert(ConnectInfo(peer));
+                request.extensions_mut().insert(at_work.clone());
                 request.map(axum::body::Body::new)
             },
         ));
-        let signal_tx = signal_tx.clone();
-        let close_rx = close_rx.clone();
         tokio::spawn(async move {
             let mut builder = ConnectionBuilder::new(TokioExecutor::new());
             builder
@@ -1007,7 +1012,16 @@ async fn serve_with_shutdown_and_drain_inner(
     let internal_for_gate = Arc::clone(&internal_shutdown);
     let budget_for_gate = Arc::clone(&shutdown_budget);
     let mut fatal_for_gate = fatal_rx.clone();
-    let gate_task = tokio::spawn(async move {
+    // A panic ends the request or the job it is in, and the server goes on, unless what
+    // panicked is a task it cannot do without: then it ends as on a fatal error, sooner.
+    faults::keep_running();
+    let fault_fatal = fatal_tx.clone();
+    let fault_task = tokio::spawn(async move {
+        let reason = faults::stopping().await;
+        faults::exit_when_overdue();
+        fault_fatal.send_replace(Some(reason));
+    });
+    let gate_task = tokio::spawn(essential("The server's shutdown", async move {
         tokio::select! {
             () = gate_shutdown.wait() => {
                 *budget_for_gate.lock().await = Some(GracefulShutdownBudget::start(overall_timeout));
@@ -1018,11 +1032,16 @@ async fn serve_with_shutdown_and_drain_inner(
                     std::future::pending::<()>().await;
                 }
             } => {
-                *budget_for_gate.lock().await = Some(GracefulShutdownBudget::start(overall_timeout));
+                let within = if faults::is_stopping() {
+                    overall_timeout.min(FAULT_EXIT_DEADLINE)
+                } else {
+                    overall_timeout
+                };
+                *budget_for_gate.lock().await = Some(GracefulShutdownBudget::start(within));
                 internal_for_gate.trigger(&gate_ref);
             }
         }
-    });
+    }));
 
     let boot_router = ou_runtime::build_runtime_router(state.clone(), Router::new());
     let swappable_router = ou_app::features::swappable_router(boot_router, active_router_rx);
@@ -1039,10 +1058,13 @@ async fn serve_with_shutdown_and_drain_inner(
             "api"
         },
     );
-    let mut own_telemetry_task = tokio::spawn(own_telemetry.run(
-        state.clone(),
-        routes_rx.clone(),
-        internal_shutdown.subscribe(),
+    let mut own_telemetry_task = tokio::spawn(essential(
+        "OneUptime's telemetry about itself",
+        own_telemetry.run(
+            state.clone(),
+            routes_rx.clone(),
+            internal_shutdown.subscribe(),
+        ),
     ));
 
     // If Valkey is configured, label the startup gate immediately so the very
@@ -1064,7 +1086,7 @@ async fn serve_with_shutdown_and_drain_inner(
     let compose_fatal = fatal_tx.clone();
     let ready_opened = Arc::new(AtomicBool::new(false));
     let compose_ready = Arc::clone(&ready_opened);
-    let compose_task = tokio::spawn(async move {
+    let compose_task = tokio::spawn(essential("The server's start", async move {
         let result = build_app_server_for_serve(
             &compose_config,
             &compose_env,
@@ -1089,7 +1111,7 @@ async fn serve_with_shutdown_and_drain_inner(
                 compose_fatal.send_replace(Some(err));
             }
         }
-    });
+    }));
 
     let grpc_task = grpc_addr.zip(grpc_streams).map(|(addr, streams)| {
         spawn_otlp_grpc_task(
@@ -1112,6 +1134,7 @@ async fn serve_with_shutdown_and_drain_inner(
     )
     .await;
     gate_task.abort();
+    fault_task.abort();
     compose_task.abort();
     let _ = compose_task.await;
 
@@ -1390,6 +1413,7 @@ where
 /// environment) the server decides its edition.
 #[tokio::main]
 pub async fn run(enterprise: Enterprise) -> ExitCode {
+    faults::stop_on_panic();
     if let Some(code) = ops::run_ops_command(std::env::args_os().collect()).await {
         return ExitCode::from(code);
     }
@@ -2147,6 +2171,51 @@ mod tests {
         );
 
         drop(half_sent);
+        Ok(())
+    }
+
+    /// A request whose client sent it whole and hung up at once is worked on to its end, and a
+    /// server that stops meanwhile waits for it (#16913).
+    #[tokio::test]
+    async fn a_request_outlives_the_client_that_hung_up_and_the_server_waits_for_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (written, mut writes) = watch::channel(0_usize);
+        let go_on = Arc::new(tokio::sync::Notify::new());
+        let gone_on = Arc::clone(&go_on);
+        let heartbeat = move |body: String| async move {
+            written.send_modify(|bytes| *bytes += body.len());
+            gone_on.notified().await;
+            written.send_modify(|bytes| *bytes *= 10);
+        };
+        let state = RuntimeState::new("api", "OneUptime", "18.8.0", "sha");
+        state.gate().open();
+        let routes = Router::new().route("/heartbeat", axum::routing::post(heartbeat));
+        let router = ou_runtime::build_runtime_router(state.clone(), routes);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let shutdown = Arc::new(ShutdownController::new());
+        let signal = shutdown.subscribe();
+        let server = tokio::spawn(async move {
+            serve_router_with_bounded_drain(listener, router, signal, Duration::from_secs(30))
+                .await;
+        });
+
+        let mut client = tokio::net::TcpStream::connect(addr).await?;
+        client
+            .write_all(
+                b"POST /heartbeat HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 7\r\n\r\nstillup",
+            )
+            .await?;
+        drop(client);
+        let within = Duration::from_secs(10);
+        tokio::time::timeout(within, writes.wait_for(|bytes| *bytes == 7)).await??;
+
+        shutdown.trigger(state.gate());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!server.is_finished(), "the server did not wait");
+        go_on.notify_one();
+        tokio::time::timeout(within, server).await??;
+        assert_eq!(*writes.borrow(), 70);
         Ok(())
     }
 

@@ -8,6 +8,7 @@ use crate::rooms::{
 };
 use ou_cache::{CacheError, PubSubBackend};
 use ou_runtime::app_metrics::realtime::{count_events, EventOutcome};
+use ou_runtime::faults::essential;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -769,16 +770,19 @@ impl RealtimeBus {
         let (tx, rx) = mpsc::channel(512);
         let own_tag = self.node_tag();
         let mut feed = self.raw_feed(REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL).await?;
-        tokio::spawn(async move {
-            while let Some(raw) = feed.next().await {
-                let Ok(answer) = serde_json::from_str::<ReadersBeforeAnswer>(&raw) else {
-                    continue;
-                };
-                if answer.to == own_tag && tx.send(answer).await.is_err() {
-                    break;
+        tokio::spawn(essential(
+            "The realtime answers of other servers",
+            async move {
+                while let Some(raw) = feed.next().await {
+                    let Ok(answer) = serde_json::from_str::<ReadersBeforeAnswer>(&raw) else {
+                        continue;
+                    };
+                    if answer.to == own_tag && tx.send(answer).await.is_err() {
+                        break;
+                    }
                 }
-            }
-        });
+            },
+        ));
         Ok(rx)
     }
 
@@ -803,15 +807,18 @@ impl RealtimeBus {
         let (tx, rx) = mpsc::channel(512);
         let own_node = self.node_id.clone();
         let mut feed = self.raw_feed(REALTIME_CLUSTER_CHANNEL).await?;
-        tokio::spawn(async move {
-            while let Some(raw) = feed.next().await {
-                if let Some(msg) = decode_remote_cluster(&raw, &own_node) {
-                    if tx.send(msg).await.is_err() {
-                        break;
+        tokio::spawn(essential(
+            "The realtime messages of other servers",
+            async move {
+                while let Some(raw) = feed.next().await {
+                    if let Some(msg) = decode_remote_cluster(&raw, &own_node) {
+                        if tx.send(msg).await.is_err() {
+                            break;
+                        }
                     }
                 }
-            }
-        });
+            },
+        ));
         Ok(rx)
     }
 
@@ -844,15 +851,18 @@ impl RealtimeBus {
         let (tx, rx) = mpsc::channel(512);
         let own_node = self.node_id.clone();
         let mut feed = self.raw_feed(ACCESS_CHANGES_CHANNEL).await?;
-        tokio::spawn(async move {
-            while let Some(raw) = feed.next().await {
-                if let Some(change) = decode_remote_access_change(&raw, &own_node) {
-                    if tx.send(change).await.is_err() {
-                        break;
+        tokio::spawn(essential(
+            "The changes of access other servers tell of",
+            async move {
+                while let Some(raw) = feed.next().await {
+                    if let Some(change) = decode_remote_access_change(&raw, &own_node) {
+                        if tx.send(change).await.is_err() {
+                            break;
+                        }
                     }
                 }
-            }
-        });
+            },
+        ));
         Ok(rx)
     }
 }

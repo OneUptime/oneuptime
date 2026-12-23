@@ -56,6 +56,7 @@ pub(super) use ou_data_classifier::text_readings::{merge_ranges, ReadingNeeds, T
 pub(super) use ou_data_classifier::text_scanner::{find_sensitive_values_with, TextScanOptions};
 pub(super) use ou_data_classifier::{classify_field, FieldValue, Scanner};
 pub(super) use ou_model_hooks::linear_pattern::{linear_regexp, JsRegExp};
+use ou_runtime::faults::caught;
 pub(super) use parking_lot::Mutex;
 pub(super) use regex_automata::meta::Regex;
 pub(super) use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -928,7 +929,7 @@ where
         Ok(tokio::spawn(async move {
             while let Some(project_id) = rx.recv().await {
                 let key = format!("telemetry:rules:{kind}:{project_id}");
-                let _ = cache.delete(&key).await;
+                let _ = caught(cache.delete(&key)).await;
             }
         }))
     }

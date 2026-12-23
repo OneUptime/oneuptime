@@ -20,6 +20,7 @@
 //! runtime's gate to `ShuttingDown`); then no job is taken, and the running
 //! ones are drained for as long as the process lives.
 
+use ou_runtime::faults::{caught, essential};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1203,7 +1204,10 @@ async fn run_standby_server_alerts(
         json!({}),
         JobDeadline::with_timeout(SERVER_ALERTS_LEASE_TTL),
     );
-    let outcome = handler.run(ctx).await.map_err(|err| err.to_string());
+    let outcome = match caught(handler.run(ctx)).await {
+        Ok(ran) => ran.map_err(|err| err.to_string()),
+        Err(panicked) => Err(panicked.to_string()),
+    };
     if let Err(err) = lock.release(&lease).await {
         tracing::warn!(%err, "Could not release ServerAlerts:Standby lease");
     }
@@ -1226,11 +1230,11 @@ pub fn drive<S>(
 where
     S: Future<Output = ()> + Send + 'static,
 {
-    tokio::spawn(async move {
+    tokio::spawn(essential("The background jobs", async move {
         let outcome = runtime.run(settings, shutdown).await;
         log_how_they_stopped(&outcome);
         outcome
-    })
+    }))
 }
 
 /// Logs how the background jobs stopped: what they did, from numbers read

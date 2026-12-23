@@ -15,6 +15,7 @@
 //! monitor, probe, Runner or host is marked down for that time; a rolling
 //! update, where some replica is always up, leaves none.
 
+use ou_runtime::faults::caught;
 use std::future::Future;
 use std::time::Duration;
 
@@ -54,12 +55,13 @@ pub async fn keep_receiving_record<Receiving, Answer>(
         tokio::select! {
             () = &mut stop => return,
             _ = every.tick() => {
-                if !record_if_receiving(&pool, &can_receive).await {
+                let recorded = caught(record_if_receiving(&pool, &can_receive)).await;
+                if recorded != Ok(true) {
                     continue;
                 }
                 if pruned_at.is_none_or(|at| at.elapsed() >= PRUNE_EVERY) {
                     pruned_at = Some(Instant::now());
-                    prune(&pool).await;
+                    let _ = caught(prune(&pool)).await;
                 }
             }
         }

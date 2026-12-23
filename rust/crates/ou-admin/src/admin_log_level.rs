@@ -20,6 +20,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError};
+use ou_runtime::faults::caught;
 use ou_runtime::log_level;
 pub use ou_runtime::log_level::{LogLevelSwitch, RaiseApplied, RaisedLogLevel};
 use ou_wire::ExceptionCode;
@@ -335,7 +336,7 @@ impl DynamicLogLevelController {
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
-            self.refresh(cache.as_ref()).await;
+            let _ = caught(self.refresh(cache.as_ref())).await;
         }
     }
 

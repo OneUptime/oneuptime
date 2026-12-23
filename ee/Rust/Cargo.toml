@@ -112,5 +112,7 @@ debug = 0
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
+# A panic ends the request or the job it happened in, not the server: `ou_runtime::faults`,
+# which also stops every other program on one.
+panic = "unwind"
 opt-level = "s"

@@ -46,6 +46,7 @@ use ou_jobs::ClaimedJob;
 use ou_runtime::app_metrics::database::{
     observe_queue_job_connections, QueueJobConnectionsSnapshot,
 };
+use ou_runtime::faults::{caught, essential};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -360,15 +361,18 @@ impl WorkerRuntime {
                 .lock_duration
                 .unwrap_or(queue.policy().lock_duration);
             let wake = Arc::clone(&wakes[queue]);
-            tasks.spawn(Arc::clone(&self).work_queue(QueueLoopContext {
-                queue: *queue,
-                lease,
-                wake,
-                stop: stop.clone(),
-                counts: Arc::clone(&counts),
-                global_slots: global_slots.clone(),
-                claimed_tx: claimed_tx.clone(),
-            }));
+            tasks.spawn(essential(
+                "A queue's worker",
+                Arc::clone(&self).work_queue(QueueLoopContext {
+                    queue: *queue,
+                    lease,
+                    wake,
+                    stop: stop.clone(),
+                    counts: Arc::clone(&counts),
+                    global_slots: global_slots.clone(),
+                    claimed_tx: claimed_tx.clone(),
+                }),
+            ));
             let every = settings
                 .stalled_check_every
                 .unwrap_or(stalled_interval(lease));
@@ -379,13 +383,16 @@ impl WorkerRuntime {
                 .lock_duration
                 .unwrap_or(binding.parent_queue.policy().lock_duration);
             let wake = Arc::clone(&raw_wakes[&binding.raw_queue]);
-            tasks.spawn(Arc::clone(&self).work_raw_queue(
-                binding,
-                lease,
-                wake,
-                stop.clone(),
-                Arc::clone(&counts),
-                global_slots.clone(),
+            tasks.spawn(essential(
+                "A queue's worker",
+                Arc::clone(&self).work_raw_queue(
+                    binding,
+                    lease,
+                    wake,
+                    stop.clone(),
+                    Arc::clone(&counts),
+                    global_slots.clone(),
+                ),
             ));
             let every = settings
                 .stalled_check_every
@@ -400,11 +407,14 @@ impl WorkerRuntime {
                 stop.clone(),
             ));
         }
-        tasks.spawn(Arc::clone(&self).queue_due_runs(
-            Arc::clone(&wakes),
-            stop.clone(),
-            Arc::clone(&counts),
-            claimed_rx,
+        tasks.spawn(essential(
+            "The scheduler of due jobs",
+            Arc::clone(&self).queue_due_runs(
+                Arc::clone(&wakes),
+                stop.clone(),
+                Arc::clone(&counts),
+                claimed_rx,
+            ),
         ));
         drop(claimed_tx);
         tasks.spawn(Arc::clone(&self).keep_queue_sizes(stop.clone()));
@@ -603,7 +613,7 @@ impl WorkerRuntime {
                 Some(permit) => permit,
                 None => break,
             };
-            match self.claim_job(queue, lease).await {
+            match claimed(self.claim_job(queue, lease)).await {
                 Ok(Some(claimed)) => {
                     // If shutdown began while `claim_job` was in flight, immediately
                     // hand the job back instead of starting new work during drain (`#14396`).
@@ -708,11 +718,10 @@ impl WorkerRuntime {
                 Some(permit) => permit,
                 None => break,
             };
-            match self
-                .queue_backend
-                .claim_raw_next(binding.raw_queue, &self.config.worker_id, lease)
-                .await
-            {
+            let claiming =
+                self.queue_backend
+                    .claim_raw_next(binding.raw_queue, &self.config.worker_id, lease);
+            match claimed(claiming).await {
                 Ok(Some(claimed)) => {
                     if stop.borrow().is_some() {
                         drop(permit);
@@ -901,7 +910,7 @@ impl WorkerRuntime {
         mut stop: Stop,
     ) -> Vec<String> {
         loop {
-            self.check_queue(queue).await;
+            let _ = caught(self.check_queue(queue)).await;
             tokio::select! {
                 () = tokio::time::sleep(every) => {}
                 _ = stop.changed() => return Vec::new(),
@@ -916,7 +925,7 @@ impl WorkerRuntime {
         mut stop: Stop,
     ) -> Vec<String> {
         loop {
-            self.check_raw_queue(binding).await;
+            let _ = caught(self.check_raw_queue(binding)).await;
             tokio::select! {
                 () = tokio::time::sleep(every) => {}
                 _ = stop.changed() => return Vec::new(),
@@ -929,7 +938,7 @@ impl WorkerRuntime {
     async fn keep_queue_sizes(self: Arc<Self>, mut stop: Stop) -> Vec<String> {
         loop {
             tokio::select! {
-                () = self.read_queue_sizes() => {}
+                _ = caught(self.read_queue_sizes()) => {}
                 _ = stop.changed() => return Vec::new(),
             }
             tokio::select! {
@@ -943,7 +952,7 @@ impl WorkerRuntime {
         loop {
             tokio::select! {
                 () = tokio::time::sleep(every) => {
-                    self.refresh_schedule_claims().await;
+                    let _ = caught(self.refresh_schedule_claims()).await;
                 }
                 _ = stop.changed() => return Vec::new(),
             }
@@ -960,16 +969,13 @@ impl WorkerRuntime {
         loop {
             tokio::select! {
                 () = tokio::time::sleep(every) => {
-                    if let Err(err) = self
-                        .process_registry
-                        .heartbeat_queue_workers(
-                            &queues,
-                            &self.config.worker_id,
-                            &self.config.app_version,
-                            ttl,
-                        )
-                        .await
-                    {
+                    let heartbeat = self.process_registry.heartbeat_queue_workers(
+                        &queues,
+                        &self.config.worker_id,
+                        &self.config.app_version,
+                        ttl,
+                    );
+                    if let Ok(Err(err)) = caught(heartbeat).await {
                         tracing::warn!(
                             "Could not refresh queue worker heartbeats for {}: {err}",
                             self.config.worker_id
@@ -1317,6 +1323,16 @@ fn say_stalled(queue: QueueName, job: &StalledJob) {
         );
         crate::job_metrics::count_stalled(queue);
     }
+}
+
+/// What `claiming` took, a panic in it an error to try again after: a job that cannot be read
+/// must not end the loop that takes the others.
+async fn claimed(
+    claiming: impl Future<Output = Result<Option<ClaimedJob>, WorkerError>>,
+) -> Result<Option<ClaimedJob>, WorkerError> {
+    caught(claiming)
+        .await
+        .unwrap_or_else(|panicked| Err(WorkerError::Queue(panicked.to_string())))
 }
 
 fn say_queue_error(queue: QueueName, err: &WorkerError) {

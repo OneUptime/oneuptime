@@ -6,11 +6,14 @@
 //! - OneUptime's metrics about itself ([`app_metrics`]), served at `/metrics` and sent over OTLP,
 //!   with the requests telemetry arrives by ([`ingest_metrics`])
 //! - A log level raised for a while from the Admin Dashboard ([`log_level`])
+//! - What the process does when its own code panics ([`faults`])
 
 pub mod app_metrics;
+pub mod faults;
 pub mod ingest_metrics;
 pub mod log_level;
 pub mod own_telemetry;
+pub mod requests;
 
 use app_metrics::{database, health, http};
 use axum::{
@@ -682,7 +685,8 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
 /// merged with an application router guarded by `StartupGate`. Every request either answers
 /// is recorded in the HTTP metrics ([`http_metrics_middleware`]); a router `app_routes` hands
 /// requests on to unrouted is layered with it too, so they are counted under the route that
-/// router matched.
+/// router matched. Each is worked on to its end, whatever its client does, and answered 500
+/// when its handler panics ([`requests::work_to_the_end`]).
 pub fn build_runtime_router(state: RuntimeState, app_routes: Router) -> Router {
     let probes = Router::new()
         .route("/status", get(status_ok))
@@ -707,6 +711,7 @@ pub fn build_runtime_router(state: RuntimeState, app_routes: Router) -> Router {
 
     probes
         .merge(guarded_app)
+        .layer(middleware::from_fn(requests::work_to_the_end))
         .layer(middleware::from_fn(http_metrics_middleware))
 }
 

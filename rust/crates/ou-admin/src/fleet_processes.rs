@@ -18,6 +18,7 @@
 //!   host its `hostInfo` names, its release and when it checked in, which
 //!   the Node release recorded in the hash as it took the check-in.
 
+use ou_runtime::faults::caught;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -707,7 +708,8 @@ pub async fn report_fleet_process(
         tokio::select! {
             () = &mut stop => break,
             _ = every.tick() => {
-                if let Err(err) = record_fleet_process(&valkey, &key, &report, Utc::now()).await {
+                let recording = record_fleet_process(&valkey, &key, &report, Utc::now());
+                if let Ok(Err(err)) = caught(recording).await {
                     tracing::debug!(
                         "Could not say that {} process {} runs: {err}",
                         report.role,
@@ -717,7 +719,8 @@ pub async fn report_fleet_process(
                 reports_since_prune += 1;
                 if reports_since_prune >= FLEET_PROCESS_PRUNE_EVERY_REPORTS {
                     reports_since_prune = 0;
-                    if let Err(err) = prune_fleet_processes(&valkey, &key, Utc::now()).await {
+                    let pruning = prune_fleet_processes(&valkey, &key, Utc::now());
+                    if let Ok(Err(err)) = caught(pruning).await {
                         tracing::debug!("Could not prune the running OneUptime processes: {err}");
                     }
                 }

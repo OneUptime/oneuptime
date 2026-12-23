@@ -66,6 +66,9 @@ pub(super) use uuid::Uuid;
 
 mod transport;
 
+use axum::middleware;
+use ou_runtime::faults::{caught, essential};
+use ou_runtime::requests::end_with_client;
 use transport::*;
 
 /// Default Socket.IO / Engine.IO mount path matching OneUptime Nginx & client config.
@@ -713,6 +716,8 @@ impl RealtimeServer {
                 &format!("{REALTIME_SOCKET_PATH}/"),
                 get(handle_get).post(handle_post),
             )
+            // A poll whose page left takes no messages: they wait for its next one.
+            .route_layer(middleware::from_fn(end_with_client))
             .with_state(self.clone())
     }
 
@@ -724,19 +729,27 @@ impl RealtimeServer {
         let mut cluster_rx = self.bus.subscribe_cluster().await?;
         self.cluster_listening.store(true, Ordering::Release);
         let srv_c = self.clone();
-        let cluster_handle = tokio::spawn(async move {
-            while let Some(msg) = cluster_rx.recv().await {
-                srv_c.handle_remote_cluster_message(msg).await;
-            }
-        });
+        // Each message on its own: every server hears it, and one it cannot take must not
+        // end what hears the next.
+        let cluster_handle = tokio::spawn(essential(
+            "What other servers' realtime messages do",
+            async move {
+                while let Some(msg) = cluster_rx.recv().await {
+                    let _ = caught(srv_c.handle_remote_cluster_message(msg)).await;
+                }
+            },
+        ));
 
         let mut access_rx = self.bus.subscribe_access_changes().await?;
         let srv_a = self.clone();
-        let access_handle = tokio::spawn(async move {
-            while let Some(change) = access_rx.recv().await {
-                srv_a.apply_access_change(change).await;
-            }
-        });
+        let access_handle = tokio::spawn(essential(
+            "What changes of access do to realtime",
+            async move {
+                while let Some(change) = access_rx.recv().await {
+                    let _ = caught(srv_a.apply_access_change(change)).await;
+                }
+            },
+        ));
 
         let welcome_wait = self.peers_notify.notified();
         tokio::pin!(welcome_wait);
@@ -766,7 +779,7 @@ impl RealtimeServer {
             let mut interval = tokio::time::interval(tick_interval);
             loop {
                 interval.tick().await;
-                srv.tick_sessions();
+                let _ = caught(async { srv.tick_sessions() }).await;
             }
         })
     }
@@ -787,7 +800,7 @@ impl RealtimeServer {
                 let Some(srv) = weak.upgrade() else {
                     return;
                 };
-                let _ = srv.settle_due_postmortems().await;
+                let _ = caught(srv.settle_due_postmortems()).await;
             }
         })
     }

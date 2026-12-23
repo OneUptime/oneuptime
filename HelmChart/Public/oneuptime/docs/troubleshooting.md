@@ -278,22 +278,34 @@ kubectl logs deployment/<release>-ingest -n <namespace> | grep "ClickHouse at"
 
 ## Pods that restart after an error in OneUptime's code
 
-An error that OneUptime's code does not handle (a panic) stops the pod's
-process at once, and Kubernetes starts it again: the process cannot know what
-the error left half done. The container exits on `SIGABRT` (exit code 134),
-and its log has the lines that say where in the code it happened:
+An error that OneUptime's code does not handle (a panic) ends the request or
+the job it happened in, and the pod keeps running: the request is answered
+with an error, and the job is tried again like any job that failed. Two things
+restart the container:
+
+- **A server pod** (app, worker, telemetry) exits with code 1 when the error
+  ends a part it cannot do without, such as what takes the queued jobs. It
+  first takes up to 10 seconds to finish its work and save its data.
+- **A probe or a Runner** stops at once, on `SIGABRT` (exit code 134).
+
+Either way its log has the lines that say where in the code it happened:
 
 ```text
 thread '<thread>' panicked at crates/<crate>/src/<file>.rs:<line>:<column>:
 <what went wrong>
 ```
 
-`kubectl get pods -n <namespace>` shows how often each pod restarted. The log
-of the container that exited stays until the next restart:
+`kubectl get pods -n <namespace>` shows how often each pod restarted. Read the
+log of the running container, and with `--previous` that of the one before the
+last restart:
 
 ```console
+kubectl logs <pod> -n <namespace> | grep -A 5 "panicked at"
 kubectl logs <pod> -n <namespace> --previous | grep -A 5 "panicked at"
 ```
+
+The support bundle says how many such errors the server went on after, and
+when the last one was (`processFaults`).
 
 Send that log with your bug report. The Node.js releases could be told to keep
 running after such an error (`EXIT_ON_UNCAUGHT_EXCEPTION`) or to stop after a

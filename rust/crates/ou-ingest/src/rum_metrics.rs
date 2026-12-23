@@ -22,6 +22,7 @@ use crate::wire::write_ch_rows;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::IngestBuffer;
+use ou_runtime::faults::caught;
 use ou_telemetry::metric_catalog::MetricTypeEntry;
 use ou_telemetry::otlp_http::OtlpIngestService;
 use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
@@ -442,7 +443,9 @@ impl RumMetrics {
         tokio::pin!(stop);
         loop {
             tokio::select! {
-                _ = interval.tick() => self.write_finished(Utc::now()).await,
+                _ = interval.tick() => {
+                    let _ = caught(self.write_finished(Utc::now())).await;
+                }
                 () = &mut stop => break,
             }
         }

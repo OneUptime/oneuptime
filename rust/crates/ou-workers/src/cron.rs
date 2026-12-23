@@ -11,6 +11,7 @@ use chrono::{
 };
 use ou_cache::CacheBackend;
 use ou_runtime::app_metrics::cron as cron_metrics;
+use ou_runtime::faults::caught;
 use ou_tz::Tz;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -1060,6 +1061,20 @@ pub trait WorkerJobHandler: Send + Sync + fmt::Debug {
     async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError>;
 }
 
+/// Runs `handler` on `ctx`. A panic in it fails the run, as an error thrown in one of Node's
+/// jobs did: the queue tries it again or sets it aside, and the worker goes on to the next.
+pub(crate) async fn run_handler(
+    handler: &dyn WorkerJobHandler,
+    ctx: WorkerJobContext,
+) -> Result<(), HandlerError> {
+    let job_name = ctx.job_name.clone();
+    caught(handler.run(ctx)).await.unwrap_or_else(|panicked| {
+        Err(HandlerError::Failed(format!(
+            "{job_name} ended on {panicked}"
+        )))
+    })
+}
+
 /// Function-backed adapter implementing [`WorkerJobHandler`].
 pub struct FnJobHandler<F> {
     name: String,
@@ -1387,7 +1402,10 @@ impl BasicCronEntry {
 
         loop {
             let started = Instant::now();
-            let outcome = match self.task.tick().await {
+            let ticked = caught(self.task.tick())
+                .await
+                .unwrap_or_else(|panicked| Err(panicked.to_string()));
+            let outcome = match ticked {
                 Ok(()) => cron_metrics::Outcome::Success,
                 Err(err) => {
                     tracing::error!(job = %self.job_name, error = %err, "BasicCron tick failed");

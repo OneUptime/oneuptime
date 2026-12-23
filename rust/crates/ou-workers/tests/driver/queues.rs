@@ -114,6 +114,55 @@ async fn a_job_is_retried_as_node_retries_it_then_fails() -> TestResult {
     Ok(())
 }
 
+/// A panic in a job is that job's failure: it is tried again as any failed job is and then
+/// kept with what the panic said, and the one worker of its queue takes the next job
+/// meanwhile (#16911).
+#[tokio::test]
+async fn a_job_that_panics_fails_and_its_worker_takes_the_next() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[("WORKER_CONCURRENCY", "1")]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let panicking = FnJobHandler::new("panicking", |_: WorkerJobContext| async {
+        tokio::task::yield_now().await;
+        std::panic::resume_unwind(Box::new("no such column"))
+    });
+    runtime
+        .dictionary()
+        .register_handler("Test:Panicking", Some(30_000), panicking);
+    let next = Probe::new();
+    runtime
+        .dictionary()
+        .register_handler("Test:Next", Some(30_000), next.handler());
+    let id = queue_job(&pool, "Test:Panicking", 2).await?;
+    queue_job(&pool, "Test:Next", 1).await?;
+    let driving = drive(&runtime, quick());
+
+    let wait = retried_after(&pool, id, 1).await?;
+    assert!((4_900..=5_100).contains(&wait), "{wait} ms");
+    eventually("run the next job", WITHIN, || async {
+        Ok(next.runs() == 1)
+    })
+    .await?;
+    hurry(&pool, id).await?;
+    eventually("fail for good", WITHIN, || async {
+        Ok(job_row(&pool, id).await?.0 == "dead_letter")
+    })
+    .await?;
+    let kept: String = sqlx::query_scalar(
+        r#"SELECT "last_error" FROM "ou_job_dead_letters" WHERE "original_job_id" = $1"#,
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        kept,
+        "job failed: Test:Panicking ended on an error in OneUptime's code: no such column"
+    );
+    let report = driving.stop(WITHIN).await?;
+    assert_eq!(report.jobs_taken, 3);
+    Ok(())
+}
+
 /// What a webhook's request failed for, its password in its words.
 #[derive(Debug)]
 struct Refused;

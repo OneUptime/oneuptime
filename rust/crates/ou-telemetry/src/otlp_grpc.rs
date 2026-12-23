@@ -47,6 +47,7 @@ use hyper::server::conn::http2;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
+use ou_runtime::faults::essential;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -612,7 +613,7 @@ pub async fn spawn_otlp_grpc_server_with_streams(
         }
     };
 
-    let task = tokio::spawn(async move {
+    let task = tokio::spawn(essential("The OTLP gRPC server", async move {
         tokio::pin!(stop);
         loop {
             let accepted = tokio::select! {
@@ -640,7 +641,7 @@ pub async fn spawn_otlp_grpc_server_with_streams(
                 Err(_) => tokio::time::sleep(ACCEPT_RETRY_DELAY).await,
             }
         }
-    });
+    }));
 
     Ok(OtlpGrpcServerHandle {
         local_addr,

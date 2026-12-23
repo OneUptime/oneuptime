@@ -12,6 +12,7 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
+use ou_wire::read_stored_json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::postgres::PgListener;
@@ -132,6 +133,15 @@ pub enum JobError {
     /// Underlying PostgreSQL failure.
     #[error("job queue database error: {0}")]
     Sqlx(#[from] sqlx::Error),
+    /// A claimed job whose payload is no JSON this server reads. Its lease lapses and its
+    /// attempts run out, as any job's no worker can run.
+    #[error("job {job_id}'s payload cannot be read: {source}")]
+    Payload {
+        /// The job's id in `ou_jobs`.
+        job_id: i64,
+        /// Why it cannot be read.
+        source: serde_json::Error,
+    },
 }
 
 /// Parameters for enqueuing a durable background job.
@@ -345,8 +355,8 @@ const CLAIM_NEXT_SQL: &str = r#"WITH next_job AS (
        "updated_at" = NOW()
    FROM next_job
    WHERE j."id" = next_job."id"
-   RETURNING j."id", j."queue", j."payload", j."attempts", j."max_attempts", j."lease_expires_at",
-             j."priority", j."idempotency_key", j."created_at", j."available_at", j."processed_at""#;
+   RETURNING j."id", j."queue", j."payload"::text AS "payload", j."attempts", j."max_attempts",
+             j."lease_expires_at", j."priority", j."idempotency_key", j."created_at", j."available_at", j."processed_at""#;
 
 /// Dead-letters queue `$1`'s running jobs whose lease lapsed with no
 /// attempt left, with what each kept of its earlier attempts (including
@@ -403,8 +413,8 @@ const JOB_FAILURE_COLUMNS: &[(&str, &str, &str)] = &[
 ];
 
 /// The newest `$2` dead letters of queue `$1`, with what each kept.
-const LATEST_DEAD_LETTERS_SQL: &str = r#"SELECT "id", "original_job_id", "queue", "payload", "attempts",
-          "last_error", "failed_at", "created_at", "processed_at", "processed_by",
+const LATEST_DEAD_LETTERS_SQL: &str = r#"SELECT "id", "original_job_id", "queue", "payload"::text AS "payload",
+          "attempts", "last_error", "failed_at", "created_at", "processed_at", "processed_by",
           "stack_trace", "logs", "options"
    FROM "ou_job_dead_letters"
    WHERE "queue" = $1
@@ -644,12 +654,9 @@ impl PgJobQueue {
             .bind(delay_secs)
             .fetch_optional(&self.pool)
             .await
-            .map(|opt| {
-                opt.map(|r| {
-                    let id: i64 = r.get("id");
-                    let was_inserted: bool = r.get("was_inserted");
-                    (id, was_inserted)
-                })
+            .and_then(|row| {
+                row.map(|row| Ok((row.try_get("id")?, row.try_get("was_inserted")?)))
+                    .transpose()
             })
         } else {
             sqlx::query(
@@ -667,7 +674,7 @@ impl PgJobQueue {
             .bind(delay_secs)
             .fetch_optional(&self.pool)
             .await
-            .map(|opt| opt.map(|r| (r.get::<i64, _>("id"), true)))
+            .and_then(|row| row.map(|row| Ok((row.try_get("id")?, true))).transpose())
         };
         let outcome = match &inserted {
             Ok(Some((_, true))) => Enqueued::Enqueued,
@@ -791,18 +798,23 @@ impl PgJobQueue {
             .fetch_optional(&self.pool)
             .await?;
 
-        Ok(row.map(|r| ClaimedJob {
-            id: r.get("id"),
-            queue: r.get("queue"),
-            payload: r.get("payload"),
-            attempts: r.get("attempts"),
-            max_attempts: r.get("max_attempts"),
-            lease_expires_at: r.get("lease_expires_at"),
-            priority: r.get("priority"),
-            idempotency_key: r.get("idempotency_key"),
-            created_at: r.get("created_at"),
-            available_at: r.get("available_at"),
-            processed_at: r.get("processed_at"),
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id: i64 = row.try_get("id")?;
+        Ok(Some(ClaimedJob {
+            id,
+            queue: row.try_get("queue")?,
+            payload: read_stored_json(row.try_get("payload")?)
+                .map_err(|source| JobError::Payload { job_id: id, source })?,
+            attempts: row.try_get("attempts")?,
+            max_attempts: row.try_get("max_attempts")?,
+            lease_expires_at: row.try_get("lease_expires_at")?,
+            priority: row.try_get("priority")?,
+            idempotency_key: row.try_get("idempotency_key")?,
+            created_at: row.try_get("created_at")?,
+            available_at: row.try_get("available_at")?,
+            processed_at: row.try_get("processed_at")?,
         }))
     }
 
@@ -875,7 +887,7 @@ impl PgJobQueue {
     ) -> Result<NackOutcome, JobError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            r#"SELECT "queue", "payload", "attempts", "max_attempts", "created_at",
+            r#"SELECT "queue", "attempts", "max_attempts", "created_at",
                       "processed_at", "stack_trace", "logs", "waiting_dedup_key"
                FROM "ou_jobs"
                WHERE "id" = $1 AND "status" = 'running' AND "locked_by" = $2
@@ -887,7 +899,6 @@ impl PgJobQueue {
         .await?;
 
         let queue: String = row.try_get("queue")?;
-        let payload: Value = row.try_get("payload")?;
         let attempts: i32 = row.try_get("attempts")?;
         let max_attempts: i32 = row.try_get("max_attempts")?;
         let waiting_dedup_key: Option<String> = row.try_get("waiting_dedup_key")?;
@@ -910,11 +921,11 @@ impl PgJobQueue {
                 r#"INSERT INTO "ou_job_dead_letters"
                        ("original_job_id", "queue", "payload", "attempts", "last_error", "created_at",
                         "processed_at", "processed_by", "stack_trace", "logs", "options")
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+                   SELECT "id", "queue", "payload", $2, $3, $4, $5, $6, $7, $8, $9
+                   FROM "ou_jobs"
+                   WHERE "id" = $1"#,
             )
             .bind(job_id)
-            .bind(&queue)
-            .bind(&payload)
             .bind(attempts)
             .bind(&failure.reason)
             .bind(created_at)
@@ -1083,7 +1094,8 @@ impl PgJobQueue {
                     id: row.try_get("id")?,
                     original_job_id: row.try_get("original_job_id")?,
                     queue: row.try_get("queue")?,
-                    payload: row.try_get("payload")?,
+                    // One that cannot be read hides neither its job nor the others.
+                    payload: read_stored_json(row.try_get("payload")?).unwrap_or(Value::Null),
                     attempts: row.try_get("attempts")?,
                     last_error: row.try_get("last_error")?,
                     failed_at: row.try_get("failed_at")?,
@@ -1625,6 +1637,49 @@ mod tests {
             .await?;
         assert!(queue.enqueue(&job).await.is_err());
         assert_eq!(counted("error"), 1.0);
+        Ok(())
+    }
+
+    /// A request's body may nest nearly as deep as serde_json reads, and the job that holds it
+    /// deeper: such a job is claimed, tried again, given up on and listed as any other, and the
+    /// job after it is claimed (#16911).
+    #[tokio::test]
+    async fn a_job_nested_deeper_than_serde_json_reads_is_worked_as_any_other(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let queue = PgJobQueue::new(db.connect().await?);
+        queue.ensure_schema().await?;
+        let lease = Duration::from_secs(30);
+        for levels in [127, 128, 200] {
+            let body = (0..levels).fold(json!("the end"), |inner, _| json!({ "a": inner }));
+            let deep = EnqueueJob {
+                max_attempts: 2,
+                ..EnqueueJob::new("Workflow", json!({ "data": { "request-body": body } }))
+            };
+            let id = queue.enqueue(&deep).await?.ok_or("queued")?;
+            let after = EnqueueJob::new("Workflow", json!({ "next": levels }));
+            queue.enqueue(&after).await?;
+
+            let claim = || queue.claim_next("Workflow", "worker-a", lease);
+            let claimed = claim().await?.ok_or("the deep one")?;
+            assert_eq!((claimed.id, &claimed.payload), (id, &deep.payload));
+            let next = claim().await?.ok_or("the one after it")?;
+            assert_eq!(next.payload, after.payload);
+
+            let failure = JobFailure {
+                reason: "job failed".to_string(),
+                ..JobFailure::default()
+            };
+            let soon = Duration::from_millis(1);
+            queue.fail(id, "worker-a", &failure, soon, soon).await?;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let again = claim().await?.ok_or("its second try")?;
+            assert_eq!((again.id, again.attempts), (id, 2));
+            queue.fail(id, "worker-a", &failure, soon, soon).await?;
+            let dead = queue.latest_dead_letters("Workflow", 1).await?;
+            assert_eq!(dead[0].original_job_id, id);
+            assert_eq!(dead[0].payload, deep.payload);
+        }
         Ok(())
     }
 

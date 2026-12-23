@@ -956,7 +956,7 @@
     {"name":"DISABLE_TELEMETRY_FOR_TEST_SERVER","why":"The test server sends no telemetry of its own, so there is nothing to turn off.","lastShippedIn":"18.7.0","helm":["testServer.disableTelemetryCollection"],"shipped":["true","false"]},
     {"name":"ENABLE_PROFILING_FOR_TEST_SERVER","why":"The test server has no profiler, so there is nothing to turn on.","lastShippedIn":"18.7.0","helm":["testServer.enableProfiling"],"shipped":["false"]},
     {"name":"ERROR_STACK_TRACE_LIMIT","why":"OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set.","lastShippedIn":"18.7.0"},
-    {"name":"EXIT_ON_UNCAUGHT_EXCEPTION","why":"OneUptime's server is written in Rust, not run by Node.js: it stops on a panic, the only error its code does not handle, and Docker or Kubernetes starts it again.","lastShippedIn":"18.7.0"},
+    {"name":"EXIT_ON_UNCAUGHT_EXCEPTION","why":"OneUptime's server is written in Rust, not run by Node.js: a panic, the only error its code does not handle, ends the request or the job it happened in, and the server keeps running.","lastShippedIn":"18.7.0"},
     {"name":"EXIT_ON_UNHANDLED_REJECTION","why":"OneUptime's server is written in Rust, not run by Node.js, so it has no unhandled promise rejections to exit on.","lastShippedIn":"18.7.0"},
     {"name":"FLUENT_LOGS_CONCURRENCY","why":"Nothing in OneUptime read it.","lastShippedIn":"18.4.0"},
     {"name":"GLOBAL_PROBE_1_NODE_MAX_HEAP_MB","why":"OneUptime's services run no Node.js any more, so there is no heap to size.","lastShippedIn":"18.7.0","helm":["probes.*.nodeMaxHeapMb"]},

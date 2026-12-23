@@ -2,7 +2,7 @@
 //! partial-error reporting (`CronRunReport`), rollout-deduplicated `runOnStartup`,
 //! rolling-upgrade `UnknownWorkerJob` handling, and boot/migration gating.
 
-use crate::cron::{CronExpression, HandlerError, WorkerJobContext, WorkerJobHandler};
+use crate::cron::{run_handler, CronExpression, HandlerError, WorkerJobContext, WorkerJobHandler};
 use crate::queues::QueueName;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -1078,7 +1078,7 @@ pub async fn execute_scheduled_job(
     };
 
     let raw_result: Result<(), HandlerError> =
-        match tokio::time::timeout(hard_cutoff, handler.run(ctx)).await {
+        match tokio::time::timeout(hard_cutoff, run_handler(handler.as_ref(), ctx)).await {
             Ok(inner) => inner,
             Err(_) => {
                 let msg = format!("{} was still running past its time limit.", params.job_name);

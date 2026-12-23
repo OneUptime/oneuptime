@@ -41,6 +41,7 @@
 //! process has: their views say no heap, and their memory against their
 //! container's limit, where it has one.
 
+use ou_runtime::faults::caught;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -572,7 +573,7 @@ impl ProcessRegistry {
     pub async fn run(self: Arc<Self>, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
         let watch = tokio::spawn(Arc::clone(&self.stalls).watch());
-        if let Err(err) = self.announce_start(Utc::now()).await {
+        if let Ok(Err(err)) = caught(self.announce_start(Utc::now())).await {
             tracing::debug!("Could not record this process's start: {err}");
         }
         let mut every = tokio::time::interval(Duration::from_millis(
@@ -583,7 +584,7 @@ impl ProcessRegistry {
             tokio::select! {
                 () = &mut stop => break,
                 _ = every.tick() => {
-                    if let Err(err) = self.report(Utc::now()).await {
+                    if let Ok(Err(err)) = caught(self.report(Utc::now())).await {
                         tracing::debug!("Could not write this process's view: {err}");
                     }
                 }

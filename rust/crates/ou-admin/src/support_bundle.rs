@@ -843,9 +843,10 @@ fn load_average() -> Value {
 /// The process and its machine (`getRuntimeInfo`): uptime, memory, CPUs and
 /// load, what is asked for when a server runs out of memory, restarts or
 /// runs slow. None of it is customer data. This server runs no JavaScript
-/// heap, so the heap's sizes are null, and it counts no uncaught exceptions
-/// or unhandled rejections, so `processFaults` is null.
+/// heap, so the heap's sizes are null. The error its code does not handle is
+/// a panic, which it goes on after: Node's uncaught exception kept running.
 fn runtime(state: &AdminState) -> Value {
+    let faults = ou_runtime::faults::fault_counts();
     let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     json!({
         "processUptimeSeconds": state.uptime_seconds(),
@@ -862,7 +863,12 @@ fn runtime(state: &AdminState) -> Value {
             "heapUsedBytes": null,
             "externalBytes": null,
         },
-        "processFaults": null,
+        "processFaults": {
+            "uncaughtExceptionsKeptRunning": faults.kept_running,
+            "lastUncaughtExceptionAt": faults.last_at.map(iso),
+            "unhandledRejections": 0,
+            "lastUnhandledRejectionAt": null,
+        },
     })
 }
 

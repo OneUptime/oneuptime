@@ -162,7 +162,7 @@ libc = "0.2"
 rustls-native-certs = "0.8"
 scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1", features = ["raw_value", "unbounded_depth"] }
 sha1 = "0.10"
 sha2 = "0.10"
 # An IPv6-only socket beside the IPv4 one: what the probe's receivers listen on (ou-probe).
@@ -261,5 +261,7 @@ debug = 0
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
+# A panic ends the request or the job it happened in, not the server: `ou_runtime::faults`,
+# which also stops every other program on one.
+panic = "unwind"
 opt-level = "s"

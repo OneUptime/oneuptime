@@ -7,6 +7,7 @@
 //! `/status/analytics-database` (and their `/api/` twins) ask the datastore
 //! itself, as Node's do.
 
+use ou_runtime::faults::caught;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -72,7 +73,8 @@ impl Health {
         let health = self.clone();
         tokio::spawn(async move {
             loop {
-                health.check_now().await;
+                // A check that panics is logged, and the next one looks again.
+                let _ = caught(health.check_now()).await;
                 tokio::time::sleep(interval).await;
             }
         });
