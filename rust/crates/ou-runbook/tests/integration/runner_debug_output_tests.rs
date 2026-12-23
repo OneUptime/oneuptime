@@ -209,6 +209,7 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
         secret_value: Some(variable_secret.clone()),
         is_secret: true,
         is_available_to_global_runners: false,
+        allow_all_project_runners: false,
         runner_ids: vec![runner_id],
     };
     let resolved_var = ResolvedRunbookVariable {

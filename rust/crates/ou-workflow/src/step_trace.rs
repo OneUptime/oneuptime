@@ -208,6 +208,9 @@ pub fn serialize_step_trace(log: &WorkflowLogRecord) -> Value {
     let steps: Vec<Value> = kept
         .iter()
         .map(|entry| {
+            if let Some(stored) = &entry.stored {
+                return Value::Object(stored.clone());
+            }
             let is_dry_run_simulated = entry.status == "DryRunSimulated";
             let status = if entry.status == "Error" {
                 "Error"
@@ -366,7 +369,44 @@ fn parse_node_step_entry(step: &Map<String, Value>) -> Option<WorkflowStepTraceE
         warnings,
         error_message,
         finished_at,
+        stored: Some(step.clone()),
     })
+}
+
+/// A step's entry as its row holds it, less the run's secrets: `redact` goes over what the step
+/// was given, gave back and said, and over nothing else of it. A secret can be any word, also one
+/// the entry is made of, such as `Success` (`redactWorkflowStepTrace`).
+pub(crate) fn redact_stored_step(
+    stored: &Map<String, Value>,
+    redact: impl Fn(&Value) -> Value,
+) -> Map<String, Value> {
+    let redact_fields = |fields: &mut Map<String, Value>, names: &[&str]| {
+        for name in names {
+            if let Some(value) = fields.get_mut(*name) {
+                *value = redact(value);
+            }
+        }
+    };
+    let mut step = stored.clone();
+    redact_fields(
+        &mut step,
+        &[
+            "argumentValues",
+            "argumentTemplates",
+            "returnValues",
+            "returnValueSamples",
+            "errorMessage",
+            "executedPortReason",
+        ],
+    );
+    let warnings = step.get_mut("warnings").and_then(Value::as_array_mut);
+    for warning in warnings.into_iter().flatten() {
+        match warning {
+            Value::Object(fields) => redact_fields(fields, &["message", "unresolvedReferences"]),
+            said => *said = redact(said),
+        }
+    }
+    step
 }
 
 /// Reads `WorkflowLog.stepTrace` back from PostgreSQL, accepting BOTH Node's `{ steps: [...] }`
@@ -478,6 +518,57 @@ mod tests {
         }
     }
 
+    /// A step Node's runner recorded, with more than this runner's own entries say, is written
+    /// back as it was. A secret is taken out of what the step was given, gave back and said, and
+    /// out of nothing else of it.
+    #[test]
+    fn a_step_read_from_a_runs_row_is_written_back_as_it_was() -> Result<(), &'static str> {
+        let step = json!({
+            "componentId": "webhook-1",
+            "metadataId": "webhook",
+            "title": "Webhook",
+            "status": "Success",
+            "startedAt": "2026-10-01T09:00:00.000Z",
+            "completedAt": "2026-10-01T09:00:02.500Z",
+            "durationInMs": 2500,
+            "argumentValues": { "say": "Success, hunter2" },
+            "argumentTemplates": { "say": "{{global.variables.word}}, hunter2" },
+            "returnValues": { "request-body": "[\"hunter2\"… (truncated)" },
+            "returnValueSamples": { "request-body": ["hunter2"] },
+            "executedPort": "success",
+            "executedPortTitle": "Success",
+            "executedPortReason": "It said hunter2.",
+            "nextSteps": [{ "componentId": "log-1", "title": "Log" }],
+            "warnings": [{ "message": "No hunter2.", "argumentId": "say" }],
+        });
+        let trace = json!({ "steps": [step], "truncated": true });
+        let read = deserialize_step_trace(&trace).steps;
+        let written = serialize_step_trace(&sample_log(read.clone()));
+        assert_eq!(written["steps"], trace["steps"]);
+
+        let secrets = ["hunter2".to_string(), "Success".to_string()];
+        let stored = read[0].stored.as_ref().ok_or("the step as it was stored")?;
+        let redacted = redact_stored_step(stored, |value| {
+            crate::redaction::redact_secrets_from_json(value, &secrets)
+        });
+        let mut expected = step;
+        for (said, less_its_secrets) in [
+            ("/argumentValues/say", "[REDACTED], [REDACTED]"),
+            (
+                "/argumentTemplates/say",
+                "{{global.variables.word}}, [REDACTED]",
+            ),
+            ("/returnValues/request-body", "[\"[REDACTED]\"… (truncated)"),
+            ("/returnValueSamples/request-body/0", "[REDACTED]"),
+            ("/executedPortReason", "It said [REDACTED]."),
+            ("/warnings/0/message", "No [REDACTED]."),
+        ] {
+            *expected.pointer_mut(said).ok_or(said)? = json!(less_its_secrets);
+        }
+        assert_eq!(Value::Object(redacted), expected);
+        Ok(())
+    }
+
     #[test]
     fn serializes_node_wrapper_shape_and_roundtrips() {
         let now = Utc::now();
@@ -491,6 +582,7 @@ mod tests {
             warnings: vec![WorkflowStepTraceWarning::saying("Empty value: foo")],
             error_message: None,
             finished_at: now,
+            stored: None,
         };
         let log = sample_log(vec![entry]);
         let serialized = serialize_step_trace(&log);
@@ -569,6 +661,7 @@ mod tests {
                 warnings: Vec::new(),
                 error_message: None,
                 finished_at: now,
+                stored: None,
             })
             .collect();
         let mut log = sample_log(entries);
@@ -632,6 +725,7 @@ mod tests {
             warnings: Vec::new(),
             error_message: Some("note".to_string()),
             finished_at: now,
+            stored: None,
         }]);
         waiting_log.workflow_status = WorkflowStatus::Waiting;
         waiting_log.resume_at = Some(now);
@@ -660,6 +754,7 @@ mod tests {
             warnings: Vec::new(),
             error_message: Some("boom".to_string()),
             finished_at: now,
+            stored: None,
         };
         let bare = deserialize_step_trace(&json!([legacy_entry.clone()]));
         assert_eq!(bare.steps.len(), 1);

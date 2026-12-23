@@ -11,12 +11,15 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::Utc;
-use http::header::CONTENT_TYPE;
+use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, is_encryption_secret_insecure};
 use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryDispatch, DeliveryProvider};
-use ou_http_kit::{send_pinned_request_direct, RetryConfig, SsrfPolicy};
+use ou_http_kit::{
+    outbound_user_agent, BoundedResponse, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy,
+    TlsOptions,
+};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email::{
     EmailMessage, MailTransport, SmtpAuth, SmtpRetries, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
@@ -29,7 +32,7 @@ use ou_notifications::messaging_push::{
 use ou_notifications::project_messaging::{PaidMessagingChannel, ProjectSendChecks, SendHeld};
 use ou_notifications::slack::{
     build_slack_blocks, is_valid_slack_incoming_webhook_url, BuiltSlackBlocks, SlackBlockInput,
-    SlackClient,
+    SlackClient, SlackPostResult,
 };
 use ou_notifications::teams::{
     is_valid_teams_incoming_webhook_url, MicrosoftTeamsClient, MicrosoftTeamsCloud,
@@ -51,6 +54,7 @@ use crate::approval_cards::{
 };
 pub use crate::approval_cards::{build_teams_workflow_adaptive_card, fit_text_to_length};
 
+use crate::chat_webhook::{clean_reason, failure_code, not_reached, refused, WebhookPost};
 use crate::components::{
     default_dns_lookup, ComponentRunContext, ComponentRunOutcome, IntegrationBackend,
 };
@@ -60,24 +64,46 @@ use crate::domain_steps::{
 };
 use crate::from_another_tool::{run_from_another_tool, FromAnotherToolKind};
 use crate::irc::{run_irc_send_message, IrcTlsConnector, RustlsIrcTlsConnector};
+use crate::mattermost::{run_mattermost_send_message, MattermostSender};
 use crate::openstack_fix::{run_openstack_propose_fix, OpenStackFixProposer};
 use crate::production_verify::{run_verify_production_health, ProductionHealthReader};
 use crate::record_files::{run_get_attachments_from_record, run_get_files_from_markdown};
+use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
+use crate::slack_channel::ConnectedSlack;
 use crate::types::WorkflowError;
+use crate::webhook_target::WebhookTarget;
 use crate::zabbix::run_zabbix_update_problem;
 
 /// Maximum Discord webhook message length (Discord API hard limit).
 pub const DISCORD_MAX_MESSAGE_CHARS: usize = 2_000;
 /// Maximum Mattermost webhook message length (Mattermost API hard limit).
 pub const MATTERMOST_MAX_MESSAGE_CHARS: usize = 16_383;
+/// How long Slack, Microsoft Teams or Discord may take to answer a webhook.
+const CHAT_WEBHOOK_TIME: Duration = Duration::from_secs(15);
+/// How much of that answer is read.
+const CHAT_WEBHOOK_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Saved project workspace OAuth record loaded from `"WorkspaceProjectAuthToken"`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WorkspaceAuthRecord {
     /// Bot / OAuth bearer token.
     pub auth_token: String,
+    /// The workspace's own id of the connection: a Slack team or Enterprise organization, a
+    /// Microsoft Entra tenant.
+    pub workspace_project_id: Option<String>,
     /// Optional workspace metadata JSON (`teamId`, `serviceUrl`, `availableTeams`, etc.).
     pub misc_data: Option<Value>,
+}
+
+/// Printed without its tokens: the bot's, and the Microsoft Teams app's in `misc_data`.
+impl fmt::Debug for WorkspaceAuthRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceAuthRecord")
+            .field("auth_token", &WORKFLOW_LOG_REDACTED_VALUE)
+            .field("workspace_project_id", &self.workspace_project_id)
+            .field("misc_data", &WORKFLOW_LOG_REDACTED_VALUE)
+            .finish()
+    }
 }
 
 /// Server-side loader for a project's saved `WorkspaceProjectAuthToken` (Slack / Microsoft Teams),
@@ -103,6 +129,7 @@ pub trait WorkspaceAuthLoader: Send + Sync {
             .await?
             .map(|auth_token| WorkspaceAuthRecord {
                 auth_token,
+                workspace_project_id: None,
                 misc_data: None,
             }))
     }
@@ -216,16 +243,16 @@ impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
         Ok(row.and_then(|(tok, misc_data, workspace_project_id)| {
             // Microsoft Teams authenticates bot posts using the Bot Framework client-credentials
             // token rather than the cached Graph `authToken` column, so a connected Teams row
-            // whose Graph `authToken` is NULL or empty is still connected (`A4-T6-06`).
+            // whose Graph `authToken` is NULL or empty is still connected.
             let auth_token = if workspace_type == "MicrosoftTeams" {
                 self.decrypt_token(tok).unwrap_or_default()
             } else {
                 self.decrypt_token(tok)?
             };
-            let tenant_id = workspace_project_id
+            let workspace_project_id = workspace_project_id
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
-            let misc_data = match (misc_data, tenant_id) {
+            let misc_data = match (misc_data, workspace_project_id.clone()) {
                 (Some(Value::Object(mut obj)), Some(tid)) => {
                     let has_tenant = obj
                         .get("tenantId")
@@ -241,6 +268,7 @@ impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
             };
             Some(WorkspaceAuthRecord {
                 auth_token,
+                workspace_project_id,
                 misc_data,
             })
         }))
@@ -310,6 +338,8 @@ pub struct LiveIntegrationBackend {
     enforce_provider_hosts: bool,
     /// Retry delays for signed outgoing webhooks (`send-webhook`).
     webhook_retry_delays: [Duration; 2],
+    /// What OneUptime says it is to a chat tool's webhook.
+    user_agent: String,
     /// What a `send-sms` or `make-call` step's text or call is held to for the workflow's
     /// project - a master admin's block, its switch, its balance where the server bills - and
     /// the charge once it went out on the server's account, as every message the server sends
@@ -399,6 +429,7 @@ impl LiveIntegrationBackend {
             dns_lookup: default_dns_lookup(),
             enforce_provider_hosts: true,
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
+            user_agent: outbound_user_agent(&env.app_version()),
             project_sends: None,
         }
     }
@@ -668,74 +699,60 @@ impl LiveIntegrationBackend {
         self
     }
 
-    async fn resolve_and_validate_url(&self, raw_url: &str) -> Result<Vec<IpAddr>, WorkflowError> {
-        let parsed = Url::parse(raw_url)
-            .map_err(|e| WorkflowError::BadData(format!("Invalid webhook URL '{raw_url}': {e}")))?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| WorkflowError::BadData("Webhook URL must include a host".to_owned()))?;
-        let port = parsed.port_or_known_default().unwrap_or(443);
-        let ips =
-            self.dns_lookup.lookup(host, port).await.map_err(|e| {
-                WorkflowError::ServiceUnavailable(format!("DNS lookup failed: {e}"))
-            })?;
-        if ips.is_empty() {
-            return Err(WorkflowError::ServiceUnavailable(format!(
-                "No IP addresses resolved for host '{host}'"
-            )));
-        }
-        self.ssrf_policy
-            .validate_url_and_ips(raw_url, &ips)
-            .map_err(|e| {
-                WorkflowError::BadData(format!("Webhook URL blocked by SSRF policy: {e}"))
-            })?;
-        Ok(ips)
+    /// `raw_url`, and the addresses a request to it may go to. A refusal calls it `label` and
+    /// never quotes it: a webhook's URL is a credential.
+    async fn checked_url(
+        &self,
+        label: &str,
+        raw_url: &str,
+    ) -> Result<(Url, Vec<IpAddr>), WorkflowError> {
+        let url = Url::parse(raw_url)
+            .map_err(|_| WorkflowError::BadData(format!("{label} is not a URL.")))?;
+        let target = WebhookTarget {
+            label,
+            policy: &self.ssrf_policy,
+            dns_lookup: self.dns_lookup.as_ref(),
+        };
+        let addresses = target
+            .addresses_of(&url)
+            .await
+            .map_err(WorkflowError::BadData)?;
+        Ok((url, addresses))
     }
 
-    async fn post_pinned_json(
+    /// Posts `payload` to `system`'s incoming webhook, or says why it was not taken, in words
+    /// that hold nothing of the webhook's URL.
+    async fn post_to_chat_webhook(
         &self,
+        system: &str,
         raw_url: &str,
         payload: &Value,
-        provider_name: &str,
     ) -> Result<Value, WorkflowError> {
-        let ips = self.resolve_and_validate_url(raw_url).await?;
-        let body = serde_json::to_vec(payload)
-            .map_err(|e| WorkflowError::Internal(format!("JSON serialize failed: {e}")))?;
-        let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        let retry = RetryConfig {
-            max_attempts: 1,
-            base_delay: Duration::from_millis(100),
-            max_delay: Duration::from_secs(1),
-            request_timeout: Duration::from_secs(15),
-            max_response_bytes: 1024 * 1024,
+        let (url, addresses) = self
+            .checked_url(&format!("{system} Webhook URL"), raw_url)
+            .await?;
+        let post = WebhookPost {
+            url: &url,
+            addresses,
+            policy: &self.ssrf_policy,
+            user_agent: &self.user_agent,
+            payload,
+            time: CHAT_WEBHOOK_TIME,
+            max_response_bytes: CHAT_WEBHOOK_MAX_RESPONSE_BYTES,
         };
-        let resp = send_pinned_request_direct(
-            &self.ssrf_policy,
-            &retry,
-            Method::POST,
-            raw_url,
-            ips,
-            headers,
-            Some(Bytes::from(body)),
-        )
-        .await
-        .map_err(|e| {
-            WorkflowError::ServiceUnavailable(format!("{provider_name} request failed: {e}"))
+        let answer = post.send().await.map_err(|code| {
+            WorkflowError::ServiceUnavailable(not_reached(system, &code, CHAT_WEBHOOK_TIME))
         })?;
-
-        if !resp.status.is_success() {
-            let text = String::from_utf8_lossy(&resp.body);
-            return Err(WorkflowError::ServiceUnavailable(format!(
-                "{provider_name} returned HTTP {}: {}",
-                resp.status.as_u16(),
-                text.chars().take(300).collect::<String>()
+        let status = answer.status.as_u16();
+        if !answer.status.is_success() {
+            return Err(WorkflowError::ServiceUnavailable(refused(
+                system,
+                status,
+                &answer.body,
+                &url,
             )));
         }
-        Ok(json!({
-            "delivered": true,
-            "statusCode": resp.status.as_u16(),
-        }))
+        Ok(json!({ "delivered": true, "statusCode": status }))
     }
 
     async fn execute_send_email(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
@@ -1056,38 +1073,24 @@ impl LiveIntegrationBackend {
         // Connected Slack workspace channel: credentials MUST be loaded server-side from
         // `WorkspaceProjectAuthToken` for `project_id`, NEVER from caller-supplied `bot-token`
         // (matching Node's `Slack/SendMessageToChannel.ts` and Wave 2 handoff `#13926`).
-        if let Some(channel_target) = optional_str(
+        if let Some(channel) = optional_str(
             args,
             &["channel-name", "channelName", "channel-id", "channelId"],
         ) {
-            let channel = channel_target.trim_start_matches('#').trim().to_owned();
-            if channel.is_empty() {
-                return Err(WorkflowError::BadData(
-                    "Connected Slack Channel cannot be empty.".to_owned(),
-                ));
-            }
-            let auth_token = match &self.workspace_auth {
-                Some(loader) => loader.load_auth_token(project_id, "Slack").await?,
-                None => None,
-            };
-            let Some(bot_token) = auth_token else {
-                return Err(WorkflowError::BadData(
-                    "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL."
-                        .to_owned(),
-                ));
-            };
-            let Some(slack) = &self.slack_client else {
-                return Err(WorkflowError::ServiceUnavailable(
-                    "Slack client is not configured".to_owned(),
-                ));
-            };
-            let uploaded: HashMap<String, String> = HashMap::new();
-            let built =
-                build_slack_blocks(&[SlackBlockInput::Markdown(text.clone())], &uploaded, false);
-            let posted = slack
-                .chat_post_message(&bot_token, &channel, &text, &built, None)
-                .await
-                .map_err(|e| WorkflowError::ServiceUnavailable(format!("Slack API failed: {e}")))?;
+            let built = build_slack_blocks(
+                &[SlackBlockInput::Markdown(text.clone())],
+                &HashMap::new(),
+                false,
+            );
+            let posted = self
+                .post_in_connected_slack(
+                    project_id,
+                    "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL.",
+                    &channel,
+                    &text,
+                    &built,
+                )
+                .await?;
             return Ok(json!({
                 "delivered": true,
                 "ts": posted.ts,
@@ -1102,12 +1105,42 @@ impl LiveIntegrationBackend {
                 ));
             }
             return self
-                .post_pinned_json(&webhook_url, &json!({ "text": text }), "Slack")
+                .post_to_chat_webhook("Slack", &webhook_url, &json!({ "text": text }))
                 .await;
         }
         Err(WorkflowError::BadData(
             "Provide either a Connected Slack Channel or a Slack Webhook URL.".to_owned(),
         ))
+    }
+
+    /// Posts in a channel of the Slack the project is connected to, with the connection's own
+    /// token.
+    async fn post_in_connected_slack(
+        &self,
+        project_id: &str,
+        not_connected: &str,
+        channel: &str,
+        text: &str,
+        built: &BuiltSlackBlocks,
+    ) -> Result<SlackPostResult, WorkflowError> {
+        let auth = match &self.workspace_auth {
+            Some(loader) => loader.load_auth_record(project_id, "Slack").await?,
+            None => None,
+        };
+        let auth = auth.ok_or_else(|| WorkflowError::BadData(not_connected.to_owned()))?;
+        let slack = self.slack_client.as_deref().ok_or_else(|| {
+            WorkflowError::ServiceUnavailable("Slack client is not configured".to_owned())
+        })?;
+        let connected = ConnectedSlack {
+            slack,
+            pool: self.pg_pool.as_ref(),
+            project_id,
+            auth: &auth,
+        };
+        connected
+            .post(channel, text, built)
+            .await
+            .map_err(WorkflowError::ServiceUnavailable)
     }
 
     async fn resolve_teams_bot_token(
@@ -1306,7 +1339,7 @@ impl LiveIntegrationBackend {
         }
         let title = optional_str(args, &["title"]);
         let card = build_teams_workflow_adaptive_card(title.as_deref(), &text);
-        self.post_pinned_json(&webhook_url, &card, "Microsoft Teams")
+        self.post_to_chat_webhook("Microsoft Teams", &webhook_url, &card)
             .await
     }
 
@@ -1319,26 +1352,7 @@ impl LiveIntegrationBackend {
                 "Discord webhook URL must be https://discord.com/api/webhooks/... or https://discordapp.com/api/webhooks/...".to_owned(),
             ));
         }
-        self.post_pinned_json(&webhook_url, &json!({ "content": text }), "Discord")
-            .await
-    }
-
-    async fn execute_mattermost(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
-        let raw_text = required_str(args, &["text", "message"])?;
-        let text = fit_text_to_length(&raw_text, MATTERMOST_MAX_MESSAGE_CHARS);
-        let webhook_url = required_str(args, &["webhook-url", "webhookUrl"])?;
-        let mut payload = Map::new();
-        payload.insert("text".to_owned(), Value::String(text));
-        if let Some(ch) = optional_str(args, &["channel"]) {
-            payload.insert("channel".to_owned(), Value::String(ch));
-        }
-        if let Some(username) = optional_str(args, &["username"]) {
-            payload.insert("username".to_owned(), Value::String(username));
-        }
-        if let Some(icon) = optional_str(args, &["icon-url", "iconUrl"]) {
-            payload.insert("icon_url".to_owned(), Value::String(icon));
-        }
-        self.post_pinned_json(&webhook_url, &Value::Object(payload), "Mattermost")
+        self.post_to_chat_webhook("Discord", &webhook_url, &json!({ "content": text }))
             .await
     }
 
@@ -1375,7 +1389,7 @@ impl LiveIntegrationBackend {
 
     async fn execute_webhook(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
         let url = required_str(args, &["url", "webhook-url", "webhookUrl"])?;
-        let ips = self.resolve_and_validate_url(&url).await?;
+        let (parsed_url, ips) = self.checked_url("Webhook URL", &url).await?;
         let secret = optional_str(args, &["secret", "signing-secret", "signingSecret"]);
         let event_type = optional_str(args, &["event-type", "eventType"]);
         let payload = args
@@ -1394,7 +1408,12 @@ impl LiveIntegrationBackend {
             self.webhook_retry_delays,
         )
         .await
-        .map_err(|e| WorkflowError::ServiceUnavailable(format!("Webhook delivery failed: {e}")))?;
+        .map_err(|err| {
+            WorkflowError::ServiceUnavailable(format!(
+                "Webhook delivery failed: {}",
+                clean_reason(&err.to_string(), &parsed_url)
+            ))
+        })?;
 
         Ok(json!({
             "delivered": delivery.delivered,
@@ -1445,37 +1464,20 @@ impl LiveIntegrationBackend {
 
         match kind.as_str() {
             "slack" => {
-                let channel = target.trim_start_matches('#').trim().to_owned();
-                if channel.is_empty() {
-                    return Err(WorkflowError::BadData(
-                        "Connected Slack Channel cannot be empty.".to_owned(),
-                    ));
-                }
-                let auth_token = match &self.workspace_auth {
-                    Some(loader) => loader.load_auth_token(project_id, "Slack").await?,
-                    None => None,
-                };
-                let Some(bot_token) = auth_token else {
-                    return Err(WorkflowError::BadData(
-                        "Slack is not connected for this project.".to_owned(),
-                    ));
-                };
-                let Some(slack) = &self.slack_client else {
-                    return Err(WorkflowError::ServiceUnavailable(
-                        "Slack client is not configured".to_owned(),
-                    ));
-                };
                 let card = build_slack_approval_card(&card_input);
                 let built = BuiltSlackBlocks {
                     blocks: card.blocks.clone(),
                     blocks_without_images: card.blocks,
                 };
-                let posted = slack
-                    .chat_post_message(&bot_token, &channel, &card.text, &built, None)
-                    .await
-                    .map_err(|e| {
-                        WorkflowError::ServiceUnavailable(format!("Slack API failed: {e}"))
-                    })?;
+                let posted = self
+                    .post_in_connected_slack(
+                        project_id,
+                        "Slack is not connected for this project.",
+                        &target,
+                        &card.text,
+                        &built,
+                    )
+                    .await?;
                 Ok(json!({
                     "delivered": true,
                     "ts": posted.ts,
@@ -1579,6 +1581,53 @@ impl LiveIntegrationBackend {
         }
     }
 
+    /// Calls the API of a project's connected Mattermost server as its bot. What it says of a
+    /// call that got no answer names neither the address nor the bot's token.
+    async fn call_mattermost_server(
+        &self,
+        method: Method,
+        raw_url: &str,
+        access_token: &str,
+        body: Option<&Value>,
+    ) -> Result<BoundedResponse, WorkflowError> {
+        let (url, addresses) = self
+            .checked_url("Mattermost server address", raw_url)
+            .await?;
+        let mut bearer =
+            HeaderValue::from_str(&format!("Bearer {access_token}")).map_err(|_| {
+                WorkflowError::BadData("Invalid Mattermost access token header.".to_owned())
+            })?;
+        bearer.set_sensitive(true);
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, bearer);
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        // A lookup may be made again; a message would be posted twice.
+        let max_attempts = if method == Method::GET { 3 } else { 1 };
+        let config = RetryConfig {
+            max_attempts,
+            ..RetryConfig::default()
+        };
+        let request = PinnedRequest {
+            method,
+            url: url.as_str(),
+            resolved_ips: addresses,
+            headers,
+            body: body.map(|body| Bytes::from(body.to_string())),
+            certificate_check: CertificateCheck::Required,
+            tls_options: TlsOptions::default(),
+        };
+        request
+            .send_direct(&self.ssrf_policy, &config)
+            .await
+            .map_err(|error| {
+                WorkflowError::ServiceUnavailable(not_reached(
+                    "Mattermost",
+                    failure_code(&error),
+                    config.request_timeout,
+                ))
+            })
+    }
+
     async fn execute_mattermost_approval_card(
         &self,
         project_id: &str,
@@ -1622,28 +1671,9 @@ impl LiveIntegrationBackend {
                 )));
             };
             let lookup_url = format!("{base}/api/v4/teams/{team_id}/channels/name/{trimmed}");
-            let ips = self.resolve_and_validate_url(&lookup_url).await?;
-            let mut headers = HeaderMap::new();
-            let bearer =
-                HeaderValue::from_str(&format!("Bearer {access_token}")).map_err(|_| {
-                    WorkflowError::BadData("Invalid Mattermost access token header.".to_owned())
-                })?;
-            headers.insert(http::header::AUTHORIZATION, bearer);
-            let resp = send_pinned_request_direct(
-                &self.ssrf_policy,
-                &RetryConfig::default(),
-                Method::GET,
-                &lookup_url,
-                ips,
-                headers,
-                None,
-            )
-            .await
-            .map_err(|err| {
-                WorkflowError::ServiceUnavailable(format!(
-                    "Mattermost channel lookup failed: {err}"
-                ))
-            })?;
+            let resp = self
+                .call_mattermost_server(Method::GET, &lookup_url, &access_token, None)
+                .await?;
             if !resp.status.is_success() {
                 return Err(WorkflowError::BadData(format!(
                     "Mattermost channel \"{trimmed}\" was not found (HTTP {}).",
@@ -1664,34 +1694,19 @@ impl LiveIntegrationBackend {
                 })?
         };
 
-        let post_url = format!("{base}/api/v4/posts");
-        let ips = self.resolve_and_validate_url(&post_url).await?;
-        let mut headers = HeaderMap::new();
-        let bearer = HeaderValue::from_str(&format!("Bearer {access_token}")).map_err(|_| {
-            WorkflowError::BadData("Invalid Mattermost access token header.".to_owned())
-        })?;
-        headers.insert(http::header::AUTHORIZATION, bearer);
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        let payload = serde_json::to_vec(&json!({
+        let post = json!({
             "channel_id": channel_id,
             "message": fit_text_to_length(text, MATTERMOST_MAX_MESSAGE_CHARS),
             "props": props,
-        }))
-        .map_err(|err| WorkflowError::Internal(err.to_string()))?;
-
-        let resp = send_pinned_request_direct(
-            &self.ssrf_policy,
-            &RetryConfig::default(),
-            Method::POST,
-            &post_url,
-            ips,
-            headers,
-            Some(Bytes::from(payload)),
-        )
-        .await
-        .map_err(|err| {
-            WorkflowError::ServiceUnavailable(format!("Mattermost API failed: {err}"))
-        })?;
+        });
+        let resp = self
+            .call_mattermost_server(
+                Method::POST,
+                &format!("{base}/api/v4/posts"),
+                &access_token,
+                Some(&post),
+            )
+            .await?;
         if !resp.status.is_success() {
             return Err(WorkflowError::ServiceUnavailable(format!(
                 "Mattermost API returned HTTP {}",
@@ -1723,7 +1738,6 @@ impl IntegrationBackend for LiveIntegrationBackend {
                 self.execute_teams(project_id, args).await
             }
             "discord-send-message-to-channel" => self.execute_discord(args).await,
-            "mattermost-send-message-to-channel" => self.execute_mattermost(args).await,
             "telegram-send-message-to-chat" => self.execute_telegram(args).await,
             "send-webhook" | "outgoing-webhook" | "webhook-send" => {
                 self.execute_webhook(args).await
@@ -1744,7 +1758,8 @@ impl IntegrationBackend for LiveIntegrationBackend {
             | "verify-production-health"
             | "get-files-from-markdown"
             | "get-attachments-from-record"
-            | "irc-send-message-to-channel" => Err(WorkflowError::BadData(format!(
+            | "irc-send-message-to-channel"
+            | "mattermost-send-message-to-channel" => Err(WorkflowError::BadData(format!(
                 "Component '{component_id}' requires full workflow step execution context (execute_step)."
             ))),
             _ => Err(WorkflowError::ServiceUnavailable(format!(
@@ -1795,6 +1810,14 @@ impl IntegrationBackend for LiveIntegrationBackend {
             }
             "get-files-from-markdown" => run_get_files_from_markdown(args, ctx).await,
             "get-attachments-from-record" => run_get_attachments_from_record(args, ctx).await,
+            "mattermost-send-message-to-channel" => {
+                let sender = MattermostSender {
+                    policy: &self.ssrf_policy,
+                    dns_lookup: self.dns_lookup.as_ref(),
+                    user_agent: &self.user_agent,
+                };
+                run_mattermost_send_message(args, &sender, ctx).await
+            }
             "irc-send-message-to-channel" => {
                 run_irc_send_message(
                     args,

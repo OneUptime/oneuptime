@@ -59,6 +59,15 @@ pub(crate) fn read_step_retry_settings(args: &Map<String, Value>) -> StepRetrySe
 
 fn is_retryable_error_message(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
+    // Slack refuses again what it refused, unless it could not answer or asked to slow down.
+    if let Some((_, code)) = lower.split_once("slack said: ") {
+        return ["http_408", "http_429", "http_5", "ratelimited"]
+            .iter()
+            .any(|passing| code.starts_with(passing));
+    }
+    if lower.starts_with("the slack channel #") {
+        return false;
+    }
     if lower.contains("http 408")
         || lower.contains("http 429")
         || lower.contains("http 500")
@@ -81,6 +90,8 @@ fn is_retryable_error_message(message: &str) -> bool {
     !(lower.contains("is required")
         || lower.contains("must start with")
         || lower.contains("blocked by ssrf")
+        || lower.contains("is not allowed")
+        || lower.contains("is not a url")
         || lower.contains("not in a valid format")
         || lower.contains("http 400")
         || lower.contains("http 401")
@@ -261,6 +272,19 @@ mod tests {
             } else {
                 Err(WorkflowError::ServiceUnavailable(self.err_msg.to_string()))
             }
+        }
+    }
+
+    #[test]
+    fn what_slack_refused_is_not_asked_again_but_what_it_could_not_answer_is() {
+        for (error, is_tried_again) in [
+            ("OneUptime's bot is not in the Slack channel. Invite the bot to the channel in Slack, then try again. Slack said: not_in_channel.", false),
+            ("Slack refused the request. If it keeps happening, report it to support with Slack's answer. Slack said: http_404.", false),
+            ("The Slack channel #timeouts was not found. If it is a private channel, invite OneUptime's bot to it in Slack.", false),
+            ("Slack asked OneUptime to slow down. Wait a minute, then try again. Slack said: ratelimited.", true),
+            ("Slack could not answer just now. Try again in a few minutes. Slack said: http_503.", true),
+        ] {
+            assert_eq!(is_retryable_error_message(error), is_tried_again, "{error}");
         }
     }
 

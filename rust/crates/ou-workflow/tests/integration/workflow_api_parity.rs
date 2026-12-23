@@ -2575,6 +2575,13 @@ impl ou_workflow::WorkflowStore for DownStore {
     ) -> Result<Option<ou_workflow::WorkflowLogRecord>, ou_workflow::WorkflowError> {
         Err(down())
     }
+    async fn take_waiting_run(
+        &self,
+        _: &str,
+        _: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<ou_workflow::WorkflowLogRecord>, ou_workflow::WorkflowError> {
+        Err(down())
+    }
     async fn list_logs_for_workflow(
         &self,
         _: &str,
@@ -2774,6 +2781,7 @@ async fn step_samples_name_only_the_steps_asked_for() -> TestResult {
         warnings: vec![],
         error_message: None,
         finished_at: chrono::Utc::now(),
+        stored: None,
     };
     log.step_trace = vec![
         step(

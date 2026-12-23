@@ -178,7 +178,7 @@ impl BaseModelStore for BrokenStore {
         _: &Map<String, Value>,
         _: &Map<String, Value>,
         _: usize,
-    ) -> Result<Vec<Value>, WorkflowError> {
+    ) -> Result<usize, WorkflowError> {
         Err(broken())
     }
 
@@ -1717,15 +1717,15 @@ async fn the_store_updates_a_project_s_records_but_not_their_id_or_project(
     let updated = store
         .update_many("Label", &principal(PROJECT), &name_a, &data, 1)
         .await?;
-    let mut first = label(1, "a");
-    first["description"] = json!("new");
-    assert_eq!(updated, [first.clone()]);
+    assert_eq!(updated, 1);
     let updated = store
         .update_many("Label", &principal(PROJECT), &name_a, &data, 10)
         .await?;
+    assert_eq!(updated, 2);
+    let mut first = label(1, "a");
+    first["description"] = json!("new");
     let mut third = label(3, "a");
     third["description"] = json!("new");
-    assert_eq!(updated, [first.clone(), third.clone()]);
     // Neither the other project's label, the private ones nor the monitor.
     let mut other = label(4, "a");
     other["projectId"] = json!(OTHER_PROJECT);

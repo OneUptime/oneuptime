@@ -1391,13 +1391,16 @@ fn ssh_port(value: Option<&Value>) -> Option<u16> {
     text.trim().parse::<u16>().ok().filter(|port| *port > 0)
 }
 
+/// What the end of an output that was cut says (`TRUNCATED_OUTPUT_MARKER`).
+pub(crate) const TRUNCATED_OUTPUT_MARKER: &str = "\n... [output truncated]";
+
 /// `text` cut to at most `max_bytes` bytes of UTF-8, with a line that says it
 /// was cut, as Node's `truncateToBytes` (Runner/Utils/OutputTruncation.ts):
 /// a character the cut splits is kept as U+FFFD, as Node decodes it.
 pub fn truncate_bytes(text: &str, max_bytes: usize) -> String {
     match text.as_bytes().get(..max_bytes) {
         Some(kept) if kept.len() < text.len() => {
-            format!("{}\n... [output truncated]", String::from_utf8_lossy(kept))
+            format!("{}{TRUNCATED_OUTPUT_MARKER}", String::from_utf8_lossy(kept))
         }
         _ => text.to_string(),
     }

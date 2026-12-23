@@ -125,6 +125,10 @@ pub struct RunbookVariableRecord {
     pub secret_value: Option<String>,
     /// Whether shared Global Runners may use this secret variable.
     pub is_available_to_global_runners: bool,
+    /// Whether every Runner of the project may use this secret variable, not only those it lists:
+    /// a project-global `"WorkflowVariable"`, which lists none. A global Runner is not one of them.
+    #[serde(default)]
+    pub allow_all_project_runners: bool,
     /// Project Runner IDs permitted to use this secret variable (`RunbookVariableRunner`).
     pub runner_ids: Vec<Uuid>,
 }
@@ -150,6 +154,7 @@ impl fmt::Debug for RunbookVariableRecord {
                 "is_available_to_global_runners",
                 &self.is_available_to_global_runners,
             )
+            .field("allow_all_project_runners", &self.allow_all_project_runners)
             .field("runner_count", &self.runner_ids.len())
             .finish_non_exhaustive()
     }
@@ -837,7 +842,7 @@ fn secret_refusal(
             }
         }
         RunbookVariableAccess::ProjectRunner { runner_id } => {
-            if row.runner_ids.contains(&runner_id) {
+            if row.allow_all_project_runners || row.runner_ids.contains(&runner_id) {
                 None
             } else {
                 Some(RunbookVariableProblemReason::NotForThisRunner)

@@ -3,23 +3,29 @@
 //! Node keeps out of a run's trace.
 
 use async_trait::async_trait;
-use axum::extract::Path;
-use axum::http::{HeaderMap, Method};
-use axum::routing::any;
+use axum::extract::{Path, State as AxumState};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::routing::{any, post};
 use axum::{Json, Router};
+use chrono::Utc;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::slack::SlackClient;
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workflow::{
-    ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore,
-    RecordingIntegrationBackend, WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowGraph,
-    WorkflowNode, WorkflowRunAs, WorkflowStatus, WORKFLOW_LOG_REDACTED_VALUE,
+    ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore, IntegrationBackend,
+    LiveIntegrationBackend, RecordingIntegrationBackend, WorkflowDefinition, WorkflowEdge,
+    WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs,
+    WorkflowStatus, WORKFLOW_LOG_REDACTED_VALUE,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use sqlx::PgPool;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::IntoFuture;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -89,6 +95,25 @@ fn workflow(nodes: Vec<WorkflowNode>, edges: Vec<WorkflowEdge>) -> WorkflowDefin
         incoming_email_secret_key: None,
         run_as: WorkflowRunAs::Default,
         graph: WorkflowGraph { nodes, edges },
+    }
+}
+
+/// A run of the test's workflow.
+fn started_by_hand() -> ExecuteWorkflowRequest {
+    ExecuteWorkflowRequest {
+        workflow_id: "wf-outbound".to_string(),
+        workflow_log_id: None,
+        data: json!({}),
+        is_test_run: false,
+        is_dry_run: false,
+        call_chain: vec![],
+        run_only_component_id: None,
+        pinned_step_outputs: BTreeMap::new(),
+        resume_state: None,
+        started_by_user_id: None,
+        caller_run_as: None,
+        timeout_ms: None,
+        fail_on_unresolved_references: false,
     }
 }
 
@@ -225,23 +250,7 @@ async fn outbound_steps_go_on_from_nodes_ports_and_keep_its_secrets_out_of_the_t
     engine.integration_backend = Arc::clone(&backend) as _;
     store.upsert_workflow(workflow(nodes, edges));
 
-    let run = engine
-        .execute(ExecuteWorkflowRequest {
-            workflow_id: "wf-outbound".to_string(),
-            workflow_log_id: None,
-            data: json!({}),
-            is_test_run: false,
-            is_dry_run: false,
-            call_chain: vec![],
-            run_only_component_id: None,
-            pinned_step_outputs: BTreeMap::new(),
-            resume_state: None,
-            started_by_user_id: None,
-            caller_run_as: None,
-            timeout_ms: None,
-            fail_on_unresolved_references: false,
-        })
-        .await?;
+    let run = engine.execute(started_by_hand()).await?;
     assert_eq!(run.workflow_status, WorkflowStatus::Success, "{}", run.logs);
 
     let ports: Vec<_> = run
@@ -359,5 +368,476 @@ async fn outbound_steps_go_on_from_nodes_ports_and_keep_its_secrets_out_of_the_t
         .map(|(component_id, key, value)| (*component_id, *key, Some(value.clone())))
         .collect();
     assert_eq!(seen, expected);
+    Ok(())
+}
+
+/// The run of a workflow whose step `chat` posts to a chat tool's webhook, on the live backend.
+/// Its Error output goes on to the step `after`, which logs the error.
+async fn run_chat_step(
+    component_id: &str,
+    webhook_url: &str,
+) -> Result<WorkflowLogRecord, WorkflowError> {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, queue as _);
+    let policy = SsrfPolicy {
+        allowlist: vec![AllowlistEntry::ExactHost("wf-api.test".to_string())],
+        ..SsrfPolicy::default()
+    };
+    engine.integration_backend = Arc::new(
+        LiveIntegrationBackend::new()
+            .with_ssrf_policy(policy)
+            .with_dns_lookup(Arc::new(Loopback))
+            .with_enforce_provider_hosts(false),
+    );
+    let args = json!({ "webhook-url": webhook_url, "text": "Deploy finished" });
+    store.upsert_workflow(workflow(
+        vec![
+            node("t", "manual", json!({})),
+            node("chat", component_id, args),
+            node(
+                "after",
+                "log",
+                json!({ "value": "{{local.components.chat.returnValues.error}}" }),
+            ),
+        ],
+        vec![edge("t", "out", "chat"), edge("chat", "error", "after")],
+    ));
+    engine.execute(started_by_hand()).await
+}
+
+// A chat tool's webhook URL is a credential: whoever has it can post to the channel. Whatever
+// becomes of a message, the run keeps nothing of it, nor of a web page that something in between
+// answered with.
+#[tokio::test]
+async fn nothing_a_run_keeps_holds_a_chat_webhooks_url() -> TestResult {
+    let hook = "abcdefghij0123456789abcdef";
+    let page = |uri: Uri| async move {
+        let page = format!("<html>nginx INTERNAL-DETAIL {uri}</html>");
+        (StatusCode::BAD_GATEWAY, page)
+    };
+    let echo = |uri: Uri| async move { (StatusCode::NOT_FOUND, format!("Cannot POST {uri}")) };
+    let app = Router::new()
+        .route("/hooks/{id}", post(|| async { "ok" }))
+        .route("/page/hooks/{id}", post(page))
+        .route("/echo/hooks/{id}", post(echo));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://wf-api.test:{}", listener.local_addr()?.port());
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
+
+    let took = format!("{base}/hooks/{hook}");
+    let failing = [
+        format!("{base}/page/hooks/{hook}"),
+        format!("{base}/echo/hooks/{hook}"),
+        format!("http://wf-api.test:{closed}/hooks/{hook}"),
+        format!("http://10.0.0.1/hooks/{hook}"),
+    ];
+    let private = "points to a private network address and is not allowed. Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST.";
+    let of_other = |system: &str| {
+        [
+            format!("{system} returned HTTP 502 and did not say why. Check the step's webhook URL and the message, then run the workflow again."),
+            format!("{system} returned HTTP 404: Cannot POST [webhook URL]"),
+            format!("Could not reach {system} (ECONNREFUSED)."),
+            format!("{system} Webhook URL {private}"),
+        ]
+    };
+    let steps = [
+        (
+            "mattermost-send-message-to-channel",
+            json!({}),
+            [
+                "Mattermost did not take the message: the server answered HTTP 502 Bad Gateway.".to_string(),
+                "Mattermost did not take the message: the server answered HTTP 404 Not Found, and not as Mattermost answers. Check that Mattermost Incoming Webhook URL is the webhook's URL, as Mattermost shows it.".to_string(),
+                "The Mattermost server refused the connection. Check the server and port in Mattermost Incoming Webhook URL.".to_string(),
+                format!("Mattermost Incoming Webhook URL {private}"),
+            ],
+        ),
+        (
+            "slack-send-message-to-channel",
+            json!({ "delivered": true, "statusCode": 200 }),
+            of_other("Slack"),
+        ),
+        (
+            "discord-send-message-to-channel",
+            json!({ "delivered": true, "statusCode": 200 }),
+            of_other("Discord"),
+        ),
+        (
+            "microsoft-teams-send-message-to-channel",
+            json!({ "delivered": true, "statusCode": 200 }),
+            of_other("Microsoft Teams"),
+        ),
+    ];
+    for (component_id, answer, errors) in steps {
+        let outcomes = std::iter::once((&took, "success", answer)).chain(
+            failing
+                .iter()
+                .zip(errors)
+                .map(|(url, error)| (url, "error", json!({ "error": error }))),
+        );
+        for (url, port, values) in outcomes {
+            let run = run_chat_step(component_id, url).await?;
+            let step = run
+                .step_trace
+                .iter()
+                .find(|step| step.node_id == "chat")
+                .ok_or("the chat step is not in the trace")?;
+            assert_eq!(
+                (step.execute_port.as_str(), &step.return_values),
+                (port, &values)
+            );
+            let kept = serde_json::to_string(&run)?;
+            assert!(!kept.contains(hook), "{kept}");
+            assert!(!kept.contains("INTERNAL-DETAIL"), "{kept}");
+        }
+    }
+    Ok(())
+}
+
+// A webhook URL that is not Mattermost's can never work: it stops the run rather than taking the
+// step's Error output, and the log does not quote it.
+#[tokio::test]
+async fn a_url_that_is_no_mattermost_webhooks_stops_the_run() -> TestResult {
+    let hook = "abcdefghij0123456789abcdef";
+    let url = format!("http://wf-api.test/hooks/{hook}?channel=ops");
+    let run = run_chat_step("mattermost-send-message-to-channel", &url).await?;
+    assert_eq!(run.workflow_status, WorkflowStatus::Error, "{}", run.logs);
+    assert!(run.step_trace.iter().all(|step| step.node_id != "after"));
+    assert!(run.logs.contains("Mattermost Incoming Webhook URL ends with the webhook's ID: nothing goes after it, no ? and no #."), "{}", run.logs);
+    assert!(!serde_json::to_string(&run)?.contains(hook));
+    Ok(())
+}
+
+/// A Slack that holds to its rules: it finds a channel by its id only, its bot sees the private
+/// channels it is in, joins public ones, and posts where it is.
+#[derive(Default)]
+struct FakeSlack {
+    /// A channel's id, its name, its workspace, and whether it is private.
+    channels: Vec<(&'static str, &'static str, &'static str, bool)>,
+    /// The channels the bot is in.
+    is_in: BTreeSet<String>,
+    /// What a workspace answers instead of its channels.
+    refuses: Option<(&'static str, &'static str)>,
+    /// Each page of channels asked for, by its workspace.
+    listed: Vec<String>,
+    /// The messages posted.
+    posted: Vec<Value>,
+}
+
+type SharedSlack = Arc<Mutex<FakeSlack>>;
+
+const SLACK_TOKEN: &str = "xoxb-0123456789-saved";
+
+async fn slack_api(
+    AxumState(slack): AxumState<SharedSlack>,
+    Path(method): Path<String>,
+    headers: HeaderMap,
+    body: String,
+) -> Json<Value> {
+    let refusal = |code: &str| Json(json!({ "ok": false, "error": code }));
+    let token = headers.get("authorization").map(|value| value.as_bytes());
+    if token != Some(format!("Bearer {SLACK_TOKEN}").as_bytes()) {
+        return refusal("invalid_auth");
+    }
+    let mut slack = slack.lock();
+    if method == "conversations.list" {
+        let form: BTreeMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+            .into_owned()
+            .collect();
+        let workspace = form.get("team_id").cloned().unwrap_or_default();
+        slack.listed.push(workspace.clone());
+        if let Some((_, code)) = slack.refuses.filter(|(refuses, _)| *refuses == workspace) {
+            return refusal(code);
+        }
+        let at: usize = form
+            .get("cursor")
+            .and_then(|cursor| cursor.parse().ok())
+            .unwrap_or_default();
+        let seen: Vec<Value> = slack
+            .channels
+            .iter()
+            .filter(|(id, _, team, is_private)| {
+                (workspace.is_empty() || *team == workspace)
+                    && (!is_private || slack.is_in.contains(*id))
+            })
+            .map(|(id, name, _, is_private)| {
+                json!({ "id": id, "name": name, "is_private": is_private })
+            })
+            .collect();
+        let next = if at + 2 < seen.len() {
+            (at + 2).to_string()
+        } else {
+            String::new()
+        };
+        let page: Vec<Value> = seen.into_iter().skip(at).take(2).collect();
+        return Json(json!({
+            "ok": true, "channels": page, "response_metadata": { "next_cursor": next }
+        }));
+    }
+    let body: Value = serde_json::from_str(&body).unwrap_or_default();
+    let id = body["channel"].as_str().unwrap_or_default().to_string();
+    let is_in = slack.is_in.contains(&id);
+    let channel = slack.channels.iter().find(|channel| channel.0 == id);
+    match (method.as_str(), channel.map(|channel| channel.3)) {
+        (_, None) => refusal("channel_not_found"),
+        (_, Some(true)) if !is_in => refusal("channel_not_found"),
+        ("conversations.join", _) => {
+            slack.is_in.insert(id);
+            Json(json!({ "ok": true }))
+        }
+        ("chat.postMessage", _) if !is_in => refusal("not_in_channel"),
+        ("chat.postMessage", _) => {
+            slack.posted.push(body);
+            Json(json!({ "ok": true, "ts": "1700000001.0001", "channel": id }))
+        }
+        _ => refusal("unknown_method"),
+    }
+}
+
+/// A project connected to `slack`, with what its connection keeps, and the live backend.
+async fn connected_to(
+    slack: &SharedSlack,
+    pool: &PgPool,
+    misc_data: &Value,
+) -> Result<(String, LiveIntegrationBackend), Box<dyn std::error::Error>> {
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, 'Acme', $1::text)"#,
+    )
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+             (_id, version, "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData")
+           VALUES (gen_random_uuid(), 1, $1, 'Slack', 'T1', $2, $3)"#,
+    )
+    .bind(project)
+    .bind(SLACK_TOKEN)
+    .bind(misc_data)
+    .execute(pool)
+    .await?;
+    let app = Router::new()
+        .route("/api/{method}", post(slack_api))
+        .with_state(Arc::clone(slack));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let api = format!("http://{}/api", listener.local_addr()?);
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let backend = LiveIntegrationBackend::new()
+        .with_slack_client(Arc::new(SlackClient::new(api, false)))
+        .with_pg_workspace_auth(pool.clone());
+    Ok((project.to_string(), backend))
+}
+
+/// Posts "Deploy finished" with the Slack step: the channel it was posted in, or the error.
+async fn post_to(backend: &LiveIntegrationBackend, project: &str, channel: &str) -> String {
+    let args = json!({ "channel-name": channel, "text": "Deploy finished" });
+    let args = args.as_object().cloned().unwrap_or_default();
+    match backend
+        .execute_integration("slack-send-message-to-channel", project, &args)
+        .await
+    {
+        Ok(posted) => posted["channel"].as_str().unwrap_or_default().to_string(),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// The channels the project's connection keeps: each one's id and workspace, by its name.
+async fn kept_channels(
+    pool: &PgPool,
+    project: &str,
+) -> Result<BTreeMap<String, (String, String)>, Box<dyn std::error::Error>> {
+    let kept: Value = sqlx::query_scalar(
+        r#"SELECT "miscData" -> 'channelCache' FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1::uuid"#,
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    let text = |channel: &Value, key: &str| channel[key].as_str().unwrap_or_default().to_string();
+    Ok(kept
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, channel)| {
+            let kept = (text(channel, "id"), text(channel, "teamId"));
+            (name.clone(), kept)
+        })
+        .collect())
+}
+
+fn kept_as(channels: &[(&str, &str, &str)]) -> BTreeMap<String, (String, String)> {
+    channels
+        .iter()
+        .map(|(name, id, team)| (name.to_string(), (id.to_string(), team.to_string())))
+        .collect()
+}
+
+// Slack finds a channel by its id only, and takes no message from a bot that is not in it. A
+// name - in any case, with or without its "#", and one that could be an id if it were in
+// capitals - is looked for in Slack's list once, and the channel is joined when it is public.
+#[tokio::test]
+async fn a_slack_message_goes_to_the_channel_its_step_names() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let slack: SharedSlack = Arc::new(Mutex::new(FakeSlack {
+        channels: vec![
+            ("C0GENERAL1", "general", "T1", false),
+            ("C0RANDOM01", "random", "T1", false),
+            ("C0DEPLOYS1", "deployments", "T1", false),
+            ("G0SECURE01", "security", "T1", true),
+            ("G0BOARD001", "board", "T1", true),
+        ],
+        is_in: BTreeSet::from(["G0SECURE01".to_string()]),
+        ..FakeSlack::default()
+    }));
+    let misc_data = json!({ "botUserId": "U0BOT", "teamName": "Acme" });
+    let (project, backend) = connected_to(&slack, &pool, &misc_data).await?;
+
+    let not_found = "The Slack channel #board was not found. If it is a private channel, invite OneUptime's bot to it in Slack.";
+    let no_such_id = "The Slack channel was not found. If it is private, invite OneUptime's bot to it in Slack. If it was deleted, pick another channel. Slack said: channel_not_found.";
+    // The channel as it is typed, where the message went, and the pages of channels read for it.
+    for (typed, went_to, pages) in [
+        ("#Deployments", "C0DEPLOYS1", 2),
+        ("deployments", "C0DEPLOYS1", 0),
+        ("#random", "C0RANDOM01", 0),
+        ("security", "G0SECURE01", 2),
+        ("C0GENERAL1", "C0GENERAL1", 0),
+        ("#C0GENERAL1", "C0GENERAL1", 0),
+        ("board", not_found, 2),
+        ("C0GONE0001", no_such_id, 0),
+        ("##", "Connected Slack Channel cannot be empty.", 0),
+    ] {
+        slack.lock().listed.clear();
+        assert_eq!(post_to(&backend, &project, typed).await, went_to, "{typed}");
+        assert_eq!(slack.lock().listed.len(), pages, "{typed}");
+    }
+    let posted: Vec<Value> = slack
+        .lock()
+        .posted
+        .iter()
+        .map(|it| it["text"].clone())
+        .collect();
+    assert_eq!(posted, vec![json!("Deploy finished"); 6]);
+    assert!(!slack.lock().is_in.contains("G0BOARD001"));
+
+    assert_eq!(
+        kept_channels(&pool, &project).await?,
+        kept_as(&[
+            ("deployments", "C0DEPLOYS1", ""),
+            ("general", "C0GENERAL1", ""),
+            ("random", "C0RANDOM01", ""),
+            ("security", "G0SECURE01", ""),
+        ])
+    );
+    let bot: String = sqlx::query_scalar(
+        r#"SELECT "miscData" ->> 'botUserId' FROM "WorkspaceProjectAuthToken" WHERE "projectId" = $1::uuid"#,
+    )
+    .bind(&project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(bot, "U0BOT");
+    Ok(())
+}
+
+// An approver who is told nowhere cannot approve: an approval's card finds its channel, and joins
+// it, as a message does.
+#[tokio::test]
+async fn an_approvals_card_goes_to_the_slack_channel_its_step_names() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let slack: SharedSlack = Arc::new(Mutex::new(FakeSlack {
+        channels: vec![("C0APPROVE1", "critical", "T1", false)],
+        ..FakeSlack::default()
+    }));
+    let (project, backend) = connected_to(&slack, &pool, &json!({ "botUserId": "U0BOT" })).await?;
+    let mut answers = Vec::new();
+    for channel in ["#critical", "#elsewhere"] {
+        let args = json!({
+            "kind": "slack", "channel": channel, "approvalId": "appr-1", "title": "Deploy v2"
+        });
+        let args = args.as_object().cloned().unwrap_or_default();
+        let answer = backend
+            .execute_integration("request-approval-notify", &project, &args)
+            .await;
+        answers.push(match answer {
+            Ok(posted) => posted["channel"].as_str().unwrap_or_default().to_string(),
+            Err(error) => error.to_string(),
+        });
+    }
+    assert_eq!(answers, ["C0APPROVE1", "The Slack channel #elsewhere was not found. If it is a private channel, invite OneUptime's bot to it in Slack."]);
+    let posted = slack.lock().posted.clone();
+    assert_eq!(posted.len(), 1);
+    assert!(posted[0]["blocks"].to_string().contains("Deploy v2"));
+    Ok(())
+}
+
+// OneUptime installed for a whole Slack organization looks in its default workspace, then in the
+// others it was added to, past one that does not answer. Two workspaces can each have a channel
+// of one name: the default workspace's stays the one kept.
+#[tokio::test]
+async fn a_slack_organizations_channel_is_looked_for_in_each_of_its_workspaces() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let slack: SharedSlack = Arc::new(Mutex::new(FakeSlack {
+        channels: vec![
+            ("C0GENERAL1", "general", "T1", false),
+            ("C0GENERAL2", "general", "T2", false),
+            ("C0ONCALL02", "on-call", "T2", false),
+        ],
+        refuses: Some(("T1", "team_access_not_granted")),
+        ..FakeSlack::default()
+    }));
+    let misc_data = json!({
+        "isEnterpriseInstall": true,
+        "workspaces": [{ "id": "T2", "name": "Alpha" }, { "id": "T1", "name": "Main" }],
+        "defaultWorkspaceId": "T1",
+        "workspacesReadAt": Utc::now(),
+        "channelCache": { "general": { "id": "C0GENERAL1", "name": "general", "teamId": "T1" } },
+    });
+    let (project, backend) = connected_to(&slack, &pool, &misc_data).await?;
+    let went_to = (
+        post_to(&backend, &project, "#on-call").await,
+        post_to(&backend, &project, "#general").await,
+    );
+    assert_eq!(
+        went_to,
+        ("C0ONCALL02".to_string(), "C0GENERAL1".to_string())
+    );
+    assert_eq!(slack.lock().listed, ["T1", "T2"]);
+    assert_eq!(
+        kept_channels(&pool, &project).await?,
+        kept_as(&[
+            ("general", "C0GENERAL1", "T1"),
+            ("on-call", "C0ONCALL02", "T2"),
+        ])
+    );
+    Ok(())
+}
+
+// What Slack refuses is said in OneUptime's words with Slack's code, and never with the token.
+#[tokio::test]
+async fn a_slack_that_refuses_is_quoted_by_its_code_alone() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let slack: SharedSlack = Arc::new(Mutex::new(FakeSlack {
+        refuses: Some(("", "token_revoked")),
+        ..FakeSlack::default()
+    }));
+    let (project, backend) = connected_to(&slack, &pool, &json!({})).await?;
+    assert_eq!(
+        post_to(&backend, &project, "#ops").await,
+        "OneUptime's connection to Slack no longer works. Please ask a Project Admin to reconnect Slack in Project Settings > Workspace > Slack. Slack said: token_revoked."
+    );
+    let elsewhere = Uuid::new_v4().to_string();
+    assert_eq!(
+        post_to(&backend, &elsewhere, "#ops").await,
+        "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL."
+    );
     Ok(())
 }

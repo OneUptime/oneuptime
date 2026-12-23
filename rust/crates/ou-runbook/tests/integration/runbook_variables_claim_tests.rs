@@ -173,6 +173,7 @@ fn prepare_job_variables_builds_ssh_and_kubeconfig_credentials_and_refuses_viola
             value: Some("db.prod.internal".to_string()),
             secret_value: None,
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: Vec::new(),
         },
         RunbookVariableRecord {
@@ -184,6 +185,7 @@ fn prepare_job_variables_builds_ssh_and_kubeconfig_credentials_and_refuses_viola
             value: None,
             secret_value: Some(pem_key.to_string()),
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: vec![runner_id],
         },
         RunbookVariableRecord {
@@ -195,6 +197,7 @@ fn prepare_job_variables_builds_ssh_and_kubeconfig_credentials_and_refuses_viola
             value: None,
             secret_value: Some(passphrase.to_string()),
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: vec![runner_id],
         },
         RunbookVariableRecord {
@@ -206,6 +209,7 @@ fn prepare_job_variables_builds_ssh_and_kubeconfig_credentials_and_refuses_viola
             value: None,
             secret_value: Some(kubeconfig_yaml.to_string()),
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: vec![runner_id],
         },
     ];
@@ -403,6 +407,7 @@ async fn claim_next_job_fills_variables_builds_credentials_and_refuses_acl_viola
         value: Some("web-01.internal".to_string()),
         secret_value: None,
         is_available_to_global_runners: false,
+        allow_all_project_runners: false,
         runner_ids: Vec::new(),
     });
     engine.upsert_runbook_variable(RunbookVariableRecord {
@@ -414,6 +419,7 @@ async fn claim_next_job_fills_variables_builds_credentials_and_refuses_acl_viola
         value: None,
         secret_value: Some(ssh_secret.to_string()),
         is_available_to_global_runners: false,
+        allow_all_project_runners: false,
         runner_ids: vec![allowed_runner],
     });
     engine.upsert_runbook_variable(RunbookVariableRecord {
@@ -425,6 +431,7 @@ async fn claim_next_job_fills_variables_builds_credentials_and_refuses_acl_viola
         value: None,
         secret_value: Some(global_secret.to_string()),
         is_available_to_global_runners: false,
+        allow_all_project_runners: false,
         runner_ids: vec![allowed_runner],
     });
 
@@ -728,6 +735,7 @@ async fn live_pg_runbook_variable_store_encryption_rotation_and_claim_credential
             value: None,
             secret_value: Some(kube_yaml.to_string()),
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: vec![runner_id],
         })
         .await?;
@@ -823,5 +831,306 @@ async fn live_pg_runbook_variable_store_encryption_rotation_and_claim_credential
         .ok_or("secretValues array")?;
     assert!(secrets.contains(&json!(kube_yaml)));
     assert!(secrets.contains(&json!(rotated_secret)));
+    Ok(())
+}
+
+/// A runbook's step that names a variable its runbooks do not have gets the workflow variable of
+/// that name (`RunbookVariableResolver.resolve`). A secret one, as an OAuth 2.0 access token
+/// always is, reaches OneUptime's own HTTP steps and every Runner of the project, which redact it
+/// from what they print, and no global Runner. A runbook variable of the same name comes first,
+/// with the Runners it lists.
+#[tokio::test]
+async fn a_projects_own_runners_use_its_workflow_variables() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let encryption_secret = concat!("shared-variables", "-secret");
+    let store =
+        Arc::new(PgRunbookStore::new(pool.clone()).with_encryption_secret(encryption_secret));
+    let server = PgRunbookServerState::with_store(
+        Arc::clone(&store),
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "shared-variables-test:",
+        Arc::new(ou_cache::LocalCacheBackend::new(64)),
+    );
+    let router = server.router();
+
+    let (project_id, other_project_id) = (Uuid::new_v4(), Uuid::new_v4());
+    for project in [project_id, other_project_id] {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Shop', $2)"#,
+        )
+        .bind(project)
+        .bind(format!("shop-{project}"))
+        .execute(&pool)
+        .await?;
+    }
+    let workflow_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Workflow" ("_id", "projectId", "name", "slug", "graph", "version")
+           VALUES ($1, $2, 'Nightly', $3, '{}'::jsonb, 1)"#,
+    )
+    .bind(workflow_id)
+    .bind(project_id)
+    .bind(format!("nightly-{workflow_id}"))
+    .execute(&pool)
+    .await?;
+    let runner_id = Uuid::new_v4();
+    let runner_key = "shared-variables-runner-key";
+    store
+        .upsert_runner(&RegisteredRunner {
+            id: runner_id,
+            project_id: Some(project_id),
+            key: runner_key.to_string(),
+            is_global_runner: false,
+            is_kubernetes_agent: false,
+            cluster_identifier: None,
+            capabilities: RunnerCapabilitySet {
+                can_run_runbooks: true,
+                can_run_code_fix_tasks: false,
+                can_run_ai_commands: false,
+            },
+            version: Some("18.8.0".to_string()),
+            host_info: json!({}),
+            takes_code_fixes: false,
+            connection_status: RunnerConnectionStatus::Connected,
+            last_alive: Some(Utc::now()),
+            diagnostic_log_lines: Vec::new(),
+        })
+        .await?;
+
+    // As the workflow variables' own form saves them: an OAuth 2.0 one is not marked secret and
+    // has no content, and its token is encrypted.
+    let token = encrypt("access-token-1", encryption_secret);
+    let no_workflow = None::<Uuid>;
+    for (project, workflow, name, is_secret, content, variable_type, access_token) in [
+        (
+            project_id,
+            no_workflow,
+            "REGION",
+            false,
+            "eu",
+            "Static",
+            None,
+        ),
+        (
+            project_id,
+            no_workflow,
+            "PASSWORD",
+            true,
+            "hunter-22",
+            "Static",
+            None,
+        ),
+        (
+            project_id,
+            no_workflow,
+            "API_TOKEN",
+            false,
+            "",
+            "OAuth 2.0",
+            Some(&token),
+        ),
+        (
+            project_id,
+            no_workflow,
+            "NOT_FETCHED",
+            false,
+            "",
+            "OAuth 2.0",
+            None,
+        ),
+        (
+            project_id,
+            no_workflow,
+            "LISTED",
+            true,
+            "of the workflows",
+            "Static",
+            None,
+        ),
+        (
+            project_id,
+            Some(workflow_id),
+            "NIGHTLY",
+            false,
+            "of one workflow",
+            "Static",
+            None,
+        ),
+        (
+            other_project_id,
+            no_workflow,
+            "ELSEWHERE",
+            false,
+            "of another",
+            "Static",
+            None,
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "WorkflowVariable"
+               ("_id", "version", "projectId", "workflowId", "name", "isSecret", "content",
+                "variableType", "oauthAccessToken")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(workflow)
+        .bind(name)
+        .bind(is_secret)
+        .bind(content)
+        .bind(variable_type)
+        .bind(access_token)
+        .execute(&pool)
+        .await?;
+    }
+    store
+        .upsert_runbook_variable(&RunbookVariableRecord {
+            id: Uuid::new_v4(),
+            project_id,
+            runbook_id: None,
+            name: "LISTED".to_string(),
+            is_secret: true,
+            value: None,
+            secret_value: Some("of the runbooks".to_string()),
+            is_available_to_global_runners: false,
+            allow_all_project_runners: false,
+            runner_ids: Vec::new(),
+        })
+        .await?;
+
+    let names = [
+        "REGION",
+        "PASSWORD",
+        "API_TOKEN",
+        "NOT_FETCHED",
+        "LISTED",
+        "NIGHTLY",
+        "ELSEWHERE",
+    ];
+    let references = names.map(|name| RunbookVariableReference {
+        scope: RunbookVariableScope::Global,
+        name: name.to_string(),
+    });
+    let records = store
+        .load_runbook_variables(project_id, None, &references)
+        .await?;
+    // Each variable's value for who asks, or why it has none.
+    let resolved = |access: RunbookVariableAccess| {
+        let resolution =
+            ou_runbook::resolve_runbook_variables(project_id, None, &references, access, &records);
+        let answers = references.clone().map(|reference| {
+            let problem = resolution
+                .problems
+                .iter()
+                .find(|problem| problem.reference == reference);
+            match problem {
+                Some(problem) => Err(problem.reason),
+                None => Ok(resolution.variables[&reference.key()].value.clone()),
+            }
+        });
+        (answers, resolution.secret_values)
+    };
+    let value = |value: &str| Ok(value.to_string());
+    let missing = || Err(RunbookVariableProblemReason::Missing);
+    let no_value = || Err(RunbookVariableProblemReason::NoValue);
+    let not_for = Err;
+    let (password, token) = ("hunter-22", "access-token-1");
+    assert_eq!(
+        resolved(RunbookVariableAccess::Server),
+        (
+            [
+                value("eu"),
+                value(password),
+                value(token),
+                no_value(),
+                value("of the runbooks"),
+                missing(),
+                missing(),
+            ],
+            [password, token, "of the runbooks"]
+                .map(String::from)
+                .to_vec(),
+        )
+    );
+    assert_eq!(
+        resolved(RunbookVariableAccess::ProjectRunner { runner_id }),
+        (
+            [
+                value("eu"),
+                value(password),
+                value(token),
+                no_value(),
+                not_for(RunbookVariableProblemReason::NotForThisRunner),
+                missing(),
+                missing(),
+            ],
+            [password, token].map(String::from).to_vec(),
+        )
+    );
+    let not_for_global = || not_for(RunbookVariableProblemReason::NotForGlobalRunners);
+    assert_eq!(
+        resolved(RunbookVariableAccess::GlobalRunner),
+        (
+            [
+                value("eu"),
+                not_for_global(),
+                not_for_global(),
+                not_for_global(),
+                not_for_global(),
+                missing(),
+                missing(),
+            ],
+            Vec::new(),
+        )
+    );
+
+    // The project's Runner takes a step that names them, with the secrets it is to redact; the
+    // server redacts the same ones from what the step reports.
+    let script = "login {{global.variables.PASSWORD}} {{global.variables.API_TOKEN}}";
+    let job = RunnerJob {
+        job_id: Uuid::new_v4(),
+        project_id,
+        runbook_execution_id: None,
+        runner_id: Some(runner_id),
+        kubernetes_ai_agent_id: None,
+        resource_ai_agent_id: None,
+        cluster_identifier: None,
+        resource_identifier: None,
+        origin: RunnerJobOrigin::Runbook,
+        step_id: "bash-step".to_string(),
+        step_type: RunbookStepType::Bash,
+        status: RunnerJobStatus::Pending,
+        script: script.to_string(),
+        payload: json!({ "script": script }),
+        secret_variable_names: Vec::new(),
+        external_mcp_server_id: None,
+        inputs: json!({}),
+        trigger: Some("Manual".to_string()),
+        timeout_in_ms: 30_000,
+        created_at: Utc::now(),
+        claimed_at: None,
+        lease_expires_at: None,
+        resolved_secret_values: Vec::new(),
+        result: None,
+    };
+    store.upsert_job(&job, None, None).await?;
+    let claim = json!({ "agentId": runner_id, "agentKey": runner_key });
+    let (status, claimed) = post_json(&router, "/runner-ingest/claim-next-job", &[], claim).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        claimed["job"]["script"],
+        json!(format!("login {password} {token}"))
+    );
+    assert_eq!(claimed["job"]["secretValues"], json!([password, token]));
+    assert_eq!(
+        store.load_secret_values_for_job(&job).await?,
+        [password, token]
+    );
     Ok(())
 }

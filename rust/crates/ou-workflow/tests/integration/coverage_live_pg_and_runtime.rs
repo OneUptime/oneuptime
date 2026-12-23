@@ -197,7 +197,7 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
 
     let (mock_url, mock_state) = start_mock_http(
         StatusCode::OK,
-        r#"{"ok":true,"ts":"1700.1","channel":"C123","id":"m-1","result":{"message_id":9}}"#,
+        r#"{"ok":true,"ts":"1700.1","channel":"C123","channels":[{"id":"C123","name":"ops","is_private":false}],"id":"m-1","result":{"message_id":9}}"#,
     )
     .await?;
 
@@ -312,6 +312,7 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         .with_webhook_retry_delays([Duration::from_millis(1), Duration::from_millis(1)])
         .with_workspace_auth_loader(Arc::new(StaticWorkspaceAuth(Some(WorkspaceAuthRecord {
             auth_token: "xoxb-test-token".to_string(),
+            workspace_project_id: None,
             misc_data: Some(json!({
                 "serviceUrl": mock_url,
                 "availableTeams": {
@@ -430,7 +431,7 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         .await?;
     assert_eq!(teams_hook.get("delivered"), Some(&json!(true)));
 
-    // Discord, Mattermost, Telegram, and signed Webhook (ok + strict host checks + HTTP 500 error)
+    // Discord, Telegram, and signed Webhook (ok + strict host checks + HTTP 500 error)
     let disc_ok = gw_backend
         .execute_integration(
             "discord-send-message-to-channel",
@@ -447,15 +448,6 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         )
         .await
         .is_err());
-
-    let mm_ok = gw_backend
-        .execute_integration(
-            "mattermost-send-message-to-channel",
-            &project_id,
-            &map_of(json!({ "webhook-url": format!("{mock_url}/mm"), "text": "Hi MM", "channel": "ops" })),
-        )
-        .await?;
-    assert_eq!(mm_ok.get("delivered"), Some(&json!(true)));
 
     let tg_ok = gw_backend
         .execute_integration(

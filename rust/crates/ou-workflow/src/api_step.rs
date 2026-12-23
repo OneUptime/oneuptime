@@ -42,18 +42,17 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, BoundedResponse,
-    CertificateCheck, HttpClientError, PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions,
-    WEBHOOK_PRIVATE_NETWORK_HINT,
+    BoundedResponse, CertificateCheck, HttpClientError, PinnedRequest, RetryConfig, TlsOptions,
 };
 use serde_json::{json, Map, Value};
-use url::{form_urlencoded, Host, Url};
+use url::{form_urlencoded, Url};
 
 use crate::components::{
     ComponentRunContext, ComponentRunOutcome, API_COMPONENT_MAX_RESPONSE_BYTES,
 };
 use crate::js;
 use crate::types::WorkflowError;
+use crate::webhook_target::WebhookTarget;
 
 const DEFAULT_ACCEPT: &str = "application/json";
 const DEFAULT_CONTENT_TYPE: &str = "application/json;charset=UTF-8";
@@ -78,8 +77,6 @@ const NOT_HTTP: &str = "Webhook URL must use http or https protocol.";
 const NOT_A_URL: &str =
     "Webhook URL is not a valid URL. Use the full address, such as https://example.com.";
 const NO_HOST: &str = "Webhook URL must include a host.";
-const NOT_RESOLVED: &str = "Webhook URL hostname could not be resolved via DNS.";
-const NOT_REACHED: &str = "Webhook URL could not be reached.";
 const NOT_A_TUPLE: &str = "Each query pair must be an iterable [name, value] tuple";
 const NOT_SENDABLE: &str =
     "Data after transformation must be a string, an ArrayBuffer, a Buffer, or a Stream";
@@ -283,7 +280,12 @@ async fn prepare(
         Some(other) if js::is_truthy(other) => return Err("URL is not type of string".into()),
         _ => return Err("URL not found".into()),
     };
-    let addresses = checked_target(&url, ctx).await?;
+    let target = WebhookTarget {
+        label: "Webhook URL",
+        policy: ctx.ssrf_policy,
+        dns_lookup: ctx.dns_lookup.as_ref(),
+    };
+    let addresses = target.addresses_of(&url).await?;
     ctx.ssrf_policy
         .validate_url_and_ips(url.as_str(), &addresses)
         .map_err(|err| err.to_string())?;
@@ -376,86 +378,6 @@ fn scheme_of(text: &str) -> Option<&str> {
     let rest_of_scheme =
         chars.all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-');
     (starts_with_letter && rest_of_scheme && rest.starts_with('/')).then_some(scheme)
-}
-
-/// Checks the URL's host and resolved addresses against the SSRF policy,
-/// refusing in Node `SSRFProtection.ts`'s exact words (with
-/// [`WEBHOOK_PRIVATE_NETWORK_HINT`] for private-network refusals).
-async fn checked_target(url: &Url, ctx: &ComponentRunContext<'_>) -> Result<Vec<IpAddr>, String> {
-    let policy = &ctx.ssrf_policy;
-    let host = url
-        .host_str()
-        .unwrap_or_default()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
-    let host_allowlisted = policy
-        .allowlist
-        .iter()
-        .any(|entry| entry.matches_host(host));
-    let literal = match url.host() {
-        Some(Host::Ipv4(address)) => Some(IpAddr::V4(address)),
-        Some(Host::Ipv6(address)) => Some(IpAddr::V6(address)),
-        _ => host.parse::<IpAddr>().ok(),
-    };
-    if !host_allowlisted {
-        let tier = match literal {
-            _ if is_forbidden_hostname(host) => AddressTier::Forbidden,
-            Some(ip) => tier_of(policy, ip),
-            None if is_private_hostname(host) => AddressTier::Private,
-            None => AddressTier::Public,
-        };
-        if let Some(refusal) = ssrf_refusal(policy, tier, "points to") {
-            return Err(refusal);
-        }
-    }
-    if let Some(ip) = literal {
-        return Ok(vec![ip]);
-    }
-    let resolved = look_up(url, ctx).await?;
-    if !host_allowlisted {
-        let refused = resolved
-            .iter()
-            .find_map(|ip| ssrf_refusal(policy, tier_of(policy, *ip), "resolves to"));
-        if let Some(refusal) = refused {
-            return Err(if policy.opaque_errors {
-                NOT_REACHED.to_string()
-            } else {
-                refusal
-            });
-        }
-    }
-    Ok(resolved)
-}
-
-fn tier_of(policy: &SsrfPolicy, ip: IpAddr) -> AddressTier {
-    if policy.allowlist.iter().any(|entry| entry.matches_ip(ip)) {
-        AddressTier::Public
-    } else {
-        classify_ip(ip)
-    }
-}
-
-fn ssrf_refusal(policy: &SsrfPolicy, tier: AddressTier, verb: &str) -> Option<String> {
-    match tier {
-        AddressTier::Public => None,
-        AddressTier::Private if policy.allow_private_networks => None,
-        AddressTier::Private => Some(format!(
-            "Webhook URL {verb} a private network address and is not allowed.{WEBHOOK_PRIVATE_NETWORK_HINT}"
-        )),
-        AddressTier::Forbidden => Some(format!(
-            "Webhook URL {verb} a private, loopback, or link-local address and is not allowed."
-        )),
-    }
-}
-
-async fn look_up(url: &Url, ctx: &ComponentRunContext<'_>) -> Result<Vec<IpAddr>, String> {
-    let name = url.host_str().unwrap_or_default();
-    let port = url.port_or_known_default().unwrap_or_default();
-    match ctx.dns_lookup.lookup(name, port).await {
-        Ok(addresses) if !addresses.is_empty() => Ok(addresses),
-        _ if ctx.ssrf_policy.opaque_errors => Err(NOT_REACHED.to_string()),
-        _ => Err(NOT_RESOLVED.to_string()),
-    }
 }
 
 /// The headers and body as Node's `API` and axios send them, or why they
@@ -939,7 +861,7 @@ fn answer_headers(headers: &HeaderMap) -> Map<String, Value> {
 /// byte order mark taken off, as JSON when it is JSON; then text becomes
 /// `{"data": text}`, a list (or a page of one) its items as objects, an
 /// object itself, and anything else `{}`.
-fn read_answer(bytes: &[u8]) -> Value {
+pub(crate) fn read_answer(bytes: &[u8]) -> Value {
     let text = String::from_utf8_lossy(bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let parsed = if text.is_empty() {
@@ -1012,7 +934,7 @@ fn deserialize_value(value: &Value) -> Value {
 
 /// `HTTPErrorResponse.message`: the first of the answer's `data`, `message`
 /// and `error` that says something.
-fn refusal_message(body: &Value) -> String {
+pub(crate) fn refusal_message(body: &Value) -> String {
     let Some(object) = body.as_object() else {
         return String::new();
     };
@@ -1062,7 +984,7 @@ mod tests {
     use axum::routing::any;
     use axum::Router;
     use http::{StatusCode, Uri};
-    use ou_http_kit::AllowlistEntry;
+    use ou_http_kit::{AllowlistEntry, WEBHOOK_PRIVATE_NETWORK_HINT};
     use parking_lot::Mutex;
     use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
     use rustls::pki_types::PrivateKeyDer;
@@ -1073,6 +995,10 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
+    use url::Host;
+
+    const NOT_RESOLVED: &str = "Webhook URL hostname could not be resolved via DNS.";
+    const NOT_REACHED: &str = "Webhook URL could not be reached.";
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

@@ -17,20 +17,22 @@ use ou_workflow::engine::{
 };
 use ou_workflow::principal::RunPrincipal;
 use ou_workflow::{
-    default_dns_lookup, ApprovalStore, BaseModelStore, ChildWorkflowInvoker, ComponentRegistry,
-    ComponentRunContext, ExecuteWorkflowRequest, InMemoryBaseModelStore, InMemoryWorkflowQueue,
-    InMemoryWorkflowStore, IntegrationBackend, RecordingIntegrationBackend, ResumeState,
-    WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph,
-    WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStepTraceWarning,
-    WorkflowStore, WorkflowVariable,
+    default_dns_lookup, ApprovalDecision, ApprovalStore, BaseModelStore, ChildWorkflowInvoker,
+    ComponentRegistry, ComponentRunContext, ExecuteWorkflowRequest, InMemoryBaseModelStore,
+    InMemoryWorkflowQueue, InMemoryWorkflowStore, IntegrationBackend, LiveIntegrationBackend,
+    RecordingIntegrationBackend, ResumeState, WorkflowDefinition, WorkflowEdge, WorkflowEngine,
+    WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus,
+    WorkflowStepTraceWarning, WorkflowStore, WorkflowVariable,
 };
 use ou_workflow::{
     PgWorkflowQueue, QueuedWorkflowJob, TimeoutJobsSweeper, WorkflowQueue, WORKFLOW_QUEUE_NAME,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Barrier;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -149,13 +151,15 @@ impl IntegrationBackend for SlowBackend {
 }
 
 /// The in-memory store, made to take its time reading variables (so a run's
-/// time can run out before its first step), or to report a stuck run that is
-/// gone by the time the sweeper comes to end it.
+/// time can run out before its first step), to report a stuck run that is
+/// gone by the time the sweeper comes to end it, or to hand a run to several
+/// jobs at once: each of the next reads waits at a barrier of `read_together`.
 #[derive(Debug, Default)]
 struct TestStore {
     inner: InMemoryWorkflowStore,
     variables_delay: Duration,
     gone_stuck_run: Option<String>,
+    read_together: Mutex<Vec<Arc<Barrier>>>,
 }
 
 #[async_trait]
@@ -196,7 +200,19 @@ impl WorkflowStore for TestStore {
         self.inner.save_log(log).await
     }
     async fn get_log(&self, id: &str) -> Result<Option<WorkflowLogRecord>, WorkflowError> {
-        self.inner.get_log(id).await
+        let log = self.inner.get_log(id).await;
+        let others = self.read_together.lock().pop();
+        if let Some(others) = others {
+            others.wait().await;
+        }
+        log
+    }
+    async fn take_waiting_run(
+        &self,
+        id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<WorkflowLogRecord>, WorkflowError> {
+        self.inner.take_waiting_run(id, now).await
     }
     async fn list_logs_for_workflow(
         &self,
@@ -361,6 +377,7 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
         started_by_user_id: None,
         remaining_workflow_ms: 1_000,
         script_timeout_ms: 1_000,
+        configured_arguments: None,
         now: Utc::now(),
         ssrf_policy: &policy,
         dns_lookup: default_dns_lookup(),
@@ -928,6 +945,81 @@ async fn a_stale_resume_job_leaves_the_run_alone_as_node_does() -> TestResult {
     Ok(())
 }
 
+/// An approval decided just as its time runs out wakes its run twice. One job carries the run on
+/// and the other leaves it alone: the steps after the approval run once, and what the run logged
+/// before it waited is kept, and said once.
+#[tokio::test]
+async fn a_run_that_two_jobs_wake_at_once_goes_on_once() -> TestResult {
+    for run_as in [WorkflowRunAs::Default, WorkflowRunAs::ProjectOwner] {
+        let store = Arc::new(TestStore::default());
+        let mut deploy = workflow(
+            "wf",
+            vec![
+                node("t", "manual", json!({})),
+                node("before", "log", json!({ "value": "asking first" })),
+                node(
+                    "ask",
+                    "request-approval",
+                    json!({ "title": "Deploy", "summary": "Roll out 1.5" }),
+                ),
+                node("mail", "send-email", json!({ "subject": "Deployed" })),
+            ],
+            vec![
+                edge("t", "out", "before"),
+                edge("before", "out", "ask"),
+                edge("ask", "approved", "mail"),
+            ],
+        );
+        deploy.run_as = run_as;
+        store.inner.upsert_workflow(deploy);
+        let queue = Arc::new(InMemoryWorkflowQueue::default());
+        let mut engine =
+            WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+        let mail = Arc::new(RecordingIntegrationBackend::default());
+        engine.integration_backend = Arc::clone(&mail) as _;
+
+        let asked = engine.execute(request("wf")).await?;
+        assert_eq!(asked.workflow_status, WorkflowStatus::Waiting);
+        engine
+            .decide_approval(ApprovalDecision {
+                project_id: "project",
+                approval_id: &format!("{}:ask", asked.id),
+                actor_user_id: "approver",
+                approve: true,
+                reason: None,
+                plan_fingerprint: None,
+            })
+            .await?;
+        let jobs = queue.queued_jobs();
+        let [at_its_end, on_the_decision] = jobs.as_slice() else {
+            return Err(format!("not two jobs: {jobs:?}").into());
+        };
+
+        // Both read the run while it still waits.
+        let both = Arc::new(Barrier::new(2));
+        store.read_together.lock().extend([Arc::clone(&both), both]);
+        let (first, second) = tokio::join!(
+            engine.execute(at_its_end.request.clone()),
+            engine.execute(on_the_decision.request.clone()),
+        );
+        let sent = mail.recorded_calls();
+        let sent: Vec<&str> = sent.iter().map(|(step, _, _)| step.as_str()).collect();
+        assert_eq!(sent, ["send-email"]);
+
+        let run = store.get_log(&asked.id).await?.ok_or("the run is gone")?;
+        assert_eq!(run.workflow_status, WorkflowStatus::Success);
+        assert_eq!(steps(&run), ["t", "before", "ask", "ask", "mail"]);
+        assert!(run.logs.starts_with(&asked.logs), "{}", run.logs);
+        assert_eq!(run.logs.matches("asking first").count(), 1);
+        // Whichever came second hands back the run as it found it, with all it had logged.
+        for woken in [first?, second?] {
+            assert!(woken.logs.starts_with(&asked.logs), "{}", woken.logs);
+            assert!(steps(&woken).starts_with(&steps(&asked)));
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_run_with_no_step_to_start_from_fails_as_node_does() -> TestResult {
     let log_step = || node("l", "log", json!({ "value": "ran" }));
@@ -1033,6 +1125,51 @@ async fn a_triggers_values_are_never_read_as_templates() -> TestResult {
             ),
         ]
     );
+    Ok(())
+}
+
+/// A step is told what its settings hold as they are saved, beside what they came to: a page
+/// about a title that came to nothing wakes nobody with `{{...}}` for one, and goes on down its
+/// Error output, where a step that was never set up stops the run.
+#[tokio::test]
+async fn a_page_step_tells_a_setting_that_came_to_nothing_from_one_never_set() -> TestResult {
+    let jane = "10000000-0000-4000-8000-000000000001";
+    let title = "{{local.components.t.returnValues.title}}";
+    let page = |id: &str, settings: Value| {
+        workflow(
+            id,
+            vec![
+                node("t", "manual", json!({})),
+                node("p", "page-users", settings),
+                node("l", "log", json!({ "value": "page somebody else" })),
+            ],
+            vec![edge("t", "out", "p"), edge("p", "error", "l")],
+        )
+    };
+    let (mut engine, _) = engine_with(vec![
+        page("no-title", json!({ "users": [jane], "title": title })),
+        page("no-users", json!({ "users": [], "title": title })),
+    ]);
+    engine.integration_backend = Arc::new(LiveIntegrationBackend::new());
+    for (id, status, took, why) in [
+        (
+            "no-title",
+            WorkflowStatus::Success,
+            vec!["t", "p", "l"],
+            "Nobody was paged. Title came out empty when the step ran, and a page about a new alert needs a title.",
+        ),
+        (
+            "no-users",
+            WorkflowStatus::Error,
+            vec!["t", "p"],
+            "Users is empty, so this step has nobody to page. Open the step and choose who to page.",
+        ),
+    ] {
+        let log = engine.execute(request(id)).await?;
+        assert_eq!((log.workflow_status, steps(&log)), (status, took), "{id}");
+        assert_eq!(log.step_trace[1].error_message.as_deref(), Some(why));
+        assert_eq!(log.logs.matches(why).count(), 1, "{}", log.logs);
+    }
     Ok(())
 }
 
@@ -1943,8 +2080,8 @@ impl BaseModelStore for TimedOutDatabase {
         _: &Map<String, Value>,
         _: &Map<String, Value>,
         _: usize,
-    ) -> Result<Vec<Value>, WorkflowError> {
-        Ok(Vec::new())
+    ) -> Result<usize, WorkflowError> {
+        Ok(0)
     }
     async fn delete_many(
         &self,

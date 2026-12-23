@@ -12,6 +12,7 @@
 //! workflow runs as, nor, by default, who has access to the project or its secrets
 //! (`assertDoesNotChangeAccess`, `assertDoesNotChangeSecrets`): [`RunPrincipal::write_refusal`].
 
+use ou_db_pg::props::WorkflowRunAsAudit;
 use ou_db_pg::{
     InteractionProps, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission, UserType,
@@ -124,6 +125,19 @@ pub struct RunAsAudit {
     /// Display name of the user or API key that granted the raised run-as setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub given_by_name: Option<String>,
+}
+
+/// The same, as a step's caller carries it to the audit log.
+impl From<RunAsAudit> for WorkflowRunAsAudit {
+    fn from(audit: RunAsAudit) -> Self {
+        Self {
+            run_as: audit.run_as,
+            custom_role_name: audit.custom_role_name,
+            given_by_user_id: audit.given_by_user_id,
+            given_by_api_key_id: audit.given_by_api_key_id,
+            given_by_name: audit.given_by_name,
+        }
+    }
 }
 
 /// What a run acts with, its giver checked when it started (`WorkflowRunAsGrant`).
@@ -277,7 +291,8 @@ impl RunPrincipal {
         }
     }
 
-    /// The caller the run's steps are (`WorkflowPrincipal.getProps`).
+    /// The caller the run's steps are (`WorkflowPrincipal.getProps`). For the audit log alone, it
+    /// also says what the run acts as and with whose permissions: no permission check reads that.
     pub fn props(&self, grant: &RunAsGrant) -> InteractionProps {
         let project_id = self.project_id.to_lowercase();
         let mut permissions: Vec<UserPermission> = MEMBER_PERMISSIONS
@@ -294,6 +309,7 @@ impl RunPrincipal {
             }),
             workflow_id: Some(self.workflow_id.to_lowercase()),
             workflow_name: self.workflow_name.clone(),
+            workflow_run_as_audit: Some(grant.audit().into()),
             current_plan: self.plan,
             is_subscription_unpaid: self.is_subscription_unpaid,
             ..InteractionProps::default()

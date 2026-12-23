@@ -29,6 +29,9 @@ use crate::types::{IncidentSeveritySummary, WorkflowError};
 
 /// The most rows one read takes (`LIMIT_MAX`).
 const PAGE_MAX: usize = 10_000;
+/// How many times a record's merged custom fields are written guarded by the version it was read
+/// at, each try after the first over a fresh read (`MAX_GUARDED_MERGE_WRITES`).
+const MAX_GUARDED_MERGE_WRITES: usize = 5;
 
 /// [`BaseModelStore`] on Node's tables (see the module).
 #[derive(Clone)]
@@ -239,6 +242,84 @@ impl PgBaseModelStore {
         }
         Ok(())
     }
+
+    /// Up to `limit` of the records matching `query` that `update` merges into, each with what it
+    /// holds: read as the run's caller and without the table's find hooks, as the write itself is
+    /// checked, so the same query picks the same records (`readRecords`).
+    async fn records_to_merge_into(
+        &self,
+        update: &MergedUpdate<'_>,
+        query: &Map<String, Value>,
+        limit: usize,
+    ) -> Result<Vec<PgRow>, WorkflowError> {
+        let props = InteractionProps {
+            ignore_hooks: true,
+            ..update.props.clone()
+        };
+        let select = ["_id", "version", "customFields"]
+            .map(|column| (column.to_string(), Value::Bool(true)));
+        self.reachable_rows(update.table, &props, query, &Map::from_iter(select), limit)
+            .await
+    }
+
+    /// Writes `update` to `record`, its custom fields merged into those the record held when it
+    /// was read (`writeRecord`): as any other update, with the caller's permissions, the
+    /// project's plan and the table's hooks. Returns how many records it wrote.
+    async fn write_record_merged(
+        &self,
+        update: &MergedUpdate<'_>,
+        record: &PgRow,
+        is_guarded: bool,
+    ) -> Result<u64, WorkflowError> {
+        let query = update.query_for(record, is_guarded);
+        let mut write = UpdateBy::new(query, update.data_for(record), update.props.clone());
+        write.limit = 1;
+        self.service
+            .update_by(update.table, write)
+            .await
+            .map_err(stored_db)
+    }
+
+    /// Merges `update` into `record` and writes it, guarded by the version it was read at
+    /// (`writeMerged`): two workflows that one change starts both read the record's custom fields,
+    /// and the second to write would put back the ones it read, dropping what the first wrote. A
+    /// record written since it was read is read again, and merged into what it holds now; one
+    /// gone, or that no longer matches the step's query, is left alone. One that keeps changing is
+    /// still written, over the last read. Returns how many records it wrote.
+    async fn merge_into(
+        &self,
+        update: &MergedUpdate<'_>,
+        record: PgRow,
+        logs: &mut Vec<String>,
+    ) -> Result<u64, WorkflowError> {
+        let mut current = record;
+        for _ in 0..MAX_GUARDED_MERGE_WRITES {
+            let written = self.write_record_merged(update, &current, true).await?;
+            if written > 0 {
+                return Ok(written);
+            }
+            let latest = self
+                .records_to_merge_into(update, &update.query_for(&current, false), 1)
+                .await?
+                .into_iter()
+                .next();
+            match latest {
+                // At the version it was read at, it was not another write that stopped this one,
+                // and what did would again: the caller may not change this record.
+                Some(latest) if latest.get("version") != current.get("version") => current = latest,
+                _ => return Ok(0),
+            }
+        }
+        let name = match update.table.singular_name {
+            "" => "Record",
+            name => name,
+        };
+        logs.push(format!(
+            "{name} {} kept changing while this step merged its custom fields, so they were merged into what it held a moment ago.",
+            current.get("_id").and_then(Value::as_str).unwrap_or_default(),
+        ));
+        self.write_record_merged(update, &current, false).await
+    }
 }
 
 #[async_trait]
@@ -315,86 +396,28 @@ impl BaseModelStore for PgBaseModelStore {
     async fn update_many_merging_custom_fields(
         &self,
         req: CustomFieldMergeUpdate<'_>,
-    ) -> Result<Vec<Value>, WorkflowError> {
-        let CustomFieldMergeUpdate {
-            table_name,
-            principal,
-            query,
-            data,
-            written_custom_fields,
-            skip,
-            limit,
-        } = req;
-        let table = table_of(table_name)?;
-        let (grant, props) = Self::caller(principal)?;
+        logs: &mut Vec<String>,
+    ) -> Result<usize, WorkflowError> {
+        let table = table_of(req.table_name)?;
+        let (grant, props) = Self::caller(req.principal)?;
         Self::hold_write(table, StepWrite::Update, &grant)?;
-        Self::hold_runner_work(table, StepWrite::Update, &grant, data)?;
-        let fetch_limit = skip.saturating_add(limit);
-        let all_ids = self
-            .reachable_ids(table, &props, query, fetch_limit)
+        Self::hold_runner_work(table, StepWrite::Update, &grant, req.data)?;
+        let update = MergedUpdate {
+            table,
+            props: &props,
+            query: req.query,
+            data: req.data,
+            custom_fields: req.written_custom_fields,
+        };
+        let records = self
+            .records_to_merge_into(&update, req.query, req.skip.saturating_add(req.limit))
             .await?;
-        let target_ids: Vec<Value> = all_ids.into_iter().skip(skip).take(limit).collect();
-        if target_ids.is_empty() {
-            return Ok(Vec::new());
+        // Each holds custom fields of its own, so each is written on its own.
+        let mut written = 0;
+        for record in records.into_iter().skip(req.skip) {
+            written += self.merge_into(&update, record, logs).await?;
         }
-        let target_uuids: Vec<Uuid> = target_ids
-            .iter()
-            .filter_map(Value::as_str)
-            .filter_map(|s| Uuid::parse_str(s).ok())
-            .collect();
-        if target_uuids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        // First apply any non-`customFields` columns via `PgService::update_by` so all
-        // validations, hooks, and workflow triggers run normally.
-        let mut other_data = data.clone();
-        other_data.remove("customFields");
-        let count = u32::try_from(target_ids.len()).unwrap_or(u32::MAX);
-        let id_query = by_ids(target_ids);
-        if !other_data.is_empty() {
-            let mut update = UpdateBy::new(id_query.clone(), other_data, props.clone());
-            update.limit = count;
-            self.service
-                .update_by(table, update)
-                .await
-                .map_err(stored)?;
-        }
-
-        // Atomically merge `customFields` in PostgreSQL in one statement (`#4469`), preserving
-        // every other custom field key on each row even under concurrent writers.
-        let patch_val = Value::Object(written_custom_fields.clone());
-        let sql = format!(
-            "UPDATE \"{table_name}\" \
-             SET \"customFields\" = COALESCE(\"customFields\", '{{}}'::jsonb) || $2::jsonb, \
-                 \"updatedAt\" = CURRENT_TIMESTAMP \
-             WHERE \"_id\" = ANY($1) AND \"deletedAt\" IS NULL",
-            table_name = table.table_name
-        );
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(&target_uuids)
-            .bind(sqlx::types::Json(patch_val))
-            .execute(&self.pool)
-            .await
-            .map_err(stored)?;
-
-        let select = self.readable_columns(table, &props);
-        let rows = self
-            .service
-            .find_by(
-                table,
-                id_query,
-                Some(&select),
-                None,
-                0,
-                count,
-                &props,
-                false,
-            )
-            .await
-            .map_err(stored)?
-            .rows;
-        Ok(rows.into_iter().map(Value::Object).collect())
+        Ok(usize::try_from(written).unwrap_or(usize::MAX))
     }
 
     async fn resolve_project_member_user_ids(
@@ -538,32 +561,24 @@ impl BaseModelStore for PgBaseModelStore {
         query: &Map<String, Value>,
         data: &Map<String, Value>,
         limit: usize,
-    ) -> Result<Vec<Value>, WorkflowError> {
+    ) -> Result<usize, WorkflowError> {
         let table = table_of(table_name)?;
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Update, &grant)?;
         Self::hold_runner_work(table, StepWrite::Update, &grant, data)?;
         let ids = self.reachable_ids(table, &props, query, limit).await?;
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(0);
         }
         let count = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-        let by_ids = by_ids(ids);
-        let mut update = UpdateBy::new(by_ids.clone(), data.clone(), props.clone());
+        let mut update = UpdateBy::new(by_ids(ids), data.clone(), props);
         update.limit = count;
-        self.service
+        let written = self
+            .service
             .update_by(table, update)
             .await
-            .map_err(stored)?;
-        // What was written, as the caller reads it now.
-        let select = self.readable_columns(table, &props);
-        let rows = self
-            .service
-            .find_by(table, by_ids, Some(&select), None, 0, count, &props, false)
-            .await
-            .map_err(stored)?
-            .rows;
-        Ok(rows.into_iter().map(Value::Object).collect())
+            .map_err(stored_db)?;
+        Ok(usize::try_from(written).unwrap_or(usize::MAX))
     }
 
     async fn delete_many(
@@ -752,4 +767,40 @@ fn row_id(row: &PgRow) -> Option<Uuid> {
     row.get("_id")
         .and_then(Value::as_str)
         .and_then(|id| Uuid::parse_str(id).ok())
+}
+
+/// A step's update whose custom fields are merged into those each record holds (`MergedUpdate`).
+struct MergedUpdate<'a> {
+    table: &'static PgTableDescriptor,
+    props: &'a InteractionProps,
+    query: &'a Map<String, Value>,
+    /// What the step writes, its custom fields included.
+    data: &'a Map<String, Value>,
+    custom_fields: &'a Map<String, Value>,
+}
+
+impl MergedUpdate<'_> {
+    /// The step's query, narrowed to `record`, so that one that stopped matching it is left
+    /// alone. With `is_guarded`, to the version it was read at too, so that one something else
+    /// wrote since is not overwritten with what it used to hold (`queryForRecord`).
+    fn query_for(&self, record: &PgRow, is_guarded: bool) -> Map<String, Value> {
+        let version = record
+            .get_key_value("version")
+            .filter(|(_, version)| is_guarded && !version.is_null());
+        let narrowed = record.get_key_value("_id").into_iter().chain(version);
+        let mut query = self.query.clone();
+        query.extend(narrowed.map(|(column, value)| (column.clone(), value.clone())));
+        query
+    }
+
+    /// What is written to `record`: the custom fields the step names set over those it holds,
+    /// which otherwise keep their values (`mergeCustomFieldValues`).
+    fn data_for(&self, record: &PgRow) -> Map<String, Value> {
+        let held = record.get("customFields").and_then(Value::as_object);
+        let mut merged = held.cloned().unwrap_or_default();
+        merged.extend(self.custom_fields.clone());
+        let mut data = self.data.clone();
+        data.insert("customFields".to_string(), Value::Object(merged));
+        data
+    }
 }

@@ -1,6 +1,6 @@
 //! Integration tests for `ou-workflow` Wave 2C features:
 //! - `WorkflowState::with_auth_resolver` authenticating real signed-in users via `AuthResolver`
-//! - `LiveIntegrationBackend` delivering Email, SMS, Call, Slack, Teams, Discord, Mattermost,
+//! - `LiveIntegrationBackend` delivering Email, SMS, Call, Slack, Teams, Discord,
 //!   Telegram, and signed Outgoing Webhook steps with SSRF protection
 //! - `WorkflowJobExecutor` executing queued `Workflow:Run` jobs end-to-end via
 //!   `ou_workers::WorkerRuntime` + PostgreSQL `PgWorkflowStore` + `PgRunQueue`
@@ -411,16 +411,6 @@ async fn live_integration_backend_delivers_all_channels_and_blocks_ssrf() -> Tes
         .await?;
     assert_eq!(discord_res["delivered"], true);
 
-    // Mattermost webhook
-    let mm_res = backend
-        .execute_integration(
-            "mattermost-send-message-to-channel",
-            "proj-1",
-            &json_map(json!({ "webhook-url": format!("{hook_base}/mm"), "text": "Hi Mattermost" })),
-        )
-        .await?;
-    assert_eq!(mm_res["delivered"], true);
-
     // Signed outgoing webhook
     let wh_res = backend
         .execute_integration(
@@ -435,7 +425,7 @@ async fn live_integration_backend_delivers_all_channels_and_blocks_ssrf() -> Tes
         )
         .await?;
     assert_eq!(wh_res["delivered"], true);
-    assert_eq!(hook_log.lock().len(), 5);
+    assert_eq!(hook_log.lock().len(), 4);
 
     // Telegram
     let tg_res = backend
