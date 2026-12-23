@@ -20,7 +20,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::Identities;
 use object_storage::Refusal;
+use ou_ee::backup_storage::BackupStorage;
 use ou_ee::governance::{build_pg_backup_router, PgGovernanceApiState};
+use ou_http_kit::{ProxyConfig, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -856,5 +858,112 @@ async fn the_backups_at_the_destination_are_found_again() -> TestResult {
         page.refused("find", json!({})).await?,
         "The backup destination needs its bucket."
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t5_06_backup_test_drops_secrets_on_target_override_and_azure_ignores_endpoint(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(true).await?;
+    let page = Page::of(&acme);
+    let id: Uuid = sqlx::query_scalar(r#"SELECT _id FROM "BackupSetting""#)
+        .fetch_one(&pool)
+        .await?;
+
+    // Same target fields (even with surrounding whitespace) keep stored secret and succeed.
+    let mut same_cfg = destination_at(&acme.storage.endpoint);
+    if let Some(ep) = same_cfg["endpoint"].as_str().map(ToString::to_string) {
+        same_cfg["endpoint"] = json!(format!("  {ep}  "));
+    }
+    let ok = page
+        .post(
+            "test",
+            json!({
+                "settingId": id,
+                "destinationType": "s3-compatible",
+                "config": same_cfg,
+                "includesClickhouse": false,
+            }),
+        )
+        .await?;
+    assert_eq!(ok["isSuccessful"], json!(true), "{ok}");
+
+    // Changing ANY target field drops stored decrypted secrets so credentials cannot be exfiltrated!
+    let base = destination_at(&acme.storage.endpoint);
+    for (field, override_val) in [
+        ("endpoint", json!("http://127.0.0.1:9999")),
+        ("bucket", json!("attacker-bucket")),
+        ("region", json!("eu-west-1")),
+        ("folder", json!("other-folder")),
+        ("prefix", json!("other-prefix")),
+        ("host", json!(12345)),
+    ] {
+        let mut mutated = base.clone();
+        mutated[field] = override_val;
+        let refused = page
+            .refused(
+                "test",
+                json!({
+                    "settingId": id,
+                    "destinationType": "s3-compatible",
+                    "config": mutated,
+                    "includesClickhouse": false,
+                }),
+            )
+            .await?;
+        assert_eq!(
+            refused, "The backup destination needs its secret access key.",
+            "changing target field `{field}` must drop stored secrets"
+        );
+    }
+
+    // Production builds (`#[cfg(not(test))]` in ou-ee) ignore `config.endpoint` on Azure Blob Storage
+    // and always connect to the official Azure blob host, never an arbitrary endpoint override.
+    let attacker_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&attacker_hits);
+    let attacker_router = Router::new().fallback(move || {
+        let hits = Arc::clone(&hits_clone);
+        async move {
+            hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            StatusCode::OK
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let attacker_addr = listener.local_addr()?;
+    let attacker_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, attacker_router).await;
+    });
+
+    let azure_cfg = serde_json::Map::from_iter([
+        ("accountName".to_string(), json!("nonexistentbackupacct")),
+        ("container".to_string(), json!("backups")),
+        (
+            "endpoint".to_string(),
+            json!(format!("http://{attacker_addr}")),
+        ),
+    ]);
+    let azure_secrets =
+        serde_json::Map::from_iter([("sasToken".to_string(), json!("sv=2022-11-02&sig=fake"))]);
+    let azure = BackupStorage::new(
+        "azure-blob-storage",
+        &azure_cfg,
+        &azure_secrets,
+        SsrfPolicy::default(),
+        ProxyConfig::default(),
+    )?;
+    assert_eq!(
+        azure.display_location("test/"),
+        "https://nonexistentbackupacct.blob.core.windows.net/backups/test/"
+    );
+    assert_eq!(
+        attacker_hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "Azure::from_config must ignore config.endpoint in non-test builds"
+    );
+    attacker_srv.abort();
     Ok(())
 }

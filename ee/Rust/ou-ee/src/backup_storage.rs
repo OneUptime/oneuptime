@@ -403,6 +403,25 @@ impl S3 {
     }
 }
 
+#[cfg(test)]
+fn azure_service_url(account: &str, config: &Map<String, Value>) -> String {
+    match cfg_str(config, "endpoint") {
+        Some(endpoint) => endpoint.trim_end_matches('/').to_string(),
+        None => format!(
+            "https://{}",
+            azure_blob_host(account, cfg_str(config, "cloud"))
+        ),
+    }
+}
+
+#[cfg(not(test))]
+fn azure_service_url(account: &str, config: &Map<String, Value>) -> String {
+    format!(
+        "https://{}",
+        azure_blob_host(account, cfg_str(config, "cloud"))
+    )
+}
+
 impl Azure {
     fn from_config(
         config: &Map<String, Value>,
@@ -417,14 +436,7 @@ impl Azure {
             let token = cfg_str(secrets, "sasToken").map(|token| token.trim_start_matches('?'));
             AzureCredential::SasToken(needed(token.filter(|t| !t.is_empty()), "SAS token")?)
         };
-        // Its own address is an emulator's (Azurite); Azure's follows from the account.
-        let service_url = match cfg_str(config, "endpoint") {
-            Some(endpoint) => endpoint.trim_end_matches('/').to_string(),
-            None => format!(
-                "https://{}",
-                azure_blob_host(&account, cfg_str(config, "cloud"))
-            ),
-        };
+        let service_url = azure_service_url(&account, config);
         Ok(Self {
             address: address(format!("{service_url}/{container}"))?,
             service_url,
