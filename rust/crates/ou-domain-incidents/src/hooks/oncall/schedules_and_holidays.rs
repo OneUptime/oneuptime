@@ -978,16 +978,58 @@ pub(super) struct DeletedTargetsCarryForward {
     pub(super) rows: Vec<PgRow>,
 }
 
-/// The hooks of an escalation rule's people, teams or schedules: their on-call time logs, and
+/// The hooks of an escalation rule's people, teams or schedules: their on-call time logs,
+/// schedule roster & `shiftConfigVersion` refresh, `OnDutyPoliciesCache` invalidation, and
 /// what their policy's feed and channels are told of them ([`rule_entries`]).
 pub(super) struct EscalationRuleTargetHooks {
     pub(super) kind: RuleTargetKind,
     pub(super) postgres: Option<PgPool>,
     /// What the policy's feed is written, and its channels told, with.
     pub(super) feeds: RecordFeeds,
+    pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    pub(super) teller: ScheduleChangeTellerRelay,
+    pub(super) dashboard_url: DashboardUrl,
+    pub(super) encryption_secret: String,
+    pub(super) previous_encryption_secret: Option<String>,
 }
 
 impl EscalationRuleTargetHooks {
+    /// Refreshes the attached/detached schedule's persisted roster (re-resolving policy-scoped
+    /// overrides via `single_attached_policy_id`) and bumps `shiftConfigVersion` (`A4-T2-08`).
+    pub(super) async fn refresh_schedule_on_attachment_change(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+        schedule_id: Uuid,
+    ) {
+        let store = PgOnCallStore::new(
+            pool.clone(),
+            self.encryption_secret.clone(),
+            self.previous_encryption_secret.clone(),
+        );
+        let now = Utc::now();
+        if let Some(teller) = self.teller.get() {
+            teller
+                .tell(
+                    &store,
+                    self.dashboard_url.as_str(),
+                    project_id,
+                    schedule_id,
+                    &[],
+                    now,
+                )
+                .await;
+        } else if let Err(err) =
+            refresh_schedule_roster_and_bump_shift_config(pool, &store, schedule_id, now).await
+        {
+            error!(
+                schedule_id = %schedule_id,
+                project_id = %project_id,
+                error = %err,
+                "Failed refreshing schedule roster and shiftConfigVersion after escalation rule attachment change"
+            );
+        }
+    }
     /// A row of the table, read as OneUptime with what its policy is told of it.
     pub(super) async fn read_target(&self, ctx: HookContext<'_>, id: &str) -> Option<RuleTarget> {
         let found = ctx
@@ -1084,6 +1126,12 @@ impl EscalationRuleTargetHooks {
                 let Some(uid) = active_user else {
                     return true;
                 };
+                // A schedule row with `pageNextInRotation = true` pages the backup person, not
+                // whoever is currently on call: never open an on-call time log for them
+                // (`OnCallDutyPolicyEscalationRuleScheduleService.ts:323`, `A4-T2-08`).
+                if created.get("pageNextInRotation") == Some(&Value::Bool(true)) {
+                    return false;
+                }
                 open_policy_time_log_if_needed(
                     pool,
                     proj_id,
@@ -1106,6 +1154,11 @@ impl EscalationRuleTargetHooks {
         row: &PgRow,
         (proj_id, policy_id, rule_id): (Uuid, Uuid, Uuid),
     ) {
+        if kind == RuleTargetKind::Schedule
+            && row.get("pageNextInRotation") == Some(&Value::Bool(true))
+        {
+            return;
+        }
         let (column, _) = kind.columns();
         let Some(target_id) = row
             .get(column)
@@ -1121,6 +1174,8 @@ impl EscalationRuleTargetHooks {
                    WHERE "projectId" = $1
                      AND "onCallDutyPolicyId" = $2
                      AND "onCallDutyPolicyEscalationRuleId" = $3
+                     AND "teamId" IS NULL
+                     AND "onCallDutyPolicyScheduleId" IS NULL
                      AND "userId" = $4
                      AND "endsAt" IS NULL
                      AND "deletedAt" IS NULL"#,
@@ -1133,6 +1188,7 @@ impl EscalationRuleTargetHooks {
                      AND "onCallDutyPolicyId" = $2
                      AND "onCallDutyPolicyEscalationRuleId" = $3
                      AND "teamId" = $4
+                     AND "onCallDutyPolicyScheduleId" IS NULL
                      AND "endsAt" IS NULL
                      AND "deletedAt" IS NULL"#,
                 "team",
@@ -1144,6 +1200,7 @@ impl EscalationRuleTargetHooks {
                      AND "onCallDutyPolicyId" = $2
                      AND "onCallDutyPolicyEscalationRuleId" = $3
                      AND "onCallDutyPolicyScheduleId" = $4
+                     AND "teamId" IS NULL
                      AND "endsAt" IS NULL
                      AND "deletedAt" IS NULL"#,
                 "schedule",
@@ -1187,6 +1244,19 @@ impl ModelHooks for EscalationRuleTargetHooks {
         let Some(rule) = rule_of_row(&created) else {
             return Ok(created);
         };
+        if let Some(pool) = &self.postgres {
+            if self.kind == RuleTargetKind::Schedule {
+                if let Some(sched_id) = created
+                    .get("onCallDutyPolicyScheduleId")
+                    .and_then(read_id)
+                    .and_then(|s| Uuid::parse_str(&s).ok())
+                {
+                    self.refresh_schedule_on_attachment_change(pool, rule.0, sched_id)
+                        .await;
+                }
+            }
+        }
+        invalidate_on_duty_policies_projects(self.cache.as_ref(), &[rule.0.to_string()]).await;
         let is_nobody_on_call = match &self.postgres {
             Some(pool) => self.open_time_logs(pool, &created, rule).await,
             None => false,
@@ -1247,6 +1317,7 @@ impl ModelHooks for EscalationRuleTargetHooks {
             return Ok(());
         };
         let author = on_delete.delete_by.props.user_id.clone();
+        let mut invalidated_projects: Vec<String> = Vec::new();
         for row in &carried.rows {
             let Some(row_id) = row
                 .get("_id")
@@ -1261,8 +1332,19 @@ impl ModelHooks for EscalationRuleTargetHooks {
             let Some(rule) = rule_of_row(row) else {
                 continue;
             };
+            invalidated_projects.push(rule.0.to_string());
             if let Some(pool) = &self.postgres {
                 Self::close_time_logs(pool, self.kind, row, rule).await;
+                if self.kind == RuleTargetKind::Schedule {
+                    if let Some(sched_id) = row
+                        .get("onCallDutyPolicyScheduleId")
+                        .and_then(read_id)
+                        .and_then(|s| Uuid::parse_str(&s).ok())
+                    {
+                        self.refresh_schedule_on_attachment_change(pool, rule.0, sched_id)
+                            .await;
+                    }
+                }
             }
             if let Some(target) = RuleTarget::of(self.kind, row) {
                 rule_entries::tell(
@@ -1275,6 +1357,7 @@ impl ModelHooks for EscalationRuleTargetHooks {
                 .await;
             }
         }
+        invalidate_on_duty_policies_projects(self.cache.as_ref(), &invalidated_projects).await;
         Ok(())
     }
 }
@@ -1288,18 +1371,27 @@ pub(super) async fn open_policy_time_log_if_needed(
     schedule_id: Option<Uuid>,
     user_id: Uuid,
 ) {
+    // Scope explicitly on `(onCallDutyPolicyEscalationRuleId, teamId, onCallDutyPolicyScheduleId)`
+    // using `IS NOT DISTINCT FROM` so direct-user, team, and schedule logs never dedup across
+    // distinct contexts (Node `OnCallDutyPolicyTimeLogService.ts:51-75`, `A4-T2-08`).
     let exists: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(
                SELECT 1 FROM "OnCallDutyPolicyTimeLog"
                WHERE "projectId" = $1
                  AND "onCallDutyPolicyId" = $2
-                 AND "userId" = $3
+                 AND "onCallDutyPolicyEscalationRuleId" IS NOT DISTINCT FROM $3
+                 AND "teamId" IS NOT DISTINCT FROM $4
+                 AND "onCallDutyPolicyScheduleId" IS NOT DISTINCT FROM $5
+                 AND "userId" = $6
                  AND "endsAt" IS NULL
                  AND "deletedAt" IS NULL
            )"#,
     )
     .bind(project_id)
     .bind(policy_id)
+    .bind(rule_id)
+    .bind(team_id)
+    .bind(schedule_id)
     .bind(user_id)
     .fetch_one(pool)
     .await

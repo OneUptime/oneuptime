@@ -248,6 +248,75 @@ async fn refresh_locked_schedule_roster(
     Ok(RosterRefresh::Changed)
 }
 
+/// Refreshes the persisted roster columns of `schedule_id` using its current single-attached
+/// policy context (so policy-scoped overrides apply immediately after attaching or detaching a
+/// schedule on an escalation rule) and bumps `shiftConfigVersion` (`A4-T2-08`).
+///
+/// Used as a standalone fallback when no [`ScheduleChangeTeller`] is wired; when a teller is
+/// wired, [`ScheduleChangeTeller::tell`] runs the full hand-off + reminder propagation path.
+pub(crate) async fn refresh_schedule_roster_and_bump_shift_config(
+    pool: &PgPool,
+    oncall_store: &dyn OnCallStore,
+    schedule_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    if let Some(schedule) = oncall_store.get_schedule(&schedule_id.to_string()).await? {
+        if let Some(previous) = read_stored_roster(pool, schedule_id).await? {
+            let policy_id = single_attached_policy_id(pool, schedule_id)
+                .await?
+                .map(|id| id.to_string());
+            let layers = schedule_layer_inputs(oncall_store, &schedule).await?;
+            let overrides: Vec<UserOverrideRecord> = oncall_store
+                .list_overrides(&schedule.project_id)
+                .await?
+                .into_iter()
+                .map(|o| o.record)
+                .collect();
+            let snapshot = ScheduleResolution::roster_snapshot(
+                &layers,
+                &overrides,
+                policy_id.as_deref(),
+                schedule.covers_only_active_hours,
+                now,
+            );
+            let new = StoredRoster {
+                current_user_id: snapshot
+                    .current_user_id
+                    .as_deref()
+                    .and_then(|id| Uuid::parse_str(id).ok()),
+                handoff_at: snapshot.roster_handoff_at,
+                next_user_id: snapshot
+                    .next_user_id
+                    .as_deref()
+                    .and_then(|id| Uuid::parse_str(id).ok()),
+                next_handoff_at: snapshot.roster_next_handoff_at,
+                start_at: snapshot.roster_start_at,
+                next_start_at: snapshot.roster_next_start_at,
+                turn_key: roster_turn_key(
+                    previous.turn_key.as_deref(),
+                    snapshot.roster_turn_key.as_deref(),
+                    snapshot.next_turn_key.as_deref(),
+                ),
+                off_hours_until: snapshot.roster_off_hours_until,
+            };
+            if !previous.is_same(&new) {
+                store_roster(pool, schedule_id, &new).await?;
+            }
+        }
+    }
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicySchedule"
+           SET "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(schedule_id)
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
 /// Somebody else is on call in `schedule_id`, whose new roster is saved: the Slack user groups
 /// and Microsoft Teams tags that follow the schedule take them (Node's
 /// `requestSyncForSchedules`). With the server's engine they are looked at now, in the

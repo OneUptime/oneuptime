@@ -4,8 +4,8 @@ use super::escalation_rule_entries::{
     self as rule_entries, RuleChange, RuleTarget, RuleTargetKind,
 };
 use super::{
-    columns, find_rows, id_of, is_set, is_uuid, moment_of, object, project_of, refuse, table,
-    whole_number, IncidentsHookDeps, LIMIT_PER_PROJECT,
+    columns, find_rows, id_of, invalidate_on_duty_policies_projects, is_set, is_uuid, moment_of,
+    object, project_of, refuse, table, whole_number, IncidentsHookDeps, LIMIT_PER_PROJECT,
 };
 use crate::live_notifications::{
     normalize_external_calendar_link, HOLIDAYS_PER_CALENDAR, HOLIDAY_MAX_LENGTH_IN_DAYS,
@@ -14,7 +14,11 @@ use crate::paging_feed::effects::refresh_run_message;
 use crate::paging_feed::run_text::is_run_status_feed_news;
 use crate::paging_feed::runs::tell_run;
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
+use crate::pg::PgOnCallStore;
 use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
+use crate::policy_runs::schedule_roster::{
+    refresh_schedule_roster_and_bump_shift_config, ScheduleChangeTellerRelay,
+};
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use crate::schedule_math::{move_moment_to_timezone, move_restriction_times_json_to_timezone};
 use async_trait::async_trait;
@@ -80,6 +84,8 @@ pub(super) fn register(
         "OnCallDutyPolicyEscalationRule",
         Arc::new(EscalationRuleHooks {
             billing_enabled: deps.billing_enabled,
+            postgres: deps.postgres.clone(),
+            cache: deps.cache.clone(),
         }),
     )?;
     registry.register(
@@ -114,6 +120,11 @@ pub(super) fn register(
                 kind: target_kind,
                 postgres: deps.postgres.clone(),
                 feeds: deps.feeds(),
+                cache: deps.cache.clone(),
+                teller: deps.schedule_change_teller.clone(),
+                dashboard_url: deps.dashboard_url.clone(),
+                encryption_secret: deps.encryption_secret.clone(),
+                previous_encryption_secret: deps.previous_encryption_secret.clone(),
             }),
         )?;
     }
@@ -1030,6 +1041,43 @@ const NEXT_IN_ROTATION_SCHEDULES_KEY: &str = "nextInRotationSchedules";
 /// unless the create names it.
 struct EscalationRuleHooks {
     billing_enabled: bool,
+    postgres: Option<PgPool>,
+    cache: Option<Arc<dyn CacheBackend>>,
+}
+
+/// Carried from `EscalationRuleHooks::on_before_delete` to `on_delete_success` so
+/// `OnDutyPoliciesCache` is invalidated for every affected project.
+#[derive(Debug, Clone)]
+struct DeletedEscalationRulesCarryForward {
+    project_ids: Vec<String>,
+}
+
+/// Records `order` on active runs currently positioned on `rule_id` before the rule is deleted
+/// (`OnCallDutyPolicyExecutionLogService.recordPlaceOfRunsOnRule`, issue `#9036`, `A4-T2-08`).
+async fn record_place_of_runs_on_rule(pool: &PgPool, rule_id: Uuid, order: i64) {
+    let Ok(order_i32) = i32::try_from(order) else {
+        return;
+    };
+    if let Err(err) = sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "lastExecutedEscalationRuleOrder" = $2,
+               "updatedAt" = NOW()
+           WHERE "lastExecutedEscalationRuleId" = $1
+             AND "status" IN ('Executing', 'Started', 'Scheduled')
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(rule_id)
+    .bind(order_i32)
+    .execute(pool)
+    .await
+    {
+        error!(
+            rule_id = %rule_id,
+            order = order_i32,
+            error = %err,
+            "Failed recording place of active runs on escalation rule before delete"
+        );
+    }
 }
 
 /// An id a create's `miscDataProps` hold: text, or an id on the wire (`readMiscDataId`).
@@ -1302,6 +1350,105 @@ impl ModelHooks for EscalationRuleHooks {
         }
 
         Ok(created)
+    }
+
+    /// Before deleting an escalation rule (`OnCallDutyPolicyEscalationRuleService.onBeforeDelete`,
+    /// `A4-T2-08`): enforces single-ID delete for non-root callers, pins the delete to the matched
+    /// rows, records the rule's order on active runs (`recordPlaceOfRunsOnRule`), and soft-deletes
+    /// child User/Team/Schedule rows through `PgService` so their hooks close time logs, refresh
+    /// schedule rosters, and record policy feed entries.
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if !delete_by.props.is_root && !delete_by.query.contains_key("_id") {
+            return refuse("Name the escalation rule to delete by its ID.");
+        }
+
+        let select = columns(&["_id", "order", "onCallDutyPolicyId", "projectId"]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+
+        if !delete_by.props.is_root {
+            if rows.len() > 1 {
+                return refuse("Delete one escalation rule at a time.");
+            }
+            if rows.is_empty() {
+                return refuse(
+                    "This escalation rule no longer exists. Reload the page to see the current rules.",
+                );
+            }
+        }
+
+        let mut root_props = InteractionProps::root();
+        root_props.user_id = delete_by.props.user_id.clone();
+
+        let mut project_ids = Vec::new();
+        for row in &rows {
+            let rule_id_str = id_of(row, "_id");
+            let project_id_str = id_of(row, "projectId");
+            if !project_id_str.is_empty() && !project_ids.contains(&project_id_str) {
+                project_ids.push(project_id_str.clone());
+            }
+            if let (Some(pool), Ok(rule_uuid), Some(order)) = (
+                self.postgres.as_ref(),
+                Uuid::parse_str(&rule_id_str),
+                whole_number(row.get("order")),
+            ) {
+                record_place_of_runs_on_rule(pool, rule_uuid, order).await;
+            }
+            if !rule_id_str.is_empty() && !project_id_str.is_empty() {
+                let child_query = object([
+                    ("onCallDutyPolicyEscalationRuleId", json!(&rule_id_str)),
+                    ("projectId", json!(&project_id_str)),
+                ]);
+                for child_table in [
+                    "OnCallDutyPolicyEscalationRuleSchedule",
+                    "OnCallDutyPolicyEscalationRuleUser",
+                    "OnCallDutyPolicyEscalationRuleTeam",
+                ] {
+                    let tbl = table(child_table)?;
+                    ctx.service
+                        .delete_by(
+                            tbl,
+                            child_query.clone(),
+                            0,
+                            LIMIT_PER_PROJECT,
+                            &root_props,
+                        )
+                        .await?;
+                }
+            }
+        }
+
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(DeletedEscalationRulesCarryForward { project_ids }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
+        let mut projects = on_delete
+            .carry_forward
+            .take::<DeletedEscalationRulesCarryForward>()
+            .map(|c| c.project_ids)
+            .unwrap_or_default();
+        if let Some(tenant) = on_delete.delete_by.props.tenant_id.as_deref() {
+            projects.push(tenant.to_string());
+        }
+        invalidate_on_duty_policies_projects(self.cache.as_ref(), &projects).await;
+        Ok(())
     }
 }
 
