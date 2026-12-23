@@ -163,6 +163,20 @@ jobs:
           min-free-gb: "110"
           aggressive: "true"
 
+      # The cleanup above also removes the runner's own swap file, and two of
+      # the largest crates (`ou-app`'s tests and `oneuptime`) compiling side by
+      # side, instrumented, can need more than the runner's 16 GB of memory:
+      # the runner then dies with exit 143 and no word why (runs 51275327258
+      # and 51303859815). The disk has the room: the run of 2026-12-22 ended
+      # with 92 GB free.
+      - name: Add swap for the instrumented build
+        run: |
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          free -h
+
       # The datastores every install runs (docker-compose.base.yml): PostgreSQL
       # 15, and ClickHouse with its one-node "oneuptime" cluster and embedded
       # Keeper, which the tables are created ON CLUSTER in. Started here, not
