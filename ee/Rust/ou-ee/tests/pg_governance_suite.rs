@@ -3953,3 +3953,149 @@ async fn the_white_label_is_asked_of_the_license_held() -> TestResult {
     assert!(!plain.is_white_label_allowed_cached(false, now));
     Ok(())
 }
+
+/// A project with its audit logs on or off, and one that keeps none of what OneUptime does itself.
+async fn insert_audited_project(
+    pool: &PgPool,
+    plan: &str,
+    enabled: bool,
+) -> Result<Uuid, sqlx::Error> {
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "planName", "enableAuditLogs", "storeSystemEventsInAuditLogs")
+           VALUES ($1, 1, 'Renamed', $2, $3, $4, false)"#,
+    )
+    .bind(project_id)
+    .bind(project_id.to_string())
+    .bind(plan)
+    .bind(enabled)
+    .execute(pool)
+    .await?;
+    Ok(project_id)
+}
+
+/// `actor_type`'s change of the project's `field` from `before` to `after`.
+fn project_update(
+    project_id: Uuid,
+    actor_type: &str,
+    field: &str,
+    (before, after): (Value, Value),
+) -> AuditUpdate {
+    AuditUpdate {
+        event: AuditEvent {
+            table_name: "Project".to_string(),
+            operation: "update".to_string(),
+            record_id: project_id.to_string(),
+            tenant_id: Some(project_id.to_string()),
+            user_id: None,
+            actor_type: actor_type.to_string(),
+            actor_id: None,
+            api_key_name: None,
+            mcp_client_name: None,
+            workflow_name: None,
+            workflow_run_as_audit: None,
+        },
+        before: Map::from_iter([(field.to_string(), before)]),
+        after: Map::from_iter([(field.to_string(), after)]),
+        include_columns: Vec::new(),
+    }
+}
+
+/// Who turned a project's audit logs on or off is recorded (#16870): off, although they are off
+/// by then, and on, although this server still remembers them off. Only where the project has
+/// audit logs at all, though - on the Enterprise plan, or with a license for them - and what
+/// OneUptime did itself only where the project keeps that. No other change of a project whose
+/// audit logs are off is.
+#[tokio::test]
+async fn an_audit_log_switch_is_recorded_where_the_project_has_audit_logs() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let recorder = |license: Arc<LicenseProvider>, is_billing_enabled| {
+        PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, is_billing_enabled)
+    };
+    let switched = |project_id, actor_type, on: bool| {
+        let values = (json!(!on), json!(on));
+        project_update(project_id, actor_type, "enableAuditLogs", values)
+    };
+
+    // The Free plan has no audit logs, and neither has a server whose license lapsed.
+    let cloud = recorder(make_license_provider(true, false)?, true);
+    let free = insert_audited_project(&pool, "Free", false).await?;
+    let unlicensed = recorder(make_license_provider(false, false)?, false);
+    let self_hosted = insert_audited_project(&pool, "Free", false).await?;
+    for on in [true, false] {
+        assert!(
+            !cloud
+                .record_update_event(&switched(free, "User", on), now)
+                .await?
+        );
+        let update = switched(self_hosted, "User", on);
+        assert!(!unlicensed.record_update_event(&update, now).await?);
+    }
+
+    // Off by now, and so remembered from here on.
+    let project_id = insert_audited_project(&pool, "Enterprise", false).await?;
+    let turned_off = switched(project_id, "User", false);
+    assert!(cloud.record_update_event(&turned_off, now).await?);
+    // OneUptime's own change is kept nowhere here, and a rename is no switch.
+    let by_oneuptime = switched(project_id, "System", false);
+    assert!(!cloud.record_update_event(&by_oneuptime, now).await?);
+    let renamed = project_update(project_id, "User", "name", (json!("Old"), json!("Renamed")));
+    assert!(!cloud.record_update_event(&renamed, now).await?);
+    assert!(!cloud.record_event(&renamed.event, now).await?);
+
+    // Turned on elsewhere: remembered off here for up to a minute.
+    sqlx::query(r#"UPDATE "Project" SET "enableAuditLogs" = true WHERE _id = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    assert!(!cloud.record_update_event(&renamed, now).await?);
+    let turned_on = switched(project_id, "User", true);
+    assert!(cloud.record_update_event(&turned_on, now).await?);
+
+    let recorded = format!(
+        "SELECT toString(projectId) AS project, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id"
+    );
+    let switch = |on: bool| {
+        json!([{ "field": "enableAuditLogs", "oldValue": !on, "newValue": on }]).to_string()
+    };
+    assert_eq!(
+        ch.query_json_rows::<Value>(&recorded).await?,
+        [false, true].map(|on| json!({ "project": project_id.to_string(), "changes": switch(on) }))
+    );
+    Ok(())
+}
+
+/// An update that comes without the values it replaced is recorded as made: which of the
+/// record's values are new nothing says, and none is passed off as new (#16870).
+#[tokio::test]
+async fn an_update_without_its_earlier_values_is_recorded_with_no_changes() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, true);
+    let project_id = insert_audited_project(&pool, "Enterprise", true).await?;
+    let renamed = project_update(project_id, "User", "name", (json!("Old"), json!("Renamed")));
+    recorder.emit_audit(renamed.event.clone()).await;
+    recorder.record_update(renamed).await;
+
+    let recorded =
+        format!("SELECT action, resourceName, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id");
+    let change = json!([{ "field": "name", "oldValue": "Old", "newValue": "Renamed" }]);
+    assert_eq!(
+        ch.query_json_rows::<Value>(&recorded).await?,
+        ["[]".to_string(), change.to_string()].map(
+            |changes| json!({ "action": "Update", "resourceName": "Renamed", "changes": changes })
+        )
+    );
+    Ok(())
+}

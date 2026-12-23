@@ -533,19 +533,51 @@ struct CachedAuditProjectSettings {
     cached_at: DateTime<Utc>,
 }
 
-/// ClickHouse `AuditLogV2` v3 Workflow Run-As attribution columns (`WorkflowRunAsAuditColumns`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WorkflowRunAsAuditColumns {
-    /// Principal the workflow ran as (`Default`, `ProjectOwner`, `CustomRole`).
-    pub workflow_run_as: Option<String>,
-    /// Custom role display name when running as a custom role.
-    pub workflow_run_as_custom_role_name: Option<String>,
-    /// User ID of the person who granted the workflow's permissions, if a user granted them.
-    pub workflow_run_as_giver_user_id: Option<String>,
-    /// API key ID that granted the workflow's permissions, if an API key granted them.
-    pub workflow_run_as_giver_api_key_id: Option<String>,
-    /// Display name of the user or API key that granted the workflow's permissions.
-    pub workflow_run_as_giver_name: Option<String>,
+/// What an entry stores of what a workflow's step ran as, and with whose permissions
+/// (`WorkflowRunAsAuditColumns`, #9766), each in its own column.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WorkflowRunAsColumns<'a> {
+    run_as: Option<&'a str>,
+    custom_role_name: Option<&'a str>,
+    giver_user_id: Option<&'a str>,
+    giver_api_key_id: Option<&'a str>,
+    giver_name: Option<&'a str>,
+}
+
+impl<'a> WorkflowRunAsColumns<'a> {
+    /// Only what `event` says (`getWorkflowRunAsAuditColumns`): nothing for one no workflow
+    /// made, or whose Run As is none there is. A role's name only beside a custom role, a giver
+    /// only beside Project Owner or a role, and an API key in place of a person, whose
+    /// permissions the run did not ask for then.
+    fn of(event: &'a AuditEvent) -> Self {
+        let ran_as = event.workflow_run_as_audit.as_ref();
+        let Some(ran_as) = ran_as.filter(|_| event.actor_type == "Workflow") else {
+            return Self::default();
+        };
+        let said = |value: &'a Option<String>| {
+            let value = value.as_deref().map(str::trim);
+            value.filter(|value| !value.is_empty())
+        };
+        match ran_as.run_as.as_str() {
+            "" | "Default" => Self {
+                run_as: Some("Default"),
+                ..Self::default()
+            },
+            run_as @ ("ProjectOwner" | "CustomRole") => {
+                let giver_api_key_id = said(&ran_as.given_by_api_key_id);
+                Self {
+                    run_as: Some(run_as),
+                    custom_role_name: said(&ran_as.custom_role_name)
+                        .filter(|_| run_as == "CustomRole"),
+                    giver_user_id: said(&ran_as.given_by_user_id)
+                        .filter(|_| giver_api_key_id.is_none()),
+                    giver_api_key_id,
+                    giver_name: said(&ran_as.given_by_name),
+                }
+            }
+            _ => Self::default(),
+        }
+    }
 }
 
 /// ClickHouse/PostgreSQL-backed Enterprise audit log recorder (`ee/Server/AuditLog/AuditLogRecorder.ts`).
@@ -740,20 +772,7 @@ impl PgAuditLogRecorder {
         before: Option<&Map<String, Value>>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
-        self.record_event_with_changes(event, before, None, None, now)
-            .await
-    }
-
-    /// Like [`Self::record_event_with_before`], also populating the five ClickHouse `AuditLogV2`
-    /// v3 `workflowRunAs*` columns when `event.actor_type == "Workflow"`.
-    pub async fn record_event_with_workflow_run_as(
-        &self,
-        event: &AuditEvent,
-        before: Option<&Map<String, Value>>,
-        workflow_run_as: Option<&WorkflowRunAsAuditColumns>,
-        now: DateTime<Utc>,
-    ) -> Result<bool, String> {
-        self.record_event_with_changes(event, before, None, workflow_run_as, now)
+        self.record_event_with_changes(event, before, None, now)
             .await
     }
 
@@ -779,24 +798,18 @@ impl PgAuditLogRecorder {
         if changes.is_empty() {
             return Ok(false);
         }
-        self.record_event_with_changes(
-            &update.event,
-            Some(&update.before),
-            Some(changes),
-            None,
-            now,
-        )
-        .await
+        self.record_event_with_changes(&update.event, Some(&update.before), Some(changes), now)
+            .await
     }
 
     /// Records `event`, its changes the ones given, else those between `before` and the record as
-    /// it is now.
+    /// it is now. An update that comes without its earlier values is recorded as made, with no
+    /// changes: which of the record's values are new, nothing says.
     async fn record_event_with_changes(
         &self,
         event: &AuditEvent,
         before: Option<&Map<String, Value>>,
         given_changes: Option<Vec<Value>>,
-        workflow_run_as: Option<&WorkflowRunAsAuditColumns>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
         if is_audit_table_exempt(&event.table_name) {
@@ -825,9 +838,11 @@ impl PgAuditLogRecorder {
         else {
             return Ok(false);
         };
-        let changes = given_changes.unwrap_or_else(|| {
-            build_redacted_audit_changes(action, table, before, current_row.as_ref())
-        });
+        let changes = match given_changes {
+            Some(changes) => changes,
+            None if action == "Update" && before.is_none() => Vec::new(),
+            None => build_redacted_audit_changes(action, table, before, current_row.as_ref()),
+        };
         // Skip empty no-op updates when a `before` snapshot was provided.
         if action == "Update" && before.is_some() && changes.is_empty() {
             return Ok(false);
@@ -856,9 +871,7 @@ impl PgAuditLogRecorder {
             );
         let changes_json = Value::Array(changes).to_string();
         let retention = now + ChronoDuration::days(effective_settings.retention_days);
-        let ran_as = (event.actor_type == "Workflow")
-            .then_some(workflow_run_as)
-            .flatten();
+        let ran_as = WorkflowRunAsColumns::of(event);
         let row = serde_json::json!({
             "_id": Uuid::now_v7().to_string(),
             "projectId": project_id.to_string(),
@@ -878,11 +891,11 @@ impl PgAuditLogRecorder {
             "mcpClientName": event.mcp_client_name,
             "workflowId": (event.actor_type == "Workflow").then_some(event.actor_id.as_deref()).flatten(),
             "workflowName": event.workflow_name,
-            "workflowRunAs": ran_as.and_then(|w| w.workflow_run_as.as_deref()),
-            "workflowRunAsCustomRoleName": ran_as.and_then(|w| w.workflow_run_as_custom_role_name.as_deref()),
-            "workflowRunAsGiverUserId": ran_as.and_then(|w| w.workflow_run_as_giver_user_id.as_deref()),
-            "workflowRunAsGiverApiKeyId": ran_as.and_then(|w| w.workflow_run_as_giver_api_key_id.as_deref()),
-            "workflowRunAsGiverName": ran_as.and_then(|w| w.workflow_run_as_giver_name.as_deref()),
+            "workflowRunAs": ran_as.run_as,
+            "workflowRunAsCustomRoleName": ran_as.custom_role_name,
+            "workflowRunAsGiverUserId": ran_as.giver_user_id,
+            "workflowRunAsGiverApiKeyId": ran_as.giver_api_key_id,
+            "workflowRunAsGiverName": ran_as.giver_name,
             "changes": changes_json,
             "createdAt": format_ch_datetime(now),
             "retentionDate": format_ch_datetime(retention),
@@ -1268,10 +1281,10 @@ fn resolve_event_project_id(
     None
 }
 
-/// Adjusts `settings` so an `Update` on `"Project"` that toggles `"enableAuditLogs"`
-/// (turning it on despite a stale `false` cache, or turning it off as the last entry)
-/// passes `enable_audit_logs` while still enforcing plan, license, and system-event checks
-/// (`AuditLogRecorder.withAuditSwitchRecorded`).
+/// The settings an entry is held to. The change that switches a project's audit logs on or off
+/// is recorded as if they were on (`AuditLogRecorder.withAuditSwitchRecorded`): switched off,
+/// they are off by now, and switched on, this server may still remember them off. Its plan or
+/// license, and whether it stores what OneUptime does itself, are asked of it all the same.
 fn with_audit_switch_recorded(
     mut settings: CachedAuditProjectSettings,
     action: &str,
@@ -1409,6 +1422,7 @@ pub(super) fn verify_internal_cluster_key(secret: &str, headers: &HeaderMap) -> 
 mod governance_unit_tests {
     use super::*;
     use ou_auth::session_length::SessionLengthRule;
+    use ou_db_pg::WorkflowRunAsAudit;
     use serde_json::json;
 
     #[test]
@@ -1564,6 +1578,7 @@ mod governance_unit_tests {
             api_key_name: None,
             mcp_client_name: None,
             workflow_name: None,
+            workflow_run_as_audit: None,
         };
         let row_map: Map<String, Value> =
             serde_json::from_value(json!({"projectId": pid.to_string()})).unwrap_or_default();
@@ -1647,6 +1662,86 @@ mod governance_unit_tests {
             Some(&tl_empty),
         );
         assert_eq!(rid_empty, "tl-2");
+    }
+
+    /// `getWorkflowRunAsAuditColumns`: what an entry says a workflow ran as, and with whose
+    /// permissions, is only what goes together (#16865).
+    #[test]
+    fn an_entry_says_what_its_workflow_ran_as_and_who_gave_it() {
+        let said = |value: &str| Some(value.to_string());
+        // Everything named, as no run names it: which of it is kept is what is asked.
+        let ran_as = |run_as: &str| AuditEvent {
+            table_name: "Monitor".to_string(),
+            operation: "update".to_string(),
+            record_id: Uuid::nil().to_string(),
+            tenant_id: None,
+            user_id: None,
+            actor_type: "Workflow".to_string(),
+            actor_id: said("workflow-1"),
+            api_key_name: None,
+            mcp_client_name: None,
+            workflow_name: None,
+            workflow_run_as_audit: Some(WorkflowRunAsAudit {
+                run_as: run_as.to_string(),
+                custom_role_name: said(" Deployer "),
+                given_by_user_id: said("user-1"),
+                given_by_api_key_id: said("key-1"),
+                given_by_name: said(" Alice "),
+            }),
+        };
+        let given = WorkflowRunAsColumns {
+            run_as: Some("ProjectOwner"),
+            giver_api_key_id: Some("key-1"),
+            giver_name: Some("Alice"),
+            ..WorkflowRunAsColumns::default()
+        };
+        assert_eq!(WorkflowRunAsColumns::of(&ran_as("ProjectOwner")), given);
+        assert_eq!(
+            WorkflowRunAsColumns::of(&ran_as("CustomRole")),
+            WorkflowRunAsColumns {
+                run_as: Some("CustomRole"),
+                custom_role_name: Some("Deployer"),
+                ..given
+            }
+        );
+        // The default permissions are nobody's to give, and a workflow with no Run As has them.
+        for default in ["Default", ""] {
+            assert_eq!(
+                WorkflowRunAsColumns::of(&ran_as(default)),
+                WorkflowRunAsColumns {
+                    run_as: Some("Default"),
+                    ..WorkflowRunAsColumns::default()
+                }
+            );
+        }
+
+        let mut by_a_person = ran_as("ProjectOwner");
+        by_a_person.workflow_run_as_audit = Some(WorkflowRunAsAudit {
+            run_as: "ProjectOwner".to_string(),
+            custom_role_name: None,
+            given_by_user_id: said("user-1"),
+            given_by_api_key_id: said(""),
+            given_by_name: said("  "),
+        });
+        assert_eq!(
+            WorkflowRunAsColumns::of(&by_a_person),
+            WorkflowRunAsColumns {
+                run_as: Some("ProjectOwner"),
+                giver_user_id: Some("user-1"),
+                ..WorkflowRunAsColumns::default()
+            }
+        );
+
+        // No such Run As, no word of it, and no workflow.
+        let nothing = WorkflowRunAsColumns::default();
+        assert_eq!(WorkflowRunAsColumns::of(&ran_as("Root")), nothing);
+        by_a_person.workflow_run_as_audit = None;
+        assert_eq!(WorkflowRunAsColumns::of(&by_a_person), nothing);
+        let not_a_workflows = AuditEvent {
+            actor_type: "User".to_string(),
+            ..ran_as("ProjectOwner")
+        };
+        assert_eq!(WorkflowRunAsColumns::of(&not_a_workflows), nothing);
     }
 
     #[test]

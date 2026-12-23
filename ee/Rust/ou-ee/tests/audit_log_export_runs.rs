@@ -17,7 +17,7 @@ use fred::prelude::ClientLike;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
-use ou_db_pg::AuditEvent;
+use ou_db_pg::{AuditEvent, WorkflowRunAsAudit};
 use ou_ee::license::{
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
 };
@@ -25,8 +25,8 @@ use ou_ee::pg_billing::BillingMailer;
 use ou_ee::pg_governance::{
     audit_export_batch, audit_export_destination, audit_export_failure_notice,
     build_audit_export_failure_email, AuditExportFailureFacts, AuditExportFailureNotice,
-    AuditLogExportRunOptions, PgAuditLogRecorder, PgGovernanceStore, WorkflowRunAsAuditColumns,
-    AUDIT_LOG_CH_TABLE, AUDIT_LOG_EXPORT_LOCK_NAMESPACE, AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE,
+    AuditLogExportRunOptions, PgAuditLogRecorder, PgGovernanceStore, AUDIT_LOG_CH_TABLE,
+    AUDIT_LOG_EXPORT_LOCK_NAMESPACE, AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE,
 };
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
@@ -1189,11 +1189,11 @@ async fn a4_t5_10_per_export_ssrf_private_network_policy() -> TestResult {
     Ok(())
 }
 
-/// A5-T5-06 (#16865): `PgAuditLogRecorder::record_event_with_workflow_run_as` writes all five
-/// `workflowRunAs*` columns to ClickHouse `AuditLogV2`, and `read_audit_entries_for_export`
-/// selects them so schema v3 Audit Log Exports deliver exact non-null workflow run-as metadata.
+/// What a workflow ran as when it changed a record, and with whose permissions, is in the change's
+/// audit log entry, and an export of version 3 delivers it (#16865). The entry of anybody else's
+/// change says nothing of it.
 #[tokio::test]
-async fn a5_t5_06_workflow_run_as_columns_written_to_clickhouse_and_exported_in_v3() -> TestResult {
+async fn what_a_workflow_ran_as_is_recorded_and_exported() -> TestResult {
     let Some((_pg, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1214,7 +1214,6 @@ async fn a5_t5_06_workflow_run_as_columns_written_to_clickhouse_and_exported_in_
 
     let wf_id = Uuid::new_v4();
     let giver_user_id = Uuid::new_v4();
-    let giver_api_key_id = Uuid::new_v4();
     let workflow_event = AuditEvent {
         table_name: "Monitor".to_string(),
         operation: "create".to_string(),
@@ -1226,21 +1225,16 @@ async fn a5_t5_06_workflow_run_as_columns_written_to_clickhouse_and_exported_in_
         api_key_name: None,
         mcp_client_name: None,
         workflow_name: Some("Auto Remediate".to_string()),
+        workflow_run_as_audit: Some(WorkflowRunAsAudit {
+            run_as: "CustomRole".to_string(),
+            custom_role_name: Some("Deploy Bot".to_string()),
+            given_by_user_id: Some(giver_user_id.to_string()),
+            given_by_api_key_id: None,
+            given_by_name: Some("Alice Admin".to_string()),
+        }),
     };
-    let run_as = WorkflowRunAsAuditColumns {
-        workflow_run_as: Some("CustomRole".to_string()),
-        workflow_run_as_custom_role_name: Some("Deploy Bot".to_string()),
-        workflow_run_as_giver_user_id: Some(giver_user_id.to_string()),
-        workflow_run_as_giver_api_key_id: Some(giver_api_key_id.to_string()),
-        workflow_run_as_giver_name: Some("Alice Admin".to_string()),
-    };
-    assert!(
-        recorder
-            .record_event_with_workflow_run_as(&workflow_event, None, Some(&run_as), settled)
-            .await?
-    );
+    assert!(recorder.record_event(&workflow_event, settled).await?);
 
-    // Non-Workflow actor must ignore workflow_run_as (emitting null in v3 export).
     let user_event = AuditEvent {
         actor_type: "User".to_string(),
         actor_id: None,
@@ -1248,16 +1242,8 @@ async fn a5_t5_06_workflow_run_as_columns_written_to_clickhouse_and_exported_in_
         record_id: Uuid::new_v4().to_string(),
         ..workflow_event.clone()
     };
-    assert!(
-        recorder
-            .record_event_with_workflow_run_as(
-                &user_event,
-                None,
-                Some(&run_as),
-                settled + ChronoDuration::seconds(1)
-            )
-            .await?
-    );
+    let a_second_later = settled + ChronoDuration::seconds(1);
+    assert!(recorder.record_event(&user_event, a_second_later).await?);
 
     // Capture raw JSON bodies delivered to a local v3 webhook export destination.
     let captured: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -1333,10 +1319,7 @@ async fn a5_t5_06_workflow_run_as_columns_written_to_clickhouse_and_exported_in_
         wf_rec["workflowRunAsGiverUserId"],
         giver_user_id.to_string()
     );
-    assert_eq!(
-        wf_rec["workflowRunAsGiverApiKeyId"],
-        giver_api_key_id.to_string()
-    );
+    assert_eq!(wf_rec["workflowRunAsGiverApiKeyId"], Value::Null);
     assert_eq!(wf_rec["workflowRunAsGiverName"], "Alice Admin");
 
     let user_rec = records
