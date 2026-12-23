@@ -157,6 +157,11 @@ pub const SCIM_PUSH_GROUPS_CREATE_TEAM_MESSAGE: &str =
 pub const SCIM_PUSH_GROUPS_DELETE_TEAM_MESSAGE: &str =
     "Cannot delete teams while SCIM Push Groups is enabled for this project. Disable Push Groups to manage teams from OneUptime.";
 
+/// Refusal when inviting/creating team members while SCIM Push Groups manages the project
+/// (`TeamMemberService.SCIM_PUSH_GROUPS_INVITE_MESSAGE`).
+pub const SCIM_PUSH_GROUPS_INVITE_MESSAGE: &str =
+    "Cannot invite team members while SCIM Push Groups is enabled for this project. Disable Push Groups to manage members from OneUptime.";
+
 /// Refusal when deleting team members while SCIM Push Groups manages the project.
 pub const SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE: &str =
     "Cannot delete team members while SCIM Push Groups is enabled for this project. Disable Push Groups to manage members from OneUptime.";

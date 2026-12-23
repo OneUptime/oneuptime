@@ -565,7 +565,7 @@ impl ModelHooks for MonitorLifecycleHooks {
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let touches_steps = update_by.data.contains_key("monitorSteps");
         let sets_disabled = update_by
@@ -589,22 +589,10 @@ impl ModelHooks for MonitorLifecycleHooks {
         ] {
             select.insert(col.to_string(), Value::Bool(true));
         }
-        let mut root_no_hooks = InteractionProps::root();
-        root_no_hooks.ignore_hooks = true;
         let rows = ctx
             .service
-            .find_by(
-                ctx.table,
-                update_by.query.clone(),
-                Some(&select),
-                None,
-                0,
-                1_000,
-                &root_no_hooks,
-                false,
-            )
-            .await?
-            .rows;
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
 
         let mut before = Vec::with_capacity(rows.len());
         for row in rows {
@@ -667,6 +655,9 @@ impl ModelHooks for MonitorLifecycleHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
         let Some(carry) = on_update.carry_forward.take::<MonitorLifecycleCarry>() else {
             return Ok(());
         };
@@ -676,7 +667,7 @@ impl ModelHooks for MonitorLifecycleHooks {
         let updated_set: HashSet<Uuid> = updated_ids.iter().copied().collect();
 
         for snap in carry.before {
-            if !updated_set.is_empty() && !updated_set.contains(&snap.id) {
+            if !updated_set.contains(&snap.id) {
                 continue;
             }
             let newly_archived = carry.sets_archived == Some(true) && !snap.is_archived;

@@ -133,7 +133,7 @@ pub(crate) fn build_hook_mail_service(
 }
 
 pub(super) struct TeamMemberUpdateCarry {
-    pub(super) pairs: Vec<(String, String)>,
+    pub(super) rows: Vec<(String, String, String)>, // (row_id, project_id, user_id)
     pub(super) became_accepted: bool,
 }
 
@@ -324,6 +324,18 @@ impl ModelHooks for TeamMemberHooks {
                     .get("team")
                     .and_then(ou_db_pg::relation_id::read)
             });
+
+        // Node's `TeamMemberService.onBeforeCreate`: reject non-root invites when SCIM Push Groups
+        // manages team membership for the project.
+        if !create_by.props.is_root {
+            if let Some(ref project) = project_id {
+                if is_scim_push_groups_enabled(&ctx, project).await? {
+                    return Err(DbError::BadData(
+                        SCIM_PUSH_GROUPS_INVITE_MESSAGE.to_string(),
+                    ));
+                }
+            }
+        }
 
         // Node's `TeamMemberService.onBeforeCreate`, before anything is read or written for the
         // invitation: the membership is the request's project's, of a team of it, and the
@@ -590,6 +602,9 @@ impl ModelHooks for TeamMemberHooks {
         }
 
         if let (Some(ref project_id), Some(ref user_id)) = (&project_id, &user_id) {
+            if is_accepted {
+                accept_pending_invitations_in_project(&ctx, project_id, user_id).await;
+            }
             if let Err(err) = self
                 .permissions
                 .refresh_permissions_in_project(user_id, project_id)
@@ -614,6 +629,7 @@ impl ModelHooks for TeamMemberHooks {
                         "failed to seed default notification settings for accepted team member"
                     );
                 }
+                open_on_call_time_logs_of_member(&ctx, project_id, user_id).await;
             }
         }
 
@@ -822,39 +838,27 @@ impl ModelHooks for TeamMemberHooks {
             select.insert("_id".to_string(), Value::Bool(true));
             select.insert("projectId".to_string(), Value::Bool(true));
             select.insert("userId".to_string(), Value::Bool(true));
-            if let Ok(found) = ctx
+            let matched = ctx
                 .service
-                .find_by(
-                    ctx.table,
-                    update_by.query.clone(),
-                    Some(&select),
-                    None,
-                    0,
-                    1_000,
-                    &InteractionProps::root(),
-                    false,
-                )
-                .await
-            {
-                let pairs: Vec<(String, String)> = found
-                    .rows
-                    .iter()
-                    .filter_map(|row| {
-                        let project_id =
-                            row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
-                        let user_id = row.get("userId").and_then(ou_db_pg::relation_id::read)?;
-                        Some((project_id, user_id))
-                    })
-                    .collect();
-                if !pairs.is_empty() {
-                    return Ok(OnUpdate::with_carry_forward(
-                        update_by,
-                        CarryForward::new(TeamMemberUpdateCarry {
-                            pairs,
-                            became_accepted,
-                        }),
-                    ));
-                }
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            let rows: Vec<(String, String, String)> = matched
+                .iter()
+                .filter_map(|row| {
+                    let row_id = row.get("_id").and_then(ou_db_pg::relation_id::read)?;
+                    let project_id = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
+                    let user_id = row.get("userId").and_then(ou_db_pg::relation_id::read)?;
+                    Some((row_id, project_id, user_id))
+                })
+                .collect();
+            if !rows.is_empty() {
+                return Ok(OnUpdate::with_carry_forward(
+                    update_by,
+                    CarryForward::new(TeamMemberUpdateCarry {
+                        rows,
+                        became_accepted,
+                    }),
+                ));
             }
         }
         Ok(OnUpdate::new(update_by))
@@ -864,46 +868,61 @@ impl ModelHooks for TeamMemberHooks {
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(carry) = on_update.carry_forward.take::<TeamMemberUpdateCarry>() {
-            let mut seen: HashSet<(String, String)> = HashSet::new();
-            for (project_id, user_id) in carry.pairs {
-                let key = (
-                    project_id.to_ascii_lowercase(),
-                    user_id.to_ascii_lowercase(),
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(carry) = on_update.carry_forward.take::<TeamMemberUpdateCarry>() else {
+            return Ok(());
+        };
+        let updated_set: HashSet<String> = updated_ids
+            .iter()
+            .map(|id| id.to_string().to_ascii_lowercase())
+            .collect();
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        for (row_id, project_id, user_id) in carry.rows {
+            if !updated_set.contains(&row_id.to_ascii_lowercase()) {
+                continue;
+            }
+            let key = (
+                project_id.to_ascii_lowercase(),
+                user_id.to_ascii_lowercase(),
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+            if carry.became_accepted {
+                accept_pending_invitations_in_project(&ctx, &project_id, &user_id).await;
+            }
+            if let Err(err) = self
+                .permissions
+                .refresh_permissions_in_project(&user_id, &project_id)
+                .await
+            {
+                warn!(
+                    project_id = %project_id,
+                    user_id = %user_id,
+                    error = %err,
+                    "failed to refresh permissions after TeamMember update"
                 );
-                if !seen.insert(key) {
-                    continue;
-                }
-                if let Err(err) = self
-                    .permissions
-                    .refresh_permissions_in_project(&user_id, &project_id)
-                    .await
+            }
+            if carry.became_accepted {
+                if let Err(err) = seed_default_notification_settings_via_service(
+                    ctx.service,
+                    &project_id,
+                    &user_id,
+                )
+                .await
                 {
                     warn!(
                         project_id = %project_id,
                         user_id = %user_id,
                         error = %err,
-                        "failed to refresh permissions after TeamMember update"
+                        "failed to seed default notification settings on invitation acceptance"
                     );
                 }
-                if carry.became_accepted {
-                    if let Err(err) = seed_default_notification_settings_via_service(
-                        ctx.service,
-                        &project_id,
-                        &user_id,
-                    )
-                    .await
-                    {
-                        warn!(
-                            project_id = %project_id,
-                            user_id = %user_id,
-                            error = %err,
-                            "failed to seed default notification settings on invitation acceptance"
-                        );
-                    }
-                }
+                open_on_call_time_logs_of_member(&ctx, &project_id, &user_id).await;
             }
         }
         Ok(())
@@ -1122,6 +1141,217 @@ pub(super) async fn check_acceptance_change(
         ));
     }
     Ok(())
+}
+
+/// Accepts every remaining pending `TeamMember` invitation for `(user_id, project_id)`
+/// (`TeamMemberService.acceptPendingInvitationsInProject`). Best effort: logs on error.
+async fn accept_pending_invitations_in_project(
+    ctx: &HookContext<'_>,
+    project_id: &str,
+    user_id: &str,
+) {
+    let mut query = Map::new();
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    query.insert("userId".to_string(), Value::String(user_id.to_string()));
+    query.insert("hasAcceptedInvitation".to_string(), Value::Bool(false));
+
+    let mut data = Map::new();
+    data.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
+    data.insert(
+        "invitationAcceptedAt".to_string(),
+        Value::String(Utc::now().to_rfc3339()),
+    );
+
+    let mut update_by = UpdateBy::new(query, data, InteractionProps::root_no_hooks());
+    update_by.limit = ou_wire::LIMIT_PER_PROJECT;
+    if let Err(err) = ctx.service.update_by(ctx.table, update_by).await {
+        warn!(
+            project_id = %project_id,
+            user_id = %user_id,
+            error = %err,
+            "failed to accept sibling pending TeamMember invitations in project"
+        );
+    }
+}
+
+/// Opens missing `OnCallDutyPolicyTimeLog` entries for every escalation rule that now pages
+/// `(project_id, user_id)` — by direct user, accepted team, or current roster schedule
+/// (`EscalationRuleReach.openTimeLogsOfMember`). Best effort: logs on error.
+async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &str, user_id: &str) {
+    let Some(pool) = ctx.service.primary_pool() else {
+        return;
+    };
+    let (Ok(pid), Ok(uid)) = (Uuid::parse_str(project_id), Uuid::parse_str(user_id)) else {
+        return;
+    };
+
+    // 1. Accepted team memberships in this project (must be a member of the project).
+    let accepted_teams: Vec<(Option<Uuid>,)> = match sqlx::query_as(
+        r#"SELECT "teamId"
+           FROM "TeamMember"
+           WHERE "projectId" = $1
+             AND "userId" = $2
+             AND "hasAcceptedInvitation" = true
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(pid)
+    .bind(uid)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            warn!(project_id = %project_id, user_id = %user_id, error = %err, "failed reading accepted memberships for on-call time logs");
+            return;
+        }
+    };
+    if accepted_teams.is_empty() {
+        return;
+    }
+    let team_ids: Vec<Uuid> = accepted_teams.into_iter().filter_map(|(t,)| t).collect();
+
+    // Collect (policy_id, rule_id, team_id, schedule_id) paths to ensure open.
+    let mut paths: Vec<(Uuid, Uuid, Option<Uuid>, Option<Uuid>)> = Vec::new();
+
+    // 2a. Direct user escalation rules.
+    if let Ok(user_rules) = sqlx::query_as::<_, (Uuid, Uuid)>(
+        r#"SELECT "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId"
+           FROM "OnCallDutyPolicyEscalationRuleUser"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(pid)
+    .bind(uid)
+    .fetch_all(pool)
+    .await
+    {
+        for (policy_id, rule_id) in user_rules {
+            paths.push((policy_id, rule_id, None, None));
+        }
+    }
+
+    // 2b. Team escalation rules for accepted teams.
+    if !team_ids.is_empty() {
+        if let Ok(team_rules) = sqlx::query_as::<_, (Uuid, Uuid, Uuid)>(
+            r#"SELECT "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "teamId"
+               FROM "OnCallDutyPolicyEscalationRuleTeam"
+               WHERE "projectId" = $1
+                 AND "teamId" = ANY($2::uuid[])
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(&team_ids)
+        .fetch_all(pool)
+        .await
+        {
+            for (policy_id, rule_id, team_id) in team_rules {
+                paths.push((policy_id, rule_id, Some(team_id), None));
+            }
+        }
+    }
+
+    // 2c. Schedule escalation rules where user is currently on roster (and !pageNextInRotation).
+    if let Ok(sched_rules) = sqlx::query_as::<_, (Uuid, Uuid, Uuid)>(
+        r#"SELECT r."onCallDutyPolicyId",
+                  r."onCallDutyPolicyEscalationRuleId",
+                  r."onCallDutyPolicyScheduleId"
+           FROM "OnCallDutyPolicyEscalationRuleSchedule" r
+           JOIN "OnCallDutyPolicySchedule" s
+             ON s."_id" = r."onCallDutyPolicyScheduleId"
+           WHERE r."projectId" = $1
+             AND s."projectId" = $1
+             AND s."currentUserIdOnRoster" = $2
+             AND COALESCE(r."pageNextInRotation", false) = false
+             AND r."deletedAt" IS NULL
+             AND s."deletedAt" IS NULL"#,
+    )
+    .bind(pid)
+    .bind(uid)
+    .fetch_all(pool)
+    .await
+    {
+        for (policy_id, rule_id, schedule_id) in sched_rules {
+            paths.push((policy_id, rule_id, None, Some(schedule_id)));
+        }
+    }
+
+    if paths.is_empty() {
+        return;
+    }
+
+    let starts_at = Utc::now();
+    let mut seen_paths: HashSet<(Uuid, Uuid, Option<Uuid>, Option<Uuid>)> = HashSet::new();
+    for path in paths {
+        if !seen_paths.insert(path) {
+            continue;
+        }
+        let (policy_id, rule_id, team_id, schedule_id) = path;
+        let already_open: Result<Option<(Uuid,)>, sqlx::Error> = sqlx::query_as(
+            r#"SELECT "_id"
+               FROM "OnCallDutyPolicyTimeLog"
+               WHERE "projectId" = $1
+                 AND "onCallDutyPolicyId" = $2
+                 AND "onCallDutyPolicyEscalationRuleId" = $3
+                 AND "userId" = $4
+                 AND "endsAt" IS NULL
+                 AND "teamId" IS NOT DISTINCT FROM $5
+                 AND "onCallDutyPolicyScheduleId" IS NOT DISTINCT FROM $6
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(pid)
+        .bind(policy_id)
+        .bind(rule_id)
+        .bind(uid)
+        .bind(team_id)
+        .bind(schedule_id)
+        .fetch_optional(pool)
+        .await;
+
+        match already_open {
+            Ok(Some(_)) => continue,
+            Ok(None) => {
+                if let Err(err) = sqlx::query(
+                    r#"INSERT INTO "OnCallDutyPolicyTimeLog"
+                       ("_id", "version", "projectId", "onCallDutyPolicyId",
+                        "onCallDutyPolicyEscalationRuleId", "userId", "teamId",
+                        "onCallDutyPolicyScheduleId", "startsAt", "createdByActorType",
+                        "createdAt", "updatedAt")
+                       VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'System', now(), now())"#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(pid)
+                .bind(policy_id)
+                .bind(rule_id)
+                .bind(uid)
+                .bind(team_id)
+                .bind(schedule_id)
+                .bind(starts_at)
+                .execute(pool)
+                .await
+                {
+                    warn!(
+                        project_id = %project_id,
+                        user_id = %user_id,
+                        policy_id = %policy_id,
+                        rule_id = %rule_id,
+                        error = %err,
+                        "failed to open OnCallDutyPolicyTimeLog on member join"
+                    );
+                }
+            }
+            Err(err) => {
+                warn!(
+                    project_id = %project_id,
+                    user_id = %user_id,
+                    error = %err,
+                    "failed checking existing OnCallDutyPolicyTimeLog on member join"
+                );
+            }
+        }
+    }
 }
 
 /// Returns true when `project_id` has an active `ProjectSCIM` row with `enablePushGroups = true`.
