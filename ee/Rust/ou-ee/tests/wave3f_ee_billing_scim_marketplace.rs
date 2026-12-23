@@ -2535,10 +2535,10 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         "GET /subscriptions",
         vec![list(
             json!([
-                { "id": "sub_iso1", "status": "past_due" },
-                { "id": "sub_iso2", "status": "past_due" },
+                { "id": "sub_iso1", "status": "unpaid" },
+                { "id": "sub_iso2", "status": "unpaid" },
                 { "id": "sub_iso3", "status": "active" },
-                { "id": "sub_iso4", "status": "past_due" }
+                { "id": "sub_iso4", "status": "unpaid" }
             ]),
             false,
         )],

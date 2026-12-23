@@ -7,11 +7,12 @@ use crate::billing::{
     BillingError, BillingProvider, BillingSettings, ChangePlanRequest, Invoice, PaymentMethod,
     StripeWebhookEvent, SubscriptionPlans, SubscriptionStatus,
 };
+use crate::plan_change_notices::log_subscriptions_pending_cancellation;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_billing::SubscriptionPlan;
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_cache::CacheBackend;
 use ou_db_ch::ClickHouseClient;
+use ou_domain_core::billing_projects::{NO_SUBSCRIPTION_MESSAGE, NO_USAGE_SUBSCRIPTION_MESSAGE};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -19,15 +20,16 @@ use std::fmt;
 use std::time::Duration;
 use uuid::Uuid;
 
+/// The project whose ended subscriptions are replaced, as its row says it, and what with.
 struct ReactivateSubscriptionRequest<'a> {
     project_id: Uuid,
-    subscription_id: &'a str,
+    subscription_id: Option<&'a str>,
     metered_subscription_id: Option<&'a str>,
-    plan: &'a SubscriptionPlan,
-    is_yearly: bool,
+    plan_id: Option<&'a str>,
     stored_seats: Option<i32>,
     trial_ends_at: Option<DateTime<Utc>>,
     provider: &'a dyn BillingProvider,
+    plans: &'a SubscriptionPlans,
     billing_settings: &'a BillingSettings,
     now: DateTime<Utc>,
 }
@@ -191,6 +193,23 @@ pub(super) fn billing_err_str(err: impl fmt::Display) -> String {
 
 pub(super) fn pg_billing_err(err: sqlx::Error) -> BillingError {
     BillingError::Api(err.to_string())
+}
+
+/// The status of a subscription just created, or nothing when it cannot be read
+/// (`findSubscriptionStatus`): that is no reason to lose the subscription itself.
+async fn find_subscription_status(
+    provider: &dyn BillingProvider,
+    subscription_id: &str,
+) -> Option<SubscriptionStatus> {
+    match provider.get_subscription_status(subscription_id).await {
+        Ok(status) => Some(status),
+        Err(err) => {
+            log_billing_error(&format!(
+                "Could not read the status of subscription {subscription_id}: {err}"
+            ));
+            None
+        }
+    }
 }
 
 pub(super) async fn release_optional_lock(semaphore: &Semaphore, held: Option<HeldLock>) {
@@ -968,33 +987,26 @@ impl PgBillingStore {
                     .read_served_projects(&[project_id])
                     .await
                     .unwrap_or_default();
-                if let (Some(sub_id), Some(pid)) = (
-                    plan_sub_id.as_deref().filter(|s| !s.is_empty()),
-                    plan_id.as_deref().filter(|s| !s.is_empty()),
-                ) {
-                    if let Some(plan) = plans.by_id(pid) {
-                        if let Err(err) = self
-                            .reactivate_project_subscription(ReactivateSubscriptionRequest {
-                                project_id,
-                                subscription_id: sub_id,
-                                metered_subscription_id: metered_sub_id
-                                    .as_deref()
-                                    .filter(|s| !s.is_empty()),
-                                plan,
-                                is_yearly: plans.is_yearly_plan(pid),
-                                stored_seats,
-                                trial_ends_at,
-                                provider,
-                                billing_settings,
-                                now,
-                            })
-                            .await
-                        {
-                            log_billing_error(&format!(
-                                "refreshSubscriptionStatus project={project_id}: reactiveSubscription failed ({err}); marking active because all invoices are paid"
-                            ));
-                        }
-                    }
+                if let Err(err) = self
+                    .reactivate_project_subscription(ReactivateSubscriptionRequest {
+                        project_id,
+                        subscription_id: plan_sub_id.as_deref().filter(|s| !s.is_empty()),
+                        metered_subscription_id: metered_sub_id
+                            .as_deref()
+                            .filter(|s| !s.is_empty()),
+                        plan_id: plan_id.as_deref().filter(|s| !s.is_empty()),
+                        stored_seats,
+                        trial_ends_at,
+                        provider,
+                        plans,
+                        billing_settings,
+                        now,
+                    })
+                    .await
+                {
+                    log_billing_error(&format!(
+                        "refreshSubscriptionStatus project={project_id}: reactiveSubscription failed ({err}); marking active because all invoices are paid"
+                    ));
                 }
                 sqlx::query(
                     r#"UPDATE "Project"
@@ -1018,85 +1030,98 @@ impl PgBillingStore {
         Ok(())
     }
 
-    /// Node's `ProjectService.reactiveSubscription` (`#14483` Finding 4): recreates finished
-    /// flat-fee/metered subscriptions via `change_plan_full`, reads live statuses of the new
-    /// subscriptions, and updates only the billing columns on `"Project"`.
+    /// Node's `ProjectService.reactiveSubscription`: replaces the project's ended subscriptions
+    /// with new ones on the same plan, for the same people, with what is left of its trial, and
+    /// has the project name them. Refuses, before the payment provider is asked for anything, a
+    /// project that does not say what it subscribed to.
     async fn reactivate_project_subscription(
         &self,
         req: ReactivateSubscriptionRequest<'_>,
-    ) -> Result<bool, BillingError> {
+    ) -> Result<(), BillingError> {
         let ReactivateSubscriptionRequest {
             project_id,
             subscription_id,
             metered_subscription_id,
-            plan,
-            is_yearly,
+            plan_id,
             stored_seats,
             trial_ends_at,
             provider,
+            plans,
             billing_settings,
             now,
         } = req;
-        let seats = match stored_seats.filter(|&s| s > 0) {
-            Some(s) => u64::try_from(s).unwrap_or(1),
-            None => {
-                let count: i64 = sqlx::query_scalar(
-                    r#"SELECT COUNT(DISTINCT "userId") FROM "TeamMember"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(project_id)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(pg_billing_err)?;
-                u64::try_from(count.max(1)).unwrap_or(1)
-            }
+        let refused = |message: &str| BillingError::BadData(message.to_string());
+        let subscription_id = subscription_id.ok_or_else(|| refused(NO_SUBSCRIPTION_MESSAGE))?;
+        let metered_subscription_id =
+            metered_subscription_id.ok_or_else(|| refused(NO_USAGE_SUBSCRIPTION_MESSAGE))?;
+        // No count yet, while the seats are on their way to the payment provider: the people the
+        // project has.
+        let seats = match stored_seats {
+            Some(seats) => i64::from(seats),
+            None => sqlx::query_scalar(
+                r#"SELECT COUNT(DISTINCT "userId") FROM "TeamMember"
+                   WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(pg_billing_err)?,
         };
+        let seats = u64::try_from(seats)
+            .ok()
+            .filter(|seats| *seats > 0)
+            .ok_or_else(|| {
+                refused("The project's subscription does not say how many seats it has.")
+            })?;
+        let plan_id = plan_id.ok_or_else(|| {
+            refused("The project's subscription does not say which plan it is on.")
+        })?;
+        let plan = plans
+            .by_id(plan_id)
+            .ok_or_else(|| refused("The project's plan is not one this server offers."))?;
+
         let metered_plans = build_initial_metered_plans(billing_settings);
-        let pid_str = project_id.to_string();
         let outcome = provider
             .change_plan_full(ChangePlanRequest {
-                project_id: &pid_str,
+                project_id: &project_id.to_string(),
                 subscription_id,
-                metered_subscription_id,
+                metered_subscription_id: Some(metered_subscription_id),
                 server_metered_plans: &metered_plans,
                 new_plan: plan,
                 quantity: seats,
-                is_yearly,
-                end_trial_at: trial_ends_at.filter(|dt| *dt > now),
+                is_yearly: plans.is_yearly_plan(plan_id),
+                end_trial_at: trial_ends_at.filter(|trial_ends_at| *trial_ends_at > now),
                 require_payment_method: true,
             })
             .await?;
-        let flat_status = provider
-            .get_subscription_status(&outcome.subscription_id)
-            .await?;
-        let metered_status = provider
-            .get_subscription_status(&outcome.metered_subscription_id)
-            .await?;
+        // The new subscriptions exist from here on: the project names them whatever else fails.
+        let status = find_subscription_status(provider, &outcome.subscription_id).await;
+        let metered_status =
+            find_subscription_status(provider, &outcome.metered_subscription_id).await;
         sqlx::query(
             r#"UPDATE "Project"
                SET "paymentProviderSubscriptionId" = $2,
                    "paymentProviderMeteredSubscriptionId" = $3,
-                   "paymentProviderSubscriptionStatus" = $4,
-                   "paymentProviderMeteredSubscriptionStatus" = $5,
-                   "paymentProviderSubscriptionSeats" = $6,
-                   "trialEndsAt" = $7,
-                   "paymentFailedDate" = NULL,
-                   "paymentSuccessDate" = $8,
+                   "paymentProviderSubscriptionStatus" = COALESCE($4, "paymentProviderSubscriptionStatus"),
+                   "paymentProviderMeteredSubscriptionStatus" = COALESCE($5, "paymentProviderMeteredSubscriptionStatus"),
+                   "trialEndsAt" = COALESCE($6, "trialEndsAt"),
                    "updatedAt" = NOW()
                WHERE _id = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
         .bind(&outcome.subscription_id)
         .bind(&outcome.metered_subscription_id)
-        .bind(flat_status.as_str())
-        .bind(metered_status.as_str())
-        .bind(i32::try_from(seats).unwrap_or(i32::MAX))
+        .bind(status.as_ref().map(SubscriptionStatus::as_str))
+        .bind(metered_status.as_ref().map(SubscriptionStatus::as_str))
         .bind(outcome.trial_ends_at)
-        .bind(now)
         .execute(&self.pool)
         .await
         .map_err(pg_billing_err)?;
-        Ok(true)
+        log_subscriptions_pending_cancellation(
+            project_id,
+            &outcome.subscription_ids_pending_cancellation,
+        );
+        Ok(())
     }
 
     /// Lists `"BillingInvoice"` rows for `project_id`.
@@ -1473,7 +1498,7 @@ impl PgBillingStore {
                     && subs.iter().all(|s| {
                         s.stored_status
                             .as_deref()
-                            .is_some_and(is_subscription_status_active)
+                            .is_some_and(|status| SETTLED_SUBSCRIPTION_STATUSES.contains(&status))
                     })
                 {
                     return Ok(SubscriptionSyncResult {

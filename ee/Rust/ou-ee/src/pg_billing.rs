@@ -90,8 +90,13 @@ pub const KEPT_PAYMENT_METHOD_MAX_AGE_SECS: i64 = 86_400;
 /// How long pass cursors stay in Valkey (30 days).
 pub const PASS_CURSOR_TTL_SECS: u64 = 30 * 86_400;
 
-/// Active subscription statuses (`SubscriptionStatusUtil.getActiveSubscriptionStatuses`).
-pub const ACTIVE_SUBSCRIPTION_STATUSES: &[&str] = &["active", "trialing"];
+/// The statuses of a subscription whose project is served
+/// (`SubscriptionStatusUtil.getActiveSubscriptionStatuses`): past due too, for as long as the
+/// payment provider goes on trying to collect.
+pub const ACTIVE_SUBSCRIPTION_STATUSES: &[&str] = &["active", "trialing", "past_due"];
+
+/// The statuses of a subscription with nothing left to pay (`SETTLED_STATUSES`).
+pub(crate) const SETTLED_SUBSCRIPTION_STATUSES: &[&str] = &["active", "trialing"];
 
 /// Stripe webhook events that synchronize subscription statuses (`SUBSCRIPTION_STATUS_STRIPE_WEBHOOK_EVENTS`).
 pub const SUBSCRIPTION_STATUS_WEBHOOK_EVENTS: &[&str] = &[
@@ -184,20 +189,14 @@ pub fn status_to_store(
     status: SubscriptionStatus,
     has_unpaid_invoices: bool,
 ) -> SubscriptionStatus {
-    if matches!(
-        status,
-        SubscriptionStatus::Active | SubscriptionStatus::Trialing
-    ) {
-        return status;
-    }
-    if has_unpaid_invoices {
+    if status.is_active() || has_unpaid_invoices {
         status
     } else {
         SubscriptionStatus::Active
     }
 }
 
-/// Returns `true` when `status` is an active subscription status (`active` or `trialing`).
+/// Whether a project whose subscription is `status` is served (`isSubscriptionActive`).
 pub fn is_subscription_status_active(status: &str) -> bool {
     ACTIVE_SUBSCRIPTION_STATUSES.contains(&status)
 }
