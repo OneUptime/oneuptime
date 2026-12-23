@@ -313,7 +313,7 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
 
     expect(workflowApi).toContain("is_test_run: !wf.is_enabled,");
     expect(workflowEngine).toContain(
-      "if !workflow.is_enabled && !req.is_test_run && !is_resume {",
+      "if cancellation.is_none() && !workflow.is_enabled && !req.is_test_run && !is_resume {",
     );
     expect(workflowEngine).toContain("WORKFLOW_TURNED_OFF_MESSAGE");
   });

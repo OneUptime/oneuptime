@@ -24,18 +24,18 @@ pub const FORM_FOLLOW_UP_RECORD_GONE_MESSAGE: &str =
 
 /// Maximum number of state moves shown in a public follow-up conversation
 /// (`FORM_FOLLOW_UP_STATE_CHANGE_LIMIT`).
-pub const FORM_FOLLOW_UP_STATE_CHANGE_LIMIT: i64 = 100;
+pub(super) const FORM_FOLLOW_UP_STATE_CHANGE_LIMIT: i64 = 100;
 
 /// Maximum number of followers fetched per submission (`FORM_FOLLOW_UP_MAX_PEOPLE + 1`).
 const FOLLOWER_FETCH_LIMIT: i64 = 21;
 
 /// State of the record a form submission created (`PublicFormRequestState`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublicFormRequestState {
-    pub name: String,
-    pub list: &'static str,
-    pub color: Option<String>,
-    pub is_closed: bool,
+pub(super) struct PublicFormRequestState {
+    pub(super) name: String,
+    pub(super) list: &'static str,
+    pub(super) color: Option<String>,
+    pub(super) is_closed: bool,
 }
 
 impl PublicFormRequestState {
@@ -53,19 +53,19 @@ impl PublicFormRequestState {
 
 /// Record facts shown to followers (`FormFollowUpRecordFacts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FormFollowUpRecordFacts {
-    pub state: Option<PublicFormRequestState>,
-    pub reference: Option<String>,
+pub(super) struct FormFollowUpRecordFacts {
+    pub(super) state: Option<PublicFormRequestState>,
+    pub(super) reference: Option<String>,
 }
 
 /// One state transition in the record's timeline (`PublicFormRequestStateChange`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublicFormRequestStateChange {
-    pub id: String,
-    pub changed_at: String,
-    pub name: String,
-    pub list: &'static str,
-    pub color: Option<String>,
+pub(super) struct PublicFormRequestStateChange {
+    pub(super) id: String,
+    pub(super) changed_at: String,
+    pub(super) name: String,
+    pub(super) list: &'static str,
+    pub(super) color: Option<String>,
 }
 
 impl PublicFormRequestStateChange {
