@@ -18,6 +18,7 @@ use tokio::net::TcpStream;
 const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
+    ou_runtime::faults::stop_on_panic();
     let args: Vec<String> = std::env::args().collect();
     run_process(
         &args,

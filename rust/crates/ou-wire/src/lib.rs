@@ -3,12 +3,14 @@
 //! - Prototype-pollution & unsafe-key sanitization (`JSONFunctions.ts`)
 //! - HTTP error response envelopes, `ExceptionCode` status mappings, and 5xx references
 //! - Pagination envelopes (`ListData`) and wire header sanitizers
+//! - Stored JSON read back however deep it nests ([`stored_json`])
 
 pub mod codec;
 pub mod error;
 pub mod object_type;
 pub mod pagination;
 pub mod sanitize;
+pub mod stored_json;
 
 pub use codec::{deserialize_value, parse_wire_json, serialize_value, WireError, WireValue};
 pub use error::{
@@ -26,6 +28,7 @@ pub use sanitize::{
     copy_safe_json_value, flatten_object, is_unsafe_path_segment, nest_json,
     sanitize_wire_object_keys, UNSAFE_PATH_SEGMENTS,
 };
+pub use stored_json::{read_stored_json, STORED_JSON_LEVELS};
 
 #[cfg(test)]
 mod tests {

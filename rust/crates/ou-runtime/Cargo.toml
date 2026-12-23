@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 ou-config.workspace = true
+ou-wire.workspace = true
 axum.workspace = true
 chrono.workspace = true
 http.workspace = true

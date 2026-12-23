@@ -15,6 +15,7 @@ use ou_db_ch::{
     LocalDiskWal, WalConfig, WalFlushReport, WalRecord,
 };
 use ou_runtime::app_metrics::telemetry_ingest;
+use ou_runtime::faults::{caught, essential};
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use std::collections::hash_map::Entry;
@@ -1145,6 +1146,15 @@ impl WalBatchWriter {
         self.drain_wal_to_clickhouse(client).await
     }
 
+    /// [`Self::drain_wal_to_clickhouse`], in which a panic is an error to try again after:
+    /// what it stopped on stays in the log, and what comes after it is still taken in.
+    async fn try_drain(&self, client: &ClickHouseClient) -> Result<(), String> {
+        match caught(self.drain_wal_to_clickhouse(client)).await {
+            Ok(drained) => drained.map(|_| ()).map_err(|err| err.to_string()),
+            Err(panicked) => Err(panicked.to_string()),
+        }
+    }
+
     /// Spawns a background flush task that periodically commits aged batches to WAL
     /// and drains WAL records to ClickHouse (with exponential backoff on transient
     /// errors and structured error logging) until `shutdown` fires.
@@ -1159,7 +1169,7 @@ impl WalBatchWriter {
         let interval_dur = self.config.flush_interval.max(Duration::from_millis(10));
         let base_backoff = self.config.retry_base_delay.max(Duration::from_millis(10));
         let max_backoff = self.config.retry_max_delay.max(base_backoff);
-        tokio::spawn(async move {
+        tokio::spawn(essential("The writer of telemetry", async move {
             let mut ticker = tokio::time::interval(interval_dur);
             let mut drain_failures: u32 = 0;
             let mut next_drain_at: Option<Instant> = None;
@@ -1178,7 +1188,7 @@ impl WalBatchWriter {
                             );
                         }
                         if next_drain_at.is_none_or(|at| Instant::now() >= at) {
-                            match writer.drain_wal_to_clickhouse(&client).await {
+                            match writer.try_drain(&client).await {
                                 Ok(_) => {
                                     drain_failures = 0;
                                     next_drain_at = None;
@@ -1203,7 +1213,7 @@ impl WalBatchWriter {
                     }
                     _ = notify.notified() => {
                         if next_drain_at.is_none_or(|at| Instant::now() >= at) {
-                            match writer.drain_wal_to_clickhouse(&client).await {
+                            match writer.try_drain(&client).await {
                                 Ok(_) => {
                                     drain_failures = 0;
                                     next_drain_at = None;
@@ -1234,7 +1244,7 @@ impl WalBatchWriter {
                                     "Shutdown WAL flush failed to commit remaining in-memory batches"
                                 );
                             }
-                            if let Err(err) = writer.drain_wal_to_clickhouse(&client).await {
+                            if let Err(err) = writer.try_drain(&client).await {
                                 tracing::error!(
                                     error = %err,
                                     wal_disk_bytes = writer.wal().buffered_bytes(),
@@ -1260,7 +1270,7 @@ impl WalBatchWriter {
                     }
                 }
             }
-        })
+        }))
     }
 }
 

@@ -36,6 +36,7 @@ use ou_db_pg::{
     BillingPlanGateRegistry, CancelOnTimeoutPool, DatabaseRequestType, DbError, PlanType,
     UserGlobalAccessPermission, UserTenantAccessPermission,
 };
+use ou_runtime::faults::caught;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -295,7 +296,7 @@ impl PgAuthResolver {
                 let Some(resolver) = resolver.upgrade() else {
                     return;
                 };
-                resolver.apply_generation_bump(&message);
+                let _ = caught(async { resolver.apply_generation_bump(&message) }).await;
             }
             if let Some(resolver) = resolver.upgrade() {
                 resolver
@@ -361,7 +362,7 @@ impl PgAuthResolver {
                 let Some(resolver) = resolver.upgrade() else {
                     break;
                 };
-                resolver.apply_access_change(&message);
+                let _ = caught(async { resolver.apply_access_change(&message) }).await;
             }
         }))
     }

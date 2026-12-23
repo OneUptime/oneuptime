@@ -280,7 +280,9 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   finish its jobs and save its data, and exits with code 1. A pod whose queue
   worker stopped taking jobs fails `/status/live`, so Kubernetes restarts it
   too. Setting `EXIT_ON_UNCAUGHT_EXCEPTION` to `"false"` in `extraEnv` kept
-  pods running as before, until 18.8.0, whose Rust server does not read it. See
+  pods running as before, until 18.8.0, whose Rust server does not read it: such
+  an error ends the request or the job it happened in, and the pod restarts only
+  when it ends a part the pod cannot do without. See
   [Pods that restart after an error in OneUptime's code](troubleshooting.md#pods-that-restart-after-an-error-in-oneuptimes-code).
 
 - **Unreleased (after 18.3.0)** — Each pod that runs OneUptime's code gets

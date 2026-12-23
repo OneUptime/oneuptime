@@ -30,7 +30,7 @@ use crate::wire::{
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version};
-use axum::middleware::Next;
+use axum::middleware::{from_fn, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -64,6 +64,7 @@ use ou_monitor::telemetry_monitor::extra_ingest_jobs;
 use ou_network_events::mark_network_event;
 use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
+use ou_runtime::requests::end_with_client;
 use ou_security::{
     ClientIpResolver, ComponentKeyKind, GzipBodyError, JsonElementLimit, JsonElementTally,
     RequestBodyLimit, WrongComponentKeyLimit, WrongKeyRefusal,
@@ -1162,7 +1163,11 @@ pub fn router(state: ProbeIngestState) -> Router {
         .route("/metrics/queue-size", post(probe_metrics_queue_size))
         // 3. Monitor routes
         .route("/monitor/pending-count", post(monitor_pending_count))
-        .route("/monitor/list", post(monitor_list))
+        // Monitors handed to a probe that left would go unchecked until they are due again.
+        .route(
+            "/monitor/list",
+            post(monitor_list).layer(from_fn(end_with_client)),
+        )
         .route("/monitor-test/list", post(monitor_test_list))
         // 4. NetworkDevicePoll
         .route("/probe/network-device/list", post(network_device_list))

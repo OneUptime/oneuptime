@@ -6,6 +6,7 @@
 //! fails is tried again, longer apart each time, as Node's DatastoreWait
 //! tries again while the App starts.
 
+use ou_runtime::faults::essential;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -127,7 +128,10 @@ pub fn start(steps: Vec<BootStep>, policy: BootPolicy, product_name: String) -> 
     // What `/status/ready` says it waits for from the start, not once the
     // task below has started.
     boot.state.gate().set_waiting_for(first.name.clone());
-    tokio::spawn(run(steps, policy, boot.clone()));
+    tokio::spawn(essential(
+        "The server's start",
+        run(steps, policy, boot.clone()),
+    ));
     boot
 }
 

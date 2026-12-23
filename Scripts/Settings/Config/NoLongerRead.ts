@@ -104,7 +104,7 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     },
     {
       name: "EXIT_ON_UNCAUGHT_EXCEPTION",
-      why: "OneUptime's server is written in Rust, not run by Node.js: it stops on a panic, the only error its code does not handle, and Docker or Kubernetes starts it again.",
+      why: "OneUptime's server is written in Rust, not run by Node.js: a panic, the only error its code does not handle, ends the request or the job it happened in, and the server keeps running.",
       lastShippedIn: "18.7.0",
     },
     {

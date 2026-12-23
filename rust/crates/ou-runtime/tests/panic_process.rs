@@ -1,0 +1,114 @@
+//! What a panic does to a whole process (#16911): a program ends on it, a server goes on and
+//! counts it, and a server that lost a task it cannot do without stops. Each is this test
+//! binary run again, as a panic's hook and what the process keeps are the process's own.
+
+use ou_runtime::faults::{self, essential, fault_counts};
+use std::process::{Command, Output};
+use std::time::Duration;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Set for the process a test starts: what it is to do.
+const ROLE: &str = "OU_TEST_PANIC_PROCESS";
+
+/// Runs `test` of this binary again, as `role`.
+fn run_as(test: &str, role: &str) -> std::io::Result<Output> {
+    Command::new(std::env::current_exe()?)
+        .args(["--exact", test, "--nocapture"])
+        .env(ROLE, role)
+        .output()
+}
+
+fn is_role(role: &str) -> bool {
+    std::env::var(ROLE).is_ok_and(|set| set == role)
+}
+
+/// Panics as a failed `unwrap` does, its message through the process's hook.
+fn panics() {
+    let cell = std::cell::RefCell::new(0);
+    let held = cell.borrow_mut();
+    *cell.borrow_mut() += *held;
+}
+
+fn on_a_runtime<F: std::future::Future>(work: F) -> std::io::Result<F::Output> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(work))
+}
+
+#[test]
+fn a_program_ends_on_a_panic() -> TestResult {
+    if is_role("program") {
+        faults::stop_on_panic();
+        let _ = std::thread::spawn(panics).join();
+        println!("still running");
+        return Ok(());
+    }
+    let ended = run_as("a_program_ends_on_a_panic", "program")?;
+    let printed = String::from_utf8_lossy(&ended.stdout);
+    assert!(!ended.status.success(), "{:?}", ended.status);
+    assert!(!printed.contains("still running"), "{printed}");
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(said.contains("already borrowed"), "{said}");
+    Ok(())
+}
+
+#[test]
+fn a_server_goes_on_after_a_panic_and_counts_it() -> TestResult {
+    if is_role("server") {
+        faults::stop_on_panic();
+        faults::keep_running();
+        return on_a_runtime(async {
+            assert!(tokio::spawn(async { panics() }).await.is_err());
+            // Counted by a thread of its own.
+            for _ in 0..500 {
+                if fault_counts().kept_running == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(fault_counts().kept_running, 1);
+            assert!(fault_counts().last_at.is_some());
+            assert!(!faults::is_stopping());
+            println!("still running");
+        })
+        .map_err(Into::into);
+    }
+    let ended = run_as("a_server_goes_on_after_a_panic_and_counts_it", "server")?;
+    let printed = String::from_utf8_lossy(&ended.stdout);
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(ended.status.success(), "{printed}{said}");
+    assert!(printed.contains("still running"), "{printed}");
+    assert!(said.contains("already borrowed"), "{said}");
+    Ok(())
+}
+
+#[test]
+fn a_server_that_lost_an_essential_task_stops() -> TestResult {
+    if is_role("stopping") {
+        faults::stop_on_panic();
+        faults::keep_running();
+        return on_a_runtime(async {
+            tokio::spawn(essential("A queue's worker", async { panics() }));
+            let why = tokio::time::timeout(Duration::from_secs(30), faults::stopping()).await;
+            println!(
+                "stops: {}",
+                why.unwrap_or_else(|_| "it does not".to_string())
+            );
+        })
+        .map_err(Into::into);
+    }
+    let ended = run_as("a_server_that_lost_an_essential_task_stops", "stopping")?;
+    let printed = String::from_utf8_lossy(&ended.stdout);
+    assert!(
+        printed.contains(
+            "stops: A queue's worker ended on an error in OneUptime's code, and the server \
+             cannot do without it: "
+        ),
+        "{printed}"
+    );
+    assert!(printed.contains("already borrowed"), "{printed}");
+    Ok(())
+}

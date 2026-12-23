@@ -16,6 +16,7 @@
 
 use crate::{CacheError, PubSubBackend, PubSubEvent};
 use ou_config::{ConfigWarning, EnvSource};
+use ou_runtime::faults::caught;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -304,7 +305,7 @@ pub async fn connect_pubsub_subscriber_with_retry(
                 while let Some(event) = rx.recv().await {
                     match event {
                         PubSubEvent::Message(payload) => {
-                            dispatch_bump_message(&payload);
+                            let _ = caught(async { dispatch_bump_message(&payload) }).await;
                         }
                         PubSubEvent::ResyncRequired => {
                             // Bumps may have been missed during a reconnect or burst lag:

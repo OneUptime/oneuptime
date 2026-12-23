@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_runtime::app_metrics::database::DbPoolRole;
 use ou_schema_ir::PgTableDescriptor;
+use ou_wire::read_stored_json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -691,11 +692,18 @@ impl LockedList for SqlxLockedList {
     }
 }
 
+/// The row `row_to_json` wrote as text in `_row`: read however deep a column of it nests, so
+/// one row never keeps the rest of its list from being read.
+fn row_json(row: &sqlx::postgres::PgRow) -> Result<Value, DbError> {
+    let text: &str = row.try_get("_row").map_err(database_error)?;
+    read_stored_json(text).map_err(database_error)
+}
+
 #[async_trait]
 impl PgExecutor for SqlxPgExecutor {
     async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError> {
         let wrapped = format!(
-            "SELECT row_to_json(_ou_r) AS _row FROM ({}) AS _ou_r",
+            "SELECT row_to_json(_ou_r)::text AS _row FROM ({}) AS _ou_r",
             req.compiled.sql
         );
         let rows = self
@@ -704,7 +712,7 @@ impl PgExecutor for SqlxPgExecutor {
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let val: Value = row.try_get("_row").map_err(database_error)?;
+            let val = row_json(&row)?;
             if let Some(mut obj) = val.as_object().cloned() {
                 decode_bytea_row(req.table, &mut obj);
                 out.push(obj);
@@ -734,7 +742,7 @@ impl PgExecutor for SqlxPgExecutor {
         req: &CountByGroupExecRequest,
     ) -> Result<CountByGroupResult, DbError> {
         let wrapped = format!(
-            "SELECT row_to_json(_ou_g) AS _row FROM ({}) AS _ou_g",
+            "SELECT row_to_json(_ou_g)::text AS _row FROM ({}) AS _ou_g",
             req.compiled.sql
         );
         let rows = self
@@ -744,7 +752,7 @@ impl PgExecutor for SqlxPgExecutor {
         let has_more = rows.len() > COUNT_BY_GROUP_MAX_GROUPS;
         let mut groups = Vec::with_capacity(rows.len().min(COUNT_BY_GROUP_MAX_GROUPS));
         for row in rows.into_iter().take(COUNT_BY_GROUP_MAX_GROUPS) {
-            let val: Value = row.try_get("_row").map_err(database_error)?;
+            let val = row_json(&row)?;
             if let Some(mut obj) = val.as_object().cloned() {
                 let count = obj
                     .remove("_count")
@@ -1118,7 +1126,7 @@ impl PgExecutor for SqlxPgExecutor {
             ""
         };
         let sql = format!(
-            "SELECT row_to_json(_ou_r) AS _row FROM (SELECT {} FROM {q_table} t0 WHERE t0.\"_id\" = $1{deleted_clause} LIMIT 1) AS _ou_r",
+            "SELECT row_to_json(_ou_r)::text AS _row FROM (SELECT {} FROM {q_table} t0 WHERE t0.\"_id\" = $1{deleted_clause} LIMIT 1) AS _ou_r",
             selected.join(", ")
         );
         let started = std::time::Instant::now();
@@ -1139,7 +1147,7 @@ impl PgExecutor for SqlxPgExecutor {
         let Some(row) = row else {
             return Ok(None);
         };
-        let val: Value = row.try_get("_row").map_err(database_error)?;
+        let val = row_json(&row)?;
         let Some(mut obj) = val.as_object().cloned() else {
             return Ok(None);
         };

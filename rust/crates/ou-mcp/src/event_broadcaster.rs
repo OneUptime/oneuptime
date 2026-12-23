@@ -9,6 +9,7 @@
 //! - Closed-loop producers: `publish_fix_verdict`, `publish_ci_failure`,
 //!   `publish_deploy_regression`, and `publish_code_fault_insight`.
 
+use ou_runtime::faults::caught;
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -783,7 +784,10 @@ impl McpEventBroadcaster {
         let replay_buffer = Arc::clone(&self.replay_buffer);
         let handle = tokio::spawn(async move {
             while let Some(message) = rx.recv().await {
-                handle_pubsub_message(&origin_id, &registry, &replay_buffer, &message);
+                let taken = async {
+                    handle_pubsub_message(&origin_id, &registry, &replay_buffer, &message);
+                };
+                let _ = caught(taken).await;
             }
         });
         Ok(Some(handle))

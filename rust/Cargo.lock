@@ -2971,6 +2971,7 @@ dependencies = [
  "clap",
  "ou-agent",
  "ou-config",
+ "ou-runtime",
  "serde_json",
  "tempfile",
  "tokio",
@@ -3007,6 +3008,7 @@ name = "oneuptime-ingress"
 version = "18.8.0"
 dependencies = [
  "ou-ingress",
+ "ou-runtime",
  "tokio",
 ]
 
@@ -3031,6 +3033,7 @@ name = "oneuptime-sip-voice-gateway"
 version = "18.8.0"
 dependencies = [
  "ou-config",
+ "ou-runtime",
  "ou-sip-gateway",
  "serde_json",
  "tokio",
@@ -4231,6 +4234,7 @@ dependencies = [
  "chrono",
  "ou-runtime",
  "ou-testkit",
+ "ou-wire",
  "serde",
  "serde_json",
  "sqlx",
@@ -4750,6 +4754,7 @@ dependencies = [
  "http",
  "http-body-util",
  "ou-config",
+ "ou-wire",
  "parking_lot",
  "serde",
  "serde_json",

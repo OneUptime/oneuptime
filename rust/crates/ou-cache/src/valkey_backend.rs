@@ -11,6 +11,7 @@ use ou_http_kit::TrustRoots;
 use ou_runtime::app_metrics::cache::{
     count_shared_cache_lookups, count_valkey_reconnect, observe_valkey_connection, CacheOutcome,
 };
+use ou_runtime::faults::essential;
 use paced_attempts::{millis, read_answer, START_PACED_ATTEMPT_LUA};
 use percent_encoding::percent_decode_str;
 use rustls::pki_types::pem::PemObject;
@@ -135,7 +136,7 @@ impl ValkeyCacheBackend {
         let resub_client = subscriber.clone();
         let resub_notify = subscriber_resync.clone();
         let mut reconnect_rx = subscriber.reconnect_rx();
-        let resubscribe_handle = tokio::spawn(async move {
+        let resubscribe_handle = tokio::spawn(essential("Valkey's subscriptions", async move {
             while let Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) =
                 reconnect_rx.recv().await
             {
@@ -147,7 +148,7 @@ impl ValkeyCacheBackend {
                 }
                 let _ = resub_notify.send(());
             }
-        });
+        }));
         Ok(Self {
             client,
             subscriber,

@@ -3961,6 +3961,7 @@ version = "18.8.0"
 dependencies = [
  "chrono",
  "ou-runtime",
+ "ou-wire",
  "serde",
  "serde_json",
  "sqlx",
@@ -4426,6 +4427,7 @@ dependencies = [
  "http",
  "http-body-util",
  "ou-config",
+ "ou-wire",
  "parking_lot",
  "serde",
  "serde_json",

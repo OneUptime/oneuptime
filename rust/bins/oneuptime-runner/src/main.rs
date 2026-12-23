@@ -279,6 +279,7 @@ fn start() -> Result<(EnvSource, watch::Receiver<bool>), String> {
 }
 
 fn main() -> ExitCode {
+    ou_runtime::faults::stop_on_panic();
     // A global Runner's JavaScript step, in a process of its own: it reads none of the Runner's
     // settings, and answers on its standard output alone.
     #[cfg(unix)]

@@ -7,7 +7,7 @@ use crate::catalog::{
     DomainJobExecutor, InMemoryDomainExecutor, JobExecutionResult, JobKind, JobSpec, UnportedJob,
 };
 use crate::cron::{
-    BasicCronOptions, BasicCronRegistry, FnBasicCronTask, HandlerError, JobDictionary,
+    run_handler, BasicCronOptions, BasicCronRegistry, FnBasicCronTask, HandlerError, JobDictionary,
     ServerAlertsCheckStore, WorkerJobContext, WorkerJobHandler, SERVER_ALERTS_STANDBY_JOB_NAME,
 };
 use crate::execution::{
@@ -1169,7 +1169,7 @@ impl WorkerRuntime {
                         .map_or_else(|| format!("{job_name} lost job lease"), |r| r.to_string()),
                 ))
             }
-            outcome = tokio::time::timeout(hard_cutoff, handler.run(ctx)) => {
+            outcome = tokio::time::timeout(hard_cutoff, run_handler(handler.as_ref(), ctx)) => {
                 match outcome {
                     Ok(Ok(())) => match report.into_failure() {
                         Some(rep_err) => Err(HandlerError::Failed(rep_err.message)),

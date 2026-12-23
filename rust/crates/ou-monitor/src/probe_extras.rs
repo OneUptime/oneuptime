@@ -25,6 +25,7 @@ use ou_crypto::timing_safe_equal;
 use ou_domain_core::probe_pending_work as shared_pending_work;
 pub use ou_domain_core::probe_pending_work::{ProbePendingWork, MARK_PENDING_MARGIN_MS};
 use ou_runtime::app_metrics::probe as metrics;
+use ou_runtime::faults::caught;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -904,7 +905,7 @@ impl ProbeSchedulingMetrics {
             every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 every.tick().await;
-                metrics.publish(Utc::now()).await;
+                let _ = caught(metrics.publish(Utc::now())).await;
             }
         });
     }
