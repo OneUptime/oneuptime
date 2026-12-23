@@ -1,5 +1,14 @@
 //! DomainHooks, MonitorHooks, and ScheduledMaintenanceHooks.
 
+use super::monitor_lifecycle_helpers::{
+    apply_update_provenance_and_tie_source, delete_status_page_resources_of_monitors,
+    extract_monitor_step_ids, find_bound_network_device_ids, is_telemetry_monitor, lifts_a_pause,
+    make_due_now_for_monitors, prune_stale_last_monitoring_log_entries,
+    refresh_bound_network_devices_after_monitor_delete, reschedule_telemetry_monitor,
+    stamp_create_provenance_and_tie_source, update_next_ping_at_for_monitor,
+    validate_and_normalize_monitoring_interval, validate_incoming_email_custom_local_part_create,
+    validate_incoming_email_custom_local_part_update,
+};
 use super::*;
 
 // ============================================================================
@@ -187,18 +196,40 @@ impl ModelHooks for DomainHooks {
 ///   in its channels (`MonitorService.onUpdateSuccess`'s "Monitor Updated").
 /// - Archives a deleted monitor's channels where its rules say so, telling them first
 ///   (`MonitorService.onBeforeDelete`).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct MonitorHooks {
     pub(super) postgres: Option<PgPool>,
     /// What the monitor's feed is written, and its channels told, with.
     pub(super) feeds: RecordFeeds,
+    /// Optional cache for marking probes pending when pauses lift or intervals change.
+    pub(super) cache: Option<Arc<dyn HookCache>>,
+}
+
+impl std::fmt::Debug for MonitorHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MonitorHooks")
+            .field("postgres", &self.postgres.is_some())
+            .field("feeds", &self.feeds)
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
 }
 
 impl MonitorHooks {
     /// The hooks, queueing a new monitor's follow-up job on `postgres` and writing its feed with
     /// `feeds`.
     pub fn new(postgres: Option<PgPool>, feeds: RecordFeeds) -> Self {
-        Self { postgres, feeds }
+        Self {
+            postgres,
+            feeds,
+            cache: None,
+        }
+    }
+
+    /// Attaches a Valkey/cache backend for probe pending-work hints.
+    pub fn with_cache(mut self, cache: Option<Arc<dyn HookCache>>) -> Self {
+        self.cache = cache;
+        self
     }
 
     /// Its project's enabled label rules, then its owner rules, applied to the monitor just
@@ -662,6 +693,24 @@ impl ModelHooks for MonitorHooks {
             ));
         };
 
+        if create_by.data.contains_key("monitoringInterval") {
+            let normalized = validate_and_normalize_monitoring_interval(
+                create_by.data.get("monitoringInterval"),
+            )?;
+            create_by
+                .data
+                .insert("monitoringInterval".to_string(), normalized);
+        }
+
+        if create_by.data.contains_key("incomingEmailCustomLocalPart") {
+            validate_incoming_email_custom_local_part_create(
+                ctx,
+                &mut create_by.data,
+                &monitor_type,
+            )
+            .await?;
+        }
+
         if monitor_type == "Server" && is_missing_str(create_by.data.get("serverMonitorSecretKey"))
         {
             create_by.data.insert(
@@ -736,6 +785,15 @@ impl ModelHooks for MonitorHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let is_root = on_create.create_by.props.is_root;
+        stamp_create_provenance_and_tie_source(&mut on_create.create_by.data, is_root)
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -779,6 +837,19 @@ impl ModelHooks for MonitorHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        if update_by.data.contains_key("monitoringInterval") {
+            let normalized = validate_and_normalize_monitoring_interval(
+                update_by.data.get("monitoringInterval"),
+            )?;
+            update_by
+                .data
+                .insert("monitoringInterval".to_string(), normalized);
+        }
+
+        if update_by.data.contains_key("incomingEmailCustomLocalPart") {
+            validate_incoming_email_custom_local_part_update(ctx, &mut update_by).await?;
+        }
+
         let writes_steps = update_by
             .data
             .get("monitorSteps")
@@ -838,6 +909,14 @@ impl ModelHooks for MonitorHooks {
         Ok(OnUpdate::new(update_by))
     }
 
+    async fn on_update_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        apply_update_provenance_and_tie_source(ctx, update_by).await
+    }
+
     /// The channels of the monitors a delete removes are told so, and archived where their rules
     /// say: a monitor that posts to no channel is not read again for them.
     async fn on_before_delete(
@@ -853,6 +932,14 @@ impl ModelHooks for MonitorHooks {
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
+        let monitor_ids: Vec<String> = monitors
+            .iter()
+            .filter_map(|monitor| monitor.get("_id").and_then(ou_db_pg::relation_id::read))
+            .collect();
+
+        // Delete StatusPageResource rows referencing these monitors before deleting the monitors.
+        delete_status_page_resources_of_monitors(ctx, &monitor_ids).await?;
+
         for monitor in &monitors {
             let posts_to_channels = monitor
                 .get("postUpdatesToWorkspaceChannels")
@@ -874,7 +961,35 @@ impl ModelHooks for MonitorHooks {
                     .await;
             }
         }
-        Ok(OnDelete::new(delete_by))
+
+        // Capture bound NetworkDevice IDs BEFORE delete clears NetworkDevice.monitorId via ON DELETE SET NULL.
+        let network_device_ids_to_refresh = find_bound_network_device_ids(ctx, &monitor_ids).await;
+
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(DeletedMonitorsCarry {
+                network_device_ids_to_refresh,
+            }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(carry) = on_delete.carry_forward.take::<DeletedMonitorsCarry>() {
+            if !carry.network_device_ids_to_refresh.is_empty() {
+                refresh_bound_network_devices_after_monitor_delete(
+                    ctx,
+                    self.postgres.as_ref(),
+                    &carry.network_device_ids_to_refresh,
+                )
+                .await;
+            }
+        }
+        Ok(())
     }
 
     async fn on_update_success(
@@ -883,6 +998,85 @@ impl ModelHooks for MonitorHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
+
+        let pool = self.postgres.as_ref().or_else(|| ctx.service.primary_pool());
+        let data = &on_update.update_by.data;
+
+        // 1. If a pause flag was set to false, make all MonitorProbes due now.
+        if lifts_a_pause(data) {
+            make_due_now_for_monitors(pool, self.cache.as_deref(), updated_ids).await;
+        }
+
+        // 2. If monitoringInterval was written, reschedule MonitorProbes and telemetry monitors.
+        let interval_written = data.contains_key("monitoringInterval");
+        let interval_truthy = data
+            .get("monitoringInterval")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+
+        if interval_written {
+            if let Some(pool) = pool {
+                let rows: Result<
+                    Vec<(Uuid, Option<String>, Option<String>, Option<DateTime<Utc>>)>,
+                    sqlx::Error,
+                > = sqlx::query_as(
+                    r#"SELECT "_id", "monitorType", "monitoringInterval", "telemetryMonitorNextMonitorAt"
+                       FROM "Monitor"
+                       WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+                )
+                .bind(updated_ids)
+                .fetch_all(pool)
+                .await;
+
+                if let Ok(monitors) = rows {
+                    for (mid, mtype, interval, next_at) in monitors {
+                        if interval_truthy {
+                            update_next_ping_at_for_monitor(
+                                ctx,
+                                self.cache.as_deref(),
+                                &mid.to_string(),
+                                interval.as_deref(),
+                            )
+                            .await;
+                        }
+                        if mtype.as_deref().is_some_and(is_telemetry_monitor) {
+                            reschedule_telemetry_monitor(
+                                Some(pool),
+                                mid,
+                                interval.as_deref(),
+                                next_at,
+                            )
+                            .await;
+                        }
+                    }
+                }
+            } else if interval_truthy {
+                let interval_str = data.get("monitoringInterval").and_then(Value::as_str);
+                for mid in updated_ids {
+                    update_next_ping_at_for_monitor(
+                        ctx,
+                        self.cache.as_deref(),
+                        &mid.to_string(),
+                        interval_str,
+                    )
+                    .await;
+                }
+            }
+        }
+
+        // 3. If monitorSteps was written, prune stale entries from MonitorProbe.lastMonitoringLog.
+        if let Some(steps) = data.get("monitorSteps").filter(|v| !v.is_null()) {
+            let valid_step_ids = extract_monitor_step_ids(steps);
+            for mid in updated_ids {
+                prune_stale_last_monitoring_log_entries(ctx, &mid.to_string(), &valid_step_ids)
+                    .await;
+            }
+        }
+
+        // 4. Write "Monitor Updated" feed entries when carried forward.
         let Some(edited) = on_update.carry_forward.take::<EditedMonitors>() else {
             return Ok(());
         };
@@ -907,6 +1101,11 @@ impl ModelHooks for MonitorHooks {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, Clone)]
+struct DeletedMonitorsCarry {
+    network_device_ids_to_refresh: Vec<String>,
 }
 
 // ============================================================================
@@ -1038,6 +1237,15 @@ impl ModelHooks for ScheduledMaintenanceHooks {
         }
 
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let is_root = on_create.create_by.props.is_root;
+        stamp_create_provenance_and_tie_source(&mut on_create.create_by.data, is_root)
     }
 
     async fn on_create_success(

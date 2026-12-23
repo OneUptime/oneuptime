@@ -366,13 +366,16 @@ fn telemetry_and_resource_default_hooks(
         ("Domain", Arc::new(resource_defaults::DomainHooks)),
         (
             "Monitor",
-            Arc::new(resource_defaults::MonitorHooks::new(
-                deps.postgres.clone(),
-                record_entries::RecordFeeds::new(
-                    deps.dashboard_url.clone(),
-                    Arc::new(deps.workspace_messaging.clone()),
-                ),
-            )),
+            Arc::new(
+                resource_defaults::MonitorHooks::new(
+                    deps.postgres.clone(),
+                    record_entries::RecordFeeds::new(
+                        deps.dashboard_url.clone(),
+                        Arc::new(deps.workspace_messaging.clone()),
+                    ),
+                )
+                .with_cache(deps.cache.clone()),
+            ),
         ),
         (
             "ScheduledMaintenance",

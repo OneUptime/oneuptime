@@ -759,3 +759,527 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
 
     Ok(())
 }
+
+#[tokio::test]
+async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let svc = service_with_cache(&pool, Arc::clone(&cache))?;
+    let (project_id, user_id) = seed_project_and_user(&pool, &svc).await?;
+    let project_uuid = Uuid::parse_str(&project_id)?;
+    let owner = member_props(&user_id, &project_id, &["ProjectOwner"]);
+    let monitor_table = find_table("Monitor").ok_or("missing Monitor table")?;
+
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "isOfflineState", "priority")
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', true, false, 1)"#,
+    )
+    .bind(status_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+
+    // 1. monitoringInterval validation & normalization on create and update.
+    let sub_minute = create_row(
+        &svc,
+        "Monitor",
+        json!({
+            "projectId": project_id,
+            "name": "Too Fast",
+            "monitorType": "Website",
+            "monitoringInterval": "* * * * * *",
+        }),
+        &owner,
+    )
+    .await;
+    assert!(matches!(sub_minute, Err(DbError::BadData(msg)) if msg.contains("faster than once a minute")));
+
+    let garbage_interval = create_row(
+        &svc,
+        "Monitor",
+        json!({
+            "projectId": project_id,
+            "name": "Bad Interval",
+            "monitorType": "Website",
+            "monitoringInterval": "every 7 minutes",
+        }),
+        &owner,
+    )
+    .await;
+    assert!(matches!(garbage_interval, Err(DbError::BadData(msg)) if msg.contains("Invalid Monitoring Interval")));
+
+    let probe = create_row(
+        &svc,
+        "Probe",
+        json!({
+            "projectId": project_id,
+            "name": "Hook Probe",
+            "isGlobalProbe": false,
+            "shouldAutoEnableProbeOnNewMonitors": true,
+        }),
+        &InteractionProps::root(),
+    )
+    .await?;
+    let probe_id = id_of(&probe)?;
+
+    let web_mon = create_row(
+        &svc,
+        "Monitor",
+        json!({
+            "projectId": project_id,
+            "name": "Web Mon",
+            "monitorType": "Website",
+            "monitoringInterval": "Every 5 minutes",
+        }),
+        &owner,
+    )
+    .await?;
+    let web_mon_id = id_of(&web_mon)?;
+    let web_mon_uuid = Uuid::parse_str(&web_mon_id)?;
+    let stored_interval: Option<String> = sqlx::query_scalar(
+        r#"SELECT "monitoringInterval" FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(web_mon_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored_interval.as_deref(), Some("*/5 * * * *"));
+
+    // 2. Pause lifted makes MonitorProbe.nextPingAt due now and marks probe pending in Valkey.
+    let far_future = chrono::Utc::now() + chrono::Duration::hours(2);
+    sqlx::query(
+        r#"UPDATE "MonitorProbe" SET "nextPingAt" = $2 WHERE "monitorId" = $1"#,
+    )
+    .bind(web_mon_uuid)
+    .bind(far_future)
+    .execute(&pool)
+    .await?;
+    let pending_key = format!("probe-pending-work:{}", probe_id.to_ascii_lowercase());
+    let _ = cache.delete(&pending_key).await;
+
+    svc.update_by(
+        monitor_table,
+        UpdateBy::by_id(
+            web_mon_uuid,
+            json!({ "disableActiveMonitoring": false })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            owner.clone(),
+        ),
+    )
+    .await?;
+    let next_ping_after_unpause: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        r#"SELECT "nextPingAt" FROM "MonitorProbe" WHERE "monitorId" = $1 LIMIT 1"#,
+    )
+    .bind(web_mon_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        next_ping_after_unpause <= chrono::Utc::now() + chrono::Duration::seconds(5),
+        "Lifting pause must move MonitorProbe.nextPingAt to now, got {next_ping_after_unpause}"
+    );
+    assert!(
+        cache.get(&pending_key).await?.is_some(),
+        "Lifting pause must mark probe pending in cache"
+    );
+
+    // 3. Interval edit updates MonitorProbe.nextPingAt and reschedules telemetry monitor.
+    sqlx::query(
+        r#"UPDATE "MonitorProbe" SET "nextPingAt" = $2 WHERE "monitorId" = $1"#,
+    )
+    .bind(web_mon_uuid)
+    .bind(chrono::Utc::now() + chrono::Duration::days(5))
+    .execute(&pool)
+    .await?;
+    svc.update_by(
+        monitor_table,
+        UpdateBy::by_id(
+            web_mon_uuid,
+            json!({ "monitoringInterval": "10m" })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            owner.clone(),
+        ),
+    )
+    .await?;
+    let (norm_interval, next_ping_after_interval): (Option<String>, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as(
+            r#"SELECT m."monitoringInterval", mp."nextPingAt"
+               FROM "Monitor" m
+               JOIN "MonitorProbe" mp ON mp."monitorId" = m."_id"
+               WHERE m."_id" = $1 LIMIT 1"#,
+        )
+        .bind(web_mon_uuid)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(norm_interval.as_deref(), Some("*/10 * * * *"));
+    assert!(
+        next_ping_after_interval <= chrono::Utc::now() + chrono::Duration::minutes(11),
+        "Interval edit must move MonitorProbe.nextPingAt to the new cadence, got {next_ping_after_interval}"
+    );
+
+    let telemetry_mon = create_row(
+        &svc,
+        "Monitor",
+        json!({
+            "projectId": project_id,
+            "name": "Logs Mon",
+            "monitorType": "Logs",
+            "monitoringInterval": "0 0 * * *",
+        }),
+        &owner,
+    )
+    .await?;
+    let telemetry_uuid = Uuid::parse_str(&id_of(&telemetry_mon)?)?;
+    let old_telemetry_next = chrono::Utc::now() + chrono::Duration::hours(20);
+    sqlx::query(
+        r#"UPDATE "Monitor" SET "telemetryMonitorNextMonitorAt" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(telemetry_uuid)
+    .bind(old_telemetry_next)
+    .execute(&pool)
+    .await?;
+    svc.update_by(
+        monitor_table,
+        UpdateBy::by_id(
+            telemetry_uuid,
+            json!({ "monitoringInterval": "*/2 * * * *" })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            owner.clone(),
+        ),
+    )
+    .await?;
+    let new_telemetry_next: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        r#"SELECT "telemetryMonitorNextMonitorAt" FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(telemetry_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        new_telemetry_next < old_telemetry_next
+            && new_telemetry_next <= chrono::Utc::now() + chrono::Duration::minutes(5),
+        "Telemetry interval edit must reschedule telemetryMonitorNextMonitorAt, got {new_telemetry_next}"
+    );
+
+    // 4. Prune stale MonitorProbe.lastMonitoringLog keys and clear lastCheckTimes when monitorSteps change.
+    sqlx::query(
+        r#"UPDATE "MonitorProbe"
+           SET "lastMonitoringLog" = '{"keep-step":{"ok":true},"stale-step":{"ok":false}}'::jsonb,
+               "lastCheckTimes" = '{"keep-step":"2026-01-01T00:00:00Z","stale-step":"2026-01-01T00:00:00Z"}'::jsonb
+           WHERE "monitorId" = $1"#,
+    )
+    .bind(web_mon_uuid)
+    .execute(&pool)
+    .await?;
+    svc.update_by(
+        monitor_table,
+        UpdateBy::by_id(
+            web_mon_uuid,
+            json!({
+                "monitorSteps": {
+                    "_type": "MonitorSteps",
+                    "value": {
+                        "monitorStepsInstanceArray": [
+                            { "_type": "MonitorStep", "value": { "id": "keep-step" } }
+                        ]
+                    }
+                }
+            })
+            .as_object()
+            .cloned()
+            .ok_or("map")?,
+            owner.clone(),
+        ),
+    )
+    .await?;
+    let (pruned_log, check_times): (serde_json::Value, Option<serde_json::Value>) =
+        sqlx::query_as(
+            r#"SELECT "lastMonitoringLog", "lastCheckTimes" FROM "MonitorProbe" WHERE "monitorId" = $1 LIMIT 1"#,
+        )
+        .bind(web_mon_uuid)
+        .fetch_one(&pool)
+        .await?;
+    assert!(pruned_log.get("keep-step").is_some());
+    assert!(pruned_log.get("stale-step").is_none());
+    assert!(check_times.is_none());
+
+    // 5. incomingEmailCustomLocalPart validation & normalization.
+    let email_mon_1 = create_row(
+        &svc,
+        "Monitor",
+        json!({
+            "projectId": project_id,
+            "name": "Email Mon 1",
+            "monitorType": "Incoming Email",
+        }),
+        &owner,
+    )
+    .await?;
+    let email_1_uuid = Uuid::parse_str(&id_of(&email_mon_1)?)?;
+    let email_mon_2 = create_row(
+        &svc,
+        "Monitor",
+        json!({
+            "projectId": project_id,
+            "name": "Email Mon 2",
+            "monitorType": "Incoming Email",
+        }),
+        &owner,
+    )
+    .await?;
+    let email_2_uuid = Uuid::parse_str(&id_of(&email_mon_2)?)?;
+
+    // Reserved name rejected.
+    let res_err = svc
+        .update_by(
+            monitor_table,
+            UpdateBy::by_id(
+                email_1_uuid,
+                json!({ "incomingEmailCustomLocalPart": "admin" })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                owner.clone(),
+            ),
+        )
+        .await;
+    assert!(matches!(res_err, Err(DbError::BadData(msg)) if msg.contains("reserved")));
+
+    // Non-Incoming-Email monitor rejected.
+    let non_email_err = svc
+        .update_by(
+            monitor_table,
+            UpdateBy::by_id(
+                web_mon_uuid,
+                json!({ "incomingEmailCustomLocalPart": "alerts-desk" })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                owner.clone(),
+            ),
+        )
+        .await;
+    assert!(matches!(non_email_err, Err(DbError::BadData(msg)) if msg.contains("Incoming Email monitors")));
+
+    // Valid name normalized to lowercase.
+    svc.update_by(
+        monitor_table,
+        UpdateBy::by_id(
+            email_1_uuid,
+            json!({ "incomingEmailCustomLocalPart": "Alerts-Desk" })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            owner.clone(),
+        ),
+    )
+    .await?;
+    let stored_local: Option<String> = sqlx::query_scalar(
+        r#"SELECT "incomingEmailCustomLocalPart" FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(email_1_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored_local.as_deref(), Some("alerts-desk"));
+
+    // Duplicate across monitors rejected.
+    let dup_err = svc
+        .update_by(
+            monitor_table,
+            UpdateBy::by_id(
+                email_2_uuid,
+                json!({ "incomingEmailCustomLocalPart": "alerts-desk" })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                owner.clone(),
+            ),
+        )
+        .await;
+    assert!(matches!(dup_err, Err(DbError::BadData(msg)) if msg.contains("already used")));
+
+    // Clearing with "" sets NULL.
+    svc.update_by(
+        monitor_table,
+        UpdateBy::by_id(
+            email_1_uuid,
+            json!({ "incomingEmailCustomLocalPart": "" })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            owner.clone(),
+        ),
+    )
+    .await?;
+    let cleared_local: Option<String> = sqlx::query_scalar(
+        r#"SELECT "incomingEmailCustomLocalPart" FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(email_1_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(cleared_local, None);
+
+    // 6. Template provenance & networkDeviceTieSource + policy release on non-root unlink.
+    let template_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType")
+           VALUES ($1, 1, $2, 'Ping Tpl', 'ping-tpl', 'Manual')"#,
+    )
+    .bind(template_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+    let policy_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkAlertPolicy" ("_id", "version", "projectId", "name", "monitorTemplateId")
+           VALUES ($1, 1, $2, 'Net Policy', $3)"#,
+    )
+    .bind(policy_id)
+    .bind(project_uuid)
+    .bind(template_id)
+    .execute(&pool)
+    .await?;
+    let site_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "code", "nextRollupDueAt")
+           VALUES ($1, 1, $2, 'HQ', 'hq', 'HQ', $3)"#,
+    )
+    .bind(site_id)
+    .bind(project_uuid)
+    .bind(chrono::Utc::now() + chrono::Duration::hours(6))
+    .execute(&pool)
+    .await?;
+    let device_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname", "siteId", "monitoringMethod", "currentMonitorStatusId", "isReachable")
+           VALUES ($1, 1, $2, 'Router 1', 'router-1', '10.0.0.1', $3, 'Monitor', $4, true)"#,
+    )
+    .bind(device_id)
+    .bind(project_uuid)
+    .bind(site_id)
+    .bind(status_id)
+    .execute(&pool)
+    .await?;
+
+    let prov_mon = create_row(
+        &svc,
+        "Monitor",
+        json!({
+            "projectId": project_id,
+            "name": "Prov Mon",
+            "monitorType": "Manual",
+            "monitorTemplateId": template_id.to_string(),
+            "networkDeviceId": device_id.to_string(),
+        }),
+        &owner,
+    )
+    .await?;
+    let prov_mon_uuid = Uuid::parse_str(&id_of(&prov_mon)?)?;
+    let (created_from, tie_source): (Option<Uuid>, Option<String>) = sqlx::query_as(
+        r#"SELECT "createdFromMonitorTemplateId", "networkDeviceTieSource" FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(prov_mon_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(created_from, Some(template_id));
+    assert_eq!(tie_source.as_deref(), Some("Person"));
+
+    // Attach policy via SQL, then non-root unlinks monitorTemplateId -> releases networkAlertPolicyId!
+    sqlx::query(r#"UPDATE "Monitor" SET "networkAlertPolicyId" = $2 WHERE "_id" = $1"#)
+        .bind(prov_mon_uuid)
+        .bind(policy_id)
+        .execute(&pool)
+        .await?;
+    svc.update_by(
+        monitor_table,
+        UpdateBy::by_id(
+            prov_mon_uuid,
+            json!({ "monitorTemplateId": null })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            owner.clone(),
+        ),
+    )
+    .await?;
+    let (kept_from, cleared_pol, released_pol): (Option<Uuid>, Option<Uuid>, Option<Uuid>) =
+        sqlx::query_as(
+            r#"SELECT "createdFromMonitorTemplateId", "networkAlertPolicyId", "releasedFromNetworkAlertPolicyId"
+               FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(prov_mon_uuid)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(kept_from, Some(template_id));
+    assert_eq!(cleared_pol, None);
+    assert_eq!(released_pol, Some(policy_id));
+
+    // 7. Deleting monitor deletes StatusPageResource rows & refreshes bound NetworkDevice + site rollup.
+    let sp = create_row(
+        &svc,
+        "StatusPage",
+        json!({ "projectId": project_id, "name": "Status Page" }),
+        &InteractionProps::root(),
+    )
+    .await?;
+    let sp_id = id_of(&sp)?;
+    let spr = create_row(
+        &svc,
+        "StatusPageResource",
+        json!({
+            "projectId": project_id,
+            "statusPageId": sp_id,
+            "monitorId": prov_mon_uuid.to_string(),
+            "displayName": "Prov Mon",
+        }),
+        &InteractionProps::root(),
+    )
+    .await?;
+    let spr_uuid = Uuid::parse_str(&id_of(&spr)?)?;
+    // Bind NetworkDevice.monitorId to prov_mon_uuid.
+    sqlx::query(r#"UPDATE "NetworkDevice" SET "monitorId" = $2 WHERE "_id" = $1"#)
+        .bind(device_id)
+        .bind(prov_mon_uuid)
+        .execute(&pool)
+        .await?;
+
+    svc.delete_by(monitor_table, DeleteBy::by_id(prov_mon_uuid, owner))
+        .await?;
+
+    let spr_row: Option<Option<chrono::DateTime<chrono::Utc>>> = sqlx::query_scalar(
+        r#"SELECT "deletedAt" FROM "StatusPageResource" WHERE "_id" = $1"#,
+    )
+    .bind(spr_uuid)
+    .fetch_optional(&pool)
+    .await?;
+    assert!(
+        spr_row.is_none() || spr_row.flatten().is_some(),
+        "Deleting Monitor must remove or soft-delete referencing StatusPageResource, got {spr_row:?}"
+    );
+
+    let (dev_status, dev_reachable): (Option<Uuid>, Option<bool>) = sqlx::query_as(
+        r#"SELECT "currentMonitorStatusId", "isReachable" FROM "NetworkDevice" WHERE "_id" = $1"#,
+    )
+    .bind(device_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(dev_status, None);
+    assert_eq!(dev_reachable, None);
+
+    let site_due_now: bool = sqlx::query_scalar(
+        r#"SELECT "nextRollupDueAt" <= now() + interval '5 seconds' FROM "NetworkSite" WHERE "_id" = $1"#,
+    )
+    .bind(site_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        site_due_now,
+        "Deleting bound monitor must mark NetworkSite rollup due now"
+    );
+
+    Ok(())
+}
