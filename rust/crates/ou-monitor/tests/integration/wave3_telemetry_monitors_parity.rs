@@ -1410,7 +1410,7 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
             "checkOn": "Metric Value",
             "filterType": "Forecast Above",
             "value": 90,
-            "metricMonitorOptions": { "metricAlias": "a", "forecastHorizonInHours": 2 }
+            "metricMonitorOptions": { "metricAlias": "a", "forecast": { "horizonInHours": 2 } }
         }]),
         "Disk will fill",
     )

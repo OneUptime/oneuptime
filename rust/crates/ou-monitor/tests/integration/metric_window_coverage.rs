@@ -13,7 +13,7 @@ use uuid::Uuid;
 const CRITERIA_ID: &str = "33333333-3333-4333-8333-333333333333";
 
 /// The series of a monitor without a group-by: the whole of it.
-const WHOLE: &str = "";
+pub(super) const WHOLE: &str = "";
 
 /// One check of a metric monitor whose values are all 90, against "Greater Than 50".
 #[derive(Clone)]
@@ -212,17 +212,6 @@ impl Check {
 
     /// The series the criteria matches, in their order.
     async fn matches(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let response = self.response();
-        let step = json!({
-            "id": "44444444-4444-4444-8444-444444444444",
-            "monitorCriteria": { "value": { "monitorCriteriaInstanceArray": [{ "value": {
-                "id": CRITERIA_ID,
-                "filterCondition": "All",
-                "filters": [self.filter()],
-                "createAlerts": true,
-                "alerts": [{ "title": "High" }],
-            } }] } },
-        });
         let (whole, series): (Vec<&str>, Vec<&str>) =
             self.in_effect.iter().partition(|series| **series == WHOLE);
         let in_effect = CriteriaInEffect::from_open_with_series(
@@ -232,37 +221,63 @@ impl Check {
                 .iter()
                 .map(|series| (CRITERIA_ID.to_string(), (*series).to_string())),
         );
-        let context = AsyncJudgeContext {
-            monitor: JudgedMonitor {
-                monitor_type: self.monitor_type,
-                now: window_end(),
-            },
-            project_id: Uuid::nil(),
-            monitor_id: Uuid::nil(),
-            probe_id: None,
-            monitoring_interval: None,
-            monitor_steps: &Value::Null,
-            keep_response_content: false,
-            series_reader: None,
-            criteria_in_effect: Some(&in_effect),
-            receiving_coverage: None,
-        };
-        let empty = Map::new();
-        let step = step.as_object().unwrap_or(&empty);
-        let (verdict, _) = judge_step_async(&context, step, &response).await?;
-        if verdict.per_series_mode {
-            let series = verdict.series_matches.into_iter();
-            return Ok(series.map(|series| series.fingerprint).collect());
-        }
-        Ok(verdict
-            .first_met
-            .map(|_| WHOLE.to_string())
-            .into_iter()
-            .collect())
+        matched_series(
+            self.monitor_type,
+            self.filter(),
+            &self.response(),
+            &in_effect,
+        )
+        .await
     }
 }
 
-fn window_end() -> DateTime<Utc> {
+/// The series that a criteria with one filter matches, in their order.
+pub(super) async fn matched_series(
+    monitor_type: &str,
+    filter: Value,
+    response: &Value,
+    in_effect: &CriteriaInEffect,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let step = json!({
+        "id": "44444444-4444-4444-8444-444444444444",
+        "monitorCriteria": { "value": { "monitorCriteriaInstanceArray": [{ "value": {
+            "id": CRITERIA_ID,
+            "filterCondition": "All",
+            "filters": [filter],
+            "createAlerts": true,
+            "alerts": [{ "title": "High" }],
+        } }] } },
+    });
+    let context = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type,
+            now: window_end(),
+        },
+        project_id: Uuid::nil(),
+        monitor_id: Uuid::nil(),
+        probe_id: None,
+        monitoring_interval: None,
+        monitor_steps: &Value::Null,
+        keep_response_content: false,
+        series_reader: None,
+        criteria_in_effect: Some(in_effect),
+        receiving_coverage: None,
+    };
+    let empty = Map::new();
+    let step = step.as_object().unwrap_or(&empty);
+    let (verdict, _) = judge_step_async(&context, step, response).await?;
+    if verdict.per_series_mode {
+        let series = verdict.series_matches.into_iter();
+        return Ok(series.map(|series| series.fingerprint).collect());
+    }
+    Ok(verdict
+        .first_met
+        .map(|_| WHOLE.to_string())
+        .into_iter()
+        .collect())
+}
+
+pub(super) fn window_end() -> DateTime<Utc> {
     Utc.timestamp_opt(1_772_540_100, 0)
         .single()
         .unwrap_or_default()
