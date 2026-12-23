@@ -2495,9 +2495,11 @@ async fn a4_t2_10_maintenance_monitor_lock_network_sites_and_suppression_cache_p
 // deliveryHealth, and writes ZERO rows to project "WebhookLog"
 // ============================================================================
 
+type CapturedDelivery = (HashMap<String, String>, Value);
+
 #[derive(Clone, Default)]
 struct CapturedWebhook {
-    received: Arc<Mutex<Vec<(HashMap<String, String>, Value)>>>,
+    received: Arc<Mutex<Vec<CapturedDelivery>>>,
 }
 
 async fn capture_handler(
