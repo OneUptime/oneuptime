@@ -46,14 +46,19 @@ use ou_ee::license::{
 };
 use ou_ee::pg_governance::{
     build_redacted_audit_changes, resolve_audit_resource_metadata, AuditLogExportRunOptions,
+    MAX_CUSTOM_CHANNEL_BODY_LENGTH,
 };
 use ou_http_kit::{
     encode_cluster_key_header_value, AllowlistEntry, SsrfPolicy, CLUSTER_KEY_HEADER,
+};
+use ou_notifications::custom_channel::{
+    CUSTOM_CHANNEL_EVENT_HEADER, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE, CUSTOM_CHANNEL_SIGNATURE_HEADER,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -3324,5 +3329,407 @@ async fn audit_log_export_enforces_rbac_plan_secret_isolation_and_wire_contract(
         .is_some_and(|m| m.contains("500")));
 
     srv.abort();
+    Ok(())
+}
+
+async fn read_test_mqtt_packet(
+    sock: &mut tokio::net::TcpStream,
+) -> std::io::Result<(u8, Vec<u8>)> {
+    let mut header_byte = [0u8; 1];
+    sock.read_exact(&mut header_byte).await?;
+    let mut mult = 1usize;
+    let mut rem_len = 0usize;
+    loop {
+        let mut b = [0u8; 1];
+        sock.read_exact(&mut b).await?;
+        rem_len += usize::from(b[0] & 0x7f) * mult;
+        if (b[0] & 0x80) == 0 {
+            break;
+        }
+        mult *= 128;
+    }
+    let mut body = vec![0u8; rem_len];
+    sock.read_exact(&mut body).await?;
+    Ok((header_byte[0], body))
+}
+
+async fn seed_timeline_row(pool: &PgPool, status: &str) -> Result<Uuid, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    sqlx::query("SET session_replication_role = replica")
+        .execute(&mut *conn)
+        .await?;
+    let id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "UserOnCallLogTimeline"
+             (version, "projectId", "userId", "userNotificationLogId",
+              "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
+              "userNotificationEventType", status, "statusMessage", "createdAt", "updatedAt")
+           VALUES (1, uuid_generate_v4(), uuid_generate_v4(), uuid_generate_v4(),
+                   uuid_generate_v4(), uuid_generate_v4(),
+                   'Incident Created', $1, 'Sending', now(), now())
+           RETURNING _id"#,
+    )
+    .bind(status)
+    .fetch_one(&mut *conn)
+    .await?;
+    sqlx::query("RESET session_replication_role")
+        .execute(&mut *conn)
+        .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_timeline(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_guard, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+
+    // Mock HTTP receiver capturing headers and exact raw body (verifying HMAC + unwrapped payload).
+    let captured: Arc<Mutex<Vec<(Option<String>, Option<String>, String)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let cap_ok = Arc::clone(&captured);
+    let mock_http = Router::new()
+        .route(
+            "/ok",
+            post(move |headers: HeaderMap, body: String| {
+                let cap = Arc::clone(&cap_ok);
+                async move {
+                    let ev = headers
+                        .get(CUSTOM_CHANNEL_EVENT_HEADER)
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToString::to_string);
+                    let sig = headers
+                        .get(CUSTOM_CHANNEL_SIGNATURE_HEADER)
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToString::to_string);
+                    cap.lock().push((ev, sig, body));
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route("/fail", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }));
+    let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let http_addr = http_listener.local_addr()?;
+    let http_srv = tokio::spawn(async move {
+        let _ = axum::serve(http_listener, mock_http).await;
+    });
+
+    // Mock MQTT 3.1.1 broker capturing topic and payload and replying CONNACK + PUBACK.
+    let mqtt_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mqtt_addr = mqtt_listener.local_addr()?;
+    let mqtt_broker = tokio::spawn(async move {
+        let Ok((mut sock, _)) = mqtt_listener.accept().await else {
+            return None;
+        };
+        let (conn_t, _) = read_test_mqtt_packet(&mut sock).await.ok()?;
+        if (conn_t >> 4) != 1 {
+            return None;
+        }
+        sock.write_all(&[0x20, 0x02, 0x00, 0x00]).await.ok()?;
+        let (pub_t, pub_body) = read_test_mqtt_packet(&mut sock).await.ok()?;
+        if (pub_t >> 4) != 3 {
+            return None;
+        }
+        let topic_len = usize::from(u16::from_be_bytes([pub_body[0], pub_body[1]]));
+        let topic = String::from_utf8_lossy(&pub_body[2..2 + topic_len]).to_string();
+        let pkt_id = u16::from_be_bytes([pub_body[2 + topic_len], pub_body[3 + topic_len]]);
+        let msg = String::from_utf8_lossy(&pub_body[4 + topic_len..]).to_string();
+        let [hi, lo] = pkt_id.to_be_bytes();
+        sock.write_all(&[0x40, 0x02, hi, lo]).await.ok()?;
+        Some((topic, msg))
+    });
+
+    let enc_secret = "a4-t5-12-enc-secret";
+    let store = Arc::new(PgGovernanceStore::new(pool.clone(), ch, None));
+    store.set_backup_env(EnvSource::from_pairs([("ENCRYPTION_SECRET", enc_secret)]));
+    store.set_webhook_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+
+    let ch_http_ok = Uuid::new_v4();
+    let ch_http_fail = Uuid::new_v4();
+    let ch_disabled = Uuid::new_v4();
+    let ch_mqtt_ok = Uuid::new_v4();
+    let ch_mqtt_missing_broker = Uuid::new_v4();
+    let signing_secret = "hmac-super-secret-value";
+
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel"
+           (_id, version, name, transport, "webhookUrl", secret, "isEnabled", "pageEveryoneByDefault",
+            "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "mqttRetain", "mqttClientIdPrefix",
+            "mqttUsername", "mqttPassword")
+           VALUES
+             ($1, 1, 'SignedPager', 'http', $2, $3, true, false, NULL, NULL, NULL, false, NULL, NULL, NULL),
+             ($4, 1, 'FailingPager', 'http', $5, $3, true, false, NULL, NULL, NULL, false, NULL, NULL, NULL),
+             ($6, 1, 'DisabledPager', 'http', $2, $3, false, false, NULL, NULL, NULL, false, NULL, NULL, NULL),
+             ($7, 1, 'FactoryMqtt', 'mqtt', NULL, $3, true, false, $8, NULL, NULL, false, NULL, 'pager', $9),
+             ($10, 1, 'BrokenMqtt', 'mqtt', NULL, $3, true, false, NULL, NULL, NULL, false, NULL, NULL, NULL)"#,
+    )
+    .bind(ch_http_ok)
+    .bind(ou_crypto::encrypt(&format!("http://{http_addr}/ok"), enc_secret))
+    .bind(ou_crypto::encrypt(signing_secret, enc_secret))
+    .bind(ch_http_fail)
+    .bind(format!("http://{http_addr}/fail"))
+    .bind(ch_disabled)
+    .bind(ch_mqtt_ok)
+    .bind(ou_crypto::encrypt(&format!("mqtt://{mqtt_addr}"), enc_secret))
+    .bind(ou_crypto::encrypt("mqtt-pass", enc_secret))
+    .bind(ch_mqtt_missing_broker)
+    .execute(&pool)
+    .await?;
+
+    let cluster_secret = "cluster-a4-t5-12";
+    let ck_val = encode_cluster_key_header_value(cluster_secret)?;
+    let ck_hdr: Header = (CLUSTER_KEY_HEADER, Box::leak(ck_val.into_boxed_str()));
+    let ids = Identities::new();
+
+    // 1. Unlicensed (CustomNotificationChannels inactive) refuses send AND marks timeline Error.
+    let unlicensed_cc = build_pg_custom_channel_router(
+        Arc::new(PgGovernanceApiState {
+            is_billing_enabled: false,
+            license: make_license_provider(false, false)?,
+            internal_service_secret: cluster_secret.to_string(),
+            store: store.clone(),
+        }),
+        ids.auth(),
+    );
+    let tl_unlicensed = seed_timeline_row(&pool, "Sending").await?;
+    let (st, unlic_body) = send(
+        &unlicensed_cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(json!({
+            "customNotificationChannelId": ch_http_ok.to_string(),
+            "eventType": "Incident",
+            "payload": { "id": 1 },
+            "userOnCallLogTimelineId": tl_unlicensed.to_string(),
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(unlic_body["ok"], json!(false));
+    assert_eq!(unlic_body["message"], json!(CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE));
+    let (tl_status, tl_msg): (String, String) = sqlx::query_as(
+        r#"SELECT status, "statusMessage" FROM "UserOnCallLogTimeline" WHERE _id = $1"#,
+    )
+    .bind(tl_unlicensed)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(tl_status, "Error");
+    assert_eq!(tl_msg, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE);
+    assert!(captured.lock().is_empty());
+
+    // Licensed router for the remaining checks.
+    let cc = build_pg_custom_channel_router(
+        Arc::new(PgGovernanceApiState {
+            is_billing_enabled: false,
+            license: make_license_provider(true, false)?,
+            internal_service_secret: cluster_secret.to_string(),
+            store: store.clone(),
+        }),
+        ids.auth(),
+    );
+
+    // 2. HTTP send: decrypted webhookUrl & secret, raw unwrapped payload, valid HMAC-SHA256 signature,
+    //    Node-schema deliveryHealth (`lastSucceededAt` / `lastWorkedAt`), and timeline -> `Sent`!
+    let tl_ok = seed_timeline_row(&pool, "Sending").await?;
+    let (st, ok_body) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(json!({
+            "customNotificationChannelId": ch_http_ok.to_string(),
+            "eventType": "Incident",
+            "payload": { "incidentId": "inc-42" },
+            "userOnCallLogTimelineId": tl_ok.to_string(),
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ok_body["ok"], json!(true));
+    assert_eq!(ok_body["statusCode"], json!(200));
+    {
+        let reqs = captured.lock();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].0.as_deref(), Some("Incident"));
+        let raw_body = &reqs[0].2;
+        assert_eq!(
+            serde_json::from_str::<Value>(raw_body)?,
+            json!({ "incidentId": "inc-42" }),
+            "HTTP body must be raw payload, not wrapped in channelId/eventType/payload"
+        );
+        let key = aws_lc_rs::hmac::Key::new(
+            aws_lc_rs::hmac::HMAC_SHA256,
+            signing_secret.as_bytes(),
+        );
+        let expected_sig = format!(
+            "sha256={}",
+            hex::encode(aws_lc_rs::hmac::sign(&key, raw_body.as_bytes()).as_ref())
+        );
+        assert_eq!(reqs[0].1.as_deref(), Some(expected_sig.as_str()));
+    }
+    let health_ok: Value = sqlx::query_scalar(
+        r#"SELECT "deliveryHealth" FROM "CustomNotificationChannel" WHERE _id = $1"#,
+    )
+    .bind(ch_http_ok)
+    .fetch_one(&pool)
+    .await?;
+    assert!(health_ok["lastSucceededAt"].is_string(), "{health_ok}");
+    assert!(health_ok["lastWorkedAt"].is_string(), "{health_ok}");
+    assert!(health_ok.get("lastAttemptAt").is_none());
+    let tl_ok_status: String =
+        sqlx::query_scalar(r#"SELECT status FROM "UserOnCallLogTimeline" WHERE _id = $1"#)
+            .bind(tl_ok)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(tl_ok_status, "Sent");
+
+    // 3. Disabled channel: refused when isTest=false, allowed when isTest=true!
+    let (st, dis_body) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(json!({
+            "customNotificationChannelId": ch_disabled.to_string(),
+            "eventType": "Incident",
+            "payload": { "x": 1 },
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dis_body["ok"], json!(false));
+    assert!(dis_body["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("is turned off")));
+
+    let (st, test_body) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(json!({
+            "customNotificationChannelId": ch_disabled.to_string(),
+            "eventType": "Test",
+            "payload": { "test": true },
+            "isTest": true,
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(test_body["ok"], json!(true));
+
+    // 4. Oversized payload (> MAX_CUSTOM_CHANNEL_BODY_LENGTH) is refused without sending.
+    let (st, big_body) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(json!({
+            "customNotificationChannelId": ch_http_ok.to_string(),
+            "eventType": "Incident",
+            "payload": { "blob": "a".repeat(MAX_CUSTOM_CHANNEL_BODY_LENGTH + 1) },
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(big_body["ok"], json!(false));
+    assert!(big_body["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("longer than")));
+
+    // 5. MQTT channel with missing broker URL returns ok=false (NEVER fakes 200 OK!).
+    let (st, missing_mqtt) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(json!({
+            "customNotificationChannelId": ch_mqtt_missing_broker.to_string(),
+            "eventType": "Incident",
+            "payload": { "user": { "email": "ops@example.com" } },
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(missing_mqtt["ok"], json!(false));
+    assert!(missing_mqtt["statusCode"].is_null());
+
+    // 6. Real MQTT channel publishes QoS 1 message to broker and records deliveryHealth!
+    let (st, mqtt_res) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(json!({
+            "customNotificationChannelId": ch_mqtt_ok.to_string(),
+            "eventType": "Incident",
+            "payload": {
+                "event": "on-call.page",
+                "user": { "email": "oncall@example.com" }
+            },
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mqtt_res["ok"], json!(true), "{mqtt_res}");
+    let (mqtt_topic, mqtt_msg) = mqtt_broker
+        .await?
+        .ok_or("MQTT broker did not receive PUBLISH")?;
+    assert_eq!(mqtt_topic, "oneuptime/pages/oncall@example.com");
+    assert_eq!(
+        serde_json::from_str::<Value>(&mqtt_msg)?["event"],
+        json!("on-call.page")
+    );
+    let mqtt_health: Value = sqlx::query_scalar(
+        r#"SELECT "deliveryHealth" FROM "CustomNotificationChannel" WHERE _id = $1"#,
+    )
+    .bind(ch_mqtt_ok)
+    .fetch_one(&pool)
+    .await?;
+    assert!(mqtt_health["lastSucceededAt"].is_string(), "{mqtt_health}");
+
+    // 7. Failing HTTP channel records Node-schema failing deliveryHealth and transitions
+    //    `Sending` timeline -> `Error`, without overwriting an already `Acknowledged` row.
+    let tl_fail = seed_timeline_row(&pool, "Sending").await?;
+    let (st, fail_res) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(json!({
+            "customNotificationChannelId": ch_http_fail.to_string(),
+            "eventType": "Incident",
+            "payload": { "id": 99 },
+            "userOnCallLogTimelineId": tl_fail.to_string(),
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fail_res["ok"], json!(false));
+    assert_eq!(fail_res["statusCode"], json!(500));
+    let fail_health: Value = sqlx::query_scalar(
+        r#"SELECT "deliveryHealth" FROM "CustomNotificationChannel" WHERE _id = $1"#,
+    )
+    .bind(ch_http_fail)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(fail_health["failure"], json!("http-status"));
+    assert_eq!(fail_health["statusCode"], json!(500));
+    assert!(fail_health["failingSince"].is_string());
+    let tl_fail_status: String =
+        sqlx::query_scalar(r#"SELECT status FROM "UserOnCallLogTimeline" WHERE _id = $1"#)
+            .bind(tl_fail)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(tl_fail_status, "Error");
+
+    http_srv.abort();
     Ok(())
 }
