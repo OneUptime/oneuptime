@@ -466,8 +466,9 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
         if ndjson.is_empty() {
             return Ok(());
         }
+        // Behind the check, which would wait for ClickHouse with its monitor held (#17211).
         self.client
-            .insert_json_each_row_bytes(MONITOR_METRIC_TABLE, ndjson.as_bytes())
+            .insert_behind(MONITOR_METRIC_TABLE, ndjson.into_bytes())
             .await
             .map_err(|e| e.to_string())
     }

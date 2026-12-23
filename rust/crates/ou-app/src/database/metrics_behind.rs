@@ -1,0 +1,393 @@
+//! Writes the metrics of incidents, alerts and scheduled maintenance behind the requests that
+//! change the records.
+//!
+//! Before a record's metrics are replaced, ClickHouse is asked which it holds. When a request
+//! waited for that, nobody could open or acknowledge an incident for as long as ClickHouse hung,
+//! and the first page went out up to a minute late (#17211). So a hook only leaves the record's
+//! name here, and a few tasks work its metrics out and write them. What ClickHouse does not take
+//! for now is tried again until it does.
+//!
+//! The values of a project's measurements are PostgreSQL's, and the record's page shows them:
+//! those are kept before the hook returns.
+
+use super::analytics_sink::{MeasuredRecordRef, MetricsError, RecordMetrics};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::PgService;
+use ou_domain_incidents::hooks::{
+    IncidentAnalyticsMilestone, MeasuredRecordKind, MeasurementAndAnalyticsSink,
+};
+use parking_lot::Mutex;
+use sqlx::PgPool;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+use tokio::sync::{watch, Notify};
+use uuid::Uuid;
+
+/// How many records' metrics are written at once.
+const MOST_AT_ONCE: usize = 4;
+
+/// The most that waits to be written. What comes while so much waits is left out.
+const MOST_WAITING: usize = 100_000;
+
+/// How long after a failure a task goes on: twice as long after each that follows.
+const PAUSE: Duration = Duration::from_secs(1);
+
+/// The longest a task waits before it goes on.
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+
+/// The longest it waits once the server stops.
+const PAUSE_WHILE_STOPPING: Duration = Duration::from_millis(500);
+
+/// How often what PostgreSQL fails is tried. ClickHouse is waited for however long it is away.
+const MOST_POSTGRES_TRIES: u32 = 10;
+
+/// Something to write for a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    /// All its metrics, as the database has the record by then.
+    Refresh,
+    /// The severity it was given, and when. The point has an id, so that one written twice
+    /// counts once.
+    Severity {
+        severity_id: Uuid,
+        at: DateTime<Utc>,
+        point_id: Uuid,
+    },
+    /// A milestone it reached, and when that was told.
+    Milestone {
+        milestone: IncidentAnalyticsMilestone,
+        at: DateTime<Utc>,
+    },
+    /// That it is gone.
+    Tombstone,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Work {
+    record: MeasuredRecordRef,
+    what: What,
+    postgres_tries: u32,
+}
+
+#[derive(Debug, Default)]
+struct Queue {
+    waiting: VecDeque<Work>,
+    /// The records a refresh waits for: another would find the same.
+    to_refresh: HashSet<MeasuredRecordRef>,
+    /// The records whose metrics are being written. No two tasks write those of one record.
+    busy: HashSet<MeasuredRecordRef>,
+    /// How many tasks run.
+    tasks: usize,
+}
+
+impl Queue {
+    /// Adds `work`. `false` when there is no room for it.
+    fn add(&mut self, work: Work) -> bool {
+        let is_refresh = work.what == What::Refresh;
+        if is_refresh && self.to_refresh.contains(&work.record) {
+            return true;
+        }
+        if self.waiting.len() >= MOST_WAITING {
+            return false;
+        }
+        if is_refresh {
+            self.to_refresh.insert(work.record);
+        }
+        self.waiting.push_back(work);
+        true
+    }
+
+    /// Takes the first work of a record no task is busy with.
+    fn take(&mut self) -> Option<Work> {
+        let at = self
+            .waiting
+            .iter()
+            .position(|work| !self.busy.contains(&work.record))?;
+        let work = self.waiting.remove(at)?;
+        if work.what == What::Refresh {
+            self.to_refresh.remove(&work.record);
+        }
+        self.busy.insert(work.record);
+        Some(work)
+    }
+
+    fn len(&self) -> usize {
+        self.waiting.len() + self.busy.len()
+    }
+}
+
+struct Shared {
+    metrics: RecordMetrics,
+    /// The service the metrics' names are listed through. It holds the hooks, and they this.
+    service: OnceLock<Weak<PgService>>,
+    queue: Mutex<Queue>,
+    /// Told when a task has ended.
+    ended: Notify,
+    /// Whether the server stops: a task that waits out a failure goes on at once.
+    is_finishing: watch::Sender<bool>,
+}
+
+/// Writes the metrics of incidents, alerts and scheduled maintenance behind whoever changed the
+/// record. Clones share what waits.
+#[derive(Clone)]
+pub struct MetricsBehind(Arc<Shared>);
+
+impl std::fmt::Debug for MetricsBehind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetricsBehind")
+            .field("waiting", &self.waiting())
+            .finish()
+    }
+}
+
+impl MetricsBehind {
+    /// Works the metrics out from the records in `pool` and writes them to `clickhouse`.
+    pub fn new(pool: PgPool, clickhouse: ClickHouseClient) -> Self {
+        Self(Arc::new(Shared {
+            metrics: RecordMetrics::new(pool, clickhouse),
+            service: OnceLock::new(),
+            queue: Mutex::default(),
+            ended: Notify::new(),
+            is_finishing: watch::Sender::new(false),
+        }))
+    }
+
+    /// Hands over the service the metrics' names are listed through, once it is built. Nothing is
+    /// written before.
+    pub fn set_service(&self, service: &Arc<PgService>) {
+        if self.0.service.set(Arc::downgrade(service)).is_err() {
+            tracing::debug!("the metrics of records have their service already");
+        }
+        self.start_tasks();
+    }
+
+    /// How many records' metrics are still to be written.
+    pub fn waiting(&self) -> usize {
+        self.0.queue.lock().len()
+    }
+
+    /// Ends once nothing waits: for as long as ClickHouse is away, so the caller gives it a time.
+    pub async fn finish(&self) {
+        self.0.is_finishing.send_replace(true);
+        loop {
+            let ended = self.0.ended.notified();
+            if self.waiting() == 0 {
+                return;
+            }
+            ended.await;
+        }
+    }
+
+    fn add(&self, record: MeasuredRecordRef, what: What) {
+        let work = Work {
+            record,
+            what,
+            postgres_tries: 0,
+        };
+        if !self.0.queue.lock().add(work) {
+            tracing::error!(
+                record = %record.id,
+                table = record.kind.table_name(),
+                "the metrics of a record are left out: those of {MOST_WAITING} others wait for ClickHouse"
+            );
+        }
+        self.start_tasks();
+    }
+
+    /// Starts tasks for what waits, up to [`MOST_AT_ONCE`].
+    fn start_tasks(&self) {
+        if self.0.service.get().is_none() {
+            return;
+        }
+        let mut queue = self.0.queue.lock();
+        let wanted = queue.waiting.len().min(MOST_AT_ONCE);
+        while queue.tasks < wanted {
+            queue.tasks += 1;
+            tokio::spawn(Arc::clone(&self.0).work());
+        }
+    }
+}
+
+impl Shared {
+    /// Writes what waits until nothing does that another task is not busy with.
+    async fn work(self: Arc<Self>) {
+        let mut pause = PAUSE;
+        loop {
+            let work = {
+                let mut queue = self.queue.lock();
+                let work = queue.take();
+                if work.is_none() {
+                    // In the same breath, so that what comes next starts another.
+                    queue.tasks -= 1;
+                }
+                work
+            };
+            let Some(work) = work else {
+                self.ended.notify_waiters();
+                return;
+            };
+            let written = self.write(work).await;
+            let again = written.err().and_then(|error| again(work, &error));
+            {
+                let mut queue = self.queue.lock();
+                queue.busy.remove(&work.record);
+                if let Some(work) = again {
+                    // Behind the others, so that one record that always fails holds up none.
+                    queue.add(work);
+                }
+            }
+            if again.is_none() {
+                pause = PAUSE;
+                continue;
+            }
+            self.pause(pause).await;
+            pause = pause.saturating_mul(2).min(LONGEST_PAUSE);
+        }
+    }
+
+    async fn write(&self, work: Work) -> Result<(), MetricsError> {
+        let record = work.record;
+        match work.what {
+            What::Refresh => {
+                // The service is gone when the server is.
+                let Some(service) = self.service.get().and_then(Weak::upgrade) else {
+                    return Ok(());
+                };
+                self.metrics.refresh(&service, record).await
+            }
+            What::Severity {
+                severity_id,
+                at,
+                point_id,
+            } => {
+                let change = self
+                    .metrics
+                    .severity_change(record, severity_id, at, point_id);
+                change.await
+            }
+            What::Milestone { milestone, at } => {
+                self.metrics.milestone(record, milestone, at).await
+            }
+            What::Tombstone => self.metrics.tombstone(record).await,
+        }
+    }
+
+    async fn pause(&self, how_long: Duration) {
+        let mut stops = self.is_finishing.subscribe();
+        if *stops.borrow_and_update() {
+            return tokio::time::sleep(how_long.min(PAUSE_WHILE_STOPPING)).await;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(how_long) => {}
+            _ = stops.changed() => {}
+        }
+    }
+}
+
+/// `work`, when it is to be tried again after `error`.
+fn again(work: Work, error: &MetricsError) -> Option<Work> {
+    let is_postgres = matches!(error, MetricsError::Postgres(_));
+    let postgres_tries = work.postgres_tries + u32::from(is_postgres);
+    let is_again = error.is_for_now() || (is_postgres && postgres_tries < MOST_POSTGRES_TRIES);
+    let record = work.record;
+    if is_again {
+        tracing::warn!(
+            record = %record.id,
+            table = record.kind.table_name(),
+            %error,
+            "the metrics of a record could not be written, and are tried again"
+        );
+        return Some(Work {
+            postgres_tries,
+            ..work
+        });
+    }
+    tracing::error!(
+        record = %record.id,
+        table = record.kind.table_name(),
+        %error,
+        "the metrics of a record could not be written, and are left out"
+    );
+    None
+}
+
+#[async_trait]
+impl MeasurementAndAnalyticsSink for MetricsBehind {
+    async fn refresh_measurements_and_metrics(
+        &self,
+        service: &PgService,
+        kind: MeasuredRecordKind,
+        project_id: Uuid,
+        record_ids: &[Uuid],
+    ) {
+        self.0
+            .metrics
+            .keep_values(service, kind, project_id, record_ids)
+            .await;
+        for &id in record_ids {
+            let record = MeasuredRecordRef {
+                kind,
+                project_id,
+                id,
+            };
+            self.add(record, What::Refresh);
+        }
+    }
+
+    async fn record_incident_severity_change(
+        &self,
+        project_id: Uuid,
+        incident_id: Uuid,
+        new_severity_id: Uuid,
+    ) {
+        let what = What::Severity {
+            severity_id: new_severity_id,
+            at: Utc::now(),
+            point_id: Uuid::new_v4(),
+        };
+        self.add(incident(project_id, incident_id), what);
+    }
+
+    async fn record_incident_milestone_metric(
+        &self,
+        project_id: Uuid,
+        incident_id: Uuid,
+        milestone: IncidentAnalyticsMilestone,
+    ) {
+        let what = What::Milestone {
+            milestone,
+            at: Utc::now(),
+        };
+        self.add(incident(project_id, incident_id), what);
+    }
+
+    async fn tombstone_deleted_records(
+        &self,
+        kind: MeasuredRecordKind,
+        project_id: Uuid,
+        record_ids: &[Uuid],
+    ) {
+        for &id in record_ids {
+            let record = MeasuredRecordRef {
+                kind,
+                project_id,
+                id,
+            };
+            self.add(record, What::Tombstone);
+        }
+    }
+}
+
+fn incident(project_id: Uuid, id: Uuid) -> MeasuredRecordRef {
+    MeasuredRecordRef {
+        kind: MeasuredRecordKind::Incident,
+        project_id,
+        id,
+    }
+}
+
+#[cfg(test)]
+mod tests;

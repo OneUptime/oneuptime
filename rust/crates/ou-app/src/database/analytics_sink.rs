@@ -1,19 +1,17 @@
-//! Live [`MeasurementAndAnalyticsSink`] wiring `ou_telemetry::measurements::recompute` and
-//! ClickHouse `MutableMetricItem` built-in Incident & Alert analytics metrics into PostgreSQL
-//! lifecycle hooks (`A4-T2-04`, `#16675`).
+//! The metrics of incidents, alerts and scheduled maintenance: the measurements a project
+//! defined (`ou_telemetry::measurements::recompute`) and the built-in ones, worked out from what
+//! PostgreSQL holds and written to ClickHouse's `MutableMetricItem` (`A4-T2-04`, `#16675`).
+//! [`super::MetricsBehind`] calls these, behind the requests that change the records.
 
 use std::collections::BTreeMap;
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_ch::mutable_metric::{
     insert_mutable_metric_points, replace_entity_mutable_metrics, MutableMetricPoint,
 };
-use ou_db_ch::ClickHouseClient;
+use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseClient, ClickHouseError};
 use ou_db_pg::PgService;
-use ou_domain_incidents::hooks::{
-    IncidentAnalyticsMilestone, MeasuredRecordKind, MeasurementAndAnalyticsSink,
-};
+use ou_domain_incidents::hooks::{IncidentAnalyticsMilestone, MeasuredRecordKind};
 use ou_model_hooks::state_order::{
     reached_built_in, state_list_of_table, to_state_list_row, StateListDefinition, StateListRow,
 };
@@ -24,12 +22,12 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 // Exact metric names matching Node's `IncidentMetricType` & `AlertMetricType`.
-const INCIDENT_COUNT: &str = "oneuptime.incident.count";
+pub(super) const INCIDENT_COUNT: &str = "oneuptime.incident.count";
 const INCIDENT_TTA: &str = "oneuptime.incident.time-to-acknowledge";
-const INCIDENT_TTR: &str = "oneuptime.incident.time-to-resolve";
+pub(super) const INCIDENT_TTR: &str = "oneuptime.incident.time-to-resolve";
 const INCIDENT_DURATION: &str = "oneuptime.incident.duration";
-const INCIDENT_TIME_IN_STATE: &str = "oneuptime.incident.time-in-state";
-const INCIDENT_SEVERITY_CHANGE: &str = "oneuptime.incident.severity-change";
+pub(super) const INCIDENT_TIME_IN_STATE: &str = "oneuptime.incident.time-in-state";
+pub(super) const INCIDENT_SEVERITY_CHANGE: &str = "oneuptime.incident.severity-change";
 const INCIDENT_POSTMORTEM_TIME: &str = "oneuptime.incident.postmortem-completion-time";
 const INCIDENT_TIME_TO_RCA: &str = "oneuptime.incident.time-to-rca";
 
@@ -64,18 +62,154 @@ const ALL_INCIDENT_METRIC_NAMES: [&str; 8] = [
 /// All 4 built-in `AlertMetricType` names refreshed and tombstoned on alert lifecycle events.
 const ALL_ALERT_METRIC_NAMES: [&str; 4] = [ALERT_TTA, ALERT_TTR, ALERT_COUNT, ALERT_DURATION];
 
-/// Live [`MeasurementAndAnalyticsSink`] backed by PostgreSQL (`ou_telemetry::measurements`) and
-/// ClickHouse (`ou_db_ch::mutable_metric`).
-#[derive(Debug, Clone)]
-pub struct LiveMeasurementAndAnalyticsSink {
-    pool: PgPool,
-    clickhouse: Option<ClickHouseClient>,
+/// How often a record's metrics are worked out again because the record changed meanwhile. Each
+/// change asks for them itself, so a record that changes all the time is not left behind.
+const MOST_ROUNDS: usize = 5;
+
+/// A record of a project that has metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct MeasuredRecordRef {
+    pub(super) kind: MeasuredRecordKind,
+    pub(super) project_id: Uuid,
+    pub(super) id: Uuid,
 }
 
-impl LiveMeasurementAndAnalyticsSink {
-    /// Creates a new sink targeting `pool` and optional `clickhouse`.
-    pub fn new(pool: PgPool, clickhouse: Option<ClickHouseClient>) -> Self {
+/// Why metrics of a record were not written.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum MetricsError {
+    /// What they are worked out from could not be read, or a value not be kept.
+    #[error("PostgreSQL: {0}")]
+    Postgres(#[from] sqlx::Error),
+    /// ClickHouse did not take them, or not say which it has.
+    #[error("{0}")]
+    ClickHouse(#[from] ClickHouseError),
+}
+
+impl MetricsError {
+    /// Whether ClickHouse is only away, or too busy, for now.
+    pub(super) fn is_for_now(&self) -> bool {
+        matches!(self, Self::ClickHouse(error) if !is_permanent_clickhouse_insert_error(error))
+    }
+}
+
+/// Works out the metrics of records from PostgreSQL and writes them to ClickHouse.
+#[derive(Debug, Clone)]
+pub(super) struct RecordMetrics {
+    pool: PgPool,
+    clickhouse: ClickHouseClient,
+}
+
+impl RecordMetrics {
+    pub(super) fn new(pool: PgPool, clickhouse: ClickHouseClient) -> Self {
         Self { pool, clickhouse }
+    }
+
+    /// Keeps the values of the project's measurements for the records `ids`, which their pages
+    /// show. That asks nothing of ClickHouse.
+    pub(super) async fn keep_values(
+        &self,
+        service: &PgService,
+        kind: MeasuredRecordKind,
+        project_id: Uuid,
+        ids: &[Uuid],
+    ) {
+        let measured = to_measured_record(kind);
+        let kept = recompute(service, &self.pool, None, measured, project_id, ids).await;
+        if let Err(error) = kept {
+            tracing::warn!(
+                table = kind.table_name(),
+                %project_id,
+                %error,
+                "the measurements of records could not be worked out"
+            );
+        }
+    }
+
+    /// Works out the measurements and the built-in metrics of `record` from what the database
+    /// holds, and writes them. Deletes those of a record that is gone.
+    ///
+    /// Another server may write the metrics of an older state of the record after this one. So
+    /// each looks again once it has written, and starts over when the record changed: the last to
+    /// write has then read the last change.
+    pub(super) async fn refresh(
+        &self,
+        service: &PgService,
+        record: MeasuredRecordRef,
+    ) -> Result<(), MetricsError> {
+        let mut seen = self.stands_at(record).await?;
+        for _ in 0..MOST_ROUNDS {
+            if seen.is_none() {
+                return self.tombstone(record).await;
+            }
+            self.write_current(service, record).await?;
+            let now = self.stands_at(record).await?;
+            if now == seen {
+                break;
+            }
+            seen = now;
+        }
+        Ok(())
+    }
+
+    /// What `record` is at just now, as one value that differs when it, or a row of its state
+    /// timeline, changes. `None` when it is gone.
+    pub(super) async fn stands_at(
+        &self,
+        record: MeasuredRecordRef,
+    ) -> Result<Option<String>, sqlx::Error> {
+        let table = record.kind.table_name();
+        let to_record = format!("{}{}Id", table[..1].to_ascii_lowercase(), &table[1..]);
+        let sql = format!(
+            r#"SELECT concat_ws('|', r."updatedAt", (
+                   SELECT md5(string_agg(
+                       concat_ws(',', t."_id", t."{to_record_state}", t."startsAt", t."endsAt"),
+                       ';' ORDER BY t."_id"))
+                   FROM "{table}StateTimeline" t
+                   WHERE t."{to_record}" = r."_id" AND t."deletedAt" IS NULL))
+               FROM "{table}" r
+               WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+            to_record_state = format_args!("{}StateId", &to_record[..to_record.len() - 2]),
+        );
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(record.id)
+            .bind(record.project_id)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    async fn write_current(
+        &self,
+        service: &PgService,
+        record: MeasuredRecordRef,
+    ) -> Result<(), MetricsError> {
+        let MeasuredRecordRef {
+            kind,
+            project_id,
+            id,
+        } = record;
+        let measured = recompute(
+            service,
+            &self.pool,
+            Some(&self.clickhouse),
+            to_measured_record(kind),
+            project_id,
+            &[id],
+        )
+        .await?;
+        if let Some(error) = measured.unwritten {
+            return Err(error.into());
+        }
+        match kind {
+            MeasuredRecordKind::Incident => {
+                self.refresh_incident_builtin_metrics(service, project_id, id)
+                    .await
+            }
+            MeasuredRecordKind::Alert => {
+                self.refresh_alert_builtin_metrics(service, project_id, id)
+                    .await
+            }
+            MeasuredRecordKind::ScheduledMaintenance => Ok(()),
+        }
     }
 
     async fn load_state_rows(
@@ -216,10 +350,9 @@ impl LiveMeasurementAndAnalyticsSink {
     async fn refresh_incident_builtin_metrics(
         &self,
         service: &PgService,
-        ch: &ClickHouseClient,
         project_id: Uuid,
         incident_id: Uuid,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<(), MetricsError> {
         let Some(ctx) = self
             .load_incident_base_context(project_id, incident_id)
             .await?
@@ -400,7 +533,7 @@ impl LiveMeasurementAndAnalyticsSink {
             .collect();
         let pid = project_id.to_string();
         replace_entity_mutable_metrics(
-            ch,
+            &self.clickhouse,
             &pid,
             "Incident",
             &incident_id.to_string(),
@@ -416,10 +549,9 @@ impl LiveMeasurementAndAnalyticsSink {
     async fn refresh_alert_builtin_metrics(
         &self,
         service: &PgService,
-        ch: &ClickHouseClient,
         project_id: Uuid,
         alert_id: Uuid,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<(), MetricsError> {
         let row = sqlx::query(
             r#"SELECT a."createdAt", a."monitorId", m."name" AS monitor_name,
                       a."alertSeverityId", sev."name" AS severity_name, a."customFields",
@@ -558,7 +690,7 @@ impl LiveMeasurementAndAnalyticsSink {
             .collect();
         let pid = project_id.to_string();
         replace_entity_mutable_metrics(
-            ch,
+            &self.clickhouse,
             &pid,
             "Alert",
             &alert_id.to_string(),
@@ -637,497 +769,155 @@ fn catalog_entry(name: &str, description: &str, unit: &str) -> MetricTypeEntry {
     }
 }
 
-#[async_trait]
-impl MeasurementAndAnalyticsSink for LiveMeasurementAndAnalyticsSink {
-    async fn refresh_measurements_and_metrics(
+impl RecordMetrics {
+    /// Writes one point, `point_id`, for a severity an incident was given at `at`
+    /// (`oneuptime.incident.severity-change`).
+    pub(super) async fn severity_change(
         &self,
-        service: &PgService,
-        kind: MeasuredRecordKind,
-        project_id: Uuid,
-        record_ids: &[Uuid],
-    ) {
-        if record_ids.is_empty() {
-            return;
-        }
-        if let Err(err) = recompute(
-            service,
-            &self.pool,
-            self.clickhouse.as_ref(),
-            to_measured_record(kind),
-            project_id,
-            record_ids,
-        )
-        .await
-        {
-            tracing::error!(
-                table = kind.table_name(),
-                project_id = %project_id,
-                error = %err,
-                "Failed to recompute measurement values"
-            );
-        }
-        let Some(ch) = self.clickhouse.as_ref() else {
-            return;
-        };
-        for &record_id in record_ids {
-            let res = match kind {
-                MeasuredRecordKind::Incident => {
-                    self.refresh_incident_builtin_metrics(service, ch, project_id, record_id)
-                        .await
-                }
-                MeasuredRecordKind::Alert => {
-                    self.refresh_alert_builtin_metrics(service, ch, project_id, record_id)
-                        .await
-                }
-                MeasuredRecordKind::ScheduledMaintenance => Ok(()),
-            };
-            if let Err(err) = res {
-                tracing::error!(
-                    table = kind.table_name(),
-                    project_id = %project_id,
-                    record_id = %record_id,
-                    error = %err,
-                    "Failed to refresh built-in analytics metrics"
-                );
-            }
-        }
-    }
-
-    async fn record_incident_severity_change(
-        &self,
-        project_id: Uuid,
-        incident_id: Uuid,
+        incident: MeasuredRecordRef,
         new_severity_id: Uuid,
-    ) {
-        let Some(ch) = self.clickhouse.as_ref() else {
-            return;
+        at: DateTime<Utc>,
+        point_id: Uuid,
+    ) -> Result<(), MetricsError> {
+        let context = self.load_incident_base_context(incident.project_id, incident.id);
+        let Some(context) = context.await? else {
+            return Ok(());
         };
-        let Ok(Some(ctx)) = self
-            .load_incident_base_context(project_id, incident_id)
-            .await
-        else {
-            return;
-        };
-        let sev_name: Option<String> = sqlx::query_scalar(
+        let severity_name: Option<Option<String>> = sqlx::query_scalar(
             r#"SELECT "name" FROM "IncidentSeverity"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(new_severity_id)
         .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
-        let mut attrs = ctx.base_attributes;
+        .await?;
+        let mut attrs = context.base_attributes;
         attrs.insert("newIncidentSeverityId".into(), new_severity_id.to_string());
         attrs.insert(
             "newIncidentSeverityName".into(),
-            sev_name.unwrap_or_default(),
+            severity_name.flatten().unwrap_or_default(),
         );
-        let retention = i64::from(retention_days(&self.pool).await);
-        let pt = point(
+        let point = point(
             INCIDENT_SEVERITY_CHANGE,
-            &format!("severity-change:{}", Uuid::new_v4()),
-            Utc::now(),
+            &format!("severity-change:{point_id}"),
+            at,
             1.0,
             attrs,
         );
-        if let Err(err) = insert_mutable_metric_points(
-            ch,
-            &project_id.to_string(),
-            "Incident",
-            &incident_id.to_string(),
-            &[pt],
-            retention,
-        )
-        .await
-        {
-            tracing::error!(
-                project_id = %project_id,
-                incident_id = %incident_id,
-                error = %err,
-                "Failed to emit incident severity-change metric"
-            );
-        }
+        self.write_point(incident, point).await
     }
 
-    async fn record_incident_milestone_metric(
+    /// Writes one point for a milestone `incident` reached, at `at` where the milestone does not
+    /// say when.
+    pub(super) async fn milestone(
         &self,
-        project_id: Uuid,
-        incident_id: Uuid,
+        incident: MeasuredRecordRef,
         milestone: IncidentAnalyticsMilestone,
-    ) {
-        let Some(ch) = self.clickhouse.as_ref() else {
-            return;
+        at: DateTime<Utc>,
+    ) -> Result<(), MetricsError> {
+        let context = self.load_incident_base_context(incident.project_id, incident.id);
+        let Some(context) = context.await? else {
+            return Ok(());
         };
-        let Ok(Some(ctx)) = self
-            .load_incident_base_context(project_id, incident_id)
-            .await
-        else {
-            return;
-        };
-        let retention = i64::from(retention_days(&self.pool).await);
-        let pt = match milestone {
+        let point = match milestone {
             IncidentAnalyticsMilestone::RootCausePosted => {
-                let now = Utc::now();
-                let start = ctx.created_at.or(ctx.declared_at).unwrap_or(now);
-                let mut attrs = ctx.base_attributes;
+                let start = context.created_at.or(context.declared_at).unwrap_or(at);
+                let mut attrs = context.base_attributes;
                 attrs.insert("aiInvestigated".into(), "true".into());
                 point(
                     INCIDENT_TIME_TO_RCA,
                     INCIDENT_TIME_TO_RCA,
-                    now,
-                    diff_seconds(now, start),
+                    at,
+                    diff_seconds(at, start),
                     attrs,
                 )
             }
             IncidentAnalyticsMilestone::PostmortemPosted { posted_at } => {
-                let Ok((state_def, state_rows)) =
-                    self.load_state_rows("IncidentState", project_id).await
-                else {
-                    return;
-                };
-                let timelines: Vec<(Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
-                    r#"SELECT "incidentStateId", "startsAt" FROM "IncidentStateTimeline"
-                       WHERE "incidentId" = $1 AND "deletedAt" IS NULL
-                       ORDER BY "startsAt" ASC NULLS LAST, "_id" ASC"#,
-                )
-                .bind(incident_id)
-                .fetch_all(&self.pool)
-                .await
-                .unwrap_or_default();
-                let Some(resolved_at) = timelines
-                    .into_iter()
-                    .find(|t| {
-                        state_reached(state_def, &state_rows, &t.0.to_string())
-                            == Some("isResolvedState")
-                    })
-                    .and_then(|t| t.1)
-                else {
-                    return;
+                let Some(resolved_at) = self.resolved_at(incident).await? else {
+                    return Ok(());
                 };
                 point(
                     INCIDENT_POSTMORTEM_TIME,
                     INCIDENT_POSTMORTEM_TIME,
                     posted_at,
                     diff_seconds(posted_at, resolved_at),
-                    ctx.base_attributes,
+                    context.base_attributes,
                 )
             }
         };
-        if let Err(err) = insert_mutable_metric_points(
-            ch,
-            &project_id.to_string(),
-            "Incident",
-            &incident_id.to_string(),
-            &[pt],
-            retention,
-        )
-        .await
-        {
-            tracing::error!(
-                project_id = %project_id,
-                incident_id = %incident_id,
-                error = %err,
-                "Failed to emit incident milestone metric"
-            );
-        }
+        self.write_point(incident, point).await
     }
 
-    async fn tombstone_deleted_records(
+    /// When `incident` first came to its resolved state.
+    async fn resolved_at(
         &self,
-        kind: MeasuredRecordKind,
-        project_id: Uuid,
-        record_ids: &[Uuid],
-    ) {
-        if record_ids.is_empty() {
-            return;
-        }
-        let Some(ch) = self.clickhouse.as_ref() else {
-            return;
-        };
-        let table = kind.table_name();
+        incident: MeasuredRecordRef,
+    ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+        let (state_def, state_rows) = self
+            .load_state_rows("IncidentState", incident.project_id)
+            .await?;
+        let timelines: Vec<(Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
+            r#"SELECT "incidentStateId", "startsAt" FROM "IncidentStateTimeline"
+               WHERE "incidentId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "startsAt" ASC NULLS LAST, "_id" ASC"#,
+        )
+        .bind(incident.id)
+        .fetch_all(&self.pool)
+        .await?;
+        let resolved = timelines.into_iter().find(|(state, _)| {
+            state_reached(state_def, &state_rows, &state.to_string()) == Some("isResolvedState")
+        });
+        Ok(resolved.and_then(|(_, starts_at)| starts_at))
+    }
+
+    async fn write_point(
+        &self,
+        incident: MeasuredRecordRef,
+        point: MutableMetricPoint,
+    ) -> Result<(), MetricsError> {
+        insert_mutable_metric_points(
+            &self.clickhouse,
+            &incident.project_id.to_string(),
+            incident.kind.table_name(),
+            &incident.id.to_string(),
+            &[point],
+            i64::from(retention_days(&self.pool).await),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Deletes the metrics of a record that is gone: the built-in ones, and those of its
+    /// project's measurements (`IncidentService.ts:8895`, `AlertService.ts:4514`,
+    /// `ScheduledMaintenanceService.ts:1895`).
+    pub(super) async fn tombstone(&self, record: MeasuredRecordRef) -> Result<(), MetricsError> {
+        let table = record.kind.table_name();
         let measurement_sql = format!(
             r#"SELECT "metricName" FROM "{table}Measurement"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "metricName" IS NOT NULL"#
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "metricName" <> ''"#
         );
         let mut names: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(measurement_sql))
-            .bind(project_id)
+            .bind(record.project_id)
             .fetch_all(&self.pool)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|n: &String| !n.is_empty())
-            .collect();
-        match kind {
-            MeasuredRecordKind::Incident => {
-                names.extend(ALL_INCIDENT_METRIC_NAMES.iter().map(|s| (*s).to_string()));
-            }
-            MeasuredRecordKind::Alert => {
-                names.extend(ALL_ALERT_METRIC_NAMES.iter().map(|s| (*s).to_string()));
-            }
-            MeasuredRecordKind::ScheduledMaintenance => {}
-        }
+            .await?;
+        let built_in: &[&str] = match record.kind {
+            MeasuredRecordKind::Incident => &ALL_INCIDENT_METRIC_NAMES,
+            MeasuredRecordKind::Alert => &ALL_ALERT_METRIC_NAMES,
+            MeasuredRecordKind::ScheduledMaintenance => &[],
+        };
+        names.extend(built_in.iter().map(|name| (*name).to_string()));
         if names.is_empty() {
-            return;
+            return Ok(());
         }
-        let retention = i64::from(retention_days(&self.pool).await);
-        let pid = project_id.to_string();
-        for &record_id in record_ids {
-            if let Err(err) = replace_entity_mutable_metrics(
-                ch,
-                &pid,
-                table,
-                &record_id.to_string(),
-                &names,
-                &[],
-                retention,
-            )
-            .await
-            {
-                tracing::error!(
-                    table,
-                    project_id = %project_id,
-                    record_id = %record_id,
-                    error = %err,
-                    "Failed to tombstone mutable analytics metrics for deleted record"
-                );
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ou_db_ch::testing::fresh_clickhouse;
-    use ou_db_ch::{ChParamType, QuerySettings, Statement};
-    use ou_db_pg::testing::fresh_pool;
-    use ou_db_pg::{find_table, InteractionProps, PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
-    use ou_domain_incidents::hooks::{
-        register_model_hooks, FormFollowUpStateChangeNotifier, FormFollowUpStateChangeRelay,
-        IncidentsHookDeps,
-    };
-    use serde_json::json;
-    use std::sync::{Arc, Mutex};
-
-    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
-
-    #[derive(Debug, Default)]
-    struct RecordingFormFollowUpNotifier {
-        events: Mutex<Vec<(String, String, String, String)>>,
-    }
-
-    #[async_trait]
-    impl FormFollowUpStateChangeNotifier for RecordingFormFollowUpNotifier {
-        async fn notify_state_change(
-            &self,
-            project_id: &str,
-            record_type: &str,
-            record_id: &str,
-            state_id: &str,
-        ) {
-            if let Ok(mut guard) = self.events.lock() {
-                guard.push((
-                    project_id.to_owned(),
-                    record_type.to_owned(),
-                    record_id.to_owned(),
-                    state_id.to_owned(),
-                ));
-            }
-        }
-    }
-
-    async fn count_live_mutable_metric(
-        ch: &ClickHouseClient,
-        project_id: Uuid,
-        entity_id: Uuid,
-        metric_name: &str,
-    ) -> TestResult<u64> {
-        let mut stmt = Statement::from_sql(
-            "SELECT count() AS cnt FROM (SELECT metricPointId, argMax(isDeleted, version) AS isDeleted FROM ",
-        );
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".MutableMetricItem WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id.to_string());
-        stmt.push_sql(" AND primaryEntityId = ");
-        stmt.push_param(ChParamType::String, entity_id.to_string());
-        stmt.push_sql(" AND name = ");
-        stmt.push_param(ChParamType::String, metric_name.to_string());
-        stmt.push_sql(" GROUP BY metricPointId HAVING isDeleted = false)");
-        let rows = ch
-            .query_statement_json_values(&stmt, &QuerySettings::default())
-            .await?;
-        let cnt = rows
-            .first()
-            .and_then(|r| r.get("cnt"))
-            .and_then(|v| {
-                v.as_u64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-            })
-            .unwrap_or(0);
-        Ok(cnt)
-    }
-
-    #[tokio::test]
-    async fn live_sink_emits_incident_metrics_tombstones_and_form_follow_up_fires_only_on_move(
-    ) -> TestResult {
-        let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
-        let (_ch_guard, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
-
-        let project_id = Uuid::new_v4();
-        let created_state_id = Uuid::new_v4();
-        let resolved_state_id = Uuid::new_v4();
-        let sev1_id = Uuid::new_v4();
-        let sev2_id = Uuid::new_v4();
-
-        sqlx::query(
-            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Sink Test', $2)"#,
+        replace_entity_mutable_metrics(
+            &self.clickhouse,
+            &record.project_id.to_string(),
+            table,
+            &record.id.to_string(),
+            &names,
+            &[],
+            i64::from(retention_days(&self.pool).await),
         )
-        .bind(project_id)
-        .bind(format!("sink-{}", project_id.simple()))
-        .execute(&pool)
         .await?;
-        sqlx::query(
-            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
-               VALUES ($1, 1, $3, 'Investigating', 'investigating', '#ef4444', 1, true, false),
-                      ($2, 1, $3, 'Resolved', 'resolved', '#22c55e', 2, false, true)"#,
-        )
-        .bind(created_state_id)
-        .bind(resolved_state_id)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
-               VALUES ($1, 1, $3, 'Sev 1', 'sev-1', '#dc2626', 1),
-                      ($2, 1, $3, 'Sev 2', 'sev-2', '#f59e0b', 2)"#,
-        )
-        .bind(sev1_id)
-        .bind(sev2_id)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-
-        let form_relay = FormFollowUpStateChangeRelay::new();
-        let recorder = Arc::new(RecordingFormFollowUpNotifier::default());
-        assert!(form_relay.fill(Arc::clone(&recorder) as Arc<dyn FormFollowUpStateChangeNotifier>));
-
-        let sink = Arc::new(LiveMeasurementAndAnalyticsSink::new(
-            pool.clone(),
-            Some(ch.clone()),
-        ));
-        let mut hooks = PgHookRegistry::new();
-        let deps = IncidentsHookDeps::new(false)
-            .with_postgres(pool.clone())
-            .with_measurement_and_analytics_sink(sink)
-            .with_form_follow_up_state_changes(form_relay);
-        register_model_hooks(&mut hooks, &deps)?;
-
-        let service = PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig {
-                hooks,
-                ..PgServiceConfig::default()
-            },
-        );
-        let root = InteractionProps::root();
-        let inc_tbl = find_table("Incident").ok_or("Incident table missing")?;
-        let tl_tbl =
-            find_table("IncidentStateTimeline").ok_or("IncidentStateTimeline table missing")?;
-
-        let mut inc_data = serde_json::Map::new();
-        inc_data.insert("projectId".into(), json!(project_id.to_string()));
-        inc_data.insert("title".into(), json!("Checkout down"));
-        inc_data.insert(
-            "currentIncidentStateId".into(),
-            json!(created_state_id.to_string()),
-        );
-        inc_data.insert("incidentSeverityId".into(), json!(sev1_id.to_string()));
-        let created = service
-            .create(inc_tbl, inc_data, &root, Vec::new())
-            .await?
-            .record;
-        let incident_id = Uuid::parse_str(
-            created
-                .get("_id")
-                .and_then(Value::as_str)
-                .ok_or("missing incident _id")?,
-        )?;
-
-        // Initial state creation MUST NOT fire form follow-up state change emails.
-        assert!(recorder
-            .events
-            .lock()
-            .map(|g| g.is_empty())
-            .unwrap_or(false));
-        assert_eq!(
-            count_live_mutable_metric(&ch, project_id, incident_id, INCIDENT_COUNT).await?,
-            1
-        );
-
-        // Moving to Resolved fires form follow-up notification AND writes MTTR + duration + time-in-state.
-        let mut tl_data = serde_json::Map::new();
-        tl_data.insert("projectId".into(), json!(project_id.to_string()));
-        tl_data.insert("incidentId".into(), json!(incident_id.to_string()));
-        tl_data.insert(
-            "incidentStateId".into(),
-            json!(resolved_state_id.to_string()),
-        );
-        tl_data.insert(
-            "startsAt".into(),
-            json!((Utc::now() + chrono::Duration::seconds(60)).to_rfc3339()),
-        );
-        let _ = service.create(tl_tbl, tl_data, &root, Vec::new()).await?;
-
-        let recorded = recorder
-            .events
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].0, project_id.to_string());
-        assert_eq!(recorded[0].1, "Incident");
-        assert_eq!(recorded[0].2, incident_id.to_string());
-        assert_eq!(recorded[0].3, resolved_state_id.to_string());
-        assert_eq!(
-            count_live_mutable_metric(&ch, project_id, incident_id, INCIDENT_TTR).await?,
-            1
-        );
-        assert_eq!(
-            count_live_mutable_metric(&ch, project_id, incident_id, INCIDENT_TIME_IN_STATE).await?,
-            1
-        );
-
-        // Severity update emits severity-change metric; deleting the incident tombstones all points.
-        let mut sev_update = serde_json::Map::new();
-        sev_update.insert("incidentSeverityId".into(), json!(sev2_id.to_string()));
-        let mut query = serde_json::Map::new();
-        query.insert("_id".into(), json!(incident_id.to_string()));
-        service
-            .update_one_by(inc_tbl, query.clone(), sev_update, &root)
-            .await?;
-        assert_eq!(
-            count_live_mutable_metric(&ch, project_id, incident_id, INCIDENT_SEVERITY_CHANGE)
-                .await?,
-            1
-        );
-
-        service
-            .delete_one_by_id(inc_tbl, incident_id, false, &root)
-            .await?;
-        assert_eq!(
-            count_live_mutable_metric(&ch, project_id, incident_id, INCIDENT_COUNT).await?,
-            0
-        );
-        assert_eq!(
-            count_live_mutable_metric(&ch, project_id, incident_id, INCIDENT_TTR).await?,
-            0
-        );
-        assert_eq!(
-            count_live_mutable_metric(&ch, project_id, incident_id, INCIDENT_SEVERITY_CHANGE)
-                .await?,
-            0
-        );
         Ok(())
     }
 }

@@ -25,9 +25,10 @@
 
 mod analytics_sink;
 mod hooks;
+mod metrics_behind;
 
-pub use analytics_sink::LiveMeasurementAndAnalyticsSink;
 pub use hooks::*;
+pub use metrics_behind::MetricsBehind;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -66,7 +67,7 @@ use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};
-use ou_domain_incidents::hooks::{FormFollowUpStateChangeRelay, MeasurementAndAnalyticsSink};
+use ou_domain_incidents::hooks::FormFollowUpStateChangeRelay;
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
 };
@@ -472,8 +473,9 @@ pub(super) struct HookRelays {
     pub(super) oneuptime_hosts: (String, String),
     /// Public & team message rate limits for `TeamMember` invitations.
     pub(super) message_limits: Option<Arc<MessageLimits>>,
-    /// Live measurement recomputation & ClickHouse analytics metric sink (`A4-T2-04`).
-    pub(super) analytics_sink: Option<Arc<dyn MeasurementAndAnalyticsSink>>,
+    /// Writes the measurements and the metrics of incidents, alerts and scheduled maintenance
+    /// (`A4-T2-04`), behind the requests that change them.
+    pub(super) metrics_behind: Option<MetricsBehind>,
     /// Relay notifying public form followers when an incident, alert, or scheduled maintenance
     /// moves to a new current state (`A4-T3-02`).
     pub(super) form_follow_up_state_changes: FormFollowUpStateChangeRelay,
@@ -487,11 +489,8 @@ fn build_hook_relays(env: &EnvSource, datastores: &Datastores) -> HookRelays {
         MessageLimitConfig::from_env(env),
         ClientIpResolver::from_env(env),
     ));
-    let analytics_sink: Arc<dyn MeasurementAndAnalyticsSink> =
-        Arc::new(LiveMeasurementAndAnalyticsSink::new(
-            datastores.postgres.clone(),
-            Some(datastores.clickhouse.clone()),
-        ));
+    let metrics_behind =
+        MetricsBehind::new(datastores.postgres.clone(), datastores.clickhouse.clone());
     HookRelays {
         ip_whitelist: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
         oneuptime_hosts: (
@@ -500,7 +499,7 @@ fn build_hook_relays(env: &EnvSource, datastores: &Datastores) -> HookRelays {
                 .unwrap_or_default(),
         ),
         message_limits: Some(message_limits),
-        analytics_sink: Some(analytics_sink),
+        metrics_behind: Some(metrics_behind),
         status_locks: Some(datastores.lock_while_away_too()),
         ..HookRelays::default()
     }
@@ -558,8 +557,8 @@ pub(super) fn register_model_hooks_inner(
         .with_undelivered_levels(relays.undelivered_levels.clone())
         .with_call_transcripts(relays.call_transcripts.clone())
         .with_form_follow_up_state_changes(relays.form_follow_up_state_changes.clone());
-    if let Some(sink) = &relays.analytics_sink {
-        incidents = incidents.with_measurement_and_analytics_sink(Arc::clone(sink));
+    if let Some(metrics) = &relays.metrics_behind {
+        incidents = incidents.with_measurement_and_analytics_sink(Arc::new(metrics.clone()));
     }
     if let Some(pool) = &deps.postgres {
         incidents = incidents
@@ -1109,6 +1108,9 @@ impl AppDatabase {
                 .with_milestones(Arc::clone(&milestones))
                 .with_server_products(server_products),
         );
+        if let Some(metrics) = &relays.metrics_behind {
+            metrics.set_service(&service);
+        }
         // Install the server's shared PgService for discovered resource label/owner rules so
         // auto-discovery paths emit full hooks, audit logs, workflow triggers, and realtime updates
         // instead of falling back to an ephemeral PgServiceConfig::default() (#16632).
@@ -1378,6 +1380,12 @@ impl AppDatabase {
     /// confirmation or welcome, for the status page domain to fill.
     pub fn status_page_subscriber_messages(&self) -> StatusPageSubscriberMessagesRelay {
         self.status_page_subscriber_messages.clone()
+    }
+
+    /// What writes the metrics of incidents, alerts and scheduled maintenance behind the requests
+    /// that change them, so that the server finishes it before it stops.
+    pub fn metrics_behind(&self) -> Option<MetricsBehind> {
+        self.relays.metrics_behind.clone()
     }
 
     /// Where incident, alert, and scheduled-maintenance state-timeline hooks find what notifies

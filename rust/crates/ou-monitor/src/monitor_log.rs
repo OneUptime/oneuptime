@@ -358,7 +358,9 @@ pub trait MonitorLogWriter: Send + Sync + fmt::Debug {
     async fn write_log(&self, record: &MonitorLogRecord) -> Result<(), String>;
 }
 
-/// Production ClickHouse `MonitorLogV4` writer backed by [`ClickHouseClient`].
+/// Production ClickHouse `MonitorLogV4` writer backed by [`ClickHouseClient`]. A client made to
+/// write behind (`ClickHouseClient::writing_behind`, as the server's is) takes a row at once, so
+/// that no check waits for ClickHouse with its monitor held (#17211).
 #[derive(Clone)]
 pub struct ClickHouseMonitorLogWriter {
     client: ClickHouseClient,
@@ -385,7 +387,7 @@ impl MonitorLogWriter for ClickHouseMonitorLogWriter {
         let mut ndjson = row.to_string();
         ndjson.push('\n');
         self.client
-            .insert_json_each_row_bytes(MONITOR_LOG_TABLE, ndjson.as_bytes())
+            .insert_behind(MONITOR_LOG_TABLE, ndjson.into_bytes())
             .await
             .map_err(|err| err.to_string())
     }
