@@ -90,11 +90,30 @@ jobs:
           fetch-depth: 0
 
       # A push that is not a fast-forward fails, and nothing else moves.
+      #
+      # GitHub refuses this push from GITHUB_TOKEN when the release changed a
+      # file under .github/workflows, as most releases do (#13496): stable
+      # stayed on 18.4.0 while 18.6.0 was due. It accepts it from a deploy key
+      # with write access, so the push uses one when the repository has it.
       - name: Move the stable branch to the release
+        env:
+          STABLE_BRANCH_DEPLOY_KEY: ${{ secrets.STABLE_BRANCH_DEPLOY_KEY }}
         run: |
           set -euo pipefail
           commit="$(git rev-parse "refs/tags/${VERSION}^{commit}")"
-          git push origin "${commit}:refs/heads/stable"
+          if [ -n "${STABLE_BRANCH_DEPLOY_KEY}" ]; then
+            source ./Scripts/PackageManagers/GitHubDeployKey.sh
+            key_dir="$(mktemp -d)"
+            trap 'rm -rf "${key_dir}"' EXIT
+            use_github_deploy_key "${STABLE_BRANCH_DEPLOY_KEY}" "${key_dir}"
+            git remote set-url --push origin "git@github.com:${GITHUB_REPOSITORY}.git"
+          fi
+          if ! git push origin "${commit}:refs/heads/stable"; then
+            if [ -z "${STABLE_BRANCH_DEPLOY_KEY}" ]; then
+              echo "::error title=stable not moved::If GitHub refused the push for want of the workflows permission, set the STABLE_BRANCH_DEPLOY_KEY secret (RELEASING.md, The stable channel) and run this again."
+            fi
+            exit 1
+          fi
           echo "Moved stable to ${VERSION} (${commit})"
 
       - name: Set up Docker Buildx
