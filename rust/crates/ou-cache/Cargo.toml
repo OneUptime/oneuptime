@@ -10,7 +10,9 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 # `subscriber-client`: a subscriber that subscribes its channels again after a reconnection.
-fred = { workspace = true, features = ["sentinel-auth", "subscriber-client"] }
+fred = { workspace = true, features = ["sentinel-auth", "subscriber-client", "tcp-user-timeouts"] }
+fred-socket2.workspace = true
+futures.workspace = true
 moka.workspace = true
 ou-config.workspace = true
 # The roots a TLS connection trusts without VALKEY_TLS_CA: this process's.

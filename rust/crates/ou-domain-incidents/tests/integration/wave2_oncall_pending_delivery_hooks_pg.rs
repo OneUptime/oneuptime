@@ -1556,10 +1556,7 @@ async fn oncall_hooks_notification_methods_runs_and_pages_pg() -> TestResult {
     good_wh.insert("projectId".to_string(), json!(seed.project_id.to_string()));
     good_wh.insert("userId".to_string(), json!(seed.user_id.to_string()));
     good_wh.insert("name".to_string(), json!("Good"));
-    good_wh.insert(
-        "webhookUrl".to_string(),
-        json!("https://hooks.example.com/ok"),
-    );
+    good_wh.insert("webhookUrl".to_string(), json!("https://93.184.216.34/ok"));
     let created_wh = service
         .create(wh_tbl, good_wh, &root, Vec::new())
         .await?
@@ -1579,10 +1576,7 @@ async fn oncall_hooks_notification_methods_runs_and_pages_pg() -> TestResult {
         Err(DbError::BadData(_))
     ));
     let mut ok_upd = PgRow::new();
-    ok_upd.insert(
-        "webhookUrl".to_string(),
-        json!("https://hooks.example.com/v2"),
-    );
+    ok_upd.insert("webhookUrl".to_string(), json!("https://93.184.216.34/v2"));
     service
         .update_by(wh_tbl, UpdateBy::by_id(wh_uuid, ok_upd, root.clone()))
         .await?;

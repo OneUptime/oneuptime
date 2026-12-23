@@ -150,8 +150,7 @@ fn billing_service(pool: &PgPool, stripe: Arc<dyn BillingProvider>) -> PgService
         cache: None,
         semaphore: Arc::new(Semaphore::in_process()),
         plans: ou_billing::SubscriptionPlans::from_env(PLANS),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     }));
     let mut hooks = PgHookRegistry::new();
     let _ = register_billing_model_hooks(&mut hooks, runtime);

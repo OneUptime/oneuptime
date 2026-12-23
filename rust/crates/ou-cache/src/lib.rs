@@ -8,11 +8,13 @@
 //! `Mutex` and `Semaphore`), on Valkey as Node keeps them, or in the process.
 
 mod local_backend;
+mod outage;
 #[cfg(test)]
 mod tests;
 mod valkey_backend;
 
 pub use local_backend::*;
+pub use outage::LockWhileAwayToo;
 pub use valkey_backend::*;
 
 mod failed_sign_ins;
@@ -38,14 +40,29 @@ pub use renewable_lock::{
 /// Cache, lock, and pub/sub errors.
 #[derive(Debug, Error)]
 pub enum CacheError {
-    /// Connection or command execution error on the cache backend.
+    /// Valkey is away: nothing was asked of it, or no answer came. Whoever only saves work
+    /// with the cache goes on without it.
+    #[error("Valkey is away: {0}")]
+    Away(String),
+    /// Command execution error on the cache backend.
     #[error("cache backend error: {0}")]
     Backend(String),
 }
 
+impl CacheError {
+    /// Whether it says that Valkey is away, and nothing about what was asked.
+    pub fn is_away(&self) -> bool {
+        matches!(self, Self::Away(_))
+    }
+}
+
 impl From<fred::error::Error> for CacheError {
     fn from(err: fred::error::Error) -> Self {
-        Self::Backend(err.to_string())
+        if outage::is_away(&err) {
+            Self::Away(err.to_string())
+        } else {
+            Self::Backend(err.to_string())
+        }
     }
 }
 
@@ -84,11 +101,12 @@ pub struct ValkeyTls {
 /// `REDIS_*` names, the `VALKEY_` one winning, #14400).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValkeyTimeouts {
-    /// The TCP connection and its TLS handshake (default 10 s, as ioredis's
-    /// `connectTimeout` and fred's own).
+    /// The TCP connection and its TLS handshake, and then Valkey's first answers on it
+    /// (default 10 s each, as ioredis's `connectTimeout` and fred's own).
     pub connect: Duration,
-    /// A command on the command client, never on the subscriber: none when
-    /// unset or 0, as before (Node's default was 10 s).
+    /// A command on the command client, never on the subscriber (default 5 s; Node's was
+    /// 10 s): none when set to 0. A connection that leaves a command unanswered for as long
+    /// is given up, and made again.
     pub command: Option<Duration>,
 }
 
@@ -96,13 +114,16 @@ impl Default for ValkeyTimeouts {
     fn default() -> Self {
         Self {
             connect: Duration::from_millis(DEFAULT_VALKEY_CONNECT_TIMEOUT_MS),
-            command: None,
+            command: Some(Duration::from_millis(DEFAULT_VALKEY_COMMAND_TIMEOUT_MS)),
         }
     }
 }
 
 /// How long a connection to Valkey may take when nothing says (ms).
 pub const DEFAULT_VALKEY_CONNECT_TIMEOUT_MS: u64 = 10_000;
+
+/// How long a command to Valkey may take when nothing says (ms).
+pub const DEFAULT_VALKEY_COMMAND_TIMEOUT_MS: u64 = 5_000;
 
 impl ValkeyTimeouts {
     /// The timeouts `env` sets: the connect timeout a whole number of 1 or
@@ -118,7 +139,7 @@ impl ValkeyTimeouts {
         );
         let command = env.parse_int(
             &cache_setting_name(env, "COMMAND_TIMEOUT_MS"),
-            0,
+            i64::try_from(DEFAULT_VALKEY_COMMAND_TIMEOUT_MS).unwrap_or(i64::MAX),
             Some(0),
             None,
             warnings,

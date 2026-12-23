@@ -1356,7 +1356,8 @@ async fn handle_incoming_request(
         // the default in production), the request is stored in
         // `IncomingRequestPendingStore` BEFORE the deduplicated
         // `incoming-request-pending` job is enqueued (#14207). With coalescing
-        // off, each request is queued as its own `incoming-request-ingest` job.
+        // off, or while Valkey is away and the store with it, each request is
+        // queued as its own `incoming-request-ingest` job.
         let mut data = json!({
             "secretKey": trimmed_key,
             "requestHeaders": sanitized.safe_headers,
@@ -1396,11 +1397,12 @@ async fn handle_incoming_request(
                         state.job_enqueuer.enqueue(&job).await.is_ok()
                     }
                     Err(error) => {
-                        tracing::error!(
+                        tracing::warn!(
                             %error,
-                            "Error keeping incoming request in IncomingRequestPendingStore"
+                            "An incoming request is not kept with its monitor's waiting ones: it is queued on its own."
                         );
-                        false
+                        let job = ingest_job(jobs::INCOMING_REQUEST_INGEST, data);
+                        state.job_enqueuer.enqueue(&job).await.is_ok()
                     }
                 }
             } else {

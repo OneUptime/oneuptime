@@ -5,6 +5,7 @@ use std::time::Duration;
 use chrono::Utc;
 use http::{header, StatusCode};
 use ou_http_kit::{parse_retry_after, trusting_process_roots};
+use ou_runtime::job_places::WaitsOutside;
 use reqwest::{redirect, Client, Method, Response};
 use serde_json::Value;
 
@@ -140,6 +141,7 @@ impl CloudApi {
             Sent::Form(fields) => request.form(fields),
         }
         .send()
+        .outside()
         .await
     }
 

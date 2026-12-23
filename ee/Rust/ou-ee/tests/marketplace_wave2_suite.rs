@@ -1235,7 +1235,7 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
     assert!(comp_hdrs
         .get(header::SET_COOKIE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|c| c.contains("Max-Age=0")));
+        .is_some_and(|c| c.contains("Expires=Thu, 01 Jan 1970")));
 
     // Second claim using same cookie -> 403 (claim token invalidated!)
     assert_eq!(

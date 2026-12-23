@@ -147,6 +147,7 @@ async fn set_up_slo_covers_refusals_planned_monitors_prepare_and_execute() -> Te
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
+        enterprise_features: None,
     };
 
     let action = SetUpSlo;

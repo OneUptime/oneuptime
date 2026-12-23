@@ -981,8 +981,7 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
         cache: Some(cache),
         semaphore: semaphore.clone(),
         plans: plans.clone(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     }));
     let mut hooks = PgHookRegistry::new();
     register_billing_model_hooks(&mut hooks, runtime_cell)?;
@@ -2047,8 +2046,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         cache: Some(cache.clone()),
         semaphore: semaphore.clone(),
         plans: plans.clone(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     }));
     assert!(
         format!("{:?}", ProjectBillingHooks::new(runtime_cell.clone()))
@@ -2264,8 +2262,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         cache: None,
         semaphore: semaphore.clone(),
         plans: plans.clone(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     });
     svc.update_by(proj_table, UpdateBy::new(pq, bd_upd, root.clone()))
         .await?;
@@ -2538,10 +2535,10 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         "GET /subscriptions",
         vec![list(
             json!([
-                { "id": "sub_iso1", "status": "past_due" },
-                { "id": "sub_iso2", "status": "past_due" },
+                { "id": "sub_iso1", "status": "unpaid" },
+                { "id": "sub_iso2", "status": "unpaid" },
                 { "id": "sub_iso3", "status": "active" },
-                { "id": "sub_iso4", "status": "past_due" }
+                { "id": "sub_iso4", "status": "unpaid" }
             ]),
             false,
         )],

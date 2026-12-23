@@ -1,9 +1,10 @@
 //! Saves of a workflow's graph (#16819): each is counted on the workflow it is made to, and a
-//! save made to a revision replaces nothing saved since.
+//! save made to a revision replaces nothing saved since. The version history says which of them
+//! Ask AI made for somebody (#16836).
 
 use super::support::{refusal, TestResult, World};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{DbError, InteractionProps, UpdateBy};
+use ou_db_pg::{DbError, InteractionProps, UpdateBy, WriteSource};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::time::Duration;
@@ -75,6 +76,18 @@ async fn until_a_write_waits(pool: &PgPool) -> TestResult {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Err("no write waited for the row".into())
+}
+
+/// What the version history tells of each version of a workflow, the first one first: its
+/// number, what kind of change it is, who made it, and what made it for them.
+async fn versions(world: &World, workflow: Uuid) -> TestResult<Vec<Value>> {
+    let versions = sqlx::query_scalar(
+        r#"SELECT jsonb_build_array(
+                      "versionNumber", "versionType", "createdByUserId", "savedThrough"
+                  )
+           FROM "WorkflowVersion" WHERE "workflowId" = $1 ORDER BY "versionNumber""#,
+    );
+    Ok(versions.bind(workflow).fetch_all(&world.pool).await?)
 }
 
 #[tokio::test]
@@ -228,5 +241,48 @@ async fn a_save_held_to_a_revision_is_refused_where_another_lands_first() -> Tes
         .update(WORKFLOW, &[id], own, &InteractionProps::root())
         .await?;
     assert_eq!(world.row(WORKFLOW, id).await?["graphRevision"], json!(4));
+    Ok(())
+}
+
+/// Each change Ask AI makes for somebody is a version of its own that names Ask AI beside them,
+/// and what they save themselves right before or after it stays apart from it.
+#[tokio::test]
+async fn the_history_says_which_versions_ask_ai_made_for_somebody() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let ada = world.as_owner();
+    let mut ask_ai = world.as_owner();
+    ask_ai.write_source = Some(WriteSource::AskAi);
+
+    let new = |name: &str| json!({"name": name, "graph": graph("webhook")});
+    let id = world.create(WORKFLOW, new("Page"), &ada).await?;
+    for (trigger, props) in [
+        ("schedule", &ada),
+        ("manual", &ask_ai),
+        ("email", &ask_ai),
+        ("incident", &ada),
+        ("alert", &ada),
+    ] {
+        let saved = json!({"graph": graph(trigger)});
+        world.update(WORKFLOW, &[id], saved, props).await?;
+    }
+    let owner = world.owner;
+    assert_eq!(
+        versions(&world, id).await?,
+        [
+            json!([1, "Created", owner, null]),
+            json!([2, "Changed", owner, null]),
+            json!([3, "Changed", owner, "AskAi"]),
+            json!([4, "Changed", owner, "AskAi"]),
+            // Both of her own, one after the other.
+            json!([5, "Changed", owner, null]),
+        ]
+    );
+
+    // One that Ask AI makes for her says so from its first version.
+    let made = world.create(WORKFLOW, new("Ticket"), &ask_ai).await?;
+    assert_eq!(
+        versions(&world, made).await?,
+        [json!([1, "Created", owner, "AskAi"])]
+    );
     Ok(())
 }

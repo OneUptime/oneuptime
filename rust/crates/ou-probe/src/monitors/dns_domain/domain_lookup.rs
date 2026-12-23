@@ -1730,6 +1730,11 @@ pub(super) async fn resolve_whois_server_with_resolver(
             is_timeout: timed_out,
             is_retryable: true,
         }),
+        TargetHostCheck::Unreachable => Err(DomainLookupFailure {
+            message: format!("WHOIS request to {trimmed} failed: {OPAQUE_TARGET_FAILURE}"),
+            is_timeout: false,
+            is_retryable: true,
+        }),
     }
 }
 

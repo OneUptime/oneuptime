@@ -33,6 +33,7 @@ mod tests;
 mod token_store;
 
 pub use hooks::*;
+use ou_runtime::job_places::WaitsOutside;
 use providers::*;
 pub use token_store::*;
 
@@ -542,7 +543,7 @@ async fn send_provider_request(
     request: reqwest::RequestBuilder,
     step_label: &str,
 ) -> Result<ProviderHttpResponse, String> {
-    let resp = request.send().await.map_err(|err| {
+    let resp = request.send().outside().await.map_err(|err| {
         if err.is_timeout() {
             format!(
                 "{step_label} timed out after {} seconds with no response.",

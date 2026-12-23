@@ -271,7 +271,7 @@
     {"name":"REDIS_TLS_KEY","type":"secret","group":"datastores","secret":true,"owner":"oneuptime","replacedBy":"VALKEY_TLS_KEY","takes":"a secret","restart":"process"},
     {"name":"REDIS_TLS_SENTINEL_MODE","type":"string","group":"datastores","owner":"oneuptime","replacedBy":"VALKEY_TLS_SENTINEL_MODE","takes":"text","restart":"process"},
     {"name":"REDIS_USERNAME","type":"string","group":"datastores","secret":true,"owner":"oneuptime","replacedBy":"VALKEY_USERNAME","takes":"a secret","restart":"process"},
-    {"name":"VALKEY_COMMAND_TIMEOUT_MS","type":"duration","group":"datastores","min":0,"owner":"oneuptime","description":"How long a command to Valkey may take. Unset or 0, no limit.","takes":"a whole number of milliseconds, 0 or more","restart":"process"},
+    {"name":"VALKEY_COMMAND_TIMEOUT_MS","type":"duration","group":"datastores","default":"5000","min":0,"owner":"oneuptime","description":"How long a command to Valkey may take while Valkey is connected; 0, no limit. OneUptime does not wait for a Valkey it has no connection to.","takes":"a whole number of milliseconds, 0 or more","restart":"process"},
     {"name":"VALKEY_CONNECT_TIMEOUT_MS","type":"duration","group":"datastores","default":"10000","min":1,"owner":"oneuptime","description":"How long a connection to Valkey may take to open.","takes":"a whole number of milliseconds, 1 or more","restart":"process"},
     {"name":"VALKEY_SENTINELS","type":"string","group":"datastores","owner":"oneuptime","takes":"text","restart":"process"},
     {"name":"VALKEY_SENTINEL_NAME","type":"string","group":"datastores","owner":"oneuptime","takes":"text","restart":"process"},

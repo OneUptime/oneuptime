@@ -22,14 +22,16 @@ use ou_auth::session_length::{
     SessionLengths as AuthSessionLengths,
 };
 use ou_base_api::PgAuthResolver;
-use ou_cache::CacheError;
+use ou_cache::{CacheBackend, CacheError};
 use ou_db_pg::{InteractionProps, SqlxPgExecutor};
 use ou_realtime::{
     AnalyticsReadScope, AnalyticsRealtimeAccess, AuthProviderError, PgPostmortemDocumentStore,
     PgRealtimeAuthProvider, RealtimeAuthSources, RealtimeBus, RealtimeServerBuilder,
     SessionLengthRule, SessionLengths, SessionLengthsSource,
 };
-use ou_workers::executors::incidents::WorkerPostmortemMentionNotifier;
+use ou_workers::executors::incidents::{
+    WorkerPostmortemFeedNotifier, WorkerPostmortemMentionNotifier,
+};
 
 use crate::features::Composition;
 use crate::identity;
@@ -113,6 +115,19 @@ impl AnalyticsRealtimeAccess for AnalyticsRealtimeAccessAdapter {
     }
 }
 
+/// The documents the postmortems of `composition`'s server are written in together. What their
+/// editors write goes back to the incident through the records' service, as any other change of an
+/// incident does: its workflows run, and the pages that show it are told. Once they are done, the
+/// incident's channels hear who wrote it, and whoever was mentioned is told.
+pub fn postmortem_store(composition: &Composition) -> PgPostmortemDocumentStore {
+    let deps = workers::executor_deps(composition, false);
+    PgPostmortemDocumentStore::new(composition.datastores.postgres.clone())
+        .with_dashboard_url(format!("{}/dashboard", deps.public_base_url()))
+        .with_pg_service(composition.database.service())
+        .with_feed_notifier(Arc::new(WorkerPostmortemFeedNotifier::new(deps.clone())))
+        .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(deps)))
+}
+
 /// The socket's routes for `composition`'s server, on `bus`, with no Enterprise
 /// session length limits.
 pub async fn router(
@@ -149,25 +164,24 @@ pub async fn router_with_session_lengths(
             composition.datastores.postgres_waiters.clone(),
         )),
     })
-    .with_analytics_access(Arc::new(AnalyticsRealtimeAccessAdapter::on_postgres(
-        pool.clone(),
-    )));
+    .with_analytics_access(Arc::new(AnalyticsRealtimeAccessAdapter::on_postgres(pool)));
     if let Some(lengths) = session_lengths {
         provider = provider.with_session_lengths(Arc::new(AuthSessionLengthsAdapter(lengths)));
     }
-    let postmortem_deps = workers::executor_deps(composition, false);
-    let postmortem_store = PgPostmortemDocumentStore::new(pool)
-        .with_dashboard_url(format!("{}/dashboard", postmortem_deps.public_base_url()))
-        .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(
-            postmortem_deps,
-        )));
-    let mut builder =
-        RealtimeServerBuilder::new(Arc::new(provider), Arc::new(postmortem_store), bus);
-    // The connections it refuses and takes, where OneUptime Health reads them (#12776).
+    let mut builder = RealtimeServerBuilder::new(
+        Arc::new(provider),
+        Arc::new(postmortem_store(composition)),
+        bus,
+    );
+    // The connections it refuses and takes, where OneUptime Health reads them (#12776), and the
+    // sessions it holds, so that a page's long-polling request finds its session whichever server
+    // the load balancer hands it to.
     if let Some(valkey) = &composition.datastores.cache {
         let counts = Arc::new(RealtimeConnectionCounts::new(Arc::clone(valkey)));
         counts.register();
-        builder = builder.connection_counts(counts);
+        builder = builder
+            .connection_counts(counts)
+            .session_cache(Arc::clone(valkey) as Arc<dyn CacheBackend>);
     }
     let server = builder.start().await.map_err(unheard)?;
     Ok(server.router())

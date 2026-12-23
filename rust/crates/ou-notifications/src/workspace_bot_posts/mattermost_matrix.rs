@@ -1,4 +1,5 @@
 use super::*;
+use ou_runtime::job_places::WaitsOutside;
 
 /// Resolves all IP addresses of `parsed`'s host for SSRF validation and DNS pinning.
 async fn resolve_workspace_host_ips(parsed: &Url) -> Result<Vec<IpAddr>, String> {
@@ -84,7 +85,7 @@ pub(super) async fn call_pinned_server(
     if let Some(body) = body {
         request = request.json(body);
     }
-    let response = request.send().await.map_err(|err| {
+    let response = request.send().outside().await.map_err(|err| {
         refused(format!(
             "The {} server did not answer: {}",
             workspace_display_name(workspace_type),

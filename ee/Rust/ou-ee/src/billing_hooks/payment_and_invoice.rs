@@ -312,7 +312,7 @@ impl ModelHooks for BillingInvoiceHooks {
                     project_id,
                     provider.as_ref(),
                     &runtime.plans,
-                    &BillingSettings::default(),
+                    &runtime.billing_settings,
                     &runtime.semaphore,
                     now,
                 )

@@ -980,6 +980,7 @@ impl PgIncidentsStore {
             steps: steps
                 .into_iter()
                 .map(|step| PublicNoteApprovalPolicyStep {
+                    id: Some(step.id),
                     order: step.order,
                     name: step.name.unwrap_or_default(),
                     approver_user_ids: step.user_ids,
@@ -1095,7 +1096,9 @@ impl PgIncidentsStore {
 
     /// Writes a public note's approval as Node keeps it: its status, and the round it is in
     /// (`PublicNoteApprovalRound`) - who sent it, whether it is an edit, and the approvals and
-    /// rejection since it was last sent. A round sent again starts with none.
+    /// rejection since it was last sent. A round sent again starts with none, and at a time of
+    /// its own (`startRound`), which is what tells a round apart: whom it asked, and what its
+    /// chat messages asked about, are kept by that time.
     pub(super) async fn upsert_approval_request_impl(
         &self,
         req: PublicNoteApprovalRequestRecord,
@@ -1124,6 +1127,8 @@ impl PgIncidentsStore {
             r#"UPDATE "{table}" SET "approvalStatus" = $2,
                    "approval" = jsonb_set($3::jsonb, '{{submittedAt}}', COALESCE(
                        CASE WHEN "approval"->>'submittedByUserId' IS NOT DISTINCT FROM $4
+                               AND NOT ("approvalStatus" IS NOT DISTINCT FROM 'Rejected'
+                                   AND $2 = 'WaitingForApproval')
                            THEN "approval"->'submittedAt' END, to_jsonb(now()))),
                    "updatedAt" = now(), "version" = "version" + 1
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,

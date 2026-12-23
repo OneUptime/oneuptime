@@ -1550,7 +1550,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
             1,
         ),
         (
-            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"project": [P1]}}}),
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"projectId": [P1]}}}),
             2,
         ),
         (json!({"labels": {"_type": "Includes", "value": [L1]}}), 1),
@@ -2189,7 +2189,7 @@ fn the_in_memory_executor_reads_each_condition_as_its_sql_does(
     assert!(!eval_field_cond(
         &state, monitor, &no_id, "linkedTo", &labels, &props
     ));
-    let project = json!({"_type": "LinkedTo", "relations": {"project": [P2]}});
+    let project = json!({"_type": "LinkedTo", "relations": {"projectId": [P2]}});
     assert!(!eval_field_cond(
         &state, monitor, &row, "linkedTo", &project, &props
     ));

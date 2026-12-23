@@ -10,8 +10,8 @@ use crate::audit_export::{
 };
 use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
 use crate::governance::{
-    license_required_response, refused_value, stealth_not_found, validate_branding_image_data_url,
-    BrandingSettings, BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
+    license_required_response, refused_value, stealth_not_found, ValidatedBrandingImage,
+    BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
 };
 use crate::help_and_support::{
     apply_help_item_change, apply_white_label_update, image_extension,
@@ -238,25 +238,16 @@ async fn pg_branding_put_settings(
         .into_response())
 }
 
-async fn pg_serve_branding_image<F>(
+async fn pg_serve_branding_image(
     state: &PgGovernanceApiState,
-    selector: F,
+    selector: fn(&ShownBranding) -> Option<&ValidatedBrandingImage>,
     kind: BrandingImageKind,
-    allow_ico: bool,
-) -> Response
-where
-    F: FnOnce(&BrandingSettings) -> Option<String>,
-{
+) -> Response {
     if !pg_stealth_branding_allowed(state).await {
         return stealth_not_found();
     }
-    let Ok(settings) = state.store.load_branding().await else {
-        return stealth_not_found();
-    };
-    let Some(data_url) = selector(&settings) else {
-        return stealth_not_found();
-    };
-    let Ok(img) = validate_branding_image_data_url(&data_url, allow_ico) else {
+    let branding = state.store.branding().await;
+    let Some(img) = branding.as_deref().and_then(selector) else {
         return stealth_not_found();
     };
     let filename = format!("{}.{}", kind.file_stem(), image_extension(img.kind));
@@ -287,37 +278,24 @@ where
             .ok()
             .map(|val| (header::CONTENT_DISPOSITION, val)),
     );
-    (StatusCode::OK, headers, img.bytes).into_response()
+    (StatusCode::OK, headers, img.bytes.clone()).into_response()
 }
 
 async fn pg_branding_get_logo(State(state): State<Arc<PgGovernanceApiState>>) -> Response {
-    pg_serve_branding_image(
-        &state,
-        |b| b.logo_data_url.clone(),
-        BrandingImageKind::Logo,
-        false,
-    )
-    .await
+    pg_serve_branding_image(&state, |b| b.logo.as_ref(), BrandingImageKind::Logo).await
 }
 
 async fn pg_branding_get_dark_logo(State(state): State<Arc<PgGovernanceApiState>>) -> Response {
     pg_serve_branding_image(
         &state,
-        |b| b.dark_logo_data_url.clone(),
+        |b| b.dark_logo.as_ref(),
         BrandingImageKind::DarkLogo,
-        false,
     )
     .await
 }
 
 async fn pg_branding_get_favicon(State(state): State<Arc<PgGovernanceApiState>>) -> Response {
-    pg_serve_branding_image(
-        &state,
-        |b| b.favicon_data_url.clone(),
-        BrandingImageKind::Favicon,
-        true,
-    )
-    .await
+    pg_serve_branding_image(&state, |b| b.favicon.as_ref(), BrandingImageKind::Favicon).await
 }
 
 /// Who may configure, test, or inspect a project's audit log export (`AuditLogExport.ts`).
@@ -739,15 +717,8 @@ async fn pg_is_product_renamed(state: &PgGovernanceApiState) -> bool {
     if !pg_stealth_branding_allowed(state).await {
         return false;
     }
-    state
-        .store
-        .load_branding()
-        .await
-        .ok()
-        .and_then(|branding| branding.product_name)
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|name| !name.is_empty() && name != "OneUptime")
+    let branding = state.store.branding().await;
+    branding.is_some_and(|branding| branding.product_branding().is_renamed())
 }
 
 async fn pg_help_and_support_links(
@@ -762,11 +733,7 @@ async fn pg_help_and_support_links(
     {
         return Ok((StatusCode::OK, Json(serde_json::json!({}))).into_response());
     }
-    let stored = state
-        .store
-        .load_help_and_support()
-        .await
-        .map_err(gov_db_error)?;
+    let stored = state.store.load_help_and_support().await;
     let cfg = read_help_and_support_settings(stored.as_ref());
     Ok((
         StatusCode::OK,

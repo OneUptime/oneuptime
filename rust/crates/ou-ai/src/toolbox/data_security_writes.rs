@@ -22,10 +22,23 @@ const MAX_REASON_LENGTH: usize = 500;
 const MAX_ACCEPTANCE_IN_DAYS: i64 = 365;
 const DEFAULT_ACCEPTANCE_IN_DAYS: i64 = 90;
 
-/// Supported Data Security cloud response actions (`ALL_DATA_SECURITY_RESPONSE_ACTIONS`)
-/// normalized to lowercase kebab-case, plus legacy kebab aliases.
-const VALID_RESPONSE_ACTIONS: &[&str] = &[
-    // Canonical Node DataSecurityResponseAction names (normalized to kebab-case).
+/// What a store's Fix it from here can do, by the names the model is told and the store's
+/// timeline shows (`ALL_DATA_SECURITY_RESPONSE_ACTIONS`).
+pub(super) const RESPONSE_ACTION_NAMES: [&str; 8] = [
+    "Block public access",
+    "Revoke sharing",
+    "Turn on versioning",
+    "Turn on soft delete",
+    "Turn off object ACLs",
+    "Turn on uniform access",
+    "Require secure transfer",
+    "Turn on point-in-time recovery",
+];
+
+/// The action names `respond_on_data_store` takes, in lowercase with a dash between words: those
+/// of [`RESPONSE_ACTION_NAMES`], then other words for four of them. The
+/// [`DataStoreResponseBackend`] runs each of them.
+pub const VALID_RESPONSE_ACTIONS: &[&str] = &[
     "block-public-access",
     "revoke-sharing",
     "turn-on-versioning",
@@ -34,15 +47,10 @@ const VALID_RESPONSE_ACTIONS: &[&str] = &[
     "turn-on-uniform-access",
     "require-secure-transfer",
     "turn-on-point-in-time-recovery",
-    // Backwards-compatible aliases.
-    "enable-encryption",
     "enable-versioning",
-    "enable-access-logging",
-    "restrict-network-access",
     "enable-backup",
     "disable-public-snapshot",
     "enforce-tls",
-    "enable-audit-logging",
 ];
 
 /// Request passed to [`DataStoreResponseBackend::execute_response`].
@@ -53,6 +61,8 @@ pub struct DataStoreResponseRequest {
     pub data_store_name: String,
     pub data_store_kind: String,
     pub action: String,
+    /// The person it is run as, whom the store's timeline and the issue's name.
+    pub user_id: Option<String>,
     pub data_security_issue_id: Option<Uuid>,
     pub cloud_connection_id: Option<Uuid>,
     pub cloud_account_id: Option<Uuid>,
@@ -1512,7 +1522,7 @@ impl PgClickHouseToolExecutor {
         if !VALID_RESPONSE_ACTIONS.contains(&action_norm.as_str()) {
             return Err(format!(
                 "Unsupported Data Security response action '{raw_action}'. Supported actions: {}.",
-                VALID_RESPONSE_ACTIONS.join(", ")
+                RESPONSE_ACTION_NAMES.join(", ")
             ));
         }
         let issue_id = opt_arg_uuid(args, "dataSecurityIssueId")?;
@@ -1526,15 +1536,22 @@ impl PgClickHouseToolExecutor {
                 "Data store not found (or you do not have permission to edit it).".to_string()
             })?;
         if let Some(iid) = issue_id {
-            Self::require_accessible_record(
+            let issue = Self::require_accessible_record(
                 &service,
                 &props,
                 "DataSecurityIssue",
                 iid,
-                &["_id"],
+                &["_id", "dataStoreId"],
                 "Data Security issue",
             )
             .await?;
+            // Another store's timeline would claim a change it did not see.
+            if row_uuid(&issue, "dataStoreId") != Some(store_id) {
+                return Err(
+                    "That Data Security issue is not one of this store's: pass one of its own, or none."
+                        .to_string(),
+                );
+            }
         }
         let cloud_conn = row_uuid(&store, "cloudConnectionId");
         let cloud_acct = row_uuid(&store, "cloudAccountId");
@@ -1553,6 +1570,10 @@ impl PgClickHouseToolExecutor {
                     "Cannot execute '{action_norm}' on \"{store_name}\": no cloud response backend is wired on this server."
                 )
             })?;
+        let acting_user_id = props
+            .user_id
+            .clone()
+            .or_else(|| self.caller.user_id.map(|uid| uid.to_string()));
         let res = backend
             .execute_response(DataStoreResponseRequest {
                 project_id: self.caller.project_id,
@@ -1560,6 +1581,7 @@ impl PgClickHouseToolExecutor {
                 data_store_name: store_name.clone(),
                 data_store_kind: row_str(&store, "kind").unwrap_or("").to_string(),
                 action: action_norm,
+                user_id: acting_user_id,
                 data_security_issue_id: issue_id,
                 cloud_connection_id: cloud_conn,
                 cloud_account_id: cloud_acct,

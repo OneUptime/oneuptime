@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use ou_runtime::app_metrics::http::{self, ClientTarget};
+use ou_runtime::job_places::WaitsOutside;
 use parking_lot::RwLock;
 use url::Url;
 
@@ -171,7 +172,7 @@ impl MeasuredRequestExt for reqwest::RequestBuilder {
         let method = request.method().as_str().to_string();
         let target = classify_target(request.url().as_str());
         let started = Instant::now();
-        let result = client.execute(request).await;
+        let result = client.execute(request).outside().await;
         let status = result.as_ref().map_or(0, |resp| resp.status().as_u16());
         record_request_with_target(&method, target, status, started.elapsed());
         result
@@ -185,7 +186,7 @@ impl MeasuredRequestExt for reqwest::RequestBuilder {
         let request = built?;
         let method = request.method().as_str().to_string();
         let started = Instant::now();
-        let result = client.execute(request).await;
+        let result = client.execute(request).outside().await;
         let status = result.as_ref().map_or(0, |resp| resp.status().as_u16());
         record_request_with_target(&method, target, status, started.elapsed());
         result

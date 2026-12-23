@@ -1420,6 +1420,7 @@ mod tests {
             is_outside_chat: false,
             run_feed: OnCallRunFeedRelay::default(),
             code_tasks: None,
+            enterprise_features: None,
         };
 
         // 1. query_workflows without includeSteps -> None; with includeSteps (list) -> array of 2.

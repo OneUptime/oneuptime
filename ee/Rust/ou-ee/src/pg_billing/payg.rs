@@ -97,6 +97,22 @@ impl PgPayAsYouGoService {
         format!("{BILLING_ADMISSION_NAMESPACE}-{project_id}")
     }
 
+    /// Monthly and yearly Stripe price IDs of every non-Free subscription plan
+    /// (`MeteredReportVisits.getPaidPlanIds`).
+    pub(crate) fn paid_plan_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        for plan in self.plans.plans() {
+            for id in [plan.monthly_plan_id(), plan.yearly_plan_id()]
+                .into_iter()
+                .flatten()
+                .filter(|id| !id.is_empty() && !self.plans.is_free_plan(id))
+            {
+                ids.push(id.to_string());
+            }
+        }
+        ids
+    }
+
     /// Node's GlobalCache key for a project's generation (`billing-admission-<projectId>-generation`).
     pub fn generation_key(project_id: Uuid) -> String {
         format!("{BILLING_ADMISSION_NAMESPACE}-{project_id}-generation")
@@ -535,7 +551,7 @@ impl MeteredPaymentCheck for PgMeteredPaymentCheck<'_> {
                     .now
                     .timestamp_millis()
                     .saturating_sub(auth.decided_at_ms())
-                    <= 60_000
+                    <= LIVE_AUTHORIZATION_REUSED_FOR_MS
             {
                 return Ok(());
             }

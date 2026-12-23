@@ -1,6 +1,6 @@
-//! Runbook feature-set mount, AI-backed runbook step executor, and AI job composition wiring.
+//! Runbook feature-set mount and AI-backed runbook step executor.
 
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ou_ai::agentic::{
@@ -8,14 +8,11 @@ use ou_ai::agentic::{
     ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, ObservabilityToolExecutor,
     ToolCallInterruption, ToolExecutionOutcome, UnavailableObservabilityExecutor,
 };
-use ou_ai::code_task::readiness::CodeFixReadiness;
 use ou_ai::external_mcp::toolkit::{
     ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
 use ou_ai::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use ou_ai::toolbox::{build_full_toolbox_definitions, PgClickHouseToolExecutor, ToolCallerContext};
-use ou_auth::crypto_tokens::TokenSigningKey;
-use ou_base_api::AuthResolver;
 use ou_config::{EnvSource, FeatureSet};
 use ou_db_pg::{PgService, ReadAudience};
 use ou_http_kit::SsrfPolicy;
@@ -25,17 +22,11 @@ use ou_runbook::{
     RunbookTriggerType, RunnerJobResult, ServerSecurityConfig, WorkerStepExecutor,
 };
 use ou_security::{CacheRateLimitStore, ClientIpResolver, RateLimitStore, WrongComponentKeyLimit};
-use parking_lot::Mutex as ParkingMutex;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
-use crate::enterprise::EnterpriseContext;
-
-use super::ai_and_analytics::{
-    ai_clickhouse_query_client, build_ai_core, code_hosts_block_private_addresses,
-    external_mcp_access, github_app,
-};
+use super::ai_and_analytics::{ai_clickhouse_query_client, external_mcp_access};
 use super::*;
 
 /// The runbook router's name in the report.
@@ -70,31 +61,6 @@ impl std::fmt::Debug for RunbookAiRuntime {
             .field("has_external_mcp", &self.external_mcp.is_some())
             .finish_non_exhaustive()
     }
-}
-
-/// Process-local weak registry associating an `Arc<ou_ai::AiService>` built by
-/// [`build_ai_service_for_composition`] with its [`RunbookAiRuntime`] so
-/// [`runbook_step_executor_on`] receives full PG/ClickHouse/MCP/cancellation wiring without
-/// changing `workers.rs`.
-type RuntimeRegistryEntry = (usize, Weak<ou_ai::AiService>, RunbookAiRuntime);
-static AI_SERVICE_RUNTIME_REGISTRY: LazyLock<ParkingMutex<Vec<RuntimeRegistryEntry>>> =
-    LazyLock::new(|| ParkingMutex::new(Vec::new()));
-
-fn register_ai_service_runtime(service: &Arc<ou_ai::AiService>, runtime: RunbookAiRuntime) {
-    let ptr = Arc::as_ptr(service) as usize;
-    let mut entries = AI_SERVICE_RUNTIME_REGISTRY.lock();
-    entries.retain(|(existing_ptr, weak, _)| *existing_ptr != ptr && weak.strong_count() > 0);
-    entries.push((ptr, Arc::downgrade(service), runtime));
-}
-
-fn lookup_ai_service_runtime(service: &Arc<ou_ai::AiService>) -> Option<RunbookAiRuntime> {
-    let ptr = Arc::as_ptr(service) as usize;
-    let mut entries = AI_SERVICE_RUNTIME_REGISTRY.lock();
-    entries.retain(|(_, weak, _)| weak.strong_count() > 0);
-    entries
-        .iter()
-        .find(|(existing_ptr, weak, _)| *existing_ptr == ptr && weak.upgrade().is_some())
-        .map(|(_, _, runtime)| runtime.clone())
 }
 
 /// Polls `"RunbookExecution"."status"` in PostgreSQL so an in-flight Runbook AI step stops
@@ -1233,216 +1199,29 @@ impl WorkerStepExecutor for AiBackedRunbookStepExecutor {
     }
 }
 
-/// The production `WorkerStepExecutor` for `workers.rs`: runbook AI steps through `ai_service`
-/// (automatically attaching its registered [`RunbookAiRuntime`] for trigger context, read-only
-/// observability & External MCP tools, `structuredOutput`, and cancellation polling), and HTTP
-/// Request steps honoring `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` / `BILLING_ENABLED`.
-pub(crate) fn runbook_step_executor_on(
+/// What carries out a runbook's steps on the server itself, for its routes and for the jobs that
+/// run it: an AI step asks the project's AI through `ai_service`, with what triggered the run,
+/// the read-only observability and External MCP tools, and an eye on the run being cancelled; an
+/// HTTP Request step is held to [`runbook_http_ssrf_policy`].
+pub(crate) fn runbook_step_executor(
+    parts: WiringParts<'_>,
     ai_service: Arc<ou_ai::AiService>,
 ) -> Arc<dyn WorkerStepExecutor> {
-    let env = EnvSource::from_process_env().unwrap_or_default();
-    let runtime = lookup_ai_service_runtime(&ai_service);
-    let mut exec = AiBackedRunbookStepExecutor::new(ai_service)
-        .with_ssrf_policy(runbook_http_ssrf_policy(&env));
-    if let Some(rt) = runtime {
-        exec = exec.with_runtime(rt);
-    }
-    Arc::new(exec)
-}
-
-/// The project's AI service (`ou_ai::AiService`) for the background jobs: the runbook AI steps
-/// and the queued AI investigations call the provider through it, as the API's do.
-/// What the AI of the background jobs is made of: its store, usage, billing, notifier and
-/// model (`build_ai_core`, from the composition the jobs have).
-pub(crate) struct AiParts {
-    pub(crate) store: Arc<ou_ai::store::pg::PgAiStore>,
-    pub(crate) usage: ou_ai::usage::AiUsage,
-    pub(crate) billing: ou_ai::billing::AiBilling,
-    notifier: Arc<dyn ou_ai::notifications::AiNotificationSender>,
-    dashboard_url: String,
-}
-
-pub(crate) fn build_ai_service_for_composition(
-    composition: &Composition,
-    signing_key: &TokenSigningKey,
-) -> Arc<ou_ai::AiService> {
-    let parts = ai_parts_for_composition(composition, signing_key);
-    let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
-    let service = Arc::new(
-        ou_ai::AiService::new(
-            parts.store.clone(),
-            parts.store.clone(),
-            parts.store,
-            parts.usage,
-            parts.billing,
-            llm,
-        )
-        .with_notifier(parts.notifier)
-        .with_dashboard_url(Some(parts.dashboard_url)),
-    );
     let runtime = RunbookAiRuntime {
-        pool: composition.datastores.postgres.clone(),
-        service: composition.database.service(),
-        clickhouse: ai_clickhouse_query_client(
-            &composition.env,
-            &composition.datastores.clickhouse,
-        ),
+        pool: parts.datastores.postgres.clone(),
+        service: parts.database.service(),
+        clickhouse: ai_clickhouse_query_client(parts.env, &parts.datastores.clickhouse),
         external_mcp: Some(external_mcp_access(
-            &composition.env,
-            &composition.datastores,
-            &composition.database,
+            parts.env,
+            parts.datastores,
+            parts.database,
         )),
     };
-    register_ai_service_runtime(&service, runtime);
-    service
-}
-
-/// Code's tasks for the background jobs (`CodeTaskRuns` as the Workers start them): the state
-/// Code's own routes run on, built from the composition the jobs have - for the second round
-/// the production checks start on their own for a regressed fix (#14464), the pull requests the
-/// AI Insights scan opens on its own (#14466), with the traces and profiles they carry read
-/// through `telemetry` and an exception's own AI task started through `project_llm`, and the
-/// lasting pull request of a kubectl fix a GitOps controller puts back (#14900). It starts tasks
-/// as OneUptime, so its resolver is only asked for a project's plan.
-pub(crate) fn code_tasks_for_jobs(
-    composition: &Composition,
-    resolver: Arc<dyn AuthResolver>,
-    signing_key: &TokenSigningKey,
-    telemetry: Arc<dyn ou_ai::code_task::telemetry::TelemetryReads>,
-    project_llm: Arc<dyn ou_ai::ProjectLlm>,
-) -> Arc<ou_ai::code_task::CodeTaskApiState> {
-    let parts = ai_parts_for_composition(composition, signing_key);
-    let mut warnings = Vec::new();
-    let server_products = ou_db_pg::server_products::ServerProducts::from_env(
-        composition.database.service(),
-        &composition.env,
-        &mut warnings,
-    );
-    let block_private = code_hosts_block_private_addresses(&composition.env, &mut warnings);
-    for warning in &warnings {
-        tracing::warn!(key = %warning.key, "{}", warning.message);
-    }
-    let keeps_tokens_off_global_runners = crate::billing_enabled(&composition.env)
-        || composition
-            .env
-            .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
-    // An exception's own AI task, started as its page starts it, with the readiness its
-    // repository is resolved by.
-    let mut readers = ou_ai::code_task::RepositoryReaders::new(composition.database.service())
-        .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
-            composition.database.service(),
-            block_private,
-        ));
-    if let Some(github_app) = github_app(&composition.env) {
-        readers = readers.with_github_app(Arc::new(github_app));
-    }
-    let readiness = Arc::new(
-        CodeFixReadiness::new(
-            composition.database.service(),
-            composition.datastores.postgres.clone(),
-            parts.store.clone(),
-            parts.store.clone(),
-            parts.billing.clone(),
-            keeps_tokens_off_global_runners,
-        )
-        .with_readers(readers),
-    );
-    let exception_fixes = ou_ai::code_fix::exception_fix::ExceptionFixes::new(
-        composition.database.service(),
-        composition.datastores.postgres.clone(),
-        project_llm,
-        readiness,
-    );
-    let mut code_state = ou_ai::code_task::CodeTaskApiState::new(
-        resolver,
-        composition.database.service(),
-        composition.datastores.postgres.clone(),
-        parts.store.clone(),
-        parts.store.clone(),
-        parts.usage.clone(),
-        parts.billing.clone(),
+    Arc::new(
+        AiBackedRunbookStepExecutor::new(ai_service)
+            .with_ssrf_policy(runbook_http_ssrf_policy(parts.env))
+            .with_runtime(runtime),
     )
-    .with_server_products(server_products)
-    .with_telemetry(telemetry)
-    .with_exception_fixes(exception_fixes)
-    .with_try_again_counters(composition.datastores.atomic_cache())
-    .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()))
-    .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
-        composition.datastores.cache.as_deref(),
-    ))
-    .with_connection_tokens_kept_off_global_runners(keeps_tokens_off_global_runners)
-    .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
-        composition.database.service(),
-        block_private,
-    ))
-    .with_live(ou_ai::code_fix::live::CodeTaskLive::new(
-        composition.datastores.postgres.clone(),
-        composition.database.emitters().realtime,
-    ))
-    .with_clickhouse(composition.datastores.clickhouse.clone());
-    if let Some(github_app) = github_app(&composition.env) {
-        code_state = code_state.with_github_app(Arc::new(github_app));
-    }
-    Arc::new(code_state)
-}
-
-pub(super) fn ai_parts_for_composition(
-    composition: &Composition,
-    signing_key: &TokenSigningKey,
-) -> AiParts {
-    let store = Arc::new(ou_ai::store::pg::PgAiStore::new(
-        composition.datastores.postgres.clone(),
-        composition.database.service(),
-    ));
-    let counter = match composition.datastores.cache.clone() {
-        Some(valkey) => ou_ai::daily_usage::AiDailyUsageCounter::on_valkey(valkey.client().clone()),
-        None => ou_ai::daily_usage::AiDailyUsageCounter::without_valkey(),
-    };
-    let guard = ou_ai::billing::RechargeGuard::new(
-        composition.datastores.cache_backend(),
-        composition.datastores.distributed_lock(),
-    );
-    let billing_enabled = crate::billing_enabled(&composition.env);
-    let usage = ou_ai::usage::AiUsage::new(
-        store.clone(),
-        store.clone(),
-        store.clone(),
-        counter,
-        billing_enabled,
-    );
-    let mail = Arc::new(crate::mail::mail_service(
-        &composition.config,
-        &composition.env,
-        &composition.database,
-        Some(composition.datastores.cache_backend()),
-    ));
-    let notifier = crate::ai_billing::build_ai_notifier(mail);
-    let dashboard_url = format!("{}/dashboard", composition.config.base_url());
-    let operator_slack_webhook = composition
-        .env
-        .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE");
-    let enterprise = EnterpriseContext::of_composition(composition, signing_key);
-    let charger: Option<Arc<dyn ou_ai::billing::AiCreditCharger>> = composition
-        .edition
-        .module()
-        .and_then(|module| module.billing_provider(&enterprise))
-        .map(|provider| {
-            Arc::new(crate::ai_billing::BillingProviderAiCreditCharger::new(
-                provider,
-            )) as Arc<dyn ou_ai::billing::AiCreditCharger>
-        });
-    let billing = ou_ai::billing::AiBilling::new(store.clone(), guard, billing_enabled, charger)
-        .with_notifier(Arc::clone(&notifier))
-        .with_operator_slack_webhook(operator_slack_webhook)
-        .with_atomic_cache(composition.datastores.atomic_cache());
-    AiParts {
-        store,
-        usage,
-        billing,
-        notifier,
-        dashboard_url,
-    }
 }
 
 /// The redaction a model is shown text with (Node's `ToolResultSerializer.redact(text).text`), the
@@ -1453,6 +1232,7 @@ fn redact_ai_job_text_for_models(text: &str) -> String {
 
 pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Runbook);
+    let shared = builder.shared(context);
     let limits: Arc<dyn RateLimitStore> =
         Arc::new(CacheRateLimitStore::new(context.datastores.app_cache()));
     let security = ServerSecurityConfig {
@@ -1466,22 +1246,8 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
                 context.env.previous_encryption_secret(),
             ),
     );
-    let ai_core = build_ai_core(context);
-    let ai_runtime = RunbookAiRuntime {
-        pool: context.datastores.postgres.clone(),
-        service: context.database.service(),
-        clickhouse: ai_clickhouse_query_client(context.env, &context.datastores.clickhouse),
-        external_mcp: Some(external_mcp_access(
-            context.env,
-            context.datastores,
-            context.database,
-        )),
-    };
-    let step_executor: Arc<dyn WorkerStepExecutor> = Arc::new(
-        AiBackedRunbookStepExecutor::new(ai_core.ai_service)
-            .with_ssrf_policy(runbook_http_ssrf_policy(context.env))
-            .with_runtime(ai_runtime),
-    );
+    let step_executor =
+        runbook_step_executor(WiringParts::of(context), Arc::clone(&shared.ai.ai_service));
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
         step_executor,

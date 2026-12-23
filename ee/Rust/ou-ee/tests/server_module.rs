@@ -16,6 +16,7 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, LicenseTokenClaims, TrustedLicenseKeyRing,
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
@@ -26,9 +27,14 @@ use ou_ee::server::{
 };
 use ou_ee::workers::enterprise_job_catalog;
 use ou_ee::{FaultIsolatedReport, ENTERPRISE_AREAS};
+use ou_frontend_host::spa::ProductBranding;
 use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
 use ou_workers::not_ported::is_not_run;
 use ou_workers::ExecutorDeps;
+use parking_lot::Mutex;
+use serde_json::json;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -90,6 +96,7 @@ async fn it_is_nodes_enterprise_module_and_readies_every_area() -> TestResult {
     // Before init, branding & help-and-support return None cleanly.
     assert!(module.product_branding().await.is_none());
     assert!(module.product_branding_logo().is_none());
+    assert!(!module.is_white_label_allowed());
     assert_eq!(module.help_and_support_settings().await?, None);
     module.forget_help_and_support_settings();
 
@@ -115,9 +122,10 @@ async fn it_is_nodes_enterprise_module_and_readies_every_area() -> TestResult {
     assert!(Arc::ptr_eq(&licensing, &licensing_again));
     // Nothing could be read: a session check that cannot know them refuses.
     assert!(lengths.user_session_lengths().await.is_err());
-    // Closed PG: help_and_support returns Err, product_branding returns None.
-    assert!(module.help_and_support_settings().await.is_err());
+    // Nor the license, the branding or where people are sent for help: OneUptime's own.
+    assert_eq!(module.help_and_support_settings().await?, None);
     assert!(module.product_branding().await.is_none());
+    assert!(!module.is_white_label_allowed());
     // The marker the image checks find in a binary with the module in it.
     assert_eq!(SERVER_MODULE_SENTINEL, "ONEUPTIME_EE_SERVER_MODULE_v1");
     assert!(format!("{module:?}").contains(SERVER_MODULE_SENTINEL));
@@ -302,6 +310,71 @@ async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
     Ok(())
 }
 
+/// An edition whose every feature is on, which keeps the features it was asked about.
+#[derive(Debug, Default)]
+struct EveryFeature(Mutex<Vec<String>>);
+
+impl EnterpriseFeatures for EveryFeature {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        self.0.lock().push(feature.to_string());
+        true
+    }
+
+    fn is_enterprise_edition(&self) -> bool {
+        true
+    }
+}
+
+/// The emails of the module's jobs are written with this edition's features, as the ones every
+/// other job sends are (#16868): the Community Edition's would leave the server's own support
+/// address and name out of them.
+#[tokio::test]
+async fn the_emails_of_the_modules_jobs_ask_this_editions_features() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    // A mail server that answers nobody: the email is written, and not taken.
+    let mut parts = Parts::new(&[
+        ("GLOBAL_EMAIL_SERVER_TYPE", "Custom SMTP"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "oneuptime@acme.test"),
+        ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+        ("GLOBAL_EMAIL_SMTP_HOST", "127.0.0.1"),
+        ("GLOBAL_EMAIL_SMTP_PORT", "1"),
+    ])
+    .await?;
+    parts.datastores.postgres = pool.clone();
+    parts.database = AppDatabase::new(&parts.env, &parts.datastores)?;
+    sqlx::raw_sql(
+        r#"INSERT INTO "User" (_id, version, email, slug, "isMasterAdmin")
+           VALUES (gen_random_uuid(), 1, 'admin@acme.test', 'admin', true);
+           UPDATE "GlobalConfig" SET "postgresWraparoundNotificationEnabled" = true,
+                                     "postgresWraparoundNotificationThresholdPercent" = 0"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let module = OneUptimeEnterprise::default();
+    assert_eq!(module.init(&parts.context()).await, Ok(()));
+    let features = Arc::new(EveryFeature::default());
+    let deps = ExecutorDeps::new(
+        pool,
+        parts.database.service(),
+        Arc::new(LocalCacheBackend::new(64)),
+    )
+    .with_enterprise_features(Arc::clone(&features) as Arc<dyn EnterpriseFeatures>);
+    let mut executors = DomainExecutorRegistry::ported_only();
+    module.register_worker_jobs(&mut executors, &deps, &parts.env, &parts.datastores);
+    let job = enterprise_job_catalog()
+        .iter()
+        .find(|spec| spec.name == "InstanceHealth:EvaluatePostgresHealth")
+        .ok_or("no health job")?;
+    let run = WorkerJobContext::new(job.name, job.queue, json!({}), JobDeadline::none());
+    features.0.lock().clear();
+    let done = executors.resolve(job).execute(job, &run).await?;
+    assert!(done.summary.contains("failed: 1"), "{}", done.summary);
+    let asked = features.0.lock().clone();
+    assert!(asked.iter().any(|feature| feature == "help-and-support"));
+    Ok(())
+}
+
 /// The lengths, branding, and help-and-support settings a master admin sets in
 /// GlobalConfig: read at boot and forgotten on write.
 #[tokio::test]
@@ -332,6 +405,7 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
     sqlx::query(
         r#"UPDATE "GlobalConfig"
            SET "brandingProductName" = 'AcmeStatus',
+               "brandingWebsiteUrl" = 'https://acme.example',
                "brandingLogo" = $1,
                "brandingDarkLogo" = $1,
                "brandingFavicon" = $1,
@@ -383,11 +457,11 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
         .ok_or("no updated help settings")?;
     assert_eq!(updated_help["supportEmail"], "new@acme.example");
 
-    // Without a white-label license (in trial without canBeWhiteLabelled), branding is gated off,
-    // while logo bytes are decoded from cached branding.
+    // A trial allows no white label: the name, the logo and the emails stay OneUptime's own,
+    // whatever is stored (#16862).
     assert!(module.product_branding().await.is_none());
-    let logo_bytes = module.product_branding_logo().ok_or("no cached logo")?;
-    assert!(logo_bytes.starts_with(b"\x89PNG"));
+    assert!(module.product_branding_logo().is_none());
+    assert!(!module.is_white_label_allowed());
 
     // With a signed Ed25519 white-label token trusted by a custom key ring, product_branding()
     // returns the product name and all three asset URLs.
@@ -436,24 +510,56 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
 
     let wl_module = OneUptimeEnterprise::with_license_key_ring(ring.clone());
     assert_eq!(wl_module.init(&parts.context()).await, Ok(()));
-    let branding = wl_module
-        .product_branding()
-        .await
-        .ok_or("expected white-label branding")?;
-    assert_eq!(branding.product_name.as_deref(), Some("AcmeStatus"));
-    assert_eq!(branding.logo_url.as_deref(), Some("/api/branding/logo"));
+    assert!(wl_module.is_white_label_allowed());
     assert_eq!(
-        branding.dark_logo_url.as_deref(),
-        Some("/api/branding/dark-logo")
+        wl_module.product_branding().await,
+        Some(ProductBranding {
+            product_name: Some("AcmeStatus".to_string()),
+            website_url: Some("https://acme.example".to_string()),
+            logo_url: Some("/api/branding/logo".to_string()),
+            is_logo_email_safe: true,
+            dark_logo_url: Some("/api/branding/dark-logo".to_string()),
+            favicon_url: Some("/api/branding/favicon".to_string()),
+        })
     );
-    assert_eq!(
-        branding.favicon_url.as_deref(),
-        Some("/api/branding/favicon")
-    );
+    let logo_bytes = wl_module
+        .product_branding_logo()
+        .ok_or("expected licensed white-label logo")?;
+    assert!(logo_bytes.starts_with(b"\x89PNG"));
     assert!(wl_module.help_and_support_settings().await?.is_some());
 
-    // Once the Enterprise license lapses past grace, help_and_support_settings() reverts to
-    // defaults (None), matching Node's EnterpriseEdition.getHelpAndSupportSettings() (#14825).
+    // With nothing set, a license that allows a white label still answers a branding: an empty
+    // one, by which the Admin Dashboard shows Settings > White Label (#16862).
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "brandingProductName" = NULL,
+               "brandingWebsiteUrl" = NULL,
+               "brandingLogo" = NULL,
+               "brandingDarkLogo" = NULL,
+               "brandingFavicon" = NULL
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+    let empty_wl_module = OneUptimeEnterprise::with_license_key_ring(ring.clone());
+    assert_eq!(empty_wl_module.init(&parts.context()).await, Ok(()));
+    assert_eq!(
+        empty_wl_module.product_branding().await,
+        Some(ProductBranding::default())
+    );
+    assert!(empty_wl_module.product_branding_logo().is_none());
+
+    // Once the license lapses past its grace, all of it is OneUptime's own again (#14825,
+    // #16862).
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "brandingProductName" = 'AcmeStatus',
+               "brandingLogo" = $1
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .bind(&logo_data_url)
+    .execute(&pool)
+    .await?;
     let (_, lapsed_token) = issue_license_token(
         &kp,
         LicenseTokenClaims {
@@ -483,6 +589,9 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
     let lapsed_module = OneUptimeEnterprise::with_license_key_ring(ring);
     assert_eq!(lapsed_module.init(&parts.context()).await, Ok(()));
     assert_eq!(lapsed_module.help_and_support_settings().await?, None);
+    assert!(lapsed_module.product_branding().await.is_none());
+    assert!(lapsed_module.product_branding_logo().is_none());
+    assert!(!lapsed_module.is_white_label_allowed());
     Ok(())
 }
 

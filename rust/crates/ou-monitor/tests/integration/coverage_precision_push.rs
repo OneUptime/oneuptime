@@ -634,7 +634,7 @@ impl TestCh6 {
                 let admin = ClickHouseClient::new(ClickHouseConfig::new(url.clone()))?;
                 let db = format!("ou_cov_m6_{}", Uuid::new_v4().simple());
                 admin
-                    .execute(&format!("CREATE DATABASE IF NOT EXISTS {db}"))
+                    .execute_on_server(&format!("CREATE DATABASE IF NOT EXISTS {db}"))
                     .await?;
                 let mut cfg = ClickHouseConfig::new(url);
                 cfg.database = db.clone();
@@ -690,7 +690,7 @@ impl Drop for TestCh6 {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
                     let _ = admin
-                        .execute(&format!("DROP DATABASE IF EXISTS {db}"))
+                        .execute_on_server(&format!("DROP DATABASE IF EXISTS {db}"))
                         .await;
                 });
             }
@@ -1366,7 +1366,7 @@ async fn live_pg_ch_network_walk_traps_mv_baseline_telemetry_and_probe_store_ext
             let admin = ClickHouseClient::new(ClickHouseConfig::new(ch_url.clone()))?;
             let min_db = format!("ou_cov_min_{}", Uuid::new_v4().simple());
             admin
-                .execute(&format!("CREATE DATABASE IF NOT EXISTS {min_db}"))
+                .execute_on_server(&format!("CREATE DATABASE IF NOT EXISTS {min_db}"))
                 .await?;
             let mut min_cfg = ClickHouseConfig::new(ch_url);
             min_cfg.database = min_db.clone();
@@ -1554,7 +1554,7 @@ async fn live_pg_ch_network_walk_traps_mv_baseline_telemetry_and_probe_store_ext
             let _ = min_tel.evaluate_monitor(ex_mon, now).await;
 
             let _ = admin
-                .execute(&format!("DROP DATABASE IF EXISTS {min_db}"))
+                .execute_on_server(&format!("DROP DATABASE IF EXISTS {min_db}"))
                 .await;
         }
     }

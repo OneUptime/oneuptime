@@ -269,7 +269,7 @@ async fn each_day_is_staged_and_charged_from_the_one_billing_starts_on() -> Test
         "{rows:?}"
     );
     assert_eq!(rows[0].1, 0.0, "what is before the start is waived");
-    let cents = ((rows[1].1 + rows[2].1) * 100.0).round();
+    let cents = ((rows[1].1 + rows[2].1) * 100.0).ceil();
     let sent = mock
         .calls()
         .into_iter()

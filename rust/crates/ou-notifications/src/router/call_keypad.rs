@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend};
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::DbError;
 use parking_lot::Mutex;
@@ -468,8 +468,13 @@ pub struct CacheKeypadReplayGuard {
     cache: Arc<dyn CacheBackend>,
     atomic: Option<Arc<dyn AtomicCacheBackend>>,
     local_claim_lock: Arc<tokio::sync::Mutex<()>>,
+    /// What was pressed while Valkey was away.
+    while_away: LocalCacheBackend,
     prefix: String,
 }
+
+/// How many keys pressed while Valkey is away this server remembers.
+const PRESSED_WHILE_AWAY: u64 = 10_000;
 
 impl fmt::Debug for CacheKeypadReplayGuard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -486,6 +491,7 @@ impl CacheKeypadReplayGuard {
             cache,
             atomic: None,
             local_claim_lock: Arc::new(tokio::sync::Mutex::new(())),
+            while_away: LocalCacheBackend::new(PRESSED_WHILE_AWAY),
             prefix: prefix.into(),
         }
     }
@@ -501,8 +507,19 @@ impl CacheKeypadReplayGuard {
             cache,
             atomic: Some(atomic),
             local_claim_lock: Arc::new(tokio::sync::Mutex::new(())),
+            while_away: LocalCacheBackend::new(PRESSED_WHILE_AWAY),
             prefix: prefix.into(),
         }
+    }
+
+    /// A claim in a cache of one server, which sets no key only where none is: one at a time.
+    async fn claim_in_process(&self, key: &str, ttl: Duration) -> Result<bool, CacheError> {
+        let _guard = self.local_claim_lock.lock().await;
+        if self.cache.get(key).await?.is_some() {
+            return Ok(false);
+        }
+        self.cache.set(key, "1".to_owned(), ttl).await?;
+        Ok(true)
     }
 
     fn key(&self, token: &str) -> String {
@@ -517,47 +534,40 @@ impl CacheKeypadReplayGuard {
 
 #[async_trait]
 impl KeypadReplayGuard for CacheKeypadReplayGuard {
+    /// While Valkey is away, a key pressed counts all the same, once on this server: whoever is
+    /// on call acknowledges by pressing it.
     async fn claim_once(&self, token: &str, ttl: Duration) -> Result<bool, DbError> {
         let key = self.key(token);
-        let effective_ttl = ttl.max(Duration::from_secs(60));
-        if let Some(atomic) = &self.atomic {
-            return atomic
-                .set_if_absent(&key, "1".to_owned(), effective_ttl)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()));
+        let ttl = ttl.max(Duration::from_secs(60));
+        let shared: Option<&dyn AtomicCacheBackend> = match (&self.atomic, self.cache.as_valkey()) {
+            (Some(atomic), _) => Some(atomic.as_ref()),
+            (None, Some(valkey)) => Some(valkey),
+            (None, None) => None,
+        };
+        let claimed = match shared {
+            Some(shared) => shared.set_if_absent(&key, "1".to_owned(), ttl).await,
+            None => self.claim_in_process(&key, ttl).await,
+        };
+        match claimed {
+            Err(error) if error.is_away() => {
+                self.while_away
+                    .set_if_absent(&key, "1".to_owned(), ttl)
+                    .await
+            }
+            claimed => claimed,
         }
-        if let Some(valkey) = self.cache.as_valkey() {
-            return valkey
-                .set_if_absent(&key, "1".to_owned(), effective_ttl)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()));
-        }
-        // Single-node in-process CacheBackend fallback: serialize check-and-set to avoid TOCTOU races.
-        let _guard = self.local_claim_lock.lock().await;
-        if self
-            .cache
-            .get(&key)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?
-            .is_some()
-        {
-            return Ok(false);
-        }
-        self.cache
-            .set(&key, "1".to_owned(), effective_ttl)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(true)
+        .map_err(|e| DbError::Database(e.to_string()))
     }
 
     async fn is_consumed(&self, token: &str) -> Result<bool, DbError> {
         let key = self.key(token);
-        let found = self
-            .cache
-            .get(&key)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(found.is_some())
+        let found = match self.cache.get(&key).await {
+            Err(error) if error.is_away() => self.while_away.get(&key).await,
+            found => found,
+        };
+        Ok(found
+            .map_err(|e| DbError::Database(e.to_string()))?
+            .is_some())
     }
 }
 
@@ -1403,7 +1413,61 @@ impl CallKeypadHandler for StandaloneCallKeypadHandler {
 #[cfg(test)]
 mod call_keypad_unit_tests {
     use super::*;
-    use ou_cache::{AtomicCacheBackend, CacheError, LocalCacheBackend};
+
+    /// A Valkey that is away.
+    #[derive(Debug)]
+    struct Away;
+
+    impl Away {
+        fn answer<T>() -> Result<T, CacheError> {
+            Err(CacheError::Away("it is not connected".to_string()))
+        }
+    }
+
+    #[async_trait]
+    impl CacheBackend for Away {
+        async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+            Self::answer()
+        }
+        async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), CacheError> {
+            Self::answer()
+        }
+        async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+            Self::answer()
+        }
+    }
+
+    #[async_trait]
+    impl AtomicCacheBackend for Away {
+        async fn set_if_absent(
+            &self,
+            _key: &str,
+            _value: String,
+            _ttl: Duration,
+        ) -> Result<bool, CacheError> {
+            Self::answer()
+        }
+        async fn take(&self, _key: &str) -> Result<Option<String>, CacheError> {
+            Self::answer()
+        }
+        async fn delete_if_value(&self, _key: &str, _expected: &str) -> Result<bool, CacheError> {
+            Self::answer()
+        }
+    }
+
+    /// Whoever is on call acknowledges by pressing a key: that must not wait for Valkey.
+    #[tokio::test]
+    async fn a_key_pressed_while_valkey_is_away_counts_once(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let guard = CacheKeypadReplayGuard::with_atomic(Arc::new(Away), Arc::new(Away), "kp");
+        let ttl = Duration::from_secs(60);
+        assert!(!guard.is_consumed("a call's token").await?);
+        assert!(guard.claim_once("a call's token", ttl).await?);
+        assert!(guard.is_consumed("a call's token").await?);
+        assert!(!guard.claim_once("a call's token", ttl).await?);
+        assert!(guard.claim_once("another's", ttl).await?);
+        Ok(())
+    }
 
     #[derive(Debug)]
     struct DummyAtomic;

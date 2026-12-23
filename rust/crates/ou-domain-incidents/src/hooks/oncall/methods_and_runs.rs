@@ -1,5 +1,15 @@
 use super::*;
 use ou_config::should_block_private_addresses;
+use ou_http_kit::{
+    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
+    WEBHOOK_PRIVATE_NETWORK_HINT,
+};
+use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
+use ou_notifications::user_notification_rule_defaults::{
+    add_default_notification_rules_for_verified_method, VerifiedNotificationMethod,
+};
+use std::future::Future;
+use std::net::IpAddr;
 
 // ============================================================================
 // NotificationMethodHooks: cascade delete UserNotificationRule (#14414 F8),
@@ -244,24 +254,190 @@ impl NotificationMethodHooks {
             );
         }
     }
+    fn webhook_ssrf_policy(&self) -> SsrfPolicy {
+        let mut policy = webhook_ssrf_policy_from_process_env();
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let mut warnings = Vec::new();
+        policy.opaque_errors =
+            should_block_private_addresses(&env, self.billing_enabled, &mut warnings);
+        policy
+    }
+
+    fn default_rule_method_for_create(
+        &self,
+        created: &PgRow,
+    ) -> Option<VerifiedNotificationMethod> {
+        let id = created
+            .get("_id")
+            .and_then(read_id)
+            .and_then(|s| Uuid::parse_str(&s).ok())?;
+        match self.kind {
+            MethodHookKind::Webhook => Some(VerifiedNotificationMethod::Webhook(id)),
+            MethodHookKind::Workspace {
+                workspace_type: "Slack",
+                ..
+            } => Some(VerifiedNotificationMethod::Slack(id)),
+            MethodHookKind::Workspace {
+                workspace_type: "MicrosoftTeams",
+                ..
+            } => Some(VerifiedNotificationMethod::MicrosoftTeams(id)),
+            MethodHookKind::Workspace {
+                workspace_type: "Mattermost",
+                ..
+            } => Some(VerifiedNotificationMethod::Mattermost(id)),
+            MethodHookKind::Standard
+            | MethodHookKind::Verifiable(_)
+            | MethodHookKind::Workspace { .. } => None,
+        }
+    }
 }
 
-pub(super) fn validate_user_webhook_url(raw: &str) -> Result<String, DbError> {
+/// What is told of a webhook URL that is no address of a web server.
+const WEBHOOK_URL_NOT_VALID: &str =
+    "Webhook URL is not a valid URL. Use the full address, such as https://example.com.";
+/// What is told of a webhook URL of another protocol.
+const WEBHOOK_URL_NOT_HTTP: &str = "Webhook URL must use http or https protocol.";
+/// What is told of a webhook URL whose host name's DNS answer refused it, on a server that hides
+/// its network: the same words for a name nobody has and one that names a private address.
+const WEBHOOK_URL_NOT_REACHED: &str = "Webhook URL could not be reached.";
+
+/// The webhook URL a write names: text, or the typed value a client sends a URL as
+/// (`{"_type":"URL","value":...}`), which the write stores as its text.
+fn read_webhook_url_str(value: Option<&Value>) -> Option<&str> {
+    match value? {
+        Value::String(s) => Some(s.as_str()),
+        Value::Object(map) => map.get("value").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+/// A webhook URL with the scheme it is read with: one written without a scheme
+/// (`hooks.example.com/page`, `hooks.example.com:8443/page`) is an https one, as Node's
+/// `URL.fromString` reads it.
+fn webhook_url_with_scheme(raw: &str) -> Result<String, DbError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return refuse("Webhook URL is required.");
+    let lower = trimmed.to_ascii_lowercase();
+    let names_a_scheme = lower.split_once(":/").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_lowercase())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c))
+    });
+    if names_a_scheme {
+        return Ok(trimmed.to_string());
     }
-    let parsed = Url::parse(trimmed).map_err(|_| {
-        DbError::BadData("Webhook URL must be a valid http:// or https:// URL.".to_string())
-    })?;
-    let scheme = parsed.scheme().to_ascii_lowercase();
-    if scheme != "http" && scheme != "https" {
-        return refuse("Webhook URL must start with http:// or https://.");
+    // These have no host after them: never read as a host and its port.
+    if ["mailto:", "tel:", "sms:"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+    {
+        return refuse(WEBHOOK_URL_NOT_HTTP);
     }
-    if parsed.host_str().is_none_or(|h| h.trim().is_empty()) {
-        return refuse("Webhook URL must include a host.");
+    if ["javascript:", "data:", "vbscript:", "file:", "blob:"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+    {
+        return refuse(WEBHOOK_URL_NOT_VALID);
     }
+    Ok(format!("https://{trimmed}"))
+}
+
+/// The refusal of a webhook URL that `verb`s ("points to", "resolves to") an address of `tier`.
+fn webhook_address_refusal(verb: &str, tier: AddressTier) -> DbError {
+    DbError::BadData(match tier {
+        AddressTier::Private => format!(
+            "Webhook URL {verb} a private network address and is not allowed.{WEBHOOK_PRIVATE_NETWORK_HINT}"
+        ),
+        AddressTier::Public | AddressTier::Forbidden => format!(
+            "Webhook URL {verb} a private, loopback, or link-local address and is not allowed."
+        ),
+    })
+}
+
+/// How far from the internet a host is by its name alone.
+fn webhook_host_tier(bare_host: &str) -> AddressTier {
+    match bare_host.parse::<IpAddr>() {
+        Ok(ip) => classify_ip(ip),
+        Err(_) if is_forbidden_hostname(bare_host) => AddressTier::Forbidden,
+        Err(_) if is_private_hostname(bare_host) => AddressTier::Private,
+        Err(_) => AddressTier::Public,
+    }
+}
+
+/// Checks a person's webhook URL as Node's `SSRFProtection.validateWebhookTargetIsSafe` does, and
+/// answers it as it is stored: http or https, and no private, loopback, link-local or cloud
+/// metadata address, neither as written nor by what its host name resolves to now. Each page
+/// checks it again when it is sent (`send_signed_webhook`), as a DNS answer can change.
+pub(super) async fn validate_user_webhook_url_with_policy_and_lookup<F, Fut>(
+    raw: &str,
+    policy: &SsrfPolicy,
+    lookup: F,
+) -> Result<String, DbError>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: Future<Output = Result<Vec<IpAddr>, std::io::Error>>,
+{
+    let address = webhook_url_with_scheme(raw)?;
+    let Ok(parsed) = Url::parse(&address) else {
+        return refuse(WEBHOOK_URL_NOT_VALID);
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return refuse(WEBHOOK_URL_NOT_HTTP);
+    }
+    let Some(host) = parsed.host_str() else {
+        return refuse(WEBHOOK_URL_NOT_VALID);
+    };
+    let bare_host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+
+    if policy.validate_url(parsed.as_str()).is_err() {
+        return Err(webhook_address_refusal(
+            "points to",
+            webhook_host_tier(bare_host),
+        ));
+    }
+
+    let is_named_by_operator = policy.allowlist.iter().any(|e| e.matches_host(bare_host));
+    if bare_host.parse::<IpAddr>().is_err() && !is_named_by_operator {
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let addresses = lookup(bare_host.to_string(), port)
+            .await
+            .unwrap_or_default();
+        if addresses.is_empty() {
+            return refuse(if policy.opaque_errors {
+                WEBHOOK_URL_NOT_REACHED
+            } else {
+                "Webhook URL hostname could not be resolved via DNS."
+            });
+        }
+        let refused = addresses.iter().find(|ip| {
+            policy
+                .validate_host_and_ips(bare_host, std::slice::from_ref(ip))
+                .is_err()
+        });
+        if let Some(ip) = refused {
+            return if policy.opaque_errors {
+                refuse(WEBHOOK_URL_NOT_REACHED)
+            } else {
+                Err(webhook_address_refusal("resolves to", classify_ip(*ip)))
+            };
+        }
+    }
+
     Ok(parsed.to_string())
+}
+
+pub(super) async fn validate_user_webhook_url_with_policy(
+    raw: &str,
+    policy: &SsrfPolicy,
+) -> Result<String, DbError> {
+    validate_user_webhook_url_with_policy_and_lookup(raw, policy, |host, port| async move {
+        let resolved = tokio::net::lookup_host((host.as_str(), port)).await?;
+        Ok(resolved.map(|sa| sa.ip()).collect())
+    })
+    .await
 }
 
 #[async_trait]
@@ -349,12 +525,12 @@ impl ModelHooks for NotificationMethodHooks {
                 }
             }
             MethodHookKind::Webhook => {
-                let raw = create_by
-                    .data
-                    .get("webhookUrl")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let validated = validate_user_webhook_url(raw)?;
+                let raw = read_webhook_url_str(create_by.data.get("webhookUrl")).unwrap_or("");
+                if raw.trim().is_empty() {
+                    return refuse("Webhook URL is required");
+                }
+                let policy = self.webhook_ssrf_policy();
+                let validated = validate_user_webhook_url_with_policy(raw, &policy).await?;
                 create_by
                     .data
                     .insert("webhookUrl".to_string(), json!(validated));
@@ -462,7 +638,7 @@ impl ModelHooks for NotificationMethodHooks {
 
     async fn on_create_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
@@ -475,6 +651,44 @@ impl ModelHooks for NotificationMethodHooks {
                     .await;
             }
         }
+        // Webhooks and connected workspace channels (Slack, Microsoft Teams, Mattermost) skip
+        // verification, so seed default UserNotificationRule rows on create (`A5-T2-08`).
+        if let Some(method) = self.default_rule_method_for_create(&created) {
+            if let Some(pool) = self
+                .postgres
+                .as_ref()
+                .or_else(|| ctx.service.primary_pool())
+            {
+                if let (Some(project_id), Some(user_id)) = (
+                    created
+                        .get("projectId")
+                        .and_then(read_id)
+                        .and_then(|s| Uuid::parse_str(&s).ok()),
+                    created
+                        .get("userId")
+                        .and_then(read_id)
+                        .and_then(|s| Uuid::parse_str(&s).ok()),
+                ) {
+                    if let Err(err) = add_default_notification_rules_for_verified_method(
+                        pool,
+                        ctx.service,
+                        project_id,
+                        user_id,
+                        method,
+                    )
+                    .await
+                    {
+                        error!(
+                            table = ctx.table.table_name,
+                            project_id = %project_id,
+                            user_id = %user_id,
+                            error = %err,
+                            "Failed seeding default UserNotificationRule rows on notification method create"
+                        );
+                    }
+                }
+            }
+        }
         Ok(created)
     }
 
@@ -483,77 +697,54 @@ impl ModelHooks for NotificationMethodHooks {
         _ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if matches!(self.kind, MethodHookKind::Webhook) {
-            if let Some(raw) = update_by.data.get("webhookUrl").and_then(Value::as_str) {
-                let validated = validate_user_webhook_url(raw)?;
-                update_by
-                    .data
-                    .insert("webhookUrl".to_string(), json!(validated));
-            }
+        // The URL can be edited after the create, so a check there alone would stop nothing.
+        let named = update_by.data.get("webhookUrl").filter(|v| !v.is_null());
+        if matches!(self.kind, MethodHookKind::Webhook) && named.is_some() {
+            let raw = read_webhook_url_str(named).unwrap_or_default();
+            let policy = self.webhook_ssrf_policy();
+            let validated = validate_user_webhook_url_with_policy(raw, &policy).await?;
+            update_by
+                .data
+                .insert("webhookUrl".to_string(), json!(validated));
         }
         Ok(OnUpdate::new(update_by))
     }
 
-    /// Deletes referencing `UserNotificationRule` rows whenever a contact method is deleted
-    /// so dangling rules never block zero-rule fallback (`#14414` Finding 8).
+    /// Removes the rules that page by each method the delete removes (Node's `onBeforeDelete` of
+    /// `UserEmailService` and the services of the other methods): the methods of this caller's
+    /// delete, by its own permissions, `skip` and `limit`, which the delete is then held to. Rules
+    /// that cannot be removed refuse the delete, so a rule is never left naming a method that is
+    /// gone.
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        delete_by: DeleteBy,
+        mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let rows = ctx
+        let methods = ctx
             .service
-            .find_by(
+            .find_rows_and_hold_delete_to_them(
                 ctx.table,
-                delete_by.query.clone(),
-                Some(&object([("_id", json!(true))])),
-                None,
-                0,
-                LIMIT_PER_PROJECT,
-                &InteractionProps::root(),
-                false,
+                &mut delete_by,
+                &object([("_id", json!(true)), ("projectId", json!(true))]),
             )
-            .await?
-            .rows;
-        let ids: Vec<Uuid> = rows
-            .iter()
-            .filter_map(|r| r.get("_id").and_then(read_id))
-            .filter_map(|s| Uuid::parse_str(&s).ok())
-            .collect();
-        if !ids.is_empty() {
-            if let Some(ref pool) = self.postgres {
-                if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
-                    r#"UPDATE "UserNotificationRule"
-                       SET "deletedAt" = NOW(), "updatedAt" = NOW()
-                       WHERE "{col}" = ANY($1) AND "deletedAt" IS NULL"#,
-                    col = self.rule_column
-                )))
-                .bind(&ids)
-                .execute(pool)
-                .await
-                {
-                    tracing::error!(
-                        rule_column = self.rule_column,
-                        error = %err,
-                        "Failed soft-deleting UserNotificationRule rows for deleted channel"
-                    );
-                }
-            } else if let Ok(rule_table) = table("UserNotificationRule") {
-                let id_strs: Vec<String> = ids.iter().map(Uuid::to_string).collect();
-                let _ = ctx
-                    .service
-                    .delete_by(
-                        rule_table,
-                        DeleteBy::new(
-                            object([(
-                                self.rule_column,
-                                json!({"_type": "Includes", "value": id_strs}),
-                            )]),
-                            InteractionProps::root(),
-                        ),
-                    )
-                    .await;
+            .await?;
+        let rules = table("UserNotificationRule")?;
+        for method in &methods {
+            let method_id = id_of(method, "_id");
+            let project_id = id_of(method, "projectId");
+            if method_id.is_empty() || project_id.is_empty() {
+                continue;
             }
+            let of_the_method = object([
+                (self.rule_column, json!(method_id)),
+                ("projectId", json!(project_id)),
+            ]);
+            ctx.service
+                .delete_by(
+                    rules,
+                    DeleteBy::new(of_the_method, InteractionProps::root()),
+                )
+                .await?;
         }
         Ok(OnDelete::new(delete_by))
     }
@@ -924,6 +1115,7 @@ impl ModelHooks for PageHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_http_kit::AllowlistEntry;
     use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
     use ou_notifications::email_settings::{EmailServer, MailTransportType};
     use ou_notifications::email_templates::EmailEnvelope;
@@ -996,5 +1188,177 @@ mod tests {
             self_hosted_hooks.build_verification_mail_service(&pool, &self_hosted_env);
         assert!(format!("{self_hosted_mail:?}").contains("block_private_addresses: false"));
         Ok(())
+    }
+
+    /// What a webhook URL is told, its host name resolving to `addresses` (or to nothing).
+    async fn webhook_check(
+        raw: &str,
+        policy: &SsrfPolicy,
+        addresses: Option<&[&str]>,
+    ) -> Result<String, String> {
+        let found: Option<Vec<IpAddr>> = addresses.map(|addresses| {
+            addresses
+                .iter()
+                .filter_map(|address| address.parse().ok())
+                .collect()
+        });
+        validate_user_webhook_url_with_policy_and_lookup(raw, policy, |_host, _port| async move {
+            found.ok_or_else(|| std::io::Error::other("NXDOMAIN"))
+        })
+        .await
+        .map_err(|refusal| refusal.to_string())
+    }
+
+    const INTERNAL: &str =
+        "Webhook URL points to a private, loopback, or link-local address and is not allowed.";
+    const RESOLVES_INTERNAL: &str =
+        "Webhook URL resolves to a private, loopback, or link-local address and is not allowed.";
+    const PRIVATE: &str = "Webhook URL points to a private network address and is not allowed. Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST.";
+    const RESOLVES_PRIVATE: &str = "Webhook URL resolves to a private network address and is not allowed. Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST.";
+    const PUBLIC_ADDRESS: Option<&[&str]> = Some(&["93.184.216.34"]);
+
+    fn allowing_private_networks() -> SsrfPolicy {
+        SsrfPolicy {
+            allow_private_networks: true,
+            ..SsrfPolicy::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_webhook_url_never_names_this_servers_own_network() {
+        let strict = SsrfPolicy::default();
+        let private_allowed = allowing_private_networks();
+        // Never, whatever the operator allows.
+        for forbidden in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://169.254.169.254:80/latest/meta-data/",
+            "http://user:pass@169.254.169.254/",
+            "http://example.com:pass@169.254.169.254/",
+            "http://127.0.0.1/hook",
+            "http://2130706433/hook",
+            "http://[::1]/hook",
+            "http://[::ffff:169.254.169.254]/",
+            "http://localhost:3000/hook",
+            "localhost:3000/hook",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://host.docker.internal/hook",
+        ] {
+            for policy in [&strict, &private_allowed] {
+                assert_eq!(
+                    webhook_check(forbidden, policy, PUBLIC_ADDRESS).await,
+                    Err(INTERNAL.to_string()),
+                    "{forbidden}"
+                );
+            }
+        }
+        // Only where the operator allows a private network.
+        for private in [
+            "http://10.0.0.5/hook",
+            "http://192.168.1.10/hook",
+            "http://[fd00::5]/hook",
+            "http://webhook.default.svc.cluster.local/hook",
+            "http://oneuptime-postgresql:5432/",
+        ] {
+            assert_eq!(
+                webhook_check(private, &strict, PUBLIC_ADDRESS).await,
+                Err(PRIVATE.to_string()),
+                "{private}"
+            );
+            assert_eq!(
+                webhook_check(private, &private_allowed, Some(&["10.0.0.5"])).await,
+                Ok(private.to_string()),
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_webhook_url_is_refused_by_what_its_host_name_resolves_to() {
+        let address = "https://hooks.example.com/x";
+        let strict = SsrfPolicy::default();
+        assert_eq!(
+            webhook_check(address, &strict, PUBLIC_ADDRESS).await,
+            Ok(address.to_string())
+        );
+        for (resolved, told) in [
+            (Some(&["169.254.169.254"][..]), RESOLVES_INTERNAL),
+            // One address of several is enough: any of them may be the one that is dialed.
+            (Some(&["93.184.216.34", "::1"][..]), RESOLVES_INTERNAL),
+            (Some(&["10.20.30.40"][..]), RESOLVES_PRIVATE),
+            (
+                Some(&[][..]),
+                "Webhook URL hostname could not be resolved via DNS.",
+            ),
+            (None, "Webhook URL hostname could not be resolved via DNS."),
+        ] {
+            assert_eq!(
+                webhook_check(address, &strict, resolved).await,
+                Err(told.to_string()),
+                "{resolved:?}"
+            );
+            // Where the network is hidden, a name nobody has and a private one read alike.
+            let hiding = SsrfPolicy {
+                opaque_errors: true,
+                ..SsrfPolicy::default()
+            };
+            assert_eq!(
+                webhook_check(address, &hiding, resolved).await,
+                Err("Webhook URL could not be reached.".to_string()),
+                "{resolved:?}"
+            );
+        }
+        let private_allowed = allowing_private_networks();
+        assert_eq!(
+            webhook_check(address, &private_allowed, Some(&["10.20.30.40"])).await,
+            Ok(address.to_string())
+        );
+        assert_eq!(
+            webhook_check(address, &private_allowed, Some(&["127.0.0.1"])).await,
+            Err(RESOLVES_INTERNAL.to_string())
+        );
+        // A host the operator names is not looked up at all.
+        let named = SsrfPolicy {
+            allowlist: AllowlistEntry::parse("mattermost.internal")
+                .into_iter()
+                .collect(),
+            ..SsrfPolicy::default()
+        };
+        assert_eq!(
+            webhook_check("https://mattermost.internal/hooks/abc", &named, None).await,
+            Ok("https://mattermost.internal/hooks/abc".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_webhook_url_is_read_as_node_reads_it() {
+        let strict = SsrfPolicy::default();
+        for (written, read) in [
+            (
+                " https://hooks.example.com/x ",
+                Ok("https://hooks.example.com/x"),
+            ),
+            (
+                "HTTP://Hooks.Example.com/x",
+                Ok("http://hooks.example.com/x"),
+            ),
+            // Without a scheme, https.
+            ("hooks.example.com/x", Ok("https://hooks.example.com/x")),
+            (
+                "hooks.example.com:8443/x?to=http://a/b",
+                Ok("https://hooks.example.com:8443/x?to=http://a/b"),
+            ),
+            ("ftp://hooks.example.com/x", Err(WEBHOOK_URL_NOT_HTTP)),
+            ("file:///etc/passwd", Err(WEBHOOK_URL_NOT_HTTP)),
+            ("mailto:someone@example.com", Err(WEBHOOK_URL_NOT_HTTP)),
+            ("javascript:alert(1)", Err(WEBHOOK_URL_NOT_VALID)),
+            ("https://", Err(WEBHOOK_URL_NOT_VALID)),
+            ("not a url", Err(WEBHOOK_URL_NOT_VALID)),
+            ("", Err(WEBHOOK_URL_NOT_VALID)),
+        ] {
+            assert_eq!(
+                webhook_check(written, &strict, PUBLIC_ADDRESS).await,
+                read.map(str::to_string).map_err(str::to_string),
+                "{written}"
+            );
+        }
     }
 }

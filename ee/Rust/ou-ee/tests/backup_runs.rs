@@ -11,13 +11,22 @@ mod object_storage;
 #[path = "support/postgres_tools.rs"]
 mod postgres_tools;
 
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use backups::{add_master_admin, add_project, Installation, Run, TestResult, TELEMETRY};
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
 use object_storage::Refusal;
 use ou_ee::governance::BrandingSettings;
+use ou_ee::license::{
+    compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
+    LicenseInputs, LicenseProvider, LicenseTokenClaims, TrustedLicenseKeyRing,
+    LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
+};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -266,14 +275,73 @@ async fn a_backup_that_fails_leaves_nothing_and_the_master_admins_hear_of_it_twi
     acme.back_up(true).await?;
     assert_eq!(acme.mailbox.take().len(), 2);
 
-    // A white-labelled installation is named as it names itself, and the master admins are
-    // told even when the note that they were cannot be written.
+    // Stored white-label product names must not leak when no white-label license is active
+    // (A5-T5-03): both with no license attached and with an unverified trial license, the email
+    // continues to name OneUptime.
     acme.store
         .save_branding(&BrandingSettings {
             product_name: Some(" Acme Status ".to_string()),
             ..BrandingSettings::default()
         })
         .await?;
+    sqlx::query(r#"UPDATE "BackupSetting" SET "lastFailureNotifiedAt" = NULL"#)
+        .execute(&pool)
+        .await?;
+    acme.store.set_license_provider(Arc::clone(&acme.license));
+    acme.clickhouse
+        .fail("SELECT version()", 1, "Code: 516. Authentication failed");
+    assert_eq!(acme.back_up(true).await?.status, "failed");
+    let told_unlicensed = acme.mailbox.take();
+    assert_eq!(told_unlicensed.len(), 2);
+    assert_eq!(
+        told_unlicensed[0].subject,
+        "A backup of your OneUptime instance failed"
+    );
+
+    // Once a verified white-label license is active, the installation is named as it names
+    // itself, and the master admins are told even when the note that they were cannot be written.
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
+        .map_err(|_| "pkcs8 failed")?;
+    let kp = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8.as_ref()).map_err(|_| "kp failed")?;
+    let mut spki = vec![
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    spki.extend_from_slice(kp.public_key().as_ref());
+    let pub_pem = format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        BASE64_STD.encode(&spki)
+    );
+    let raw_pub: [u8; 32] = kp.public_key().as_ref().try_into()?;
+    let kid = compute_ed25519_jwk_thumbprint(&raw_pub);
+    let mut ring = TrustedLicenseKeyRing::empty();
+    ring.insert_verified_pem(&kid, &pub_pem)?;
+    let now = Utc::now();
+    let (_, wl_token) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-backup-wl".to_string(),
+            license_key: "backup-wl-key".to_string(),
+            company_name: "Acme".to_string(),
+            user_limit: Some(50),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now + ChronoDuration::days(30)).timestamp(),
+            iat: Some(now.timestamp()),
+            instance_id: None,
+            environment: None,
+            can_be_white_labelled: Some(true),
+        },
+    )?;
+    let wl_license = Arc::new(LicenseProvider::new(
+        Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs {
+            db_token: Some(wl_token),
+            ..LicenseInputs::default()
+        })),
+        ring,
+    ));
+    acme.store.set_license_provider(wl_license);
     sqlx::query(r#"UPDATE "BackupSetting" SET "lastFailureNotifiedAt" = NULL"#)
         .execute(&pool)
         .await?;

@@ -2,8 +2,14 @@
 //! holding the Node release's schema (`OU_TEST_PG_URL`; skipped without it unless
 //! `OU_TEST_REQUIRE_SERVICES=1`).
 
-use ou_db_pg::{DbError, PostgresErrorTranslator};
+use ou_db_pg::{
+    find_table, DbError, InteractionProps, PgService, PgServiceConfig, PostgresErrorTranslator,
+    SqlxPgExecutor,
+};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -140,5 +146,182 @@ async fn a_refused_write_is_told_by_the_key_postgres_names() -> TestResult {
     assert!(bad_id
         .to_string()
         .starts_with("An ID in this request is not valid."));
+    Ok(())
+}
+
+/// A filter on custom fields takes a number for one however it was typed in, finds a value by itself
+/// and in a list, and keeps the records whose field nobody filled in when it asks for what is not
+/// something.
+#[tokio::test]
+async fn records_are_found_by_their_custom_fields() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    insert_project(&pool, PROJECT).await?;
+    let filled_in: [(&str, Option<Value>); 7] = [
+        (
+            "nine",
+            Some(json!({"Score": "9", "Team": "Payments", "Due": "2026-08-17T00:00:00.000Z"})),
+        ),
+        (
+            "ten",
+            Some(
+                json!({"Score": 10, "Team": ["Payments", "Billing"], "Due": "2026-08-18T10:30:00.000Z"}),
+            ),
+        ),
+        ("null", Some(json!({"Score": " 25 ", "Team": null}))),
+        ("text", Some(json!({"Score": "not-a-number", "Team": ""}))),
+        (
+            "list",
+            Some(json!({"Team": [], "Owner": {"id": 7, "kind": "team"}})),
+        ),
+        ("keyless", Some(json!({}))),
+        ("columnless", None),
+    ];
+    for (name, custom_fields) in &filled_in {
+        sqlx::query(
+            "INSERT INTO \"Service\" (_id, version, \"projectId\", name, slug, \"customFields\") \
+             VALUES (gen_random_uuid(), 1, $1::uuid, $2, $2, $3)",
+        )
+        .bind(PROJECT)
+        .bind(name)
+        .bind(custom_fields)
+        .execute(&pool)
+        .await?;
+    }
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let services = find_table("Service").ok_or("Service")?;
+    let select: Map<String, Value> = serde_json::from_value(json!({ "name": true }))?;
+
+    let every = [
+        "nine",
+        "ten",
+        "null",
+        "text",
+        "list",
+        "keyless",
+        "columnless",
+    ];
+    let no_team = ["null", "text", "list", "keyless", "columnless"];
+    let no_score = ["list", "keyless", "columnless"];
+    let not_ten = ["nine", "null", "text", "list", "keyless", "columnless"];
+    let operator = |kind: &str, value: Value| json!({"_type": kind, "value": value});
+    let between = |start: Value, end: Value, includes_end: bool| json!({"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": includes_end});
+    let score = |asked: Value| json!({ "Score": asked });
+    let due = |asked: Value| json!({ "Due": asked });
+    let team = |asked: Value| json!({ "Team": asked });
+    let cases: Vec<(Value, &[&str])> = vec![
+        // Numbers, whatever they are stored or asked as. A text that is none refuses no read.
+        (score(operator("GreaterThan", json!("10"))), &["null"]),
+        (
+            score(operator("GreaterThanOrEqual", json!(10))),
+            &["ten", "null"],
+        ),
+        (score(operator("LessThan", json!(10))), &["nine"]),
+        (
+            score(operator("LessThanOrEqual", json!("10"))),
+            &["nine", "ten"],
+        ),
+        (
+            score(between(json!(9), json!(25), true)),
+            &["nine", "ten", "null"],
+        ),
+        (
+            score(between(json!(9), json!("25"), false)),
+            &["nine", "ten"],
+        ),
+        (
+            score(operator("LessThanOrNull", json!(9))),
+            &["nine", "list", "keyless", "columnless"],
+        ),
+        (
+            score(operator("GreaterThanOrNull", json!(25))),
+            &["null", "list", "keyless", "columnless"],
+        ),
+        (score(json!(10)), &["ten"]),
+        (score(json!({"_type": "IsNull"})), &no_score),
+        // Dates, by their text.
+        (
+            due(operator("GreaterThan", json!("2026-08-17T12:00:00.000Z"))),
+            &["ten"],
+        ),
+        (
+            due(between(
+                json!("2026-08-17T00:00:00.000Z"),
+                json!("2026-08-18T10:30:00.000Z"),
+                false,
+            )),
+            &["nine"],
+        ),
+        // A value by itself and in a list.
+        (team(json!("Payments")), &["nine", "ten"]),
+        (team(operator("EqualTo", json!("Billing"))), &["ten"]),
+        (team(json!(["Billing", "Support"])), &["ten"]),
+        (
+            team(operator("Includes", json!(["Billing", "Support"]))),
+            &["ten"],
+        ),
+        (
+            team(operator("IncludesAll", json!(["Payments", "Billing"]))),
+            &["ten"],
+        ),
+        (team(operator("Search", json!("PAY"))), &["nine", "ten"]),
+        (team(operator("StartsWith", json!("bill"))), &["ten"]),
+        (
+            team(operator("Wildcard", json!(["*ments", "x*"]))),
+            &["nine", "ten"],
+        ),
+        // What nobody filled in is left out by no "not".
+        (team(operator("NotEqual", json!("Billing"))), &not_ten),
+        (team(operator("NotEqualOrNull", json!("Billing"))), &not_ten),
+        (
+            team(operator("IncludesNone", json!(["Payments"]))),
+            &no_team,
+        ),
+        (team(operator("NotContains", json!("bill"))), &not_ten),
+        (team(operator("NotWildcard", json!("bill*"))), &not_ten),
+        // Empty: missing, null, an empty text, or the list a cleared multi-select leaves.
+        (team(json!(null)), &no_team),
+        (team(json!({"_type": "IsNull"})), &no_team),
+        (team(json!({"_type": "NotNull"})), &["nine", "ten"]),
+        (
+            team(operator("EqualToOrNull", json!("Billing"))),
+            &["ten", "null", "text", "list", "keyless", "columnless"],
+        ),
+        // Nothing picked.
+        (team(operator("Includes", json!([]))), &every),
+        (team(operator("IncludesNone", json!([]))), &every),
+        // Part of a value that is an object.
+        (json!({"Owner": {"kind": "team"}}), &["list"]),
+        // Every key has to hold.
+        (
+            json!({"Team": "Payments", "Score": operator("LessThan", json!(10))}),
+            &["nine"],
+        ),
+        // The column as a whole.
+        (json!({}), &["keyless", "columnless"]),
+        (json!({"_type": "IsNull"}), &["keyless", "columnless"]),
+        (json!(null), &["columnless"]),
+        (json!(r#"{"Team": "Billing"}"#), &["ten"]),
+    ];
+    let mut wrong = Vec::new();
+    for (custom_fields, expected) in cases {
+        let query: Map<String, Value> =
+            serde_json::from_value(json!({"projectId": PROJECT, "customFields": custom_fields}))?;
+        let root = InteractionProps::root();
+        let found = service
+            .find_by(services, query, Some(&select), None, 0, 20, &root, false)
+            .await?;
+        let names: BTreeSet<&str> = found
+            .rows
+            .iter()
+            .filter_map(|row| row.get("name").and_then(Value::as_str))
+            .collect();
+        if names != expected.iter().copied().collect::<BTreeSet<_>>() {
+            wrong.push(format!("{custom_fields} finds {names:?}, not {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }

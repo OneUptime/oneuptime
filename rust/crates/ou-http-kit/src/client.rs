@@ -10,6 +10,7 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http::header::HeaderValue;
 use http::{HeaderMap, Method, StatusCode};
+use ou_runtime::job_places::WaitsOutside;
 use reqwest::{redirect, Client};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
@@ -512,6 +513,7 @@ async fn send_pinned(
                 req = req.body(payload.clone());
             }
             req.send()
+                .outside()
                 .await
                 .map_err(|error| PinnedRequestError::Unanswered {
                     reason: unanswered(&error, &dialled),
@@ -605,7 +607,7 @@ where
         if let Some(payload) = body {
             req = req.body(payload.clone());
         }
-        match req.send().await {
+        match req.send().outside().await {
             Ok(resp) => return Ok(resp),
             Err(error) => {
                 last_detail = error.to_string();

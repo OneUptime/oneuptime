@@ -291,8 +291,7 @@ async fn pg_billing_store_full_lifecycle_and_jobs() -> TestResult {
     .bind(ms_id)
     .execute(&pool)
     .await?;
-    assert_eq!(store.report_active_monitor_usage(Some(p1)).await?, 1);
-    assert_eq!(store.report_active_monitor_usage(None).await?, 2);
+    assert_eq!(store.count_active_monitors(p1).await?, 1);
 
     sqlx::query(
         r#"INSERT INTO "TelemetryUsageBilling"

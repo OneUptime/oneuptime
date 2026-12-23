@@ -7,8 +7,8 @@
 
 use crate::monitors::check_budget::{cap_attempt_timeout, cap_to_time_left};
 use crate::monitors::network::{
-    connect_host, describe_attempts, strip_ipv6_brackets, HostConnectError, HostResolver,
-    SystemResolver,
+    addresses_of, connect_host, describe_attempts, strip_ipv6_brackets, HostConnectError,
+    HostResolver, SystemResolver,
 };
 use crate::monitors::revocation::{
     check_certificate_revocation, describe_revocation, RevocationEgress,
@@ -768,20 +768,19 @@ pub(crate) struct SslCheckOutcome {
     pub(crate) probe_attempts: Vec<ProbeAttempt>,
 }
 
-/// How an SSL check reaches the server: directly, its name looked up by the resolver, or
-/// through a tunnel the probe's proxy opens, as the Node probe's `SSLMonitor` went through it.
+/// How an SSL check reaches the server: directly, or through a tunnel the probe's proxy opens.
+/// Either way `resolver` looks the server's name up, and the connection is to an address it
+/// gave: a proxy handed the name would look it up itself, and could be told another address
+/// than the one the probe checked. The TLS handshake names the host as the monitor does.
 #[derive(Clone, Copy)]
 enum Route<'a> {
     Direct(&'a dyn HostResolver),
-    Tunnel(&'a Url),
+    Tunnel {
+        proxy: &'a Url,
+        resolver: &'a dyn HostResolver,
+    },
 }
 
-/// Checks the certificate `host:port` serves as the TS probe's `SSLMonitor.ping` does: a
-/// server that cannot be reached, or whose certificate is not valid, is tried again a second
-/// later, `retries` times, since the next connection may reach another backend or a
-/// certificate just replaced. It goes through `proxy`'s tunnel unless `NO_PROXY` names it.
-/// The issuer of a valid certificate is asked by `revocation`, if any, whether it has revoked
-/// it.
 /// Target endpoint and retry/TLS options for [`check_certificate_with_resolver`].
 pub(crate) struct SslCheckRequest<'a> {
     pub(crate) host: &'a str,
@@ -793,6 +792,8 @@ pub(crate) struct SslCheckRequest<'a> {
     pub(crate) revocation: Option<&'a RevocationEgress>,
 }
 
+/// [`check_certificate_with_resolver`] with the names the system resolver gives.
+#[cfg(test)]
 pub(crate) async fn check_certificate(
     host: &str,
     port: u16,
@@ -817,7 +818,12 @@ pub(crate) async fn check_certificate(
     .await
 }
 
-/// [`check_certificate`] resolving `request.host` through `resolver` when connecting directly.
+/// Checks the certificate `host:port` serves as the TS probe's `SSLMonitor.ping` does: a
+/// server that cannot be reached, or whose certificate is not valid, is tried again a second
+/// later, `retries` times, since the next connection may reach another backend or a
+/// certificate just replaced. It goes through `proxy`'s tunnel unless `NO_PROXY` names it, and
+/// in both cases to an address `resolver` gives. The issuer of a valid certificate is asked by
+/// `revocation`, if any, whether it has revoked it.
 pub(crate) async fn check_certificate_with_resolver(
     resolver: &dyn HostResolver,
     request: SslCheckRequest<'_>,
@@ -832,7 +838,7 @@ pub(crate) async fn check_certificate_with_resolver(
         revocation,
     } = request;
     let route = match proxy.tunnel_for(host, port) {
-        Some(proxy) => Route::Tunnel(proxy),
+        Some(proxy) => Route::Tunnel { proxy, resolver },
         None => Route::Direct(resolver),
     };
     check_certificate_with(
@@ -847,7 +853,8 @@ pub(crate) async fn check_certificate_with_resolver(
     .await
 }
 
-/// [`check_certificate`] reaching `host` by `route` and trusting `extra_roots` too.
+/// [`check_certificate_with_resolver`] reaching `host` by `route` and trusting `extra_roots`
+/// too.
 async fn check_certificate_with(
     route: Route<'_>,
     host: &str,
@@ -990,6 +997,7 @@ async fn check_ssl_with(
     .await
 }
 
+/// Connects to `host:port` by `route`, trying the addresses its resolver gives in turn.
 async fn open_ssl_transport(
     route: Route<'_>,
     host: &str,
@@ -998,23 +1006,35 @@ async fn open_ssl_transport(
     deadline: tokio::time::Instant,
     extra_roots: &[CertificateDer<'static>],
 ) -> Result<Box<dyn Tunnel>, SslCheckFailure> {
-    match route {
-        Route::Direct(resolver) => Ok(Box::new(
-            connect_host(resolver, host, port, deadline)
-                .await
-                .map_err(|error| connect_failure(host, port, timeout, error))?
-                .stream,
-        )),
-        Route::Tunnel(proxy) => tokio::time::timeout_at(
-            deadline,
-            open_tunnel(proxy, &authority(host, port), extra_roots),
-        )
+    let (proxy, resolver) = match route {
+        Route::Direct(resolver) => {
+            return match connect_host(resolver, host, port, deadline).await {
+                Ok(connection) => Ok(Box::new(connection.stream)),
+                Err(error) => Err(connect_failure(host, port, timeout, error)),
+            };
+        }
+        Route::Tunnel { proxy, resolver } => (proxy, resolver),
+    };
+    let (addrs, _) = addresses_of(resolver, host, port, deadline)
         .await
-        .map_err(|_| SslCheckFailure::timed_out(ssl_timeout_message(timeout)))?
-        .map_err(|error| {
-            SslCheckFailure::new(format!("TCP connect to {host}:{port} failed: {error}"))
-        }),
+        .map_err(|error| connect_failure(host, port, timeout, error))?;
+    let mut failure = connect_failure(host, port, timeout, HostConnectError::NoAddresses);
+    for (tried, addr) in addrs.iter().enumerate() {
+        // An address the proxy never gets an answer from leaves their share of the time to
+        // the addresses after it.
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let untried = u32::try_from(addrs.len() - tried).unwrap_or(u32::MAX);
+        let target = authority(&addr.ip().to_string(), addr.port());
+        let tunnel = open_tunnel(proxy, &target, extra_roots);
+        failure = match tokio::time::timeout(left / untried, tunnel).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => {
+                SslCheckFailure::new(format!("TCP connect to {host}:{port} failed: {error}"))
+            }
+            Err(_) => SslCheckFailure::timed_out(ssl_timeout_message(timeout)),
+        };
     }
+    Err(failure)
 }
 
 /// [`check_ssl`] reaching `host` by `route`, with two-pass strict->lenient handshaking, and
@@ -1896,28 +1916,108 @@ mod tests {
         .await?;
         let trusted = TrustedCas::from_pem(&ca.pem()).0;
 
-        let out = check_certificate(
-            "localhost",
-            port,
-            Duration::from_secs(5),
-            0,
+        let out = check_through(
+            &proxy,
+            &FakeResolver::answering(&[[93, 184, 216, 34].into()]),
+            ("localhost", port),
             &trusted,
-            &through(&proxy, "")?,
-            None,
         )
-        .await;
+        .await?;
 
         joined(server).await??;
         assert!(out.is_online, "{}", out.failure_cause);
+        // The certificate is the one of the name the monitor gives.
         assert_eq!(out.ssl_response.is_valid_certificate, Some(true));
         assert_eq!(out.ssl_response.common_name.as_deref(), Some("localhost"));
-        // As the Node probe's, the tunnel is to the name: the proxy looks it up.
-        let connects: Vec<String> = proxy
-            .requests()
-            .iter()
-            .map(|head| head.lines().next().unwrap_or_default().to_string())
-            .collect();
-        assert_eq!(connects, [format!("CONNECT localhost:{port} HTTP/1.1")]);
+        assert_eq!(asked_for(&proxy), [format!("93.184.216.34:{port}")]);
+
+        // A certificate that is not trusted is looked at over a second connection.
+        let (port, server) =
+            start_tls_server(rustls::DEFAULT_VERSIONS, localhost_leaf(&ca)?).await?;
+        let upstream = SocketAddr::from(([127, 0, 0, 1], port));
+        let proxy = FakeProxy::start(upstream, ProxyAnswer::Opens, None).await?;
+        let out = check_through(
+            &proxy,
+            &FakeResolver::answering(&["2606:2800:220:1::1".parse()?]),
+            ("localhost", port),
+            &TrustedCas::default(),
+        )
+        .await?;
+        joined(server).await??;
+        assert!(out.is_online, "{}", out.failure_cause);
+        assert_eq!(out.ssl_response.is_valid_certificate, Some(false));
+        let target = format!("[2606:2800:220:1::1]:{port}");
+        assert_eq!(asked_for(&proxy), [target.clone(), target]);
+        Ok(())
+    }
+
+    /// Checks the certificate of the host and port `target` through `proxy`, once.
+    async fn check_through(
+        proxy: &FakeProxy,
+        resolver: &dyn HostResolver,
+        (host, port): (&str, u16),
+        trusted_cas: &TrustedCas,
+    ) -> TestResult<SslCheckOutcome> {
+        let request = SslCheckRequest {
+            host,
+            port,
+            timeout: Duration::from_secs(5),
+            retries: 0,
+            trusted_cas,
+            proxy: &through(proxy, "")?,
+            revocation: None,
+        };
+        Ok(check_certificate_with_resolver(resolver, request).await)
+    }
+
+    /// The hosts and ports `proxy` was asked for a tunnel to.
+    fn asked_for(proxy: &FakeProxy) -> Vec<String> {
+        let requests = proxy.requests();
+        let first_lines = requests.iter().filter_map(|head| head.lines().next());
+        let targets = first_lines.filter_map(|line| line.split(' ').nth(1));
+        targets.map(ToString::to_string).collect()
+    }
+
+    /// Issue #16882: the proxy is never handed the name, for it to look up itself.
+    #[tokio::test]
+    async fn a_tunnel_is_asked_for_only_to_addresses_the_name_has() -> TestResult {
+        let ca = TestCa::new()?;
+        let trusted = TrustedCas::from_pem(&ca.pem()).0;
+        let (port, server) =
+            start_tls_server(rustls::DEFAULT_VERSIONS, localhost_leaf(&ca)?).await?;
+        let upstream = SocketAddr::from(([127, 0, 0, 1], port));
+
+        // The proxy never answers for the first address: the next one is tried in time.
+        let silent = "[2001:db8::1]:";
+        let proxy = FakeProxy::start(upstream, ProxyAnswer::OpensUnless(silent), None).await?;
+        let both = [
+            IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1]),
+            [93, 184, 216, 34].into(),
+        ];
+        let resolver = FakeResolver::answering(&both);
+        let out = check_through(&proxy, &resolver, ("localhost", port), &trusted).await?;
+        joined(server).await??;
+        assert!(out.is_online, "{}", out.failure_cause);
+        assert_eq!(
+            asked_for(&proxy),
+            [format!("{silent}{port}"), format!("93.184.216.34:{port}")]
+        );
+
+        // A name without an address is not the proxy's to look up.
+        let proxy = FakeProxy::start(upstream, ProxyAnswer::Opens, None).await?;
+        for (resolver, why) in [
+            (FakeResolver::failing("no such host"), "no such host"),
+            (
+                FakeResolver::answering(&[]),
+                "could not resolve to any address",
+            ),
+        ] {
+            let out = check_through(&proxy, &resolver, ("localhost", port), &trusted).await?;
+            assert!(!out.is_online);
+            let expected = format!("TCP connect to localhost:{port} failed: {why}");
+            assert_eq!(out.failure_cause, expected);
+        }
+        assert_eq!(asked_for(&proxy), Vec::<String>::new());
         Ok(())
     }
 
@@ -1932,23 +2032,21 @@ mod tests {
         .await?;
         let proxy_port = refusing.url.port().ok_or("no port")?;
 
-        let out = check_certificate(
-            "example.com",
-            443,
-            Duration::from_secs(5),
-            0,
+        let resolver = FakeResolver::answering(&[[93, 184, 216, 34].into()]);
+        let out = check_through(
+            &refusing,
+            &resolver,
+            ("example.com", 443),
             &TrustedCas::default(),
-            &through(&refusing, "")?,
-            None,
         )
-        .await;
+        .await?;
 
         assert!(!out.is_online);
         assert_eq!(out.is_timeout, Some(false));
         assert_eq!(
             out.failure_cause,
             format!(
-                "TCP connect to example.com:443 failed: the proxy localhost:{proxy_port} did not open a tunnel to example.com:443: it answered \"HTTP/1.1 403 Forbidden\""
+                "TCP connect to example.com:443 failed: the proxy localhost:{proxy_port} did not open a tunnel to 93.184.216.34:443: it answered \"HTTP/1.1 403 Forbidden\""
             )
         );
 
@@ -1960,14 +2058,17 @@ mod tests {
             &ou_config::EnvSource::from_pairs(vec![("HTTPS_PROXY_URL", never_answering)]),
             &mut warnings,
         )?;
-        let out = check_certificate(
-            "example.com",
-            443,
-            Duration::from_millis(200),
-            0,
-            &TrustedCas::default(),
-            &proxy,
-            None,
+        let out = check_certificate_with_resolver(
+            &resolver,
+            SslCheckRequest {
+                host: "example.com",
+                port: 443,
+                timeout: Duration::from_millis(200),
+                retries: 0,
+                trusted_cas: &TrustedCas::default(),
+                proxy: &proxy,
+                revocation: None,
+            },
         )
         .await;
         assert_eq!(out.is_timeout, Some(true));

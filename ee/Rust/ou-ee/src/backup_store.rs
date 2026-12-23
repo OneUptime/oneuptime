@@ -695,8 +695,9 @@ impl PgGovernanceStore {
             check: None,
             told_elsewhere_by: None,
         };
+        let product_name = self.product_name().await;
         let (_, told, _) = HealthNotifier::new(self.pool(), mailer.as_deref(), env)
-            .tell_master_admins(&notification, &failure.email(&self.product_name()))
+            .tell_master_admins(&notification, &failure.email(&product_name))
             .await;
         if let Some(settings) = settings.filter(|_| told > 0 && failure.kind == "backup") {
             let at = json!({ "lastFailureNotifiedAt": now });

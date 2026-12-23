@@ -40,6 +40,7 @@ use ou_ee::cloud_marketplace_apis::{AwsSellerApi, AzureSaasApi};
 use ou_ee::marketplace::{
     build_pg_cloud_marketplace_api_router, CloudMarketplaceKind, PgCloudMarketplaceState,
     PgMarketplaceStore, ResolvedMarketplacePurchase, MARKETPLACE_CLAIM_COOKIE,
+    MARKETPLACE_PURCHASE_PENDING_COOKIE,
 };
 use ou_ee::marketplace_api::{
     marketplace_http_client, GoogleCloudEndpoints, GoogleCloudMarketplaceApi,
@@ -565,7 +566,7 @@ async fn a_microsoft_purchase_is_recorded_activated_and_moves_its_project_over()
     assert!(headers
         .get(header::SET_COOKIE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|set| set.contains("Max-Age=0")));
+        .is_some_and(|set| set.contains("Expires=Thu, 01 Jan 1970")));
     let asked: Vec<(String, String)> = fakes
         .azure
         .seen()
@@ -1286,5 +1287,128 @@ async fn a_completion_that_cannot_be_locked_does_nothing() -> TestResult {
         (purchase.status.as_str(), purchase.project_id),
         ("Pending", None)
     );
+    Ok(())
+}
+
+/// The cookies an answer sets, without the date each also says how long it is kept with; one
+/// that is taken away has only that date.
+fn cookies_of(headers: &HeaderMap) -> Vec<String> {
+    let cookies = headers.get_all(header::SET_COOKIE).iter();
+    let without_date = |cookie: &str| {
+        let parts = cookie.split("; ");
+        let parts = parts.filter(|part| !part.starts_with("Expires=") || part.contains(" 1970 "));
+        parts.collect::<Vec<_>>().join("; ")
+    };
+    cookies
+        .filter_map(|cookie| cookie.to_str().ok().map(without_date))
+        .collect()
+}
+
+/// A purchase waits for its buyer in two cookies, for a day (`MarketplaceClaimToken`, #16860):
+/// the claim token, which no script can read, and a marker the Dashboard's JavaScript reads.
+/// A buyer who has to sign in first still has both afterwards: signing in takes away the
+/// cookies it is sent, which these are not, and the Dashboard finds the marker and brings them
+/// back. Setting the purchase up, or dismissing it, takes both away.
+#[tokio::test]
+async fn a_purchase_waits_for_its_buyer_through_a_sign_in() -> TestResult {
+    let spawned = spawn_with(|state| state.microsoft_sign_in_configured = true).await?;
+    let Some((_db, world)) = spawned else {
+        return Ok(());
+    };
+    // What `Common/UI/Utils/MarketplacePendingPurchase.ts` looks for.
+    assert_eq!(
+        MARKETPLACE_PURCHASE_PENDING_COOKIE,
+        "oneuptime-marketplace-purchase-pending"
+    );
+    let token = || json!({ "access_token": "tok" });
+    let host: Header = ("host", "oneuptime.test");
+    world.fakes.entra.answer_json(200, token());
+    let arrived = resolved("PendingFulfillmentStart");
+    world.fakes.azure.answer_json(200, arrived.clone());
+    let (status, headers, _) = world
+        .send("GET", "/marketplace/azure/landing?token=az", &[host], None)
+        .await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], "/identity/microsoft/sign-in");
+    let claim = cookie_of(&headers).ok_or("a claim")?;
+    assert_eq!(
+        cookies_of(&headers),
+        [
+            format!("{}; Max-Age=86400; Path=/api/marketplace; HttpOnly; Secure; SameSite=Lax", claim.1),
+            "oneuptime-marketplace-purchase-pending=1; Max-Age=86400; Path=/dashboard; Secure; SameSite=Lax".to_string(),
+        ]
+    );
+
+    let mut waiting = arrived["subscription"].clone();
+    waiting["planId"] = json!("pay-as-you-go");
+    waiting["offerId"] = json!("oneuptime-cloud");
+    waiting["quantity"] = json!(3);
+    world.fakes.entra.answer_json(200, token());
+    world.fakes.azure.answer_json(200, waiting);
+    world.fakes.azure.answer_json(200, json!({}));
+    let choice = json!({ "projectId": world.project_id.to_string() });
+    for (uri, body) in [
+        ("/marketplace/purchase/complete", Some(choice)),
+        ("/marketplace/purchase/dismiss", None),
+    ] {
+        let sent = [world.buyer, claim, host];
+        let (status, headers, body) = world.send("POST", uri, &sent, body).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(
+            cookies_of(&headers),
+            [
+                "oneuptime-marketplace-purchase=; Path=/api/marketplace; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; SameSite=Lax",
+                "oneuptime-marketplace-purchase-pending=; Path=/dashboard; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; SameSite=Lax",
+            ],
+            "{uri}"
+        );
+    }
+    Ok(())
+}
+
+/// The cookies of a purchase are kept to HTTPS whenever the buyer's browser is on it, and only
+/// then (`RequestTransport.isHttps`): a browser drops a `Secure` cookie that comes over plain
+/// HTTP, and the buyer would find no purchase waiting.
+#[tokio::test]
+async fn a_purchases_cookies_are_kept_to_https_where_the_browser_is_on_it() -> TestResult {
+    // Nothing is read: no database is asked.
+    let store = PgMarketplaceStore::new(PgPool::connect_lazy("postgres://localhost/none")?);
+    let ids = Identities::new();
+    for (protocol, proxies, host, forwarded, is_secure) in [
+        // The address OneUptime is served at over HTTPS, whatever the proxies say.
+        ("https", "1", "oneuptime.test", None, true),
+        ("https", "1", "OneUptime.test:8443", Some("http"), true),
+        // It speaks for no other address.
+        ("https", "1", "oneuptime.acme.test", None, false),
+        // A proxy of the operator's ended TLS.
+        ("http", "1", "oneuptime.test", Some("https, http"), true),
+        ("", "1", "oneuptime.test", Some("http"), false),
+        // Where the operator has none, anybody could have said so.
+        ("http", "0", "oneuptime.test", Some("https"), false),
+        ("", "1", "oneuptime.test", None, false),
+    ] {
+        let env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("HOST", "oneuptime.test"),
+            ("HTTP_PROTOCOL", protocol),
+            ("TRUSTED_PROXY_HOPS", proxies),
+        ]);
+        let state = PgCloudMarketplaceState::from_env(store.clone(), &env);
+        let app = build_pg_cloud_marketplace_api_router(Arc::new(state), ids.auth());
+        let mut request = Request::post("/marketplace/purchase/dismiss").header("host", host);
+        if let Some(forwarded) = forwarded {
+            request = request.header("x-forwarded-proto", forwarded);
+        }
+        let answer = app.oneshot(request.body(Body::empty())?).await?;
+        let cookies = cookies_of(answer.headers());
+        assert_eq!(cookies.len(), 2);
+        for cookie in cookies {
+            assert_eq!(
+                cookie.contains("; Secure"),
+                is_secure,
+                "{protocol} {proxies} {host} {forwarded:?}: {cookie}"
+            );
+        }
+    }
     Ok(())
 }

@@ -8,6 +8,7 @@ use super::*;
 use ou_notifications::slack::{
     build_slack_blocks, slack_failure_reason, BuiltSlackBlocks, SlackBlockInput,
 };
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -513,6 +514,7 @@ impl ChannelDispatcher {
                 .get(format!("{base}/api/v4/users/me"))
                 .bearer_auth(&token)
                 .send()
+                .outside()
                 .await
             {
                 if resp.status().is_success() {
@@ -531,6 +533,7 @@ impl ChannelDispatcher {
                 .bearer_auth(&token)
                 .json(&json!([bot_uid, target_channel_or_user]))
                 .send()
+                .outside()
                 .await
             {
                 Ok(resp) if resp.status().is_success() => {
@@ -564,6 +567,7 @@ impl ChannelDispatcher {
                 "message": markdown_message,
             }))
             .send()
+            .outside()
             .await
         {
             Ok(resp) if resp.status().is_success() => {

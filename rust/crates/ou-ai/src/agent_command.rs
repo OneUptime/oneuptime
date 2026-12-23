@@ -6,6 +6,7 @@
 //! claim deadline, or whose agent stops answering, is ended here as timed out, so an agent that
 //! comes back later does not run a command no one waits for.
 
+use ou_runtime::job_places::WaitsOutside;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -179,7 +180,7 @@ pub(crate) async fn finished(
             time_out(pool, job.job_id, from).await?;
             continue;
         }
-        tokio::time::sleep(POLL_INTERVAL).await;
+        tokio::time::sleep(POLL_INTERVAL).outside().await;
     }
 }
 

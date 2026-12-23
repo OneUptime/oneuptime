@@ -179,6 +179,7 @@ impl PublicNoteApprovalEngine {
             submitted_by_user_id: note.created_by_user_id.clone(),
         });
         request.step_records.push(PublicNoteApprovalStepRecord {
+            step_id: position.step.id.clone(),
             order: position.step.order,
             status: if approve { "Approved" } else { "Rejected" }.to_string(),
             decided_by_user_id: Some(user_id),
@@ -533,23 +534,29 @@ struct StepPosition<'a> {
 }
 
 impl<'a> StepPosition<'a> {
-    /// `PublicNoteApproval.getPosition`, over the steps in their order. The request has passed
-    /// the steps before `current_step_order`, so the note waits for the first step at or after
-    /// it; when that step was taken out and none follows, the last step is asked again. None
-    /// without steps.
-    fn of(steps: &'a [PublicNoteApprovalPolicyStep], current_step_order: u32) -> Option<Self> {
-        let last = steps.last()?;
+    /// `PublicNoteApproval.getPosition`, over the steps in their order now: the note waits for
+    /// the first one that has not approved it in this round, wherever the ones that have were
+    /// moved to. When every step has - one that had not was taken out - the last step is asked
+    /// again, so that no change of the steps publishes a note. None without steps.
+    fn of(
+        steps: &'a [PublicNoteApprovalPolicyStep],
+        request: Option<&PublicNoteApprovalRequestRecord>,
+    ) -> Option<Self> {
         let count = steps.len();
-        let (index, step) = steps
+        let approved: Vec<_> = request.into_iter().flat_map(approvals_in_round).collect();
+        let mut remaining = steps
             .iter()
             .enumerate()
-            .find(|(_, step)| step.order >= current_step_order)
-            .unwrap_or((count - 1, last));
+            .filter(|(_, step)| !approved.iter().any(|record| record.is_for(step)));
+        let (index, step) = match remaining.next() {
+            Some(waited_for) => waited_for,
+            None => (count.checked_sub(1)?, steps.last()?),
+        };
         Some(Self {
             step,
             number: index + 1,
             count,
-            next: steps.get(index + 1),
+            next: remaining.next().map(|(_, step)| step),
         })
     }
 
@@ -578,20 +585,30 @@ impl<'a> StepPosition<'a> {
     }
 }
 
-/// Whether the person approved a step in this round: since the note was last rejected, as a
-/// rejected note is sent again as a new round (`PublicNoteApprovalWrites.forResubmission`).
-fn approved_in_round(request: &PublicNoteApprovalRequestRecord, user_id: &str) -> bool {
+/// The approvals the note was given in this round: since it was last rejected, as a rejected
+/// note is sent again as a new round (`PublicNoteApprovalWrites.forResubmission`).
+fn approvals_in_round(
+    request: &PublicNoteApprovalRequestRecord,
+) -> impl Iterator<Item = &PublicNoteApprovalStepRecord> {
     let round_start = request
         .step_records
         .iter()
         .rposition(|record| record.status == "Rejected")
         .map_or(0, |rejection| rejection + 1);
-    request.step_records.iter().skip(round_start).any(|record| {
-        record.status == "Approved"
-            && record
-                .decided_by_user_id
-                .as_deref()
-                .is_some_and(|by| by.eq_ignore_ascii_case(user_id))
+    request
+        .step_records
+        .iter()
+        .skip(round_start)
+        .filter(|record| record.status == "Approved")
+}
+
+/// Whether the person approved a step in this round.
+fn approved_in_round(request: &PublicNoteApprovalRequestRecord, user_id: &str) -> bool {
+    approvals_in_round(request).any(|record| {
+        record
+            .decided_by_user_id
+            .as_deref()
+            .is_some_and(|by| by.eq_ignore_ascii_case(user_id))
     })
 }
 
@@ -616,8 +633,7 @@ fn decision_position<'a>(
     ) {
         return Err(NOT_WAITING.to_string());
     }
-    let current_step_order = request.map_or(0, |request| request.current_step_order);
-    let position = StepPosition::of(steps, current_step_order).ok_or(NO_STEPS)?;
+    let position = StepPosition::of(steps, request).ok_or(NO_STEPS)?;
     if !position.names(user_id, caller_team_ids) {
         return Err(format!(
             "You are not an approver of {}, which this public note is waiting for.",

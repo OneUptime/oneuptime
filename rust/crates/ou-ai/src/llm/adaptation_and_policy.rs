@@ -6,6 +6,7 @@ use bytes::Bytes;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use http::{HeaderMap, StatusCode};
 use ou_http_kit::{AllowlistEntry, BoundedResponse, RetryConfig, SsrfPolicy};
+use ou_runtime::job_places::WaitsOutside;
 use parking_lot::RwLock;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -852,7 +853,7 @@ impl RetryClock for SystemRetryClock {
     }
 
     async fn sleep(&self, delay: Duration) {
-        tokio::time::sleep(delay).await;
+        tokio::time::sleep(delay).outside().await;
     }
 }
 

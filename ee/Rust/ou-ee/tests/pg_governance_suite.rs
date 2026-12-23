@@ -17,7 +17,7 @@ use axum::routing::post;
 use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use ou_auth::session_length::{SessionLengthRule, SessionLengths};
@@ -30,13 +30,17 @@ use ou_db_pg::session_audit::{
     SessionAuditAction, SessionAuditEvent, SessionOwner, SignInFailureAuditEvent,
     SignInFailureReason,
 };
-use ou_db_pg::{find_table, AuditEmitter, AuditEvent, AuditUpdate, SignInSettingsClearedAudit};
+use ou_db_pg::{
+    find_table, AuditEmitter, AuditEvent, AuditUpdate, InteractionProps, PgHookRegistry, PgService,
+    PgServiceConfig, SignInSettingsClearedAudit, SqlxPgExecutor,
+};
 use ou_ee::governance::{
     build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
     build_pg_custom_channel_router, build_pg_help_and_support_router,
     build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
     format_pg_active_query, format_pg_blocked_session, format_pg_vacuum_progress,
-    map_pg_statements_result, PgAuditLogRecorder, PgGovernanceApiState, PgGovernanceStore,
+    map_pg_statements_result, register_governance_model_hooks, BrandingSettings,
+    PgAuditLogRecorder, PgAuditRecorderCell, PgGovernanceApiState, PgGovernanceStore,
     ACTIVITY_QUERY_TEXT_LENGTH, AUDIT_LOG_CH_TABLE,
 };
 use ou_ee::license::{
@@ -46,8 +50,9 @@ use ou_ee::license::{
 };
 use ou_ee::pg_governance::{
     build_redacted_audit_changes, resolve_audit_resource_metadata, AuditLogExportRunOptions,
-    MAX_CUSTOM_CHANNEL_BODY_LENGTH,
+    ShownBranding, MAX_CUSTOM_CHANNEL_BODY_LENGTH,
 };
+use ou_frontend_host::spa::ProductBranding;
 use ou_http_kit::{
     encode_cluster_key_header_value, AllowlistEntry, SsrfPolicy, CLUSTER_KEY_HEADER,
 };
@@ -574,7 +579,8 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
     };
     assert!(closed_rec.record_event(&err_ev, now).await.is_err());
     closed_rec.emit_audit(err_ev.clone()).await;
-    // An update it cannot record is logged, and the write it records goes on.
+    // A delete or an update it cannot record is logged, and the write it records goes on.
+    closed_rec.record_delete(err_ev.clone(), Map::new()).await;
     closed_rec
         .record_update(AuditUpdate {
             event: err_ev,
@@ -806,13 +812,19 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         StatusCode::OK
     );
 
-    // Corrupt stored brandingLogo -> GET /branding/logo stealth-404s.
+    // A stored logo that is no image: the one held goes on until the branding is read again
+    // (#16862), as an admin's settings page does, and then there is none.
     sqlx::query(
         r#"UPDATE "GlobalConfig" SET "brandingLogo" = 'corrupt-not-data-url'
            WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
     )
     .execute(&pool)
     .await?;
+    assert_eq!(
+        send(&wl, "GET", "/branding/logo", &[], None).await?.0,
+        StatusCode::OK
+    );
+    store.load_branding().await?;
     assert_eq!(
         send(&wl, "GET", "/branding/logo", &[], None).await?.0,
         StatusCode::NOT_FOUND
@@ -1708,17 +1720,22 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
             .execute(&pool_for_blocked)
             .await;
     });
-    // Wait briefly until PostgreSQL records the blocked UPDATE in pg_stat_activity.
+    // Wait until PostgreSQL tells of the blocked UPDATE. It tells of its other databases too, where
+    // a query of another test may wait just then.
+    let is_the_update = |row: &&Value| {
+        let query = row["blockedQuery"].as_str();
+        query.is_some_and(|query| query.contains("_test_pg_activity_lock"))
+    };
     let mut observed_activity = json!({});
-    for _ in 0..30 {
+    let mut blocked_update = None;
+    for _ in 0..200 {
         let (act_status, act_body) = send(&ah, "GET", "/postgres-activity", &[admin], None).await?;
         assert_eq!(act_status, StatusCode::OK);
         assert_eq!(act_body["connected"], true);
-        if act_body["blockedSessions"]
-            .as_array()
-            .is_some_and(|rows| !rows.is_empty())
-        {
-            observed_activity = act_body;
+        let blocked = act_body["blockedSessions"].as_array();
+        blocked_update = blocked.and_then(|rows| rows.iter().find(is_the_update).cloned());
+        observed_activity = act_body;
+        if blocked_update.is_some() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1732,15 +1749,9 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     assert!(observed_activity["activeQueries"]
         .as_array()
         .is_some_and(|rows| !rows.is_empty()));
-    let blocked_rows = observed_activity["blockedSessions"]
-        .as_array()
-        .ok_or("blockedSessions missing")?;
-    assert!(!blocked_rows.is_empty());
-    assert!(blocked_rows[0]["blockedPid"].is_i64());
-    assert!(blocked_rows[0]["blockingPid"].is_i64());
-    assert!(blocked_rows[0]["blockedQuery"]
-        .as_str()
-        .is_some_and(|q| q.contains("_test_pg_activity_lock")));
+    let blocked_update = blocked_update.ok_or("nothing was told of the blocked UPDATE")?;
+    assert!(blocked_update["blockedPid"].is_i64());
+    assert!(blocked_update["blockingPid"].is_i64());
     assert!(observed_activity["statementsAvailable"].is_boolean());
     assert!(observed_activity["topStatements"].is_array());
     assert!(observed_activity["vacuumProgress"].is_array());
@@ -3745,5 +3756,637 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
     assert_eq!(tl_fail_status, "Error");
 
     http_srv.abort();
+    Ok(())
+}
+
+/// Writes what an admin saved on another server, so this one only learns of it by reading it.
+async fn save_settings_elsewhere(pool: &PgPool, name: &str, email: &str) -> TestResult {
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "brandingProductName" = $2, "helpAndSupport" = jsonb_build_object('supportEmail', $3::text)
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .bind(name)
+    .bind(email)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The branding held once the read started for `now` landed.
+async fn branding_once_read(
+    store: &Arc<PgGovernanceStore>,
+    now: DateTime<Utc>,
+    name: &str,
+) -> TestResult {
+    for _ in 0..500 {
+        let held = store.held_branding_at(now);
+        if held.is_some_and(|branding| branding.product_name.as_deref() == Some(name)) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    Err(format!("{name} was never shown").into())
+}
+
+/// The installation's name and its help settings are kept for thirty seconds, then read again
+/// (#16862): a page shows what is held and never waits for the database, what another server
+/// saved shows within that time, and an outage of the database changes neither.
+#[tokio::test]
+async fn branding_and_help_settings_saved_elsewhere_show_within_thirty_seconds() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let store = Arc::new(PgGovernanceStore::new(pool.clone(), ch.clone(), None));
+    let started = Utc::now();
+    let after = |seconds| started + ChronoDuration::seconds(seconds);
+    let email = |address: &str| Some(json!({ "supportEmail": address }));
+    save_settings_elsewhere(&pool, "Acme", "help@acme.test").await?;
+
+    // A page before the first read shows OneUptime's own, and starts that read.
+    assert!(store.held_branding_at(started).is_none());
+    branding_once_read(&store, started, "Acme").await?;
+    assert_eq!(
+        store.load_help_and_support_at(started).await,
+        email("help@acme.test")
+    );
+
+    // Another server saves new ones: this one shows what it holds until that is old.
+    save_settings_elsewhere(&pool, "Acme Cloud", "care@acme.test").await?;
+    let name = |branding: Option<Arc<ShownBranding>>| branding?.product_name.clone();
+    assert_eq!(
+        name(store.branding_at(after(29)).await).as_deref(),
+        Some("Acme")
+    );
+    assert_eq!(
+        name(store.held_branding_at(after(29))).as_deref(),
+        Some("Acme")
+    );
+    assert_eq!(
+        store.load_help_and_support_at(after(29)).await,
+        email("help@acme.test")
+    );
+    // Then a page is still answered with it at once, while the new one is read for the next.
+    assert_eq!(
+        name(store.held_branding_at(after(30))).as_deref(),
+        Some("Acme")
+    );
+    branding_once_read(&store, after(30), "Acme Cloud").await?;
+    assert_eq!(
+        store.load_help_and_support_at(after(30)).await,
+        email("care@acme.test")
+    );
+
+    // The database is away: what was read before stays, and the branding is not asked for again
+    // for five seconds. The help settings are, as soon as the next person asks.
+    sqlx::raw_sql(r#"ALTER TABLE "GlobalConfig" RENAME TO "GlobalConfigAway""#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        name(store.branding_at(after(60)).await).as_deref(),
+        Some("Acme Cloud")
+    );
+    assert_eq!(
+        store.load_help_and_support_at(after(60)).await,
+        email("care@acme.test")
+    );
+    sqlx::raw_sql(r#"ALTER TABLE "GlobalConfigAway" RENAME TO "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    save_settings_elsewhere(&pool, "Acme One", "one@acme.test").await?;
+    assert_eq!(
+        name(store.branding_at(after(64)).await).as_deref(),
+        Some("Acme Cloud")
+    );
+    assert_eq!(
+        name(store.held_branding_at(after(64))).as_deref(),
+        Some("Acme Cloud")
+    );
+    assert_eq!(
+        store.load_help_and_support_at(after(61)).await,
+        email("one@acme.test")
+    );
+    assert_eq!(
+        name(store.branding_at(after(65)).await).as_deref(),
+        Some("Acme One")
+    );
+
+    // What was never read, and cannot be, is OneUptime's own.
+    let nothing_read = PgGovernanceStore::new(closed_pool().await, ch, None);
+    assert!(nothing_read.branding_at(started).await.is_none());
+    assert_eq!(nothing_read.load_help_and_support_at(started).await, None);
+    Ok(())
+}
+
+/// What is stored and today's rules refuse is not shown (`readWhiteLabelSettings`), and what is
+/// shown says of a logo whether an email can carry it: a mail reader draws no SVG or WebP.
+#[tokio::test]
+async fn only_the_branding_todays_rules_allow_is_shown() -> TestResult {
+    let png = format!("data:image/png;base64,{PNG_1X1_B64}");
+    let svg = format!(
+        "data:image/svg+xml;base64,{}",
+        BASE64_STD.encode(r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#)
+    );
+    let stored = |logo: &str, website: &str| BrandingSettings {
+        product_name: Some("  Acme  ".to_string()),
+        website_url: Some(website.to_string()),
+        logo_data_url: Some(logo.to_string()),
+        dark_logo_data_url: Some("not an image".to_string()),
+        favicon_data_url: Some(png.clone()),
+        updated_at: chrono::DateTime::from_timestamp_millis(1_700_000_000_000),
+    };
+    let shown = ShownBranding::of(&stored(&png, "https://acme.test")).product_branding();
+    assert_eq!(
+        shown,
+        ProductBranding {
+            product_name: Some("Acme".to_string()),
+            website_url: Some("https://acme.test".to_string()),
+            logo_url: Some("/api/branding/logo?v=1700000000000".to_string()),
+            is_logo_email_safe: true,
+            dark_logo_url: None,
+            favicon_url: Some("/api/branding/favicon?v=1700000000000".to_string()),
+        }
+    );
+    let drawn = ShownBranding::of(&stored(&svg, "javascript:alert(1)")).product_branding();
+    assert_eq!(drawn.website_url, None);
+    assert!(drawn.logo_url.is_some());
+    assert!(!drawn.is_logo_email_safe);
+
+    // Saved here, it shows here at once, in place of what is on its way from the database.
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let store = Arc::new(PgGovernanceStore::new(pool, ch, None));
+    store
+        .save_branding(&stored(&png, "https://acme.test"))
+        .await?;
+    let held = store.held_branding().ok_or("nothing is held")?;
+    assert_eq!(held.product_branding(), shown);
+    Ok(())
+}
+
+/// Whether the license held right now allows a white label, for what waits for no database
+/// (#16862): no until the license is read, which asking starts, and again once what was read is
+/// a minute old.
+#[tokio::test]
+async fn the_white_label_is_asked_of_the_license_held() -> TestResult {
+    let now = Utc::now();
+    let allows_once_read = |provider: Arc<LicenseProvider>, at: DateTime<Utc>| async move {
+        for _ in 0..500 {
+            if provider.is_white_label_allowed_cached(false, at) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    };
+    let provider = make_license_provider(true, true)?;
+    assert!(!provider.is_white_label_allowed_cached(false, now));
+    assert!(allows_once_read(Arc::clone(&provider), now).await);
+    // What is held is judged at the moment it is asked: it stops with the license's grace.
+    assert!(provider.is_white_label_allowed_cached(false, now + ChronoDuration::seconds(10)));
+    assert!(!provider.is_white_label_allowed_cached(false, now + ChronoDuration::days(90)));
+    // OneUptime Cloud is nobody's white label.
+    assert!(!provider.is_white_label_allowed_cached(true, now));
+    // A license that does not allow one never does.
+    let plain = make_license_provider(true, false)?;
+    let _ = plain.get_snapshot(now).await;
+    assert!(!plain.is_white_label_allowed_cached(false, now));
+    Ok(())
+}
+
+/// A project with its audit logs on or off, and one that keeps none of what OneUptime does itself.
+async fn insert_audited_project(
+    pool: &PgPool,
+    plan: &str,
+    enabled: bool,
+) -> Result<Uuid, sqlx::Error> {
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "planName", "enableAuditLogs", "storeSystemEventsInAuditLogs")
+           VALUES ($1, 1, 'Renamed', $2, $3, $4, false)"#,
+    )
+    .bind(project_id)
+    .bind(project_id.to_string())
+    .bind(plan)
+    .bind(enabled)
+    .execute(pool)
+    .await?;
+    Ok(project_id)
+}
+
+/// `actor_type`'s change of the project's `field` from `before` to `after`.
+fn project_update(
+    project_id: Uuid,
+    actor_type: &str,
+    field: &str,
+    (before, after): (Value, Value),
+) -> AuditUpdate {
+    AuditUpdate {
+        event: AuditEvent {
+            table_name: "Project".to_string(),
+            operation: "update".to_string(),
+            record_id: project_id.to_string(),
+            tenant_id: Some(project_id.to_string()),
+            user_id: None,
+            actor_type: actor_type.to_string(),
+            actor_id: None,
+            api_key_name: None,
+            mcp_client_name: None,
+            workflow_name: None,
+            workflow_run_as_audit: None,
+        },
+        before: Map::from_iter([(field.to_string(), before)]),
+        after: Map::from_iter([(field.to_string(), after)]),
+        include_columns: Vec::new(),
+    }
+}
+
+/// Who turned a project's audit logs on or off is recorded (#16870): off, although they are off
+/// by then, and on, although this server still remembers them off. Only where the project has
+/// audit logs at all, though - on the Enterprise plan, or with a license for them - and what
+/// OneUptime did itself only where the project keeps that. No other change of a project whose
+/// audit logs are off is.
+#[tokio::test]
+async fn an_audit_log_switch_is_recorded_where_the_project_has_audit_logs() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let recorder = |license: Arc<LicenseProvider>, is_billing_enabled| {
+        PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, is_billing_enabled)
+    };
+    let switched = |project_id, actor_type, on: bool| {
+        let values = (json!(!on), json!(on));
+        project_update(project_id, actor_type, "enableAuditLogs", values)
+    };
+
+    // The Free plan has no audit logs, and neither has a server whose license lapsed.
+    let cloud = recorder(make_license_provider(true, false)?, true);
+    let free = insert_audited_project(&pool, "Free", false).await?;
+    let unlicensed = recorder(make_license_provider(false, false)?, false);
+    let self_hosted = insert_audited_project(&pool, "Free", false).await?;
+    for on in [true, false] {
+        assert!(
+            !cloud
+                .record_update_event(&switched(free, "User", on), now)
+                .await?
+        );
+        let update = switched(self_hosted, "User", on);
+        assert!(!unlicensed.record_update_event(&update, now).await?);
+    }
+
+    // Off by now, and so remembered from here on.
+    let project_id = insert_audited_project(&pool, "Enterprise", false).await?;
+    let turned_off = switched(project_id, "User", false);
+    assert!(cloud.record_update_event(&turned_off, now).await?);
+    // OneUptime's own change is kept nowhere here, and a rename is no switch.
+    let by_oneuptime = switched(project_id, "System", false);
+    assert!(!cloud.record_update_event(&by_oneuptime, now).await?);
+    let renamed = project_update(project_id, "User", "name", (json!("Old"), json!("Renamed")));
+    assert!(!cloud.record_update_event(&renamed, now).await?);
+    assert!(!cloud.record_event(&renamed.event, now).await?);
+
+    // Turned on elsewhere: remembered off here for up to a minute.
+    sqlx::query(r#"UPDATE "Project" SET "enableAuditLogs" = true WHERE _id = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    assert!(!cloud.record_update_event(&renamed, now).await?);
+    let turned_on = switched(project_id, "User", true);
+    assert!(cloud.record_update_event(&turned_on, now).await?);
+
+    let recorded = format!(
+        "SELECT toString(projectId) AS project, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id"
+    );
+    let switch = |on: bool| {
+        json!([{ "field": "enableAuditLogs", "oldValue": !on, "newValue": on }]).to_string()
+    };
+    assert_eq!(
+        ch.query_json_rows::<Value>(&recorded).await?,
+        [false, true].map(|on| json!({ "project": project_id.to_string(), "changes": switch(on) }))
+    );
+    Ok(())
+}
+
+/// An update that comes without the values it replaced is recorded as made: which of the
+/// record's values are new nothing says, and none is passed off as new (#16870).
+#[tokio::test]
+async fn an_update_without_its_earlier_values_is_recorded_with_no_changes() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, true);
+    let project_id = insert_audited_project(&pool, "Enterprise", true).await?;
+    let renamed = project_update(project_id, "User", "name", (json!("Old"), json!("Renamed")));
+    recorder.emit_audit(renamed.event.clone()).await;
+    recorder.record_update(renamed).await;
+
+    let recorded =
+        format!("SELECT action, resourceName, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id");
+    let change = json!([{ "field": "name", "oldValue": "Old", "newValue": "Renamed" }]);
+    assert_eq!(
+        ch.query_json_rows::<Value>(&recorded).await?,
+        ["[]".to_string(), change.to_string()].map(
+            |changes| json!({ "action": "Update", "resourceName": "Renamed", "changes": changes })
+        )
+    );
+    Ok(())
+}
+
+/// The service every change of a record goes through, with `recorder` behind it as the app wires
+/// the two.
+fn audited_service(
+    pool: &PgPool,
+    recorder: PgAuditLogRecorder,
+) -> Result<PgService, Box<dyn std::error::Error>> {
+    let recorder = Arc::new(recorder);
+    let cell = Arc::new(PgAuditRecorderCell::default());
+    cell.set(Arc::clone(&recorder));
+    let mut hooks = PgHookRegistry::new();
+    register_governance_model_hooks(&mut hooks, cell)?;
+    let config = PgServiceConfig {
+        hooks,
+        audit_emitter: Some(recorder),
+        ..PgServiceConfig::default()
+    };
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    Ok(PgService::new(executor, config))
+}
+
+/// Alice, who is on a team of `project`, and a write made in her name.
+async fn insert_alice(
+    pool: &PgPool,
+    project: Uuid,
+) -> Result<(Uuid, InteractionProps), sqlx::Error> {
+    let alice = Uuid::new_v4();
+    sqlx::query(
+        r#"WITH "alice" AS (
+               INSERT INTO "User" (_id, version, name, email, slug)
+               VALUES ($1, 1, 'Alice', 'alice@acme.test', 'alice')
+               RETURNING _id
+           )
+           INSERT INTO "TeamMember" (_id, version, "projectId", "userId", "hasAcceptedInvitation")
+           SELECT gen_random_uuid(), 1, $2, "alice"._id, true FROM "alice""#,
+    )
+    .bind(alice)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    let by_alice = InteractionProps::for_user(alice.to_string(), None::<String>).on_behalf_of();
+    Ok((alice, by_alice))
+}
+
+/// Nothing can read a deleted record any more, so its entry says what it was called, all it held
+/// and what it belonged to (#16912): a label, an incident's note, and one of the incident's owners.
+#[tokio::test]
+async fn a_deleted_record_is_in_the_audit_log_with_all_it_held() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, true);
+    let service = audited_service(&pool, recorder)?;
+    let project_id = insert_audited_project(&pool, "Enterprise", true).await?;
+    let (alice, by_alice) = insert_alice(&pool, project_id).await?;
+    let incident_id = Uuid::new_v4();
+    sqlx::query(
+        r#"WITH "state" AS (
+               INSERT INTO "IncidentState" (_id, version, "projectId", name, slug, color, "order")
+               VALUES (gen_random_uuid(), 1, $1, 'Identified', 'identified', '#ff0000', 1)
+               RETURNING _id
+           ), "severity" AS (
+               INSERT INTO "IncidentSeverity" (_id, version, "projectId", name, slug, color, "order")
+               VALUES (gen_random_uuid(), 1, $1, 'Critical', 'critical', '#ff0000', 1)
+               RETURNING _id
+           )
+           INSERT INTO "Incident" (_id, version, "projectId", title, slug,
+                                   "currentIncidentStateId", "incidentSeverityId")
+           SELECT $2, 1, $1, 'Checkout is down', 'checkout-is-down', "state"._id, "severity"._id
+           FROM "state", "severity""#,
+    )
+    .bind(project_id)
+    .bind(incident_id)
+    .execute(&pool)
+    .await?;
+
+    let project_named = json!({ "_id": project_id.to_string(), "name": "Renamed" });
+    let alice_named = json!({ "_id": alice.to_string(), "name": "Alice" });
+    let of_incident = |field: &str, value: Value| {
+        json!({
+            "projectId": project_id.to_string(),
+            "incidentId": incident_id.to_string(),
+            field: value,
+        })
+    };
+    let label = json!({
+        "projectId": project_id.to_string(),
+        "name": "Payments",
+        "description": "Card payments",
+        "color": "#0000ff",
+    });
+    for (table, row) in [
+        ("Label", label),
+        (
+            "IncidentInternalNote",
+            of_incident("note", json!("Rolled back")),
+        ),
+        (
+            "IncidentOwnerUser",
+            of_incident("userId", json!(alice.to_string())),
+        ),
+    ] {
+        let table = find_table(table).ok_or(table)?;
+        let row = serde_json::from_value(row)?;
+        let created = service.create(table, row, &by_alice, vec![]).await?;
+        let id = created.record["_id"].as_str().ok_or("no id")?.parse()?;
+        let deleted = service
+            .delete_one_by_id(table, id, false, &by_alice)
+            .await?;
+        assert_eq!(deleted, 1);
+    }
+
+    let entries: Vec<Value> = ch
+        .query_json_rows(&format!(
+            "SELECT resourceType, resourceName, rootResourceType, rootResourceId, userName, changes
+             FROM {AUDIT_LOG_CH_TABLE} WHERE action = 'Delete' ORDER BY _id"
+        ))
+        .await?;
+    let [label, note, owner] = entries.as_slice() else {
+        return Err(format!("three entries were expected, not {entries:?}").into());
+    };
+    let held = |entry: &Value| -> Result<Value, serde_json::Error> {
+        let changes = entry["changes"].as_str().unwrap_or_default();
+        let changes: Vec<Value> = serde_json::from_str(changes)?;
+        let fields = changes.iter().map(|change| {
+            let field = change["field"].as_str().unwrap_or_default();
+            (field.to_string(), change["oldValue"].clone())
+        });
+        Ok(Value::Object(fields.collect()))
+    };
+
+    // A label says who made it, and nothing that nobody may read or that was never set.
+    assert_eq!(label["resourceName"], json!("Payments"));
+    assert_eq!(label["rootResourceType"], json!("Label"));
+    assert_eq!(label["userName"], json!("Alice"));
+    assert_eq!(
+        held(label)?,
+        json!({
+            "name": "Payments",
+            "description": "Card payments",
+            "color": "#0000ff",
+            "isArchived": false,
+            "createdByUser": alice_named,
+            "project": project_named,
+        })
+    );
+    // A note has no name, and an owner is called by theirs; both are filed under the incident.
+    let incident_named = json!({ "_id": incident_id.to_string() });
+    assert_eq!(note["resourceName"], Value::Null);
+    assert_eq!(
+        held(note)?,
+        json!({
+            "note": "Rolled back",
+            "incident": incident_named,
+            "incidentId": incident_id.to_string(),
+            "attachments": [],
+            "project": project_named,
+        })
+    );
+    assert_eq!(owner["resourceName"], json!("Alice"));
+    for child in [note, owner] {
+        assert_eq!(child["rootResourceType"], json!("Incident"));
+        assert_eq!(child["rootResourceId"], json!(incident_id.to_string()));
+    }
+    Ok(())
+}
+
+/// A change made through the service is in the audit log with what it changed, and a record written
+/// back as it was is not (#16870). Once the project's audit logs are off nothing is, but who turned
+/// them off, and who turned them on again.
+#[tokio::test]
+async fn a_change_is_in_the_audit_log_with_what_it_changed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, true);
+    let service = audited_service(&pool, recorder)?;
+    let project_id = insert_audited_project(&pool, "Enterprise", true).await?;
+    let (_, by_alice) = insert_alice(&pool, project_id).await?;
+    let label_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+           VALUES ($1, 1, $2, 'Blue', 'blue', '#0000ff')"#,
+    )
+    .bind(label_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let label = ("Label", label_id);
+    let project = ("Project", project_id);
+    let red = json!({ "name": "Red", "color": "#0000ff" });
+    for ((table, id), change) in [
+        (label, red.clone()),
+        (label, red),
+        (project, json!({ "enableAuditLogs": false })),
+        (label, json!({ "name": "Unseen" })),
+        (project, json!({ "enableAuditLogs": true })),
+    ] {
+        let table = find_table(table).ok_or(table)?;
+        let change = serde_json::from_value(change)?;
+        service
+            .update_one_by_id(table, id, change, None, &by_alice)
+            .await?;
+    }
+
+    let entries = format!(
+        "SELECT resourceType, resourceName, action, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id"
+    );
+    let changed = |resource: (&str, &str), field: &str, values: (Value, Value)| {
+        let change = json!([{ "field": field, "oldValue": values.0, "newValue": values.1 }]);
+        json!({
+            "resourceType": resource.0,
+            "resourceName": resource.1,
+            "action": "Update",
+            "changes": change.to_string(),
+        })
+    };
+    let project = ("Project", "Renamed");
+    assert_eq!(
+        ch.query_json_rows::<Value>(&entries).await?,
+        [
+            changed(("Label", "Red"), "name", (json!("Blue"), json!("Red"))),
+            changed(project, "enableAuditLogs", (json!(true), json!(false))),
+            changed(project, "enableAuditLogs", (json!(false), json!(true))),
+        ]
+    );
+    Ok(())
+}
+
+/// What OneUptime itself does by the thousand in some tables is left out of the audit log, as their
+/// models say (`@EnableAuditLog({ create: false })`), and what a person does there is kept: the
+/// verdict on a finding, and the stop of a packet capture (#16870).
+#[tokio::test]
+async fn oneuptimes_own_bookkeeping_is_left_out_of_the_audit_log() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, true);
+    let project_id = insert_audited_project(&pool, "Enterprise", true).await?;
+    let now = Utc::now();
+    let changed = |table: &str, field: &str, names_it: bool| {
+        let mut update = project_update(project_id, "User", field, (Value::Null, json!("new")));
+        update.event.table_name = table.to_string();
+        update.event.record_id = Uuid::new_v4().to_string();
+        update.include_columns = names_it.then(|| field.to_string()).into_iter().collect();
+        update
+    };
+
+    // OneUptime finds personal data, keeps when a connected MCP client was last used and how far
+    // a capture has come.
+    let mut found = changed("DataStoreFinding", "location", false).event;
+    found.operation = "create".to_string();
+    assert!(!recorder.record_event(&found, now).await?);
+    for (table, field) in [
+        ("McpOAuthGrant", "scope"),
+        ("PacketCapture", "statusMessage"),
+    ] {
+        let update = changed(table, field, false);
+        assert!(
+            !recorder.record_update_event(&update, now).await?,
+            "{table}"
+        );
+    }
+
+    let verdict = changed("DataStoreFinding", "suppressedReason", false);
+    assert!(recorder.record_update_event(&verdict, now).await?);
+    // A capture's stop, as the route tells it with what it changed, and without.
+    let stop = changed("PacketCapture", "stopRequestedAt", true);
+    assert!(recorder.record_update_event(&stop, now).await?);
+    assert!(recorder.record_event(&stop.event, now).await?);
+
+    let entries = format!("SELECT resourceType, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id");
+    let recorded = |of: &str, field: &str| {
+        let change = json!([{ "field": field, "oldValue": null, "newValue": "new" }]);
+        json!({ "resourceType": of, "changes": change.to_string() })
+    };
+    assert_eq!(
+        ch.query_json_rows::<Value>(&entries).await?,
+        [
+            recorded("Data Store Finding", "suppressedReason"),
+            recorded("Packet Capture", "stopRequestedAt"),
+            json!({ "resourceType": "Packet Capture", "changes": "[]" }),
+        ]
+    );
     Ok(())
 }

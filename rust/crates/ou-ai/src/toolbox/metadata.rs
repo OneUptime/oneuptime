@@ -1,5 +1,6 @@
 //! Complete OneUptime AI tool metadata catalog (106 catalog tools + 7 run-only tools).
 
+use super::data_security_writes::RESPONSE_ACTION_NAMES;
 use super::*;
 use crate::llm::LLMToolDefinition;
 use serde_json::json;
@@ -515,8 +516,8 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
         }), &["kind", "name"]),
         write_tool("respond_on_data_store", "Execute a cloud remediation response action on a Data Security data store.", false, true, json!({
             "dataStoreId": {"type": "string"},
-            "action": {"type": "string"},
-            "dataSecurityIssueId": {"type": "string"}
+            "action": {"type": "string", "enum": RESPONSE_ACTION_NAMES},
+            "dataSecurityIssueId": {"type": "string", "description": "The store's issue it is run from, if any."}
         }), &["dataStoreId", "action"]),
         write_tool("fix_data_security_issue_with_ai", "Launch an AI Code Fix task for a Data Security issue.", false, true, json!({
             "dataSecurityIssueId": {"type": "string"},

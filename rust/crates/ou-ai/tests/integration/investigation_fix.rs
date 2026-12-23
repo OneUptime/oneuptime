@@ -25,7 +25,8 @@ use ou_ai::code_fix::fix_performance::{
     PERFORMANCE_FIX_ALREADY_DONE_MESSAGE, TRACE_NOT_WORTH_FIXING_MESSAGE,
 };
 use ou_ai::code_fix::start_gate::{
-    PICKED_REPOSITORY_NOT_ASKABLE_MESSAGE, PICKED_REPOSITORY_NOT_FOUND_MESSAGE,
+    NO_REPOSITORY_YOU_MAY_USE_MESSAGE, PICKED_REPOSITORY_NOT_ASKABLE_MESSAGE,
+    PICKED_REPOSITORY_NOT_FOUND_MESSAGE,
 };
 use ou_ai::code_fix::suggested_fixes::SuggestedFixes;
 use ou_ai::code_task::readiness::CodeFixReadiness;
@@ -40,7 +41,10 @@ use ou_ai::{
     LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig, LlmCompletionBackend, LlmError,
     LlmType,
 };
-use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_base_api::{
+    InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
+    HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
+};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::server_products::{ServerProducts, ServerProductsSource};
 use ou_db_pg::{
@@ -73,6 +77,8 @@ const FAST_TRACE: &str = "00f067aa0ba902b700f067aa0ba902b7";
 const SECRET: &str = "investigation-fix-live-secret";
 const ENCRYPTION_SECRET: &str = "investigation-fix-live-encryption";
 const RUNNER_KEY: &str = "investigation-fix-runner-key-0123456789";
+/// The token of the owner's MCP client, which they connected for reading only.
+const READING_CLIENT: &str = "investigation-fix-reading-client";
 const REPORT: &str = "## OneUptime AI root cause\n\nThe checkout pool leaks a connection on every failed payment [C1].";
 
 /// The traces a person reads: the slow one and the fast one, to everyone.
@@ -303,6 +309,17 @@ async fn harness() -> Result<Option<Harness>, Failure> {
             Vec::new(),
         );
     }
+    auth.add_mcp_token(
+        READING_CLIENT,
+        McpDelegationClaims {
+            grant_id: Uuid::new_v4().to_string(),
+            client_id: "client".to_string(),
+            client_name: "An MCP client".to_string(),
+            user_id: OWNER.to_string(),
+            project_id: PROJ.to_string(),
+            can_write: false,
+        },
+    );
     let token = |user: &str| {
         auth.sign_user_jwt(&UserSessionClaims {
             user_id: user.to_string(),
@@ -394,6 +411,22 @@ impl Harness {
             .header(HEADER_PROJECT_ID, PROJ)
             .header("content-type", "application/json")
             .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(body.to_string()))?;
+        send(&self.app, request).await
+    }
+
+    /// The same, as the owner's MCP client calls it.
+    async fn post_as_reading_client(
+        &self,
+        path: &str,
+        body: &Value,
+    ) -> Result<(StatusCode, Value), Failure> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(HEADER_PROJECT_ID, PROJ)
+            .header("content-type", "application/json")
+            .header(HEADER_MCP_DELEGATION, READING_CLIENT)
             .body(Body::from(body.to_string()))?;
         send(&self.app, request).await
     }
@@ -748,6 +781,51 @@ async fn a_fix_is_made_only_in_a_repository_the_person_may_use() -> TestResult {
             .map(|id| id.to_string()),
         Some(REPO_BILLING.to_string())
     );
+    Ok(())
+}
+
+/// An MCP client somebody connected for reading only reads their repositories and may change
+/// none of them, so it asks OneUptime AI to work in none: it is told what anybody is who may not
+/// edit them, and nothing is queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_connected_for_reading_only_opens_no_fix() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    for (task, asked) in [
+        (
+            "create-fix-task",
+            json!({ "subjectType": "incident", "subjectId": INCIDENT, "aiRunId": INVESTIGATION }),
+        ),
+        (
+            "create-performance-fix-task",
+            json!({ "traceId": SLOW_TRACE }),
+        ),
+        (
+            "create-telemetry-improvement-task",
+            json!({ "telemetryServiceId": SERVICE, "taskType": "ImproveLogging" }),
+        ),
+    ] {
+        let path = format!("/api/ai-investigation/{task}");
+        let mut picked = asked.clone();
+        picked["repositoryId"] = json!(REPO_CHECKOUT);
+        for (body, refusal) in [
+            (&asked, NO_REPOSITORY_YOU_MAY_USE_MESSAGE),
+            (&picked, PICKED_REPOSITORY_NOT_ASKABLE_MESSAGE),
+        ] {
+            let (status, answer) = h.post_as_reading_client(&path, body).await?;
+            assert_eq!(
+                (status, answer["message"].clone()),
+                (StatusCode::UNPROCESSABLE_ENTITY, json!(refusal)),
+                "{path} {body}"
+            );
+        }
+    }
+    let queued: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIRun" WHERE "runType" = 'CodeFix'"#)
+            .fetch_one(&h.pool)
+            .await?;
+    assert_eq!(queued, 0);
     Ok(())
 }
 

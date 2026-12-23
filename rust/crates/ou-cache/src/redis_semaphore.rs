@@ -60,9 +60,9 @@ pub const DEFAULT_RETRY_INTERVAL_MIN: Duration = Duration::from_millis(50);
 /// (`DEFAULT_RETRY_INTERVAL_MAX_IN_MS`): each call draws one from the shortest to this.
 pub const DEFAULT_RETRY_INTERVAL_MAX: Duration = Duration::from_millis(100);
 
-/// How long Valkey may take to answer about a lock or a permit, for a client that sets no limit
-/// of its own (`VALKEY_COMMAND_TIMEOUT_MS`): as long as Node's took. Without one, what is asked
-/// while the connection is down waits for as long as Valkey is away.
+/// How long Valkey may take to answer about a lock or a permit, for a client whose commands have
+/// no limit (`VALKEY_COMMAND_TIMEOUT_MS` is 0): as long as Node's took. Without one, a lock is
+/// waited for as long as Valkey does not answer.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 
 /// What `acquirePermit` says to a pool of no permits.
@@ -354,14 +354,8 @@ impl fmt::Debug for Semaphore {
 impl Semaphore {
     /// Locks and permits on the Valkey `client` is connected to.
     pub fn new(client: Client) -> Self {
-        let own_limit = client.perf_config().default_command_timeout;
-        let answers_within = if own_limit.is_zero() {
-            ANSWERS_WITHIN
-        } else {
-            own_limit
-        };
         Self {
-            store: Store::Valkey(client, answers_within),
+            store: Store::Valkey(client),
         }
     }
 
@@ -387,7 +381,7 @@ impl Semaphore {
     /// can do without a lock need not wait for the answer. The process's own are always there.
     pub fn is_connected(&self) -> bool {
         match &self.store {
-            Store::Valkey(client, _) => client.is_connected(),
+            Store::Valkey(client) => client.is_connected(),
             Store::InProcess(_) => true,
         }
     }
@@ -848,8 +842,7 @@ fn now_in_ms() -> u64 {
 /// Where locks and permits live.
 #[derive(Clone)]
 enum Store {
-    /// In Valkey, and how long it may take to answer.
-    Valkey(Client, Duration),
+    Valkey(Client),
     InProcess(Arc<InProcessStore>),
 }
 
@@ -862,7 +855,7 @@ impl Store {
         lock_timeout: u64,
     ) -> Result<bool, SemaphoreError> {
         match self {
-            Self::Valkey(client, within) => {
+            Self::Valkey(client) => {
                 let px = i64::try_from(lock_timeout).unwrap_or(i64::MAX);
                 let setting = client.set(
                     key,
@@ -871,7 +864,7 @@ impl Store {
                     Some(SetOptions::NX),
                     false,
                 );
-                let stored: Option<String> = answered_within(*within, setting).await?;
+                let stored: Option<String> = answered_in_time(client, setting).await?;
                 Ok(stored.as_deref() == Some("OK"))
             }
             Self::InProcess(store) => Ok(store.set_if_absent(key, identifier, lock_timeout)),
@@ -886,8 +879,8 @@ impl Store {
         lock_timeout: u64,
     ) -> Result<bool, SemaphoreError> {
         match self {
-            Self::Valkey(client, within) => Ok(run_script(
-                (client, *within),
+            Self::Valkey(client) => Ok(run_script(
+                client,
                 EXPIRE_IF_EQUAL_SHA1,
                 EXPIRE_IF_EQUAL_LUA,
                 key,
@@ -902,9 +895,9 @@ impl Store {
     /// A lock given back: `delIfEqualLua`.
     async fn delete_if_equal(&self, key: &str, identifier: &str) -> Result<(), SemaphoreError> {
         match self {
-            Self::Valkey(client, within) => {
+            Self::Valkey(client) => {
                 run_script(
-                    (client, *within),
+                    client,
                     DEL_IF_EQUAL_SHA1,
                     DEL_IF_EQUAL_LUA,
                     key,
@@ -927,8 +920,8 @@ impl Store {
         now: u64,
     ) -> Result<bool, SemaphoreError> {
         match self {
-            Self::Valkey(client, within) => Ok(run_script(
-                (client, *within),
+            Self::Valkey(client) => Ok(run_script(
+                client,
                 PERMIT_ACQUIRE_SHA1,
                 PERMIT_ACQUIRE_LUA,
                 key,
@@ -952,8 +945,8 @@ impl Store {
         now: u64,
     ) -> Result<bool, SemaphoreError> {
         match self {
-            Self::Valkey(client, within) => Ok(run_script(
-                (client, *within),
+            Self::Valkey(client) => Ok(run_script(
+                client,
                 PERMIT_REFRESH_SHA1,
                 PERMIT_REFRESH_LUA,
                 key,
@@ -968,12 +961,12 @@ impl Store {
     /// A permit given back: `ZREM key identifier`.
     async fn remove_holder(&self, key: &str, identifier: &str) -> Result<(), SemaphoreError> {
         match self {
-            Self::Valkey(client, within) => {
+            Self::Valkey(client) => {
                 let removing = client.custom(
                     CustomCommand::new_static("ZREM", ClusterHash::FirstKey, false),
                     vec![key, identifier],
                 );
-                let _: i64 = answered_within(*within, removing).await?;
+                let _: i64 = answered_in_time(client, removing).await?;
             }
             Self::InProcess(store) => store.remove_holder(key, identifier),
         }
@@ -995,7 +988,7 @@ fn permit_arguments(limit: u32, identifier: &str, lock_timeout: u64, now: u64) -
 /// `createEval` does: `EVALSHA` first, and `EVAL` when Valkey has not the script yet
 /// (`NOSCRIPT`).
 async fn run_script(
-    (client, limit): (&Client, Duration),
+    client: &Client,
     sha1: &str,
     script: &str,
     key: &str,
@@ -1009,14 +1002,26 @@ async fn run_script(
             result => result,
         }
     };
-    answered_within(limit, running).await
+    answered_in_time(client, running).await
 }
 
-/// What Valkey answers to `asked`, when it does within `limit`.
-async fn answered_within<T>(
-    limit: Duration,
+/// What Valkey answers to `asked`, when it does within the time `client` gives its commands;
+/// an error at once while it is not connected.
+async fn answered_in_time<T>(
+    client: &Client,
     asked: impl Future<Output = Result<T, fred::error::Error>>,
 ) -> Result<T, SemaphoreError> {
+    if !client.is_connected() {
+        return Err(SemaphoreError::Valkey(
+            "Valkey is not connected".to_string(),
+        ));
+    }
+    let own_limit = client.perf_config().default_command_timeout;
+    let limit = if own_limit.is_zero() {
+        ANSWERS_WITHIN
+    } else {
+        own_limit
+    };
     match tokio::time::timeout(limit, asked).await {
         Ok(answer) => Ok(answer?),
         Err(_) => Err(SemaphoreError::Valkey(format!(
@@ -1253,7 +1258,7 @@ mod tests {
         let key = format!("ou-cache-test:{}:noscript", Uuid::new_v4());
         // No script has this SHA1: Valkey answers NOSCRIPT, and the script goes with EVAL.
         let answer = run_script(
-            (valkey.client(), ANSWERS_WITHIN),
+            valkey.client(),
             "0000000000000000000000000000000000000000",
             "return 7",
             &key,

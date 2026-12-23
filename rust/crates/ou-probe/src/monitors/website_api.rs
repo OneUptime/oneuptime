@@ -17,6 +17,7 @@ use crate::trusted_ca::TrustedCas;
 use crate::wire::{HttpPhaseTimings, ProbeAttempt, RequestFailedDetails, RequestFailedPhase};
 use aes::cipher::{BlockDecrypt, KeyInit as AesKeyInit};
 use aes::{Aes128, Aes192, Aes256};
+use async_trait::async_trait;
 use base64::Engine as _;
 use bytes::Bytes;
 use chrono::Utc;

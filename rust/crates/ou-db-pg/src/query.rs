@@ -27,10 +27,13 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use uuid::Uuid;
 
+mod json_columns;
 mod values;
 mod where_clause;
 
-use values::{bind_column_array, value_to_plain_string};
+use values::bind_column_array;
+#[cfg(test)]
+use values::value_to_plain_string;
 pub use values::{
     bind_column_value, decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex,
     encode_bytea_wire, unwrap_typed_wire_scalar, written_boolean,
@@ -48,9 +51,9 @@ pub const EXAMPLE_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
 pub const MAX_WILDCARD_PATTERNS: usize = 50;
 /// Maximum keys permitted in a single JSONB (`customFields`) query object.
 pub const MAX_JSON_QUERY_KEYS: usize = 50;
-/// Maximum values per key in a JSONB `Includes`/`Wildcard` filter.
+/// Maximum values per key in a JSONB `Includes` filter, or in one of its kin.
 pub const MAX_JSON_QUERY_VALUES_PER_KEY: usize = 200;
-/// Maximum byte length of a JSONB query key.
+/// Maximum length of a JSONB query key, in the UTF-16 units Node counts.
 pub const MAX_JSON_QUERY_KEY_LENGTH: usize = 500;
 /// Maximum columns in a single `count-by-group` request.
 pub const COUNT_BY_GROUP_MAX_COLUMNS: usize = 3;
@@ -449,6 +452,13 @@ pub struct SelectPlan {
     pub retired_columns: Vec<String>,
 }
 
+/// Whether a select reads what it names: `false` and `null` leave it out, anything else reads it.
+/// The compiler, the permission checks and what is left out of the rows ask the same question, so
+/// a column one of them reads is never one another takes for left out.
+pub(crate) fn is_selected(selected: &Value) -> bool {
+    !matches!(selected, Value::Null | Value::Bool(false))
+}
+
 /// Sanitizes and validates a `select` object against `table`:
 /// - Strips retired columns into `retired_columns`
 /// - Always includes `_id`
@@ -481,7 +491,7 @@ pub fn sanitize_select(
         }
     } else {
         for (key, val) in &without_retired {
-            if val == &Value::Bool(false) || val.is_null() {
+            if !is_selected(val) {
                 continue;
             }
             if let Some(rel) = find_relation(table, key) {
@@ -562,7 +572,7 @@ fn sanitize_nested_select(
     out_map.insert("_id".to_string(), Value::Bool(true));
 
     for (k, v) in obj {
-        if v == &Value::Bool(false) || v.is_null() {
+        if !is_selected(v) {
             continue;
         }
         if is_retired_column(target, k) {
@@ -1599,7 +1609,7 @@ mod tests {
             assert!(osql.contains("IncidentOwnerTeam"));
         }
 
-        // 3. LinkedTo on Team.members (link table) & Incident.labels (M2M) & Incident.project (M2O)
+        // 3. LinkedTo on Team.members (link table) & Incident.labels (M2M) & Incident.projectId
         let mut bl = ParamBinder::new();
         let lsql = compile_branches_where(
             team,
@@ -1618,7 +1628,7 @@ mod tests {
             incident,
             "t0",
             &[branch(json!({
-                "linkedTo": {"_type": "LinkedTo", "match": "NoneOf", "relations": {"labels": [U1], "project": [U2]}}
+                "linkedTo": {"_type": "LinkedTo", "match": "NoneOf", "relations": {"labels": [U1], "projectId": [U2]}}
             }))],
             &props,
             false,
@@ -1626,6 +1636,7 @@ mod tests {
         )?;
         assert!(lsql2.contains("NOT ("));
         assert!(lsql2.contains("IncidentLabel"));
+        assert!(lsql2.contains("t0.\"projectId\" = ANY("));
 
         // 4. FilterGroups (scalar-only; rejects nested relations & nested FilterGroups)
         let mut bfg = ParamBinder::new();
@@ -2296,7 +2307,7 @@ mod tests {
                 true,
                 &mut bj
             )?,
-            "TRUE"
+            "(t0.\"customFields\" IS NULL OR t0.\"customFields\" = '{}')"
         );
         let too_many_vals: Vec<Value> = (0..=MAX_JSON_QUERY_VALUES_PER_KEY)
             .map(|i| json!(format!("v{i}")))
@@ -2618,9 +2629,15 @@ mod tests {
             where_sql(incident, no_ids, &props)?,
             "t0.\"deletedAt\" IS NULL AND FALSE"
         );
-        // A many-to-one relation is linked through its column.
-        let project = linked_to(json!({"relations": {"project": [U2]}}));
+        // One record is linked through the column of its id, and is not asked for by the name of
+        // its relation, whose read is not the column's.
+        let project = linked_to(json!({"relations": {"projectId": [U2]}}));
         assert!(where_sql(incident, project, &props)?.contains("t0.\"projectId\" = ANY($"));
+        for name in ["project", "title"] {
+            let refused = format!("\"{name}\" is not a relation \"linkedTo\" can filter Incidents by: a list of linked records (such as \"monitors\") or the ID of one (such as \"monitorId\").");
+            let named = linked_to(json!({"relations": {name: [U2]}}));
+            assert_eq!(where_sql(incident, named, &props), bad(&refused));
+        }
 
         // Me and my teams, named twice or without a user, are each asked for once.
         let mut b = ParamBinder::new();
@@ -2648,46 +2665,27 @@ mod tests {
         let json_key = |op: Value| json!({"customFields": {"tier": op}});
 
         // A json column: an operator on the whole column, and a value that is not an object.
-        let is_null = json!({"customFields": {"_type": "IsNull"}});
+        let not_null = json!({"customFields": {"_type": "NotNull"}});
         assert_eq!(
-            where_sql(incident, is_null, &props)?,
-            "t0.\"deletedAt\" IS NULL AND t0.\"customFields\" IS NULL"
+            where_sql(incident, not_null, &props)?,
+            "t0.\"deletedAt\" IS NULL AND t0.\"customFields\" IS NOT NULL"
         );
         let mut b = ParamBinder::new();
-        let whole = json!({"customFields": "gold"});
+        let whole = json!({"customFields": 5});
         let sql = compile_branches_where(incident, "t0", &[branch(whole)], &props, false, &mut b)?;
         assert_eq!(sql, "t0.\"deletedAt\" IS NULL AND t0.\"customFields\" = $1");
-        assert_eq!(b.into_params(), vec![SqlParam::Json(json!("gold"))]);
+        assert_eq!(b.into_params(), vec![SqlParam::Json(json!(5))]);
 
-        // A json key.
-        let start_only = json!({"_type": "InBetween", "startValue": 1});
-        assert_eq!(
-            where_sql(incident, json_key(start_only), &props),
-            bad("InBetween requires endValue.")
-        );
-        let end_only = json!({"_type": "InBetween", "endValue": 1});
-        assert_eq!(
-            where_sql(incident, json_key(end_only), &props),
-            bad("InBetween requires startValue.")
-        );
-        let odd_end = json!({"_type": "InBetween", "startValue": 1, "endValue": [2]});
-        let scalar_only = "Expected a scalar text, number, or boolean value.";
-        assert_eq!(
-            where_sql(incident, json_key(odd_end), &props),
-            bad(scalar_only)
-        );
-        let includes = json!({"_type": "Includes", "value": "gold"});
-        assert_eq!(
-            where_sql(incident, json_key(includes), &props),
-            bad("Includes operator requires an array.")
-        );
-        // An operator a json key has no meaning for, an unknown one, and an object.
+        // A json key: what no operator reads is the json the key has in it.
         for op in [
             json!({"_type": "OnWatchlist", "value": U1}),
             json!({"_type": "NoSuchOperator"}),
             json!({"plain": "object"}),
         ] {
-            assert_eq!(where_sql(incident, json_key(op), &props), bad(scalar_only));
+            assert_eq!(
+                where_sql(incident, json_key(op), &props)?,
+                "t0.\"deletedAt\" IS NULL AND (((t0.\"customFields\" -> CAST($1 AS TEXT)) @> CAST($2 AS JSONB)))"
+            );
         }
 
         // A scalar column.
@@ -2725,7 +2723,10 @@ mod tests {
             json!({"_type": "NoSuchOperator"}),
             json!({"plain": "object"}),
         ] {
-            assert_eq!(where_sql(incident, column(op), &props), bad(scalar_only));
+            assert_eq!(
+                where_sql(incident, column(op), &props),
+                bad("Expected a scalar text, number, or boolean value.")
+            );
         }
         // A many-to-one relation that is null is its column that is null.
         assert_eq!(

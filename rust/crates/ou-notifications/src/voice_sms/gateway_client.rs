@@ -8,6 +8,7 @@ use ou_markdown::{
     fit_text_to_length, utf16_len, MAX_CALL_AND_SMS_GATEWAY_MESSAGE_LENGTH,
     TRUNCATED_TEXT_NOTE_PLAIN,
 };
+use ou_runtime::job_places::WaitsOutside;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -245,6 +246,7 @@ impl CallAndSmsGatewayClient {
                 .header("x-oneuptime-signature", &signature)
                 .body(body.clone())
                 .send()
+                .outside()
                 .await;
 
             match res {

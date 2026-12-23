@@ -23,6 +23,7 @@ use chrono::{SecondsFormat, Utc};
 use http::{HeaderName, StatusCode};
 use ou_http_kit::{trusting_only, trusting_process_roots, PinnedDnsResolver, SsrfPolicy};
 use ou_markdown::{fit_text_to_length, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
+use ou_runtime::job_places::WaitsOutside;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{redirect, Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
@@ -336,21 +337,20 @@ async fn client_for(
     let (url, addresses) = allowed_target(policy, "Webhook URL", &cfg.base_url)
         .await
         .map_err(|refusal| TelephonyError::Validation(not_allowed(cfg, is_call, &refusal)))?;
-    let builder = Client::builder();
     let builder = match cfg.kind {
         TelephonyProviderKind::Twilio => match std::env::var_os(TWILIO_CA_BUNDLE) {
             Some(path) => trusting_only(
-                builder,
+                Client::builder(),
                 &ca_bundle_contents(&path).map_err(TelephonyError::Transport)?,
             ),
-            None => trusting_process_roots(builder),
+            None => trusting_process_roots(Client::builder()),
         },
-        TelephonyProviderKind::Gateway => trusting_process_roots(builder),
+        TelephonyProviderKind::Gateway => trusting_process_roots(Client::builder()),
         _ => {
             let own_ca = cfg.custom_ca_pem.as_deref().map(str::trim);
             match own_ca.filter(|pem| !pem.is_empty()) {
-                Some(pem) => trusting_only(builder, pem.as_bytes()),
-                None => trusting_process_roots(builder),
+                Some(pem) => trusting_only(Client::builder(), pem.as_bytes()),
+                None => trusting_process_roots(Client::builder()),
             }
             .danger_accept_invalid_certs(cfg.reject_unauthorized == Some(false))
         }
@@ -1189,6 +1189,7 @@ impl AlternativeTelephonyDispatcher {
 
         let response = request
             .send()
+            .outside()
             .await
             .map_err(|error| request_error(provider_name(cfg.kind, is_call), error))?;
         let status = response.status();
@@ -1239,6 +1240,7 @@ impl AlternativeTelephonyDispatcher {
         }
         let response = req
             .send()
+            .outside()
             .await
             .map_err(|error| request_error(provider_name(cfg.kind, true), error))?;
         let status = response.status();

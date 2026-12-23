@@ -9,9 +9,9 @@
 
 use crate::audit_export::{
     build_session_audit_changes, build_sign_in_failure_changes, infer_root_resource_column,
-    is_audit_reported_column, is_audit_secret_column, is_audit_table_exempt,
-    is_operation_excluded_from_audit, limit_audit_value, looks_like_secret_name,
-    resource_name_columns_for_table, AUDIT_NAME_LIKE_COLUMNS,
+    is_audit_secret_column, is_audit_table_exempt, is_operation_excluded_from_audit,
+    limit_audit_value, looks_like_secret_name, resource_name_columns_for_table,
+    resource_name_relation, AUDIT_NAME_LIKE_COLUMNS,
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use async_trait::async_trait;
@@ -41,9 +41,17 @@ use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+mod audited_fields;
+mod branding_help;
 mod routes;
+mod settings_cache;
 mod store_and_export;
+use audited_fields::{AuditedFields, Held};
+pub use branding_help::ShownBranding;
 pub use routes::*;
+pub use settings_cache::{
+    GOVERNANCE_SETTINGS_CACHE_TTL_MS, GOVERNANCE_SETTINGS_FAILURE_BACKOFF_MS,
+};
 pub use store_and_export::*;
 
 fn gov_err_str(err: impl fmt::Display) -> String {
@@ -75,20 +83,6 @@ pub const IDLE_TIMEOUT_SWEEP_MARGIN_MINUTES: i64 = 30;
 
 /// Redaction placeholder matching Node's `AUDIT_LOG_REDACTED_VALUE`.
 pub const AUDIT_LOG_REDACTED_VALUE: &str = "[REDACTED]";
-
-/// Columns never recorded in audit log `changes` (`AUDIT_LOG_UNRECORDED_COLUMNS` + bookkeeping).
-const AUDIT_SKIPPED_COLUMNS: &[&str] = &[
-    "_id",
-    "id",
-    "createdAt",
-    "updatedAt",
-    "deletedAt",
-    "version",
-    "slug",
-    "projectId",
-    "createdByUserId",
-    "deletedByUserId",
-];
 
 /// Candidate display-name columns checked after `TableDescriptor.display_name_column`
 /// (`AUDIT_LOG_NAME_COLUMNS`).
@@ -206,24 +200,19 @@ fn redact_json_value(value: &Value) -> Value {
     }
 }
 
-fn shape_audit_column_value(
-    table_name: &str,
-    col_name: &str,
-    col: Option<&PgColumnDescriptor>,
-    value: &Value,
-) -> Value {
-    if value.is_null() {
-        return Value::Null;
+/// A field's value as an entry holds it: nothing where there was nothing.
+fn shape_audited_value(held: Held, value: &Value) -> Value {
+    match held {
+        _ if value.is_null() => Value::Null,
+        Held::Marker => Value::String(AUDIT_LOG_REDACTED_VALUE.to_string()),
+        Held::Value => limit_audit_value(redact_json_value(value)),
     }
-    if is_audit_secret_column(table_name, col_name, col) {
-        return Value::String(AUDIT_LOG_REDACTED_VALUE.to_string());
-    }
-    limit_audit_value(redact_json_value(value))
 }
 
 /// Resolves `(resource_type, resource_name, root_resource_type, root_resource_id)` from
 /// schema metadata and a PostgreSQL row snapshot using Node's exact `AUDIT_LOG_ROOT_RESOURCE_TABLES`
-/// and `inferRootResource` rules (`#14481` Finding 3).
+/// and `inferRootResource` rules (`#14481` Finding 3). A row with no name of its own is named
+/// after the person, or the other record, it is about, where `row` holds what its relations name.
 pub fn resolve_audit_resource_metadata(
     table: Option<&PgTableDescriptor>,
     table_name: &str,
@@ -258,7 +247,9 @@ pub fn resolve_audit_resource_metadata(
                 return Some(text.to_string());
             }
         }
-        None
+        let named_after = map.get(resource_name_relation(table?)?)?;
+        let name = named_after.get("name").and_then(Value::as_str);
+        name.map(str::to_string)
     });
 
     let root = table.zip(row).and_then(|(t, map)| {
@@ -296,43 +287,24 @@ pub fn build_redacted_audit_changes_including(
     after: Option<&Map<String, Value>>,
     include_columns: &[&str],
 ) -> Vec<Value> {
-    let table_name = table.map(|t| t.table_name).unwrap_or_default();
-    let root_fk = table.and_then(infer_root_resource_column).map(|(_, fk)| fk);
+    let fields = AuditedFields::of(table, include_columns);
     let mut changes = Vec::new();
-    let include_col = |name: &str| -> (bool, Option<&PgColumnDescriptor>) {
-        if AUDIT_SKIPPED_COLUMNS.contains(&name) {
-            return (false, None);
-        }
-        let col = table.and_then(|t| t.find_column(name));
-        let explicitly_included = include_columns.contains(&name);
-        if col.is_some_and(|c| c.volatile || (!explicitly_included && is_unreadable_column(c))) {
-            return (false, col);
-        }
-        if root_fk != Some(name)
-            && !explicitly_included
-            && is_audit_reported_column(table_name, name)
-        {
-            return (false, col);
-        }
-        (true, col)
-    };
 
     if action == "Update" {
         if let (Some(old_map), Some(new_map)) = (before, after) {
             let mut keys: BTreeSet<&str> = old_map.keys().map(String::as_str).collect();
             keys.extend(new_map.keys().map(String::as_str));
             for key in keys {
-                let (keep, col) = include_col(key);
-                if !keep {
+                let Some(held) = fields.held(key) else {
                     continue;
-                }
+                };
                 let old_raw = old_map.get(key).unwrap_or(&Value::Null);
                 let new_raw = new_map.get(key).unwrap_or(&Value::Null);
                 if old_raw != new_raw {
                     changes.push(serde_json::json!({
                         "field": key,
-                        "oldValue": shape_audit_column_value(table_name, key, col, old_raw),
-                        "newValue": shape_audit_column_value(table_name, key, col, new_raw),
+                        "oldValue": shape_audited_value(held, old_raw),
+                        "newValue": shape_audited_value(held, new_raw),
                     }));
                 }
             }
@@ -348,17 +320,13 @@ pub fn build_redacted_audit_changes_including(
     if let Some(map) = snapshot {
         let keys: BTreeSet<&str> = map.keys().map(String::as_str).collect();
         for key in keys {
-            let (keep, col) = include_col(key);
-            if !keep {
-                continue;
-            }
             let raw = &map[key];
-            if raw.is_null() {
+            let Some(held) = fields.held(key).filter(|_| !raw.is_null()) else {
                 continue;
-            }
+            };
             changes.push(serde_json::json!({
                 "field": key,
-                value_key: shape_audit_column_value(table_name, key, col, raw),
+                value_key: shape_audited_value(held, raw),
             }));
         }
     }
@@ -525,6 +493,53 @@ struct CachedAuditProjectSettings {
     store_system_events: bool,
     plan_name: Option<String>,
     cached_at: DateTime<Utc>,
+}
+
+/// What an entry stores of what a workflow's step ran as, and with whose permissions
+/// (`WorkflowRunAsAuditColumns`, #9766), each in its own column.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WorkflowRunAsColumns<'a> {
+    run_as: Option<&'a str>,
+    custom_role_name: Option<&'a str>,
+    giver_user_id: Option<&'a str>,
+    giver_api_key_id: Option<&'a str>,
+    giver_name: Option<&'a str>,
+}
+
+impl<'a> WorkflowRunAsColumns<'a> {
+    /// Only what `event` says (`getWorkflowRunAsAuditColumns`): nothing for one no workflow
+    /// made, or whose Run As is none there is. A role's name only beside a custom role, a giver
+    /// only beside Project Owner or a role, and an API key in place of a person, whose
+    /// permissions the run did not ask for then.
+    fn of(event: &'a AuditEvent) -> Self {
+        let ran_as = event.workflow_run_as_audit.as_ref();
+        let Some(ran_as) = ran_as.filter(|_| event.actor_type == "Workflow") else {
+            return Self::default();
+        };
+        let said = |value: &'a Option<String>| {
+            let value = value.as_deref().map(str::trim);
+            value.filter(|value| !value.is_empty())
+        };
+        match ran_as.run_as.as_str() {
+            "" | "Default" => Self {
+                run_as: Some("Default"),
+                ..Self::default()
+            },
+            run_as @ ("ProjectOwner" | "CustomRole") => {
+                let giver_api_key_id = said(&ran_as.given_by_api_key_id);
+                Self {
+                    run_as: Some(run_as),
+                    custom_role_name: said(&ran_as.custom_role_name)
+                        .filter(|_| run_as == "CustomRole"),
+                    giver_user_id: said(&ran_as.given_by_user_id)
+                        .filter(|_| giver_api_key_id.is_none()),
+                    giver_api_key_id,
+                    giver_name: said(&ran_as.given_by_name),
+                }
+            }
+            _ => Self::default(),
+        }
+    }
 }
 
 /// ClickHouse/PostgreSQL-backed Enterprise audit log recorder (`ee/Server/AuditLog/AuditLogRecorder.ts`).
@@ -727,7 +742,8 @@ impl PgAuditLogRecorder {
     /// `AuditLogRecorder.recordUpdate`): its changes are the columns `update.after` holds, from
     /// their values in `update.before`, its `include_columns` recorded even where the audit
     /// defaults leave them out. Nothing is written when it changed nothing the audit trail
-    /// tracks.
+    /// tracks, nor of a table whose updates it leaves out - unless the write names its columns, as
+    /// one does that a person asked for and that records itself.
     pub async fn record_update_event(
         &self,
         update: &AuditUpdate,
@@ -735,6 +751,11 @@ impl PgAuditLogRecorder {
     ) -> Result<bool, String> {
         let include_columns: Vec<&str> =
             update.include_columns.iter().map(String::as_str).collect();
+        if include_columns.is_empty()
+            && is_operation_excluded_from_audit(&update.event.table_name, "Update")
+        {
+            return Ok(false);
+        }
         let changes = build_redacted_audit_changes_including(
             "Update",
             find_table(&update.event.table_name),
@@ -750,7 +771,8 @@ impl PgAuditLogRecorder {
     }
 
     /// Records `event`, its changes the ones given, else those between `before` and the record as
-    /// it is now.
+    /// it is now. An update that comes without its earlier values is recorded as made, with no
+    /// changes: which of the record's values are new, nothing says.
     async fn record_event_with_changes(
         &self,
         event: &AuditEvent,
@@ -762,13 +784,21 @@ impl PgAuditLogRecorder {
             return Ok(false);
         }
         let action = normalize_audit_action(&event.operation);
-        if is_operation_excluded_from_audit(&event.table_name, action) {
+        // A packet capture asked to stop, which its route records itself: the one update of a
+        // capture that is told without what it changed (`PacketCaptureService.requestStop`).
+        let is_stopped_capture = event.table_name == "PacketCapture" && action == "Update";
+        if given_changes.is_none()
+            && !is_stopped_capture
+            && is_operation_excluded_from_audit(&event.table_name, action)
+        {
             return Ok(false);
         }
 
         let table = find_table(&event.table_name);
+        // Nothing is left to read of a deleted record that came with what it held.
+        let is_told = action == "Delete" && before.is_some();
         let current_row = match (table, Uuid::parse_str(&event.record_id).ok()) {
-            (Some(t), Some(rid)) => self.fetch_row_snapshot(t, rid).await,
+            (Some(t), Some(rid)) if !is_told => self.fetch_row_snapshot(t, rid).await,
             _ => None,
         };
 
@@ -784,18 +814,19 @@ impl PgAuditLogRecorder {
         else {
             return Ok(false);
         };
-        let is_system = event.actor_type.eq_ignore_ascii_case("System");
-        // Switching audit logging OFF on `Project` is always recorded even after the setting flips.
-        let disabling_audit_logs =
-            is_disabling_project_audit_logs(&event.table_name, before, current_row.as_ref());
-        if !disabling_audit_logs && !self.is_eligible(&settings, is_system, now).await {
-            return Ok(false);
-        }
-        let changes = given_changes.unwrap_or_else(|| {
-            build_redacted_audit_changes(action, table, before, current_row.as_ref())
-        });
+        let changes = match given_changes {
+            Some(changes) => changes,
+            None if action == "Update" && before.is_none() => Vec::new(),
+            None => build_redacted_audit_changes(action, table, before, current_row.as_ref()),
+        };
         // Skip empty no-op updates when a `before` snapshot was provided.
         if action == "Update" && before.is_some() && changes.is_empty() {
+            return Ok(false);
+        }
+        let effective_settings =
+            with_audit_switch_recorded(settings, action, &event.table_name, &changes);
+        let is_system = event.actor_type.eq_ignore_ascii_case("System");
+        if !self.is_eligible(&effective_settings, is_system, now).await {
             return Ok(false);
         }
         let (user_name, user_email) = match event
@@ -815,7 +846,8 @@ impl PgAuditLogRecorder {
                 metadata_row,
             );
         let changes_json = Value::Array(changes).to_string();
-        let retention = now + ChronoDuration::days(settings.retention_days);
+        let retention = now + ChronoDuration::days(effective_settings.retention_days);
+        let ran_as = WorkflowRunAsColumns::of(event);
         let row = serde_json::json!({
             "_id": Uuid::now_v7().to_string(),
             "projectId": project_id.to_string(),
@@ -835,6 +867,11 @@ impl PgAuditLogRecorder {
             "mcpClientName": event.mcp_client_name,
             "workflowId": (event.actor_type == "Workflow").then_some(event.actor_id.as_deref()).flatten(),
             "workflowName": event.workflow_name,
+            "workflowRunAs": ran_as.run_as,
+            "workflowRunAsCustomRoleName": ran_as.custom_role_name,
+            "workflowRunAsGiverUserId": ran_as.giver_user_id,
+            "workflowRunAsGiverApiKeyId": ran_as.giver_api_key_id,
+            "workflowRunAsGiverName": ran_as.giver_name,
             "changes": changes_json,
             "createdAt": format_ch_datetime(now),
             "retentionDate": format_ch_datetime(retention),
@@ -1191,6 +1228,13 @@ impl AuditEmitter for PgAuditLogRecorder {
             tracing::warn!(%err, table = %update.event.table_name, "AuditLog: failed to record update event");
         }
     }
+
+    async fn record_delete(&self, event: AuditEvent, before: Map<String, Value>) {
+        let recorded = self.record_event_with_before(&event, Some(&before), Utc::now());
+        if let Err(err) = recorded.await {
+            tracing::warn!(%err, table = %event.table_name, "AuditLog: failed to record delete event");
+        }
+    }
 }
 
 fn resolve_event_project_id(
@@ -1220,14 +1264,25 @@ fn resolve_event_project_id(
     None
 }
 
-fn is_disabling_project_audit_logs(
+/// The settings an entry is held to. The change that switches a project's audit logs on or off
+/// is recorded as if they were on (`AuditLogRecorder.withAuditSwitchRecorded`): switched off,
+/// they are off by now, and switched on, this server may still remember them off. Its plan or
+/// license, and whether it stores what OneUptime does itself, are asked of it all the same.
+fn with_audit_switch_recorded(
+    mut settings: CachedAuditProjectSettings,
+    action: &str,
     table_name: &str,
-    before: Option<&Map<String, Value>>,
-    after: Option<&Map<String, Value>>,
-) -> bool {
-    table_name == PROJECT_TABLE
-        && before.and_then(|m| m.get("enableAuditLogs")) == Some(&Value::Bool(true))
-        && after.and_then(|m| m.get("enableAuditLogs")) == Some(&Value::Bool(false))
+    changes: &[Value],
+) -> CachedAuditProjectSettings {
+    if action == "Update"
+        && table_name == PROJECT_TABLE
+        && changes
+            .iter()
+            .any(|change| change.get("field").and_then(Value::as_str) == Some("enableAuditLogs"))
+    {
+        settings.enable_audit_logs = true;
+    }
+    settings
 }
 
 /// When a session the server's lengths ended ran out (`UserSessionService.getRanOutAt`): its
@@ -1350,6 +1405,7 @@ pub(super) fn verify_internal_cluster_key(secret: &str, headers: &HeaderMap) -> 
 mod governance_unit_tests {
     use super::*;
     use ou_auth::session_length::SessionLengthRule;
+    use ou_db_pg::WorkflowRunAsAudit;
     use serde_json::json;
 
     #[test]
@@ -1533,20 +1589,30 @@ mod governance_unit_tests {
         assert_eq!(resolve_event_project_id(&proj_ev, None, None), Some(pid));
         assert_eq!(resolve_event_project_id(&ev_no_tenant, None, None), None);
 
-        let before_on: Map<String, Value> =
-            serde_json::from_value(json!({"enableAuditLogs": true})).unwrap_or_default();
-        let after_off: Map<String, Value> =
-            serde_json::from_value(json!({"enableAuditLogs": false})).unwrap_or_default();
-        assert!(is_disabling_project_audit_logs(
-            "Project",
-            Some(&before_on),
-            Some(&after_off)
-        ));
-        assert!(!is_disabling_project_audit_logs(
-            "Monitor",
-            Some(&before_on),
-            Some(&after_off)
-        ));
+        let off_settings = CachedAuditProjectSettings {
+            enable_audit_logs: false,
+            retention_days: 30,
+            store_system_events: false,
+            plan_name: Some("Enterprise".to_string()),
+            cached_at: Utc::now(),
+        };
+        let toggle_change = vec![json!({
+            "field": "enableAuditLogs",
+            "oldValue": false,
+            "newValue": true,
+        })];
+        assert!(
+            with_audit_switch_recorded(off_settings.clone(), "Update", "Project", &toggle_change)
+                .enable_audit_logs
+        );
+        assert!(
+            !with_audit_switch_recorded(off_settings.clone(), "Update", "Monitor", &toggle_change)
+                .enable_audit_logs
+        );
+        assert!(
+            !with_audit_switch_recorded(off_settings, "Create", "Project", &toggle_change)
+                .enable_audit_logs
+        );
 
         assert!(parse_ch_datetime("2026-05-01T10:00:00Z").is_some());
         assert!(parse_ch_datetime("2026-05-01 10:00:00.123").is_some());
@@ -1579,6 +1645,86 @@ mod governance_unit_tests {
             Some(&tl_empty),
         );
         assert_eq!(rid_empty, "tl-2");
+    }
+
+    /// `getWorkflowRunAsAuditColumns`: what an entry says a workflow ran as, and with whose
+    /// permissions, is only what goes together (#16865).
+    #[test]
+    fn an_entry_says_what_its_workflow_ran_as_and_who_gave_it() {
+        let said = |value: &str| Some(value.to_string());
+        // Everything named, as no run names it: which of it is kept is what is asked.
+        let ran_as = |run_as: &str| AuditEvent {
+            table_name: "Monitor".to_string(),
+            operation: "update".to_string(),
+            record_id: Uuid::nil().to_string(),
+            tenant_id: None,
+            user_id: None,
+            actor_type: "Workflow".to_string(),
+            actor_id: said("workflow-1"),
+            api_key_name: None,
+            mcp_client_name: None,
+            workflow_name: None,
+            workflow_run_as_audit: Some(WorkflowRunAsAudit {
+                run_as: run_as.to_string(),
+                custom_role_name: said(" Deployer "),
+                given_by_user_id: said("user-1"),
+                given_by_api_key_id: said("key-1"),
+                given_by_name: said(" Alice "),
+            }),
+        };
+        let given = WorkflowRunAsColumns {
+            run_as: Some("ProjectOwner"),
+            giver_api_key_id: Some("key-1"),
+            giver_name: Some("Alice"),
+            ..WorkflowRunAsColumns::default()
+        };
+        assert_eq!(WorkflowRunAsColumns::of(&ran_as("ProjectOwner")), given);
+        assert_eq!(
+            WorkflowRunAsColumns::of(&ran_as("CustomRole")),
+            WorkflowRunAsColumns {
+                run_as: Some("CustomRole"),
+                custom_role_name: Some("Deployer"),
+                ..given
+            }
+        );
+        // The default permissions are nobody's to give, and a workflow with no Run As has them.
+        for default in ["Default", ""] {
+            assert_eq!(
+                WorkflowRunAsColumns::of(&ran_as(default)),
+                WorkflowRunAsColumns {
+                    run_as: Some("Default"),
+                    ..WorkflowRunAsColumns::default()
+                }
+            );
+        }
+
+        let mut by_a_person = ran_as("ProjectOwner");
+        by_a_person.workflow_run_as_audit = Some(WorkflowRunAsAudit {
+            run_as: "ProjectOwner".to_string(),
+            custom_role_name: None,
+            given_by_user_id: said("user-1"),
+            given_by_api_key_id: said(""),
+            given_by_name: said("  "),
+        });
+        assert_eq!(
+            WorkflowRunAsColumns::of(&by_a_person),
+            WorkflowRunAsColumns {
+                run_as: Some("ProjectOwner"),
+                giver_user_id: Some("user-1"),
+                ..WorkflowRunAsColumns::default()
+            }
+        );
+
+        // No such Run As, no word of it, and no workflow.
+        let nothing = WorkflowRunAsColumns::default();
+        assert_eq!(WorkflowRunAsColumns::of(&ran_as("Root")), nothing);
+        by_a_person.workflow_run_as_audit = None;
+        assert_eq!(WorkflowRunAsColumns::of(&by_a_person), nothing);
+        let not_a_workflows = AuditEvent {
+            actor_type: "User".to_string(),
+            ..ran_as("ProjectOwner")
+        };
+        assert_eq!(WorkflowRunAsColumns::of(&not_a_workflows), nothing);
     }
 
     #[test]

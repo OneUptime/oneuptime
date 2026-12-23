@@ -15,8 +15,11 @@ mod oncall;
 mod twilio;
 
 pub use incidents::PgIncidentsStore;
-pub(crate) use oncall::mark_schedules_off_on_holiday_calendars;
 pub use oncall::PgOnCallStore;
+pub(crate) use oncall::{
+    get_schedule_ids_off_on_holiday_calendars, mark_schedules_for_roster_refresh,
+    mark_schedules_off_on_holiday_calendars,
+};
 pub use twilio::{has_project_default_twilio_account, PgTwilioAccounts, ServerTwilioEnvironment};
 
 use crate::state::DomainError;

@@ -215,6 +215,13 @@ impl RunnerRuntime {
 
         let mut last_heartbeat_error: Option<String> = None;
         let mut claim_state = ClaimLoopState::default();
+        // Nothing is taken before OneUptime has said what this Runner is, as Node's
+        // Runner takes nothing before it is registered: one that is global and does
+        // not know it yet would run every project's steps as if they were its own
+        // project's, without what keeps them apart. A Runner that has registered was
+        // told so there.
+        let mut is_told_what_it_is = self.ingest_client.is_none();
+        let mut unanswered_heartbeats: u32 = 0;
 
         loop {
             tokio::select! {
@@ -225,10 +232,19 @@ impl RunnerRuntime {
                     break;
                 }
                 _ = hb_interval.tick() => {
-                    self.send_heartbeat_tick(&ingest_client, &standing, &mut last_heartbeat_error)
+                    let is_answered = self
+                        .send_heartbeat_tick(&ingest_client, &standing, &mut last_heartbeat_error)
                         .await;
+                    if is_answered {
+                        is_told_what_it_is = true;
+                    } else if !is_told_what_it_is {
+                        // Asked again soon, not a whole interval later: a Runner that
+                        // starts before its server has work waiting for it.
+                        unanswered_heartbeats = unanswered_heartbeats.saturating_add(1);
+                        hb_interval.reset_after(self.delay_after_failures(unanswered_heartbeats));
+                    }
                 }
-                _ = &mut poll_sleep => {
+                _ = &mut poll_sleep, if is_told_what_it_is => {
                     let next_delay = self
                         .poll_and_spawn_runbook_jobs(
                             &ingest_client,
@@ -242,7 +258,7 @@ impl RunnerRuntime {
                         .as_mut()
                         .reset(tokio::time::Instant::now() + next_delay);
                 }
-                _ = code_fix_interval.tick(), if self.code_fix_client.is_some() => {
+                _ = code_fix_interval.tick(), if is_told_what_it_is && self.code_fix_client.is_some() => {
                     self.spawn_code_fix_poll_if_ready(&standing, &code_fix_sem);
                 }
             }
@@ -441,16 +457,9 @@ impl RunnerRuntime {
                         );
                         last_reg_error = Some(err.message.clone());
                     }
-                    let jitter: f64 = rand::thread_rng().gen();
-                    let wait = err.retry_after.unwrap_or_else(|| {
-                        compute_next_poll_delay_ms(
-                            self.config.poll_interval_ms,
-                            reg_failures,
-                            0,
-                            None,
-                            jitter,
-                        )
-                    });
+                    let wait = err
+                        .retry_after
+                        .unwrap_or_else(|| self.delay_after_failures(reg_failures));
                     tokio::select! {
                         biased;
                         _ = wait_for_shutdown(shutdown_rx) => return Ok(None),
@@ -461,12 +470,25 @@ impl RunnerRuntime {
         }
     }
 
+    /// How long to wait after `failures` tries in a row that failed: the poll
+    /// interval first, then twice as long each time, a minute at most.
+    fn delay_after_failures(&self, failures: u32) -> Duration {
+        compute_next_poll_delay_ms(
+            self.config.poll_interval_ms,
+            failures,
+            0,
+            None,
+            rand::thread_rng().gen(),
+        )
+    }
+
+    /// Sends one heartbeat and takes in what OneUptime says; whether it answered.
     async fn send_heartbeat_tick(
         &self,
         ingest_client: &RunnerIngestClient,
         standing: &RunnerStanding,
         last_heartbeat_error: &mut Option<String>,
-    ) {
+    ) -> bool {
         // What the server says replaces what it said before; an
         // answer that says nothing of one leaves it (Node's
         // Heartbeat job). The executor reads the same standing.
@@ -504,6 +526,7 @@ impl RunnerRuntime {
                 standing.note_heartbeat(&reply);
                 Self::follow_raised_log_level(self.raised_logs.as_ref(), &reply);
                 *self.metrics.capabilities.write() = standing.capabilities();
+                true
             }
             Err(err) => {
                 let reason = err.reason().to_string();
@@ -512,6 +535,7 @@ impl RunnerRuntime {
                     tracing::warn!(error = %reason, "Runner heartbeat failed");
                     *last_heartbeat_error = Some(reason);
                 }
+                false
             }
         }
     }

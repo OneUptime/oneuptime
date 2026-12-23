@@ -1,21 +1,27 @@
 //! What `/status/health` says (#12838), as `StatusHealthRoute.test.ts` holds it.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::Request;
+use ou_admin::certificates::EncryptionSecrets;
+use ou_admin::enterprise_license::{EnterpriseLicenseFacts, LicenseSource};
+use ou_admin::health_findings::HealthThresholds;
 use ou_admin::status_health::{
     InstallationHealthFinding, InstallationHealthFindings, InstallationHealthLevel, StatusHealth,
     StatusHealthReader, FINDINGS_NOT_READ_HERE, STATUS_HEALTH_CACHE_MS,
 };
+use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
+use ou_security::ClientIpResolver;
 use ou_testkit::trace_everything;
 use parking_lot::Mutex;
 use serde_json::json;
 use tokio::sync::Notify;
 
-use crate::support::{manual_clock, send, Logs, Parts, TestResult};
+use crate::support::{cluster_key_gate, manual_clock, send, Logs, Parts, TestResult};
 
 fn finding(level: InstallationHealthLevel) -> InstallationHealthFinding {
     InstallationHealthFinding {
@@ -203,5 +209,63 @@ async fn answers_503_while_something_is_to_fix_with_no_token_and_nothing_but_its
         (503, json!({ "status": "unknown" }))
     );
     assert_eq!(StatusHealth::Unknown.as_str(), "unknown");
+    Ok(())
+}
+
+/// The Enterprise module's license, counted as it is read.
+#[derive(Debug, Default)]
+struct License {
+    reads: AtomicUsize,
+}
+
+#[async_trait]
+impl LicenseSource for License {
+    async fn license(&self) -> Option<EnterpriseLicenseFacts> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+}
+
+/// The address says what OneUptime Health's page finds: it reads what the page reads, whether a
+/// server attached that before or after it asked for the checks. What came after was read by the
+/// page alone, and an expired license left the address saying that all is well.
+#[tokio::test]
+async fn reads_what_oneuptime_health_reads_whatever_was_attached_first() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let state = AdminState::new(
+        pool,
+        AdminSettings {
+            host: "oneuptime.acme.com".to_string(),
+            encryption: EncryptionSecrets::new("the-installations-own-secret", None),
+        },
+        AdminServices {
+            cluster_key: cluster_key_gate(),
+            rate_limit_store: None,
+            client_ip: ClientIpResolver::default(),
+            installation_health: None,
+        },
+    );
+    let before = Arc::new(License::default());
+    let after = Arc::new(License::default());
+    for (license, state) in [
+        (
+            &before,
+            state
+                .clone()
+                .with_license_source(before.clone())
+                .with_pg_installation_health(HealthThresholds::default()),
+        ),
+        (
+            &after,
+            state
+                .with_pg_installation_health(HealthThresholds::default())
+                .with_license_source(after.clone()),
+        ),
+    ] {
+        let router = build_admin_router(state);
+        let answer = send(&router, Request::get("/status/health").body(Body::empty())?).await?;
+        assert_ne!(answer.json()?, json!({ "status": "unknown" }));
+        assert_eq!(license.reads.load(Ordering::Relaxed), 1);
+    }
     Ok(())
 }

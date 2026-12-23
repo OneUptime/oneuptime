@@ -14,6 +14,7 @@ use crate::cloud_savings::cloud::FailureKind;
 use crate::network_controller::meraki::{encode, substring_utf16};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use ou_runtime::job_places::WaitsOutside;
 use reqwest::Method;
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -131,7 +132,9 @@ impl Pacer {
     }
 
     async fn pause(&self, pause: Duration) {
-        tokio::time::sleep(pause.min(self.budget.longest_pause)).await;
+        tokio::time::sleep(pause.min(self.budget.longest_pause))
+            .outside()
+            .await;
     }
 
     /// `backoffMs`: twice as long each time, give or take half.
@@ -151,7 +154,7 @@ impl Pacer {
             Duration::from_secs_f64(1.0 / self.requests_per_second).min(self.budget.longest_pause);
         if let Some(last) = self.last_request_started_at {
             let wait = (last + spacing).saturating_duration_since(Instant::now());
-            tokio::time::sleep(wait).await;
+            tokio::time::sleep(wait).outside().await;
         }
         self.last_request_started_at = Some(Instant::now());
         self.used += 1;

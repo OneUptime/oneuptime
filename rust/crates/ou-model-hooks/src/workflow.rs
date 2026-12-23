@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
     find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
-    ModelHooks, OnCreate, OnUpdate, PgRow, PgService, UpdateBy,
+    ModelHooks, OnCreate, OnUpdate, PgRow, PgService, UpdateBy, WriteSource,
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -472,7 +472,7 @@ fn decide_workflow_version_write(
     fingerprint: &str,
     earlier_with_same_graph: Option<i64>,
     saved_by_user_id: Option<&str>,
-    saved_through: Option<&str>,
+    saved_through: Option<WriteSource>,
     now: DateTime<Utc>,
 ) -> WorkflowVersionWrite {
     let Some(newest) = newest else {
@@ -539,6 +539,8 @@ struct WorkflowVersionRow<'a> {
     changes: &'a [String],
     change_count: i64,
     user_id: Option<&'a str>,
+    /// What saved it for that person, where it was not their own hand: Ask AI.
+    saved_through: Option<WriteSource>,
 }
 
 async fn write_workflow_version(
@@ -587,6 +589,9 @@ async fn write_workflow_version(
             Value::String(uid.to_string()),
         );
     }
+    if let Some(source) = entry.saved_through {
+        row.insert("savedThrough".to_string(), json!(source));
+    }
     service
         .create(table, row, &InteractionProps::root_no_hooks(), Vec::new())
         .await?;
@@ -598,7 +603,7 @@ async fn record_workflow_created_version(
     workflow_id: &str,
     project_id: &str,
     raw_graph: &Value,
-    user_id: Option<&str>,
+    props: &InteractionProps,
 ) -> Result<(), DbError> {
     let graph = to_saved_workflow_graph(raw_graph);
     let empty = json!({ "nodes": [], "edges": [] });
@@ -614,7 +619,8 @@ async fn record_workflow_created_version(
             graph: &graph,
             changes: &changes,
             change_count,
-            user_id,
+            user_id: props.user_id.as_deref(),
+            saved_through: props.write_source,
         },
     )
     .await
@@ -703,7 +709,7 @@ async fn record_workflow_graph_save(
     service: &PgService,
     snapshot: &GraphSaveSnapshot,
     raw_new_graph: &Value,
-    user_id: Option<&str>,
+    props: &InteractionProps,
 ) -> Result<(), DbError> {
     let Some(table) = find_table("WorkflowVersion") else {
         return Ok(());
@@ -728,6 +734,7 @@ async fn record_workflow_graph_save(
                     changes: &[],
                     change_count: 0,
                     user_id: None,
+                    saved_through: None,
                 },
             )
             .await?;
@@ -786,8 +793,8 @@ async fn record_workflow_graph_save(
         newest.as_ref(),
         &fingerprint,
         earlier_match,
-        user_id.filter(|s| !s.is_empty()),
-        None,
+        props.user_id.as_deref().filter(|s| !s.is_empty()),
+        props.write_source,
         Utc::now(),
     );
 
@@ -860,7 +867,8 @@ async fn record_workflow_graph_save(
                     graph: &saved_graph,
                     changes: &changes,
                     change_count,
-                    user_id,
+                    user_id: props.user_id.as_deref(),
+                    saved_through: props.write_source,
                 },
             )
             .await?;
@@ -1270,9 +1278,9 @@ impl ModelHooks for WorkflowHooks {
                 .or_else(|| on_create.create_by.data.get("graph"))
                 .cloned()
                 .unwrap_or_else(|| json!({ "nodes": [], "edges": [] }));
-            let user_id = on_create.create_by.props.user_id.as_deref();
+            let props = &on_create.create_by.props;
             if let Err(err) =
-                record_workflow_created_version(ctx.service, wf_id, proj_id, &graph, user_id).await
+                record_workflow_created_version(ctx.service, wf_id, proj_id, &graph, props).await
             {
                 tracing::error!(
                     workflow_id = wf_id,
@@ -1486,13 +1494,13 @@ impl ModelHooks for WorkflowHooks {
                     .await;
             }
         }
-        let user_id = on_update.update_by.props.user_id.as_deref();
+        let props = &on_update.update_by.props;
         for snapshot in &carry.graph_saves {
             if !updated_ids.contains(&snapshot.workflow_id) {
                 continue;
             }
             if let Err(err) =
-                record_workflow_graph_save(ctx.service, snapshot, &carry.new_graph, user_id).await
+                record_workflow_graph_save(ctx.service, snapshot, &carry.new_graph, props).await
             {
                 tracing::error!(
                     workflow_id = %snapshot.workflow_id,
@@ -1657,7 +1665,7 @@ mod tests {
                 "fp-3",
                 None,
                 Some("u1"),
-                Some("AskAi"),
+                Some(WriteSource::AskAi),
                 now
             ),
             WorkflowVersionWrite::Add {

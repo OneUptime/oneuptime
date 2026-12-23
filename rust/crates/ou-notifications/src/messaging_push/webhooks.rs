@@ -1,4 +1,5 @@
 use super::*;
+use ou_runtime::job_places::WaitsOutside;
 use rustls::CertificateError as Problem;
 
 // ============================================================================
@@ -345,6 +346,7 @@ pub async fn send_unified_push(
         .header("urgency", urgency)
         .body(ciphertext)
         .send()
+        .outside()
         .await
         .map_err(transport_error)?;
     let code = resp.status().as_u16();
@@ -804,6 +806,7 @@ pub async fn send_signed_webhook_checked(
             .headers(headers.clone())
             .body(body.clone())
             .send()
+            .outside()
             .await
         {
             Ok(resp) => {

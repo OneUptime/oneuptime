@@ -17,13 +17,14 @@ use super::{
     columns, find_rows, id_of, is_uuid, now_text, object, project_of, refuse, table,
     IncidentsHookDeps, PostmortemMarkdownReader,
 };
+use crate::postmortem_note_action_items::action_item_deleted_markdown;
 use async_trait::async_trait;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, read_into_id_column};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, RbacEngine, UpdateBy,
 };
-use ou_model_hooks::feed::{BLUE_500, GREEN_500};
+use ou_model_hooks::feed::{BLUE_500, GRAY_500, GREEN_500};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -43,9 +44,9 @@ const MAX_ACTION_ITEM_TITLE_LENGTH: usize = 500;
 /// `on_update_permitted`. Only this hook writes it: `on_before_update` drops a request's first.
 const PENDING_COMMENT_STAMPS_KEY: &str = "__ou_postmortem_comment_stamps";
 
-/// Internal misc flag indicating action items tracked in bulk from a postmortem note
-/// (`TRACKED_FROM_NOTE_FLAG`).
-const TRACKED_FROM_NOTE_FLAG: &str = "trackedFromPostmortemNote";
+/// In an action item's `misc_data_props`: it is tracked from its postmortem's note, with others,
+/// which one feed entry says of all of them (`TRACKED_FROM_NOTE_FLAG`).
+pub(crate) const TRACKED_FROM_NOTE_FLAG: &str = "trackedFromPostmortemNote";
 
 /// Registers postmortem version, comment, and action item hooks.
 pub(super) fn register(
@@ -778,6 +779,20 @@ async fn read_monitor_name(ctx: HookContext<'_>, monitor_id: &str) -> String {
         .to_string()
 }
 
+#[derive(Debug)]
+struct DeletedActionItem {
+    id: Uuid,
+    project_id: String,
+    incident_id: String,
+    title: String,
+}
+
+/// The action items a delete removes, read before it: they are gone when the feed is written.
+#[derive(Debug)]
+struct ActionItemDeleteCarry {
+    rows: Vec<DeletedActionItem>,
+}
+
 #[async_trait]
 impl ModelHooks for PostmortemActionItemHooks {
     async fn on_before_create(
@@ -1074,6 +1089,72 @@ impl ModelHooks for PostmortemActionItemHooks {
                     .await;
                 }
             }
+        }
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(
+                ctx.table,
+                &mut delete_by,
+                &columns(&["_id", "projectId", "incidentId", "title"]),
+            )
+            .await?;
+        let rows: Vec<DeletedActionItem> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let id = Uuid::parse_str(&id_of(&row, "_id")).ok()?;
+                Some(DeletedActionItem {
+                    id,
+                    project_id: id_of(&row, "projectId"),
+                    incident_id: id_of(&row, "incidentId"),
+                    title: row
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                })
+            })
+            .collect();
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(ActionItemDeleteCarry { rows }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carry) = on_delete.carry_forward.take::<ActionItemDeleteCarry>() else {
+            return Ok(());
+        };
+        for row in carry.rows {
+            if !deleted_ids.contains(&row.id) {
+                continue;
+            }
+            write_feed_entry(
+                ctx.service,
+                FeedEntryWrite {
+                    kind: FeedRecordKind::Incident,
+                    project_id: &row.project_id,
+                    record_id: &row.incident_id,
+                    event_type: "PostmortemNote",
+                    markdown: action_item_deleted_markdown(&row.title).into_string(),
+                    more_info: None,
+                    display_color: Some(GRAY_500.to_string()),
+                },
+                &on_delete.delete_by.props,
+            )
+            .await;
         }
         Ok(())
     }

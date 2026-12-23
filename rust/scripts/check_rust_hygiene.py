@@ -56,7 +56,12 @@ CRATE_IDENT_ALIASES: Dict[str, Tuple[str, ...]] = {
 # Explicit allowlist for dependencies genuinely needed without a direct Rust
 # path/use reference (e.g. linker/allocator crates or feature-unification-only
 # crates). Keep this list as close to empty as possible.
-IMPLICIT_DEPENDENCY_ALLOWLIST: FrozenSet[Tuple[str, str]] = frozenset()
+IMPLICIT_DEPENDENCY_ALLOWLIST: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        # Switches a feature on in the version of socket2 that fred uses.
+        ("ou-cache", "fred-socket2"),
+    }
+)
 
 # Hand-written static data tables intentionally larger than MAX_PROD_FILE_LINES
 # (documented in file headers per #14410).

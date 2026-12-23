@@ -1,11 +1,13 @@
 //! Valkey/Redis cache, atomic operations, Lua scripts, TLS, lock, and pub/sub backend.
 
 use super::local_backend::*;
+use super::outage::{follow_connection, OutOfDate, Outage};
 use super::*;
 use async_trait::async_trait;
 use failed_sign_ins::COUNT_FAILED_SIGN_IN_LUA;
 use fred::clients::SubscriberClient;
 use fred::prelude::*;
+use fred::socket2::TcpKeepalive;
 use fred::types::config::{Server, TlsConnector};
 use ou_http_kit::TrustRoots;
 use ou_runtime::app_metrics::cache::{
@@ -17,6 +19,7 @@ use percent_encoding::percent_decode_str;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
@@ -81,6 +84,12 @@ pub struct ValkeyCacheBackend {
     pub(crate) subscriber_resync: broadcast::Sender<()>,
     /// Stops the background reconnect/resubscribe task when the last clone is dropped.
     pub(crate) _resubscribe_task: Arc<AbortOnDrop>,
+    /// What to delete once Valkey is back, because it could not be changed while it was away.
+    pub(crate) out_of_date: Arc<OutOfDate>,
+    /// Whether Valkey is away, as the task that follows the connection finds it.
+    pub(crate) outage: Arc<Outage>,
+    /// Stops following the command client's connection when the last clone is dropped.
+    pub(crate) _connection_task: Arc<AbortOnDrop>,
 }
 
 impl std::fmt::Debug for ValkeyCacheBackend {
@@ -116,7 +125,9 @@ impl ValkeyCacheBackend {
     /// Connects as [`connect_with_tls`](Self::connect_with_tls) does, each
     /// connection taking at most `timeouts.connect`, and each command of the
     /// command client `timeouts.command`; the subscriber's wait for messages
-    /// is never cut short.
+    /// is never cut short. While the connection is down, or Valkey has left a
+    /// command unanswered for as long, a command is refused at once, on every
+    /// clone of [`client`](Self::client) too.
     ///
     /// # Errors
     ///
@@ -128,7 +139,19 @@ impl ValkeyCacheBackend {
     ) -> Result<Self, CacheError> {
         let config = valkey_config(url, tls)?;
         let client = client_builder(config.clone(), timeouts.connect, timeouts.command).build()?;
+        let lost_connections = client.error_rx();
         client.init().await?;
+        let out_of_date = Arc::new(OutOfDate::default());
+        let outage = Arc::new(Outage::default());
+        let connection_task = tokio::spawn(essential(
+            "Valkey's connection",
+            follow_connection(
+                client.clone(),
+                Arc::clone(&out_of_date),
+                Arc::clone(&outage),
+                lost_connections,
+            ),
+        ));
         let subscriber =
             client_builder(config, timeouts.connect, None).build_subscriber_client()?;
         subscriber.init().await?;
@@ -136,10 +159,23 @@ impl ValkeyCacheBackend {
         let resub_client = subscriber.clone();
         let resub_notify = subscriber_resync.clone();
         let mut reconnect_rx = subscriber.reconnect_rx();
+        let resub_outage = Arc::clone(&outage);
         let resubscribe_handle = tokio::spawn(essential("Valkey's subscriptions", async move {
-            while let Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) =
-                reconnect_rx.recv().await
-            {
+            loop {
+                tokio::select! {
+                    reconnected = reconnect_rx.recv() => {
+                        if matches!(reconnected, Err(broadcast::error::RecvError::Closed)) {
+                            break;
+                        }
+                    }
+                    // It only listens, and would never learn that nobody is there.
+                    () = resub_outage.is_a_hang() => {
+                        if let Err(error) = resub_client.force_reconnection().await {
+                            tracing::debug!(%error, "The connection to Valkey's subscriptions could not be made anew.");
+                        }
+                        continue;
+                    }
+                }
                 if let Err(error) = resub_client.resubscribe_all().await {
                     tracing::warn!(
                         %error,
@@ -154,7 +190,54 @@ impl ValkeyCacheBackend {
             subscriber,
             subscriber_resync,
             _resubscribe_task: Arc::new(AbortOnDrop(resubscribe_handle)),
+            out_of_date,
+            outage,
+            _connection_task: Arc::new(AbortOnDrop(connection_task)),
         })
+    }
+
+    /// An error while nothing may be asked about `key`: Valkey is not connected or does not
+    /// answer, or what it holds there is out of date and about to be deleted.
+    fn may_ask(&self, key: &str) -> Result<(), CacheError> {
+        if self.outage.is_now() || !self.client.is_connected() {
+            return Err(CacheError::Away(
+                "it is not connected, or does not answer".to_string(),
+            ));
+        }
+        if self.out_of_date.holds(key) {
+            return Err(CacheError::Away(
+                "what it holds is out of date since it was away".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Valkey's answer to `asked`, an `operation` of the metrics about `key`.
+    async fn answer<T>(
+        &self,
+        operation: &str,
+        key: &str,
+        asked: impl Future<Output = Result<T, fred::error::Error>>,
+    ) -> Result<T, CacheError> {
+        self.may_ask(key)?;
+        let started = Instant::now();
+        let answer = asked.await;
+        record_redis_op(operation, started.elapsed(), &answer);
+        Ok(answer?)
+    }
+
+    /// `changed`, a change to `key`: remembers, when it did not reach Valkey, that what `key`
+    /// holds there is out of date. With `only_if`, it is while it holds that value alone.
+    fn or_delete_later<T>(
+        &self,
+        key: &str,
+        only_if: Option<&str>,
+        changed: Result<T, CacheError>,
+    ) -> Result<T, CacheError> {
+        if changed.as_ref().is_err_and(CacheError::is_away) {
+            self.out_of_date.remember(key, only_if);
+        }
+        changed
     }
 
     /// Records the connection of the client the cache's commands go through as the Valkey
@@ -183,11 +266,13 @@ impl ValkeyCacheBackend {
     /// when no hash is there. Read with a script, which answers a flat list
     /// whatever protocol the connection speaks.
     pub async fn hash_entries(&self, key: &str) -> Result<HashMap<String, String>, CacheError> {
+        self.may_ask(key)?;
         valkey_hash_entries(&self.client, key).await
     }
 
     /// Reads one `field` of the hash at `key` (`HGET`), returning `None` if absent.
     pub async fn hash_get(&self, key: &str, field: &str) -> Result<Option<String>, CacheError> {
+        self.may_ask(key)?;
         valkey_hash_get(&self.client, key, field).await
     }
 
@@ -200,6 +285,7 @@ impl ValkeyCacheBackend {
         value: &str,
         ttl: Duration,
     ) -> Result<(), CacheError> {
+        self.may_ask(key)?;
         valkey_hash_set_with_expiry(&self.client, key, field, value, ttl).await
     }
 
@@ -212,11 +298,13 @@ impl ValkeyCacheBackend {
         value: &str,
         ttl: Duration,
     ) -> Result<usize, CacheError> {
+        self.may_ask(key)?;
         valkey_hash_set_with_expiry_and_len(&self.client, key, field, value, ttl).await
     }
 
     /// Takes `fields` out of the hash at `key` (`HDEL`): how many were there.
     pub async fn hash_delete(&self, key: &str, fields: &[String]) -> Result<u64, CacheError> {
+        self.may_ask(key)?;
         valkey_hash_delete(&self.client, key, fields).await
     }
 
@@ -230,6 +318,7 @@ impl ValkeyCacheBackend {
         max_len: u64,
         ttl: Duration,
     ) -> Result<usize, CacheError> {
+        self.may_ask(stream_key)?;
         valkey_stream_add_capped_with_expiry(&self.client, stream_key, field, values, max_len, ttl)
             .await
     }
@@ -243,6 +332,7 @@ impl ValkeyCacheBackend {
         by: i64,
         ttl: Duration,
     ) -> Result<i64, CacheError> {
+        self.may_ask(key)?;
         Ok(self
             .client
             .eval(
@@ -267,6 +357,7 @@ impl ValkeyCacheBackend {
         keep: usize,
         ttl: Duration,
     ) -> Result<(), CacheError> {
+        self.may_ask(key)?;
         let _: i64 = self
             .client
             .eval(
@@ -290,6 +381,7 @@ impl ValkeyCacheBackend {
         start: i64,
         stop: i64,
     ) -> Result<Vec<String>, CacheError> {
+        self.may_ask(key)?;
         Ok(self
             .client
             .eval(
@@ -308,6 +400,7 @@ impl ValkeyCacheBackend {
         member: &str,
         ttl: Duration,
     ) -> Result<(), CacheError> {
+        self.may_ask(key)?;
         let _: i64 = self
             .client
             .eval(
@@ -328,6 +421,7 @@ impl ValkeyCacheBackend {
         value: &str,
         ttl: Duration,
     ) -> Result<(), CacheError> {
+        self.may_ask(key)?;
         let _: i64 = self
             .client
             .eval(
@@ -342,6 +436,7 @@ impl ValkeyCacheBackend {
     /// Takes `members` out of the set at `key` (`SREM`); nothing to take is
     /// no command.
     pub async fn set_remove(&self, key: &str, members: &[String]) -> Result<(), CacheError> {
+        self.may_ask(key)?;
         if members.is_empty() {
             return Ok(());
         }
@@ -356,6 +451,7 @@ impl ValkeyCacheBackend {
     /// there. Read with a script, which answers a flat list whatever
     /// protocol the connection speaks.
     pub async fn set_members(&self, key: &str) -> Result<Vec<String>, CacheError> {
+        self.may_ask(key)?;
         Ok(self
             .client
             .eval(SMEMBERS_LUA, vec![key.to_string()], Vec::<String>::new())
@@ -365,14 +461,14 @@ impl ValkeyCacheBackend {
     /// The value at each of `keys`, in their order (`MGET`): none where no
     /// value is.
     pub async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>, CacheError> {
-        if keys.is_empty() {
+        let Some((first, others)) = keys.split_first() else {
             return Ok(Vec::new());
+        };
+        for key in others {
+            self.may_ask(key)?;
         }
-        let started = Instant::now();
-        let res: Result<Vec<Option<String>>, fred::error::Error> =
-            self.client.mget(keys.to_vec()).await;
-        record_redis_op("MGET", started.elapsed(), &res);
-        Ok(res?)
+        self.answer("MGET", first, self.client.mget(keys.to_vec()))
+            .await
     }
 
     /// The `server` section of the server's `INFO`, as it answers it: which
@@ -437,6 +533,7 @@ impl ValkeyCacheBackend {
         start: &str,
         count: usize,
     ) -> Result<Vec<(String, Vec<(String, String)>)>, CacheError> {
+        self.may_ask(key)?;
         let reply: fred::types::Value = self
             .client
             .custom(
@@ -742,8 +839,6 @@ pub(crate) const SET_NX_EXPIRE_LUA: &str =
 redis.call('EXPIRE', KEYS[1], ARGV[2])
 return 1";
 
-/// A builder of a client of `config` whose connections take at most
-/// `connect`, and its commands `command` (none: no limit).
 /// How a client reconnects after its connection drops (`Redis.computeRetryDelay`'s
 /// `retryStrategy`): for as long as it takes, the wait doubling from 50 ms up to 5 s, with
 /// fred's jitter. Without a policy fred never reconnects, and every command after a dropped
@@ -752,6 +847,31 @@ pub(crate) fn reconnect_policy() -> ReconnectPolicy {
     ReconnectPolicy::new_exponential(0, 50, 5_000, 2)
 }
 
+/// How many commands may wait for the connection at most: those that waited too long stay in
+/// line until it is up again, so an outage of any length holds no more than this.
+const MOST_IN_LINE: usize = 100_000;
+
+/// When a connection has been idle for thirty seconds, whether its other end is still there is
+/// asked every second, as often as the system asks before it gives a connection up (Linux: nine
+/// times): the subscriber, which only listens, would otherwise never learn that a firewall
+/// forgot its connection. Node's `keepAlive`, at libuv's pace.
+fn keepalive() -> TcpKeepalive {
+    TcpKeepalive::new()
+        .with_time(Duration::from_secs(30))
+        .with_interval(Duration::from_secs(1))
+}
+
+/// How much longer than a command may take the system waits for the other end of a connection
+/// to take what it is sent, before it gives the connection up: [`follow_connection`] notices
+/// first that Valkey does not answer.
+#[cfg(target_os = "linux")]
+const TAKEN_AFTER: Duration = Duration::from_secs(2);
+
+/// A builder of a client of `config` whose connections take at most
+/// `connect`, and its commands `command` (none: no limit). What is sent to a
+/// Valkey that hangs is not waited for either: once the connection is full,
+/// fred would stand still in the middle of a command, and could not even
+/// make another connection.
 pub(crate) fn client_builder(
     config: Config,
     connect: Duration,
@@ -759,7 +879,16 @@ pub(crate) fn client_builder(
 ) -> Builder {
     let mut builder = Builder::from_config(config);
     builder
-        .with_connection_config(|connection| connection.connection_timeout = connect)
+        .with_connection_config(|connection| {
+            connection.connection_timeout = connect;
+            connection.internal_command_timeout = connect;
+            connection.tcp.keepalive = Some(keepalive());
+            #[cfg(target_os = "linux")]
+            {
+                connection.tcp.user_timeout = command.map(|limit| limit + TAKEN_AFTER);
+            }
+            connection.max_command_buffer_len = MOST_IN_LINE;
+        })
         .with_performance_config(|performance| {
             performance.default_command_timeout = command.unwrap_or(Duration::ZERO);
         })
@@ -978,36 +1107,29 @@ pub(crate) fn tls_setting_error(details: &'static str) -> fred::error::Error {
 impl CacheBackend for ValkeyCacheBackend {
     /// Each lookup counted as a hit, a miss or an error (`GlobalCache.getString`).
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
-        let started = Instant::now();
-        let found: Result<Option<String>, fred::error::Error> = self.client.get(key).await;
-        record_redis_op("GET", started.elapsed(), &found);
+        let found: Result<Option<String>, CacheError> =
+            self.answer("GET", key, self.client.get(key)).await;
         let outcome = match &found {
             Ok(Some(_)) => CacheOutcome::Hit,
             Ok(None) => CacheOutcome::Miss,
             Err(_) => CacheOutcome::Error,
         };
         count_shared_cache_lookups(outcome, 1);
-        Ok(found?)
+        found
     }
 
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let started = Instant::now();
-        let res: Result<(), fred::error::Error> = self
+        let set = self
             .client
-            .set(key, value, Some(Expiration::PX(px)), None, false)
-            .await;
-        record_redis_op("SET", started.elapsed(), &res);
-        res?;
-        Ok(())
+            .set(key, value, Some(Expiration::PX(px)), None, false);
+        let set: Result<(), CacheError> = self.answer("SET", key, set).await;
+        self.or_delete_later(key, None, set)
     }
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
-        let started = Instant::now();
-        let res: Result<i64, fred::error::Error> = self.client.del(key).await;
-        record_redis_op("DEL", started.elapsed(), &res);
-        let _ = res?;
-        Ok(())
+        let deleted: Result<i64, CacheError> = self.answer("DEL", key, self.client.del(key)).await;
+        self.or_delete_later(key, None, deleted).map(|_| ())
     }
 
     fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {
@@ -1024,38 +1146,30 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         ttl: Duration,
     ) -> Result<bool, CacheError> {
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let started = Instant::now();
-        let stored: Result<Option<String>, fred::error::Error> = self
-            .client
-            .set(
-                key,
-                value,
-                Some(Expiration::PX(px)),
-                Some(SetOptions::NX),
-                false,
-            )
-            .await;
-        record_redis_op("SET", started.elapsed(), &stored);
-        Ok(stored?.is_some())
+        let set = self.client.set(
+            key,
+            value,
+            Some(Expiration::PX(px)),
+            Some(SetOptions::NX),
+            false,
+        );
+        let stored: Option<String> = self.answer("SET", key, set).await?;
+        Ok(stored.is_some())
     }
 
     async fn take(&self, key: &str) -> Result<Option<String>, CacheError> {
         let no_args: Vec<&str> = Vec::new();
-        let started = Instant::now();
-        let res: Result<Option<String>, fred::error::Error> =
-            self.client.eval(TAKE_LUA, vec![key], no_args).await;
-        record_redis_op("EVAL", started.elapsed(), &res);
-        Ok(res?)
+        self.answer("EVAL", key, self.client.eval(TAKE_LUA, vec![key], no_args))
+            .await
     }
 
     async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
-        let started = Instant::now();
-        let deleted: Result<i64, fred::error::Error> = self
+        let delete = self
             .client
-            .eval(RELEASE_LOCK_LUA, vec![key], vec![expected])
-            .await;
-        record_redis_op("EVAL", started.elapsed(), &deleted);
-        Ok(deleted? == 1)
+            .eval(RELEASE_LOCK_LUA, vec![key], vec![expected]);
+        let deleted: Result<i64, CacheError> = self.answer("EVAL", key, delete).await;
+        self.or_delete_later(key, Some(expected), deleted)
+            .map(|deleted| deleted == 1)
     }
 
     async fn increment_by_with_expiry(
@@ -1068,13 +1182,11 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             CacheError::Backend("ERR value is not an integer or out of range".to_string())
         })?;
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let started = Instant::now();
-        let count: Result<i64, fred::error::Error> = self
+        let increment = self
             .client
-            .eval(INCREMENT_WITH_EXPIRY_LUA, vec![key], vec![delta_i64, px])
-            .await;
-        record_redis_op("EVAL", started.elapsed(), &count);
-        Ok(u64::try_from(count?).unwrap_or(0))
+            .eval(INCREMENT_WITH_EXPIRY_LUA, vec![key], vec![delta_i64, px]);
+        let count: i64 = self.answer("EVAL", key, increment).await?;
+        Ok(u64::try_from(count).unwrap_or(0))
     }
 
     async fn increment_if_below(
@@ -1086,21 +1198,19 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         // `EXPIRE` takes whole seconds, as Node's `expiresInSeconds` gives them.
         let seconds = i64::try_from(ttl.as_secs().max(1)).unwrap_or(i64::MAX);
-        let started = Instant::now();
-        let count: Result<i64, fred::error::Error> = self
+        let increment = self
             .client
-            .eval(INCREMENT_IF_BELOW_LUA, vec![key], vec![limit, seconds])
-            .await;
-        record_redis_op("EVAL", started.elapsed(), &count);
-        Ok(u64::try_from(count?).ok())
+            .eval(INCREMENT_IF_BELOW_LUA, vec![key], vec![limit, seconds]);
+        let count: i64 = self.answer("EVAL", key, increment).await?;
+        Ok(u64::try_from(count).ok())
     }
 
     async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
         let no_args: Vec<&str> = Vec::new();
-        let count: i64 = self
+        let increment = self
             .client
-            .eval(INCREMENT_IF_EXISTS_LUA, vec![key], no_args)
-            .await?;
+            .eval(INCREMENT_IF_EXISTS_LUA, vec![key], no_args);
+        let count: i64 = self.answer("EVAL", key, increment).await?;
         Ok(u64::try_from(count).ok())
     }
 
@@ -1111,15 +1221,14 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         ttl: Duration,
     ) -> Result<bool, CacheError> {
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let changed: i64 = self
-            .client
-            .eval(
-                SET_STRING_IF_CHANGED_LUA,
-                vec![key],
-                vec![value, px.to_string()],
-            )
-            .await?;
-        Ok(changed == 1)
+        let set = self.client.eval(
+            SET_STRING_IF_CHANGED_LUA,
+            vec![key],
+            vec![value, px.to_string()],
+        );
+        let changed: Result<i64, CacheError> = self.answer("EVAL", key, set).await;
+        self.or_delete_later(key, None, changed)
+            .map(|changed| changed == 1)
     }
 
     async fn start_paced_attempt(
@@ -1136,13 +1245,9 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             millis(pace.longest_wait),
             i64::try_from(seconds).unwrap_or(i64::MAX),
         ];
-        let started = Instant::now();
-        let answer: Result<Vec<i64>, fred::error::Error> = self
-            .client
-            .eval(START_PACED_ATTEMPT_LUA, vec![key], args)
-            .await;
-        record_redis_op("EVAL", started.elapsed(), &answer);
-        read_answer(&answer?)
+        let start = self.client.eval(START_PACED_ATTEMPT_LUA, vec![key], args);
+        let answer: Vec<i64> = self.answer("EVAL", key, start).await?;
+        read_answer(&answer)
             .ok_or_else(|| CacheError::Backend("the attempts in a row cannot be read".to_string()))
     }
 
@@ -1159,13 +1264,9 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             i64::try_from(bound.recorded_per_window).unwrap_or(i64::MAX),
             i64::try_from(seconds).unwrap_or(i64::MAX),
         ];
-        let started = Instant::now();
-        let answer: Result<Vec<i64>, fred::error::Error> = self
-            .client
-            .eval(COUNT_FAILED_SIGN_IN_LUA, vec![key], args)
-            .await;
-        record_redis_op("EVAL", started.elapsed(), &answer);
-        failed_sign_ins::read_answer(&answer?)
+        let count = self.client.eval(COUNT_FAILED_SIGN_IN_LUA, vec![key], args);
+        let answer: Vec<i64> = self.answer("EVAL", key, count).await?;
+        failed_sign_ins::read_answer(&answer)
             .ok_or_else(|| CacheError::Backend("the failed sign-ins cannot be read".to_string()))
     }
 }
@@ -1175,53 +1276,37 @@ impl DistributedLock for ValkeyCacheBackend {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>, CacheError> {
         let token = Uuid::new_v4().to_string();
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let started = Instant::now();
-        let acquired: Result<Option<String>, fred::error::Error> = self
-            .client
-            .set(
-                key,
-                token.as_str(),
-                Some(Expiration::PX(px)),
-                Some(SetOptions::NX),
-                false,
-            )
-            .await;
-        record_redis_op("SET", started.elapsed(), &acquired);
-        Ok(acquired?.map(|_| LockLease {
+        let set = self.client.set(
+            key,
+            token.as_str(),
+            Some(Expiration::PX(px)),
+            Some(SetOptions::NX),
+            false,
+        );
+        let acquired: Result<Option<String>, CacheError> = self.answer("SET", key, set).await;
+        // One taken without the answer having come would hold everybody up until it runs out.
+        let acquired = self.or_delete_later(key, Some(&token), acquired)?;
+        Ok(acquired.map(|_| LockLease {
             key: key.to_string(),
             token,
         }))
     }
 
     async fn release(&self, lease: &LockLease) -> Result<bool, CacheError> {
-        let started = Instant::now();
-        let deleted: Result<i64, fred::error::Error> = self
-            .client
-            .eval(
-                RELEASE_LOCK_LUA,
-                vec![lease.key.as_str()],
-                vec![lease.token.as_str()],
-            )
-            .await;
-        record_redis_op("EVAL", started.elapsed(), &deleted);
-        Ok(deleted? == 1)
+        self.delete_if_value(&lease.key, &lease.token).await
     }
 
     async fn extend(&self, lease: &LockLease, ttl: Duration) -> Result<bool, CacheError> {
         let px = i64::try_from(ttl.as_millis().max(1))
             .unwrap_or(i64::MAX)
             .to_string();
-        let started = Instant::now();
-        let extended: Result<i64, fred::error::Error> = self
-            .client
-            .eval(
-                EXTEND_LOCK_LUA,
-                vec![lease.key.as_str()],
-                vec![lease.token.as_str(), px.as_str()],
-            )
-            .await;
-        record_redis_op("EVAL", started.elapsed(), &extended);
-        Ok(extended? == 1)
+        let extend = self.client.eval(
+            EXTEND_LOCK_LUA,
+            vec![lease.key.as_str()],
+            vec![lease.token.as_str(), px.as_str()],
+        );
+        let extended: i64 = self.answer("EVAL", &lease.key, extend).await?;
+        Ok(extended == 1)
     }
 
     fn supports_extend(&self) -> bool {
@@ -1232,8 +1317,7 @@ impl DistributedLock for ValkeyCacheBackend {
 #[async_trait]
 impl PubSubBackend for ValkeyCacheBackend {
     async fn publish(&self, channel: &str, payload: String) -> Result<(), CacheError> {
-        let _: i64 = self.client.publish(channel, payload).await?;
-        Ok(())
+        self.publish_counted(channel, payload).await.map(|_| ())
     }
 
     async fn publish_counted(
@@ -1241,6 +1325,7 @@ impl PubSubBackend for ValkeyCacheBackend {
         channel: &str,
         payload: String,
     ) -> Result<Option<u64>, CacheError> {
+        self.may_ask(channel)?;
         // The clients subscribed to the channel that it reached.
         let reached: i64 = self.client.publish(channel, payload).await?;
         Ok(Some(u64::try_from(reached).unwrap_or(0)))

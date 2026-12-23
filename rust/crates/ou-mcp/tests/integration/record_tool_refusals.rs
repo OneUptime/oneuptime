@@ -16,7 +16,8 @@ use ou_base_api::{
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
-    PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    find_table, parent_access_rule, parent_list_rule, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_mcp::telemetry_tools::suggestion_for_status;
 use ou_mcp::*;
@@ -34,6 +35,8 @@ const UNPAID_PROJECT: &str = "b2222222-2222-4222-8222-222222222222";
 const ADMIN_KEY: &str = "c3333333-3333-4333-8333-333333333333";
 /// May read the project's incidents, and nothing else.
 const READER_KEY: &str = "d4444444-4444-4444-8444-444444444444";
+/// May read what the project holds, and change nothing.
+const VIEWER_KEY: &str = "f6666666-6666-4666-8666-666666666666";
 /// May do anything in a project whose subscription is unpaid.
 const UNPAID_KEY: &str = "e5555555-5555-4555-8555-555555555555";
 
@@ -67,6 +70,7 @@ async fn mcp(pool: &PgPool) -> Result<Router, Box<dyn std::error::Error>> {
     for (key, project, permission) in [
         (ADMIN_KEY, PROJECT, "ProjectAdmin"),
         (READER_KEY, PROJECT, "ReadProjectIncident"),
+        (VIEWER_KEY, PROJECT, "Viewer"),
         (UNPAID_KEY, UNPAID_PROJECT, "ProjectAdmin"),
     ] {
         resolver.add_project_api_key(
@@ -448,5 +452,113 @@ async fn pg_api_key_plan_cutoff_and_whoami_reject_invalid_blocked_and_free_keys(
         )
         .await?;
     assert_eq!(invalid_events.status(), StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+/// A tool reads a record without the columns its caller may not read, where the whole read was
+/// refused for the first of them (`readableColumnsOnly`, #12183): a key that only views the project
+/// has its monitors, without the part of an address only those who run them read.
+#[tokio::test]
+async fn a_key_that_only_views_the_project_reads_its_monitors() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let app = mcp(&pool).await?;
+    let [status, monitor] = [Uuid::new_v4(), Uuid::new_v4()];
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (_id, version, "projectId", name, slug, color, priority)
+           VALUES ($1, 1, $2::uuid, 'Operational', 'operational', '#00cc66', 1)"#,
+    )
+    .bind(status)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (_id, version, "projectId", name, slug, "monitorType",
+               "currentMonitorStatusId", "incomingEmailCustomLocalPart")
+           VALUES ($1, 1, $2::uuid, 'Checkout', 'checkout', 'Incoming Email', $3, 'checkout-mail')"#,
+    )
+    .bind(monitor)
+    .bind(PROJECT)
+    .bind(status)
+    .execute(&pool)
+    .await?;
+
+    for (tool, arguments) in [
+        ("list_monitors", json!({})),
+        ("get_monitor", json!({ "id": monitor })),
+    ] {
+        for (key, address) in [(ADMIN_KEY, Some("checkout-mail")), (VIEWER_KEY, None)] {
+            let (failed, answer) = call(&app, key, tool, arguments.clone()).await?;
+            assert!(!failed, "{tool}: {answer}");
+            let read = match &answer["data"] {
+                Value::Array(monitors) => &monitors[0],
+                one => one,
+            };
+            assert_eq!(read["name"], json!("Checkout"), "{tool}: {answer}");
+            assert_eq!(
+                read.get("incomingEmailCustomLocalPart"),
+                address.map(|address| json!(address)).as_ref(),
+                "{tool}: {answer}"
+            );
+        }
+    }
+
+    // Asked for nothing but what it may not read, the record is its ID, not all of the record.
+    let arguments = json!({ "id": monitor, "select": { "incomingEmailCustomLocalPart": true } });
+    let (failed, answer) = call(&app, VIEWER_KEY, "get_monitor", arguments).await?;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["data"], json!({ "_id": monitor }), "{answer}");
+    Ok(())
+}
+
+/// The permission to read the records those of `table` are read through, as a note is through its
+/// incident. `None` for a table read by itself.
+fn read_of_its_parent(table: &str) -> Option<&'static str> {
+    let table = find_table(table)?;
+    let parent = parent_access_rule(table)
+        .map(|rule| rule.parent_table)
+        .or_else(|| parent_list_rule(table).map(|rule| rule.parent_table))?;
+    let reads = find_table(&parent)?.read_permissions();
+    let mut own = reads.iter().filter(|name| name.starts_with("Read"));
+    own.next().copied()
+}
+
+/// Whoever reads a table has an answer from the tool that lists it, whichever of its columns their
+/// role reads.
+#[tokio::test]
+async fn a_list_tool_answers_every_role_that_reads_its_table() -> TestResult {
+    let service = PgService::new(
+        Arc::new(ou_db_pg::InMemoryPgExecutor::new()),
+        PgServiceConfig::default(),
+    );
+    let backend = PgMcpBackend::new(Arc::new(service));
+    let catalog = McpCatalog::build_from_schema_ir();
+    let mut refused = Vec::new();
+    let mut asked = 0;
+    for tool in catalog.list_tools(Some(&["all"]), WritePolicy::default()) {
+        if tool.operation != McpOperation::List || tool.is_analytics {
+            continue;
+        }
+        let Some(table) = tool.table_name.as_deref() else {
+            continue;
+        };
+        let parent = read_of_its_parent(table);
+        for role in &tool.required_permissions {
+            let held = [Some(role.as_str()), parent].into_iter().flatten();
+            let caller = ToolExecutionContext {
+                project_id: Some(PROJECT.to_owned()),
+                permissions: held.map(UserPermission::allow).collect(),
+                ..ToolExecutionContext::default()
+            };
+            asked += 1;
+            if let Err(refusal) = backend
+                .execute_tool(&catalog, tool, &serde_json::Map::new(), &caller)
+                .await
+            {
+                refused.push(format!("{} as {role}: {refusal}", tool.name));
+            }
+        }
+    }
+    assert!(asked > 300, "{asked} reads asked");
+    assert!(refused.is_empty(), "{refused:#?}");
     Ok(())
 }

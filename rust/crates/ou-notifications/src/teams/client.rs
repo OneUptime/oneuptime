@@ -1,4 +1,5 @@
 use super::*;
+use ou_runtime::job_places::WaitsOutside;
 
 /// Maximum cached Entra ID OAuth tokens kept per [`MicrosoftTeamsClient`] instance.
 const MAX_TOKEN_CACHE_ENTRIES: usize = 2_048;
@@ -383,6 +384,7 @@ impl MicrosoftTeamsClient {
                     ("scope", scope),
                 ])
                 .send()
+                .outside()
                 .await
             {
                 Ok(resp) => {
@@ -549,6 +551,7 @@ impl MicrosoftTeamsClient {
             .get(&url)
             .bearer_auth(bot_token)
             .send()
+            .outside()
             .await
             .map_err(|error| TeamsError::Transport(error.without_url().to_string()))?;
         let status = response.status();
@@ -600,6 +603,7 @@ impl MicrosoftTeamsClient {
             .delete(&url)
             .bearer_auth(bot_token)
             .send()
+            .outside()
             .await
             .map_err(|error| TeamsError::Transport(error.without_url().to_string()))?;
         let status = response.status();
@@ -679,6 +683,7 @@ impl MicrosoftTeamsClient {
             .bearer_auth(bot_token)
             .json(&payload)
             .send()
+            .outside()
             .await
             .map_err(|err| TeamsError::Transport(err.to_string()))?;
         let status = response.status();
@@ -760,6 +765,7 @@ impl MicrosoftTeamsClient {
                 .bearer_auth(bot_token)
                 .json(activity)
                 .send()
+                .outside()
                 .await
             {
                 Ok(resp) => {
@@ -975,6 +981,7 @@ impl MicrosoftTeamsClient {
             .bearer_auth(bot_token)
             .json(&body)
             .send()
+            .outside()
             .await
             .map_err(|e| TeamsError::Transport(e.to_string()))?;
         let status = resp.status();
@@ -1039,6 +1046,7 @@ impl MicrosoftTeamsClient {
             .bearer_auth(bot_token)
             .json(&activity)
             .send()
+            .outside()
             .await
             .map_err(|err| TeamsError::Transport(err.to_string()))?;
         let status = response.status();
@@ -1115,6 +1123,7 @@ impl MicrosoftTeamsClient {
             .bearer_auth(graph_token)
             .json(&body)
             .send()
+            .outside()
             .await
             .map_err(|e| TeamsError::Transport(e.to_string()))?;
         let status = resp.status();
@@ -1159,6 +1168,7 @@ impl MicrosoftTeamsClient {
             .get(&url)
             .bearer_auth(graph_token)
             .send()
+            .outside()
             .await
             .map_err(|e| TeamsError::Transport(e.to_string()))?;
         let status = resp.status();
@@ -1304,6 +1314,7 @@ impl MicrosoftTeamsClient {
             .get(url)
             .bearer_auth(graph_token)
             .send()
+            .outside()
             .await
             .map_err(|error| TeamsError::Transport(error.to_string()))?;
         let status = response.status();
@@ -1396,6 +1407,7 @@ impl MicrosoftTeamsClient {
             .bearer_auth(graph_token)
             .json(&json!({}))
             .send()
+            .outside()
             .await
             .map_err(|e| TeamsError::Transport(e.to_string()))?;
         let status = resp.status();
@@ -1423,7 +1435,14 @@ impl MicrosoftTeamsClient {
         let card = build_incoming_webhook_message_card(title, markdown);
         let mut attempt = 0usize;
         let resp = loop {
-            match self.client.post(webhook_url).json(&card).send().await {
+            match self
+                .client
+                .post(webhook_url)
+                .json(&card)
+                .send()
+                .outside()
+                .await
+            {
                 Ok(resp) => {
                     let status = resp.status();
                     if !status.is_success()

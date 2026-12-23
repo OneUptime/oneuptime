@@ -34,6 +34,7 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{attach_permission_hash_headers, AuthResolver, PgAuthResolver};
 use ou_cache::CacheBackend;
 use ou_config::{AppConfig, EnvSource, FeatureSet};
+use ou_db_ch::ClickHouseClient;
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{McpApiClient, McpApiResponse, PgMcpAuditStore};
@@ -53,7 +54,7 @@ use tower::ServiceExt;
 
 use crate::assets::VendorAssets;
 use crate::boot::BootStep;
-use crate::database::AppDatabase;
+use crate::database::{AppDatabase, MetricsBehind};
 use crate::datastores::Datastores;
 use crate::edition::Edition;
 use crate::enterprise::EnterpriseContext;
@@ -166,6 +167,37 @@ struct BackgroundHandles {
     /// The raised log levels' refresh, every 10 seconds: stopped as the server
     /// stops, since it has nothing to finish.
     log_level_refresh: Option<JoinHandle<()>>,
+    /// What is written to ClickHouse behind the requests and checks that made it.
+    written_behind: Option<WrittenBehind>,
+}
+
+/// What this process writes to ClickHouse behind whoever made it, and finishes before it stops.
+#[derive(Debug, Clone)]
+struct WrittenBehind {
+    /// The rows of monitors' logs and metrics.
+    clickhouse: ClickHouseClient,
+    /// The metrics of incidents, alerts and scheduled maintenance.
+    metrics: Option<MetricsBehind>,
+}
+
+impl WrittenBehind {
+    /// Writes what is left within `budget`, and says what ClickHouse did not take.
+    async fn finish(&self, budget: Duration) {
+        let finished = tokio::time::timeout(budget, async {
+            // What a last incident changed is still being written when the last check is judged.
+            if let Some(metrics) = &self.metrics {
+                metrics.finish().await;
+            }
+            self.clickhouse.finish_behind().await;
+        });
+        if finished.await.is_err() {
+            tracing::warn!(
+                bytes = self.clickhouse.bytes_behind(),
+                records = self.metrics.as_ref().map_or(0, MetricsBehind::waiting),
+                "graceful shutdown: ClickHouse did not take the last monitor logs and metrics within budget, and they are lost"
+            );
+        }
+    }
 }
 
 impl Drop for BackgroundHandles {
@@ -191,6 +223,8 @@ pub struct Started {
     auth: OnceCell<Arc<PgAuthResolver>>,
     /// The `/realtime` socket's routes, hearing the bus; `None` without one.
     realtime: OnceCell<Option<Router>>,
+    /// What every role shares ([`SharedWiring`]), made before the background jobs start.
+    shared: OnceCell<Arc<SharedWiring>>,
     /// The background jobs, running; `None` for a role without them, or
     /// without a Valkey.
     workers: OnceCell<Option<Arc<WorkerRuntime>>>,
@@ -269,10 +303,6 @@ impl Composition {
                 }
             })
             .await;
-        // A new incident's or alert's automatic investigation asks the project's AI service
-        // whether today's AI budget still lets one be queued (`InvestigationQueue.enqueue`).
-        self.database
-            .set_project_llm(build_ai_service_for_composition(self, &signing_key));
         // A playbook step's approval buttons are signed under the installation's key.
         self.database
             .set_approval_signing_key(signing_key.active_key());
@@ -329,7 +359,12 @@ impl Composition {
                 let refresh = tokio::spawn(
                     Arc::clone(&controller).refresh_every(Some(self.datastores.cache_backend())),
                 );
-                self.started.background.lock().await.log_level_refresh = Some(refresh);
+                let mut background = self.started.background.lock().await;
+                background.log_level_refresh = Some(refresh);
+                background.written_behind = Some(WrittenBehind {
+                    clickhouse: self.datastores.clickhouse.clone(),
+                    metrics: self.database.metrics_behind(),
+                });
                 controller
             })
             .await;
@@ -391,12 +426,25 @@ impl Composition {
                 ingest::IncomingRequestStores::for_datastores(&self.datastores)
             })
             .await;
+        // What the models' hooks, the jobs and OneUptime AI reach: the same in every role, and in
+        // place before a job runs.
+        let shared = self
+            .started
+            .shared
+            .get_or_init(|| async {
+                Arc::new(SharedWiring::build(WiringParts::of_composition(
+                    self,
+                    &signing_key,
+                    auth,
+                )))
+            })
+            .await;
         let background_jobs = self
             .started
             .workers
             .get_or_try_init(|| async {
                 if self.config.enabled_features.contains(&FeatureSet::Workers) {
-                    let jobs = workers::start_with_auth(self, auth.clone()).await?;
+                    let jobs = workers::start_with(self, auth, &signing_key, shared).await?;
                     self.started.background.lock().await.worker_driver = Some(jobs.driver);
                     Ok::<_, String>(Some(jobs.runtime))
                 } else {
@@ -496,7 +544,7 @@ impl Composition {
                 }
             })
             .await?;
-        Ok(mount(&context))
+        Ok(mount_with(&context, Some(Arc::clone(shared))))
     }
 
     /// The raised log levels of this process ([`log_level_controller`]).
@@ -813,22 +861,14 @@ impl Routes {
 /// Trims trailing slashes from incoming request URIs before Axum route matching
 /// so SDKs and webhooks that send a trailing slash (e.g. Sentry SDKs posting to
 /// `/sentry/api/{id}/envelope/` or Datadog `/datadog/intake/`, `#14435`) match
-/// Express-style routes. Leaves `/` and `/docs/...` / `/reference/...` untouched
-/// so documentation canonical 301 trailing-slash redirects keep working.
+/// Express-style routes, by the rule the requests of the whole server go by
+/// (`http::without_trailing_slashes`).
 pub fn normalize_trailing_slash(request: &mut Request) {
     let path = request.uri().path();
-    if path.len() <= 1 || !path.ends_with('/') {
+    let new_path = http::without_trailing_slashes(path);
+    if new_path == path {
         return;
     }
-    if path == "/docs/"
-        || path.starts_with("/docs/")
-        || path == "/reference/"
-        || path.starts_with("/reference/")
-    {
-        return;
-    }
-    let trimmed = path.trim_end_matches('/');
-    let new_path = if trimmed.is_empty() { "/" } else { trimmed };
     let new_paq = match request.uri().query() {
         Some(q) => format!("{new_path}?{q}"),
         None => new_path.to_string(),
@@ -866,7 +906,7 @@ async fn drain_handles(
     budget: Duration,
 ) -> BackgroundDrainReport {
     let mut report = BackgroundDrainReport::default();
-    let (worker_driver, otlp_shutdown, otlp_tasks) = {
+    let (worker_driver, otlp_shutdown, otlp_tasks, written_behind) = {
         let mut bg = background.lock().await;
         if let Some(refresh) = bg.log_level_refresh.take() {
             refresh.abort();
@@ -875,6 +915,7 @@ async fn drain_handles(
             bg.worker_driver.take(),
             bg.otlp_shutdown.take(),
             std::mem::take(&mut bg.otlp_tasks),
+            bg.written_behind.take(),
         )
     };
     let shutdown_budget = GracefulShutdownBudget::start(budget);
@@ -994,6 +1035,12 @@ async fn drain_handles(
         .is_err()
     {
         tracing::warn!("graceful shutdown: the SMPP sessions did not unbind within budget");
+    }
+
+    // The monitors' last logs and metrics (`MonitorLogUtil`, `MonitorMetricBuffer`), and the
+    // incidents'. Last, since with ClickHouse away this takes all the time that is left.
+    if let Some(behind) = written_behind {
+        behind.finish(shutdown_budget.remaining()).await;
     }
 
     report
@@ -1133,12 +1180,8 @@ pub struct Builder {
     report: FeatureMounts,
     /// The app's router once every router is mounted, for what calls the app's own routes.
     app: AppRouterApiClient,
-    /// The Code product's state, once the API's routers made it: the MCP server's
-    /// `start_code_task` asks AI in a repository through it, as Code's routes do.
-    code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
-    /// AI Results' readers, once the incidents domain made them: the MCP server's
-    /// `get_ai_outcomes` reads through them, as the AI Results page's routes do.
-    ai_outcomes: Option<Arc<dyn ou_mcp::McpAiOutcomes>>,
+    /// What every role shares ([`Builder::shared`]).
+    shared: Option<Arc<SharedWiring>>,
     /// The identity routes' state, once the Identity feature set made it: the Enterprise
     /// module's sign-ins (Sign in from Vercel) sign people in with it.
     identity: Option<Arc<ou_auth::router::IdentityAppState>>,
@@ -1229,6 +1272,23 @@ impl McpApiClient for AppRouterApiClient {
 }
 
 impl Builder {
+    /// What every role shares: what the composition made before its background jobs started, or,
+    /// for a [`Context`] its caller made itself, made as the first feature set asks for it.
+    fn shared(&mut self, context: &Context<'_>) -> Arc<SharedWiring> {
+        if let Some(shared) = &self.shared {
+            return Arc::clone(shared);
+        }
+        let shared = Arc::new(SharedWiring::build(WiringParts::of(context)));
+        self.share(Arc::clone(&shared));
+        shared
+    }
+
+    /// Serves what `shared` holds, and says in the report what it was made of.
+    fn share(&mut self, shared: Arc<SharedWiring>) {
+        self.wired(SHARED_WIRING, shared.report.clone());
+        self.shared = Some(shared);
+    }
+
     /// The identity routes' state, once the Identity feature set made it.
     pub fn identity_state(&self) -> Option<Arc<ou_auth::router::IdentityAppState>> {
         self.identity.clone()
@@ -1364,6 +1424,11 @@ pub fn log_level_controller(config: &AppConfig, env: &EnvSource) -> DynamicLogLe
 /// Mounts what Node mounts for every role, then each feature set the role
 /// enables, in Node's order, then the Enterprise module's routers.
 pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
+    mount_with(context, None)
+}
+
+/// [`mount`], with what the composition already made of what every role shares.
+fn mount_with(context: &Context<'_>, shared: Option<Arc<SharedWiring>>) -> (Router, FeatureMounts) {
     // Whether a resource's or a project's telemetry retention overrides count, asked each time a
     // row's retention is worked out (`applyRetentionOverrideEdition`): the server's features, by
     // its license, for the whole process.
@@ -1373,6 +1438,9 @@ pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
         context.database.licensing(),
     )));
     let mut builder = Builder::default();
+    if let Some(shared) = shared {
+        builder.share(shared);
+    }
     every_role(context, &mut builder);
     for (feature_set, mount) in FEATURE_SETS {
         if context.config.enabled_features.contains(feature_set) {
@@ -1496,19 +1564,19 @@ pub(super) fn queue_size_route(
 mod ai_and_analytics;
 mod core_and_notifications;
 mod runbook_and_jobs;
+mod shared_wiring;
 #[cfg(test)]
 #[path = "features_tests.rs"]
 mod tests;
 
 pub use ai_and_analytics::external_mcp_access;
 pub(crate) use ai_and_analytics::{
-    ai_clickhouse_query_client, code_hosts_block_private_addresses, github_app,
+    ai_clickhouse_query_client, code_hosts_block_private_addresses, github_app, read_only_ai_tools,
 };
 pub(crate) use core_and_notifications::project_send_checks;
 pub use core_and_notifications::{read_docs_nav, DOCS_NAV_FILE};
-pub(crate) use runbook_and_jobs::{
-    build_ai_service_for_composition, code_tasks_for_jobs, runbook_step_executor_on,
-};
+pub(crate) use runbook_and_jobs::runbook_step_executor;
+pub(crate) use shared_wiring::{SharedWiring, WiringParts};
 
 use ai_and_analytics::mcp;
 use core_and_notifications::{
@@ -1516,3 +1584,4 @@ use core_and_notifications::{
     notification, sms_or_call_auto_recharge, telemetry, workers, workflow, REALTIME_ROUTER,
 };
 use runbook_and_jobs::runbook;
+use shared_wiring::SHARED_WIRING;

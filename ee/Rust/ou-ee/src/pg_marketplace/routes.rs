@@ -14,9 +14,10 @@ use crate::cloud_marketplace_inbound::{
 use crate::cloud_marketplace_usage::{report_unreleased, CloudMarketplaceBilling};
 use crate::marketplace::{
     claim_key, constant_time_secret_eq, is_foreign_page_request, posted_token, refused_arrival,
-    CloudMarketplaceKind, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
-    PendingMarketplaceClaim, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT, NOT_FROM_ONEUPTIME,
-    NO_PURCHASE_WAITING, PLEASE_SIGN_IN, PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS,
+    removed_purchase_cookies, CloudMarketplaceKind, MarketplacePurchaseResolver,
+    MarketplaceTokenRefusal, PendingMarketplaceClaim, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT,
+    NOT_FROM_ONEUPTIME, NO_PURCHASE_WAITING, PLEASE_SIGN_IN, PROJECT_USAGE_READ_PERMISSIONS,
+    USAGE_NOT_YOURS,
 };
 use crate::marketplace_clients::{
     HttpMarketplacePurchaseResolver, OidcJwtVerifier, AZURE_MARKETPLACE_API_RESOURCE_ID,
@@ -32,10 +33,13 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
+use ou_auth::request_transport::{is_forwarded_https, is_installation_address};
+use ou_auth::HttpProtocol;
 use ou_billing::{SubscriptionPlan, SubscriptionPlans};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
+use ou_security::ClientIpResolver;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -54,8 +58,12 @@ pub struct PgCloudMarketplaceState {
     pub store: PgMarketplaceStore,
     /// Cloud billing mode toggle (`BILLING_ENABLED=true`).
     pub is_billing_enabled: bool,
-    /// Public origin for `SameOriginRequest` CSRF validation.
+    /// The address people reach OneUptime at (`HTTP_PROTOCOL` and `HOST`): the origin its own
+    /// pages post from.
     pub public_origin: String,
+    /// How many proxies in front of the server are its operator's (`TRUSTED_PROXY_HOPS`), whose
+    /// word on how a browser reached them is taken.
+    pub trusted_proxy_hops: usize,
     /// Whether Microsoft Sign-In is configured (for Azure landing redirect).
     pub microsoft_sign_in_configured: bool,
     /// Shared secret for `POST /marketplace/aws/events`.
@@ -115,10 +123,9 @@ impl PgCloudMarketplaceState {
         let host = env
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());
-        let protocol = env
-            .get_non_empty("HTTP_PROTOCOL")
-            .unwrap_or_else(|| "https".to_string());
-        let public_origin = format!("{}://{}", protocol.trim_end_matches("://"), host);
+        // The server warns of any other spelling as it starts, and takes it for http.
+        let protocol = env.parse_exact_choice("HTTP_PROTOCOL", &["http", "https"], &mut Vec::new());
+        let public_origin = format!("{protocol}://{host}");
         // Read under the Node.js server's names too, which installs set
         // (#14400): GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL and
         // GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE.
@@ -144,6 +151,7 @@ impl PgCloudMarketplaceState {
             store,
             is_billing_enabled: is_billing_enabled(env),
             public_origin,
+            trusted_proxy_hops: ClientIpResolver::from_env(env).trusted_proxy_hops,
             microsoft_sign_in_configured: env
                 .get_non_empty("MICROSOFT_SIGN_IN_CLIENT_ID")
                 .is_some(),
@@ -174,6 +182,21 @@ impl PgCloudMarketplaceState {
             stripe: stripe_client(env),
             semaphore: Arc::new(Semaphore::in_process()),
             cache: None,
+        }
+    }
+
+    /// How the buyer's browser reached OneUptime, which decides whether its cookies are kept to
+    /// HTTPS (`RequestTransport.isHttps`): over HTTPS when a proxy of the operator's says so, or
+    /// at an address OneUptime is served at over HTTPS.
+    fn protocol_of(&self, headers: &HeaderMap) -> HttpProtocol {
+        let is_https_address = self
+            .public_origin
+            .strip_prefix("https://")
+            .is_some_and(|host| is_installation_address(headers, None, host));
+        if is_https_address || is_forwarded_https(headers, None, self.trusted_proxy_hops) {
+            HttpProtocol::Https
+        } else {
+            HttpProtocol::Http
         }
     }
 
@@ -293,7 +316,7 @@ async fn pg_aws_register_post(
         .record_arrival(CloudMarketplaceKind::Aws, &purchase)
         .await
         .map_err(db_error)?;
-    Ok(arrival.into_redirect("/accounts/marketplace"))
+    Ok(arrival.into_redirect("/accounts/marketplace", state.protocol_of(&headers)))
 }
 
 /// An EventBridge event from the seller account, forwarded by its API destination with the
@@ -335,6 +358,7 @@ struct PgAzureLandingQuery {
 async fn pg_azure_landing_handler(
     State(state): State<Arc<PgCloudMarketplaceState>>,
     Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
     Query(q): Query<PgAzureLandingQuery>,
 ) -> Result<Response, Response> {
     if !state.is_billing_enabled {
@@ -364,7 +388,7 @@ async fn pg_azure_landing_handler(
     } else {
         "/accounts/marketplace"
     };
-    Ok(arrival.into_redirect(target))
+    Ok(arrival.into_redirect(target, state.protocol_of(&headers)))
 }
 
 async fn verify_azure_webhook_auth(state: &PgCloudMarketplaceState, headers: &HeaderMap) -> bool {
@@ -481,7 +505,7 @@ async fn pg_gcp_signup_post(
         .record_arrival(CloudMarketplaceKind::GoogleCloud, &purchase)
         .await
         .map_err(db_error)?;
-    Ok(arrival.into_redirect("/accounts/marketplace"))
+    Ok(arrival.into_redirect("/accounts/marketplace", state.protocol_of(&headers)))
 }
 
 async fn verify_gcp_events_auth(state: &PgCloudMarketplaceState, headers: &HeaderMap) -> bool {
@@ -884,7 +908,7 @@ async fn pg_purchase_complete_handler(
     let project_id = completed?;
     Ok((
         StatusCode::OK,
-        [(header::SET_COOKIE, clear_claim_cookie_header())],
+        removed_purchase_cookies(state.protocol_of(&headers)),
         Json(serde_json::json!({
             "projectId": project_id.to_string(),
             "redirectUrl": billing_page(project_id),
@@ -1042,7 +1066,7 @@ async fn pg_purchase_dismiss_handler(
     }
     Ok((
         StatusCode::OK,
-        [(header::SET_COOKIE, clear_claim_cookie_header())],
+        removed_purchase_cookies(state.protocol_of(&headers)),
         Json(serde_json::json!({})),
     )
         .into_response())

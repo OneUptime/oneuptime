@@ -9,6 +9,7 @@ mod identity;
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -19,15 +20,20 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_db_pg::{DbError, HookContext, ModelHooks, OnUpdate, UpdateBy};
+use ou_domain_core::account_emails::{
+    EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER, EMAIL_ADDRESS_CHANGED_BY_KEY,
+};
 use ou_ee::license::{
-    compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
-    LicenseInputs, LicenseProvider, LicenseTokenClaims, TrustedLicenseKeyRing,
-    LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
+    compute_ed25519_jwk_thumbprint, format_seat_limit_reached_message, issue_license_token,
+    InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, LicenseTokenClaims,
+    TrustedLicenseKeyRing, LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
 };
 use ou_ee::scim::{
     build_pg_scim_api_router, build_pg_scim_identity_router, PgScimApiState, PgScimStore,
     ScimConnectionConfig,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
@@ -49,6 +55,14 @@ fn scim_store(
 }
 
 fn make_license_provider(valid: bool) -> Result<Arc<LicenseProvider>, Box<dyn std::error::Error>> {
+    license_provider(valid, None)
+}
+
+/// A license, `valid` or run out, for as many people as `user_limit` says.
+fn license_provider(
+    valid: bool,
+    user_limit: Option<u64>,
+) -> Result<Arc<LicenseProvider>, Box<dyn std::error::Error>> {
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
         .map_err(|_| "pkcs8 failed")?;
     let kp = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8.as_ref()).map_err(|_| "kp failed")?;
@@ -75,7 +89,7 @@ fn make_license_provider(valid: bool) -> Result<Arc<LicenseProvider>, Box<dyn st
                 sub: "scim-lic".to_string(),
                 license_key: "scim-key".to_string(),
                 company_name: "ScimCo".to_string(),
-                user_limit: None,
+                user_limit,
                 is_evaluation: false,
                 features: vec!["*".to_string()],
                 exp: (now + ChronoDuration::days(30)).timestamp(),
@@ -1843,5 +1857,198 @@ async fn pg_scim_cloud_distinguishes_pending_invitations_from_accepted_members()
             .await?;
     assert_eq!(renamed_user.as_deref(), Some("Accepted Member"));
 
+    Ok(())
+}
+
+/// A project's SCIM connection: the headers its requests come with, and where its users are.
+async fn insert_connection(
+    pool: &PgPool,
+    project: Uuid,
+) -> Result<(Header, String), Box<dyn std::error::Error>> {
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "planName")
+           VALUES ($1, 1, 'Acme', $2, 'Enterprise')"#,
+    )
+    .bind(project)
+    .bind(format!("acme-{}", project.simple()))
+    .execute(pool)
+    .await?;
+    let connection = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM"
+           (_id, version, "projectId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
+           VALUES ($1, 1, $2, 'Okta', $3, true, true)"#,
+    )
+    .bind(connection)
+    .bind(project)
+    .bind(ScimConnectionConfig::hash_secret("acme-okta-token"))
+    .execute(pool)
+    .await?;
+    Ok((
+        ("authorization", "Bearer acme-okta-token"),
+        format!("/scim/v2/{connection}/Users"),
+    ))
+}
+
+/// What the identity provider asks of `store`'s server.
+fn identity_app(store: PgScimStore, license: Arc<LicenseProvider>) -> Router {
+    build_pg_scim_identity_router(Arc::new(PgScimApiState {
+        license,
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("pg-scim-signing-key")),
+        public_url: "https://oneuptime.test".to_string(),
+        store: Arc::new(store),
+    }))
+}
+
+/// SCIM makes no account past the seats of the license (#16864), counted as sign-up, invitations
+/// and single sign-on count them (`EnterpriseLicenseSeatUtil`): the people of this server, and
+/// those the other servers on the license reported. Whoever has an account has a seat already.
+#[tokio::test]
+async fn scim_makes_no_account_past_the_seats_its_server_shares() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (auth, users) = insert_connection(&pool, Uuid::new_v4()).await?;
+    // Five seats. Three went to the people of another server and one to this one's Ada, who has
+    // been reported, and one to Grace since.
+    let [ours, other] = [Uuid::new_v4(), Uuid::new_v4()];
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "instanceId" = $1, "enterpriseLicenseCurrentUserCount" = 4,
+               "enterpriseLicenseInstances" = $2
+           WHERE _id = $3"#,
+    )
+    .bind(ours)
+    .bind(json!([
+        { "instanceId": ours.to_string(), "userCount": 1 },
+        { "instanceId": other.to_string(), "userCount": 3 }
+    ]))
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(
+        r#"INSERT INTO "User" (_id, version, email, slug, "isEmailVerified")
+           VALUES (gen_random_uuid(), 1, 'ada@acme.test', 'ada', true),
+                  (gen_random_uuid(), 1, 'grace@acme.test', 'grace', true)"#,
+    )
+    .execute(&pool)
+    .await?;
+    let app = identity_app(scim_store(&pool, false)?, license_provider(true, Some(5))?);
+    let create = |name: &'static str| {
+        let body = json!({ "userName": name });
+        let (app, users) = (&app, &users);
+        async move { send(app, "POST", users, &[auth], Some(body)).await }
+    };
+    let refused = json!({
+        "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+        "status": "400",
+        "scimType": "invalidValue",
+        "detail": format_seat_limit_reached_message(5, 5),
+    });
+
+    assert_eq!(
+        create("alan@acme.test").await?,
+        (StatusCode::BAD_REQUEST, refused.clone())
+    );
+    let accounts: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM "User""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(accounts, 2);
+    let (status, ada) = create("ada@acme.test").await?;
+    assert_eq!(status, StatusCode::CREATED, "{ada}");
+
+    // Grace leaves, and her seat is Alan's at once: not only after the next daily report.
+    sqlx::query(r#"UPDATE "User" SET "deletedAt" = NOW() WHERE email = 'grace@acme.test'"#)
+        .execute(&pool)
+        .await?;
+    let (status, alan) = create("alan@acme.test").await?;
+    assert_eq!(status, StatusCode::CREATED, "{alan}");
+    assert_eq!(
+        create("edsger@acme.test").await?,
+        (StatusCode::BAD_REQUEST, refused)
+    );
+    Ok(())
+}
+
+/// Each write of an address: its table, and what the write says of who made it.
+type AddressChanges = Arc<Mutex<Vec<(String, Value)>>>;
+
+struct AddressChangeSpy(AddressChanges);
+
+#[async_trait]
+impl ModelHooks for AddressChangeSpy {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.data.contains_key("email") {
+            let said = json!([update_by.props.is_root, update_by.misc_data_props]);
+            self.0.lock().push((ctx.table.table_name.to_string(), said));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// An address SCIM changes is the organization's identity provider's change (#16871), for the
+/// email to the address the person had to say so: an account's, and a status page private user's.
+#[tokio::test]
+async fn an_address_scim_changes_is_the_identity_providers_change() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    let (auth, users) = insert_connection(&pool, project).await?;
+    let [page, page_connection] = [Uuid::new_v4(), Uuid::new_v4()];
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Acme Status', 'acme-status')"#,
+    )
+    .bind(page)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSCIM"
+           (_id, version, "projectId", "statusPageId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
+           VALUES ($1, 1, $2, $3, 'Okta', $4, true, true)"#,
+    )
+    .bind(page_connection)
+    .bind(project)
+    .bind(page)
+    .bind(ScimConnectionConfig::hash_secret("acme-okta-token"))
+    .execute(&pool)
+    .await?;
+
+    let changes = AddressChanges::default();
+    let mut hooks = scim_service::hooks(&pool, Arc::default())?;
+    for table in ["User", "StatusPagePrivateUser"] {
+        hooks.register_additional(table, Arc::new(AddressChangeSpy(Arc::clone(&changes))))?;
+    }
+    let service = scim_service::service_with(hooks, &pool, false)?;
+    let store = PgScimStore::new(pool.clone(), service, false);
+    let app = identity_app(store, make_license_provider(true)?);
+    let page_users = format!("/status-page-scim/v2/{page_connection}/Users");
+    for users in [&users, &page_users] {
+        let person = json!({ "userName": "old@acme.test" });
+        let (status, made) = send(&app, "POST", users, &[auth], Some(person)).await?;
+        assert_eq!(status, StatusCode::CREATED, "{users}: {made}");
+        let uri = format!("{users}/{}", made["id"].as_str().ok_or("an id")?);
+        // The first names it again, as SCIM does with every push: that changes nothing.
+        for name in ["old@acme.test", "new@acme.test"] {
+            let change = json!({
+                "Operations": [{ "op": "replace", "path": "userName", "value": name }]
+            });
+            let (status, body) = send(&app, "PATCH", &uri, &[auth], Some(change)).await?;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        }
+    }
+    let by_provider = json!([
+        true,
+        { EMAIL_ADDRESS_CHANGED_BY_KEY: EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER }
+    ]);
+    assert_eq!(
+        *changes.lock(),
+        [
+            ("User".to_string(), by_provider.clone()),
+            ("StatusPagePrivateUser".to_string(), by_provider)
+        ]
+    );
     Ok(())
 }

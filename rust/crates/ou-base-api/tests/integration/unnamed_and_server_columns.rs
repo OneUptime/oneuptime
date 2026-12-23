@@ -235,6 +235,8 @@ async fn a_read_that_names_no_column_reads_the_id_alone() -> TestResult {
 
 /// The sign-up page reads a reseller's name without a session; nothing else
 /// of the reseller, or of any other table, is read that way by naming nothing.
+/// Outside a project nothing is left out of what is asked for either: a column
+/// nobody may read is refused (Node's `withoutUnreadableColumns`).
 #[tokio::test]
 async fn somebody_not_signed_in_reads_only_what_they_name() -> TestResult {
     let exec = Arc::new(InMemoryPgExecutor::new());
@@ -242,7 +244,7 @@ async fn somebody_not_signed_in_reads_only_what_they_name() -> TestResult {
         exec.seed_row(table.table_name, record_of(table));
     }
     let (app, _) = server(&exec, Vec::new()).await?;
-    let mut reseller = None;
+    let mut reseller = Vec::new();
     for table in pg_tables() {
         let Some(path) = crud_path(table) else {
             continue;
@@ -257,11 +259,20 @@ async fn somebody_not_signed_in_reads_only_what_they_name() -> TestResult {
             let (status, answer) = send(&app, method, &uri, None, body.clone()).await?;
             assert_holds_only_ids(&answer, &format!("{uri} {body:?}"));
             if table.table_name == "Reseller" {
-                reseller = Some(status);
+                let names_one = body.is_some_and(|body| body.get("readableColumnsOnly").is_some());
+                reseller.push((names_one, status));
             }
         }
     }
-    assert_eq!(reseller, Some(StatusCode::OK));
+    let expected = [false, false, false, false, false, false, true].map(|names_one| {
+        let status = if names_one {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::OK
+        };
+        (names_one, status)
+    });
+    assert_eq!(reseller, expected);
     Ok(())
 }
 

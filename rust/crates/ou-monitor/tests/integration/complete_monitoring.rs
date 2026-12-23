@@ -12,7 +12,7 @@
 //! 4. `TelemetryMonitorEvaluator` live ClickHouse queries (`Logs`, `Traces`, `Exceptions`,
 //!    `Profiles`, `Security Events`, `AI / LLM`, `Metrics`, `Kubernetes`, `Host`) +
 //!    `TelemetryMonitorEvaluation` worker job execution on `QueueName::TelemetryMonitorEvaluation`.
-//! 5. Background evaluation lock lease renewal (`EvaluationLockGuard` + `ValkeyLockRenewer`)
+//! 5. Background evaluation lock lease renewal (`EvaluationLockGuard` + `DistributedLockRenewer`)
 //!    and lost-lock detection on live Valkey.
 //! 6. `IncomingRequestIncidentGrouping` full lifecycle: per-key incident creation,
 //!    deduplication, partial recovery, and final recovery back to default status.
@@ -21,9 +21,12 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::prelude::KeysInterface;
 use ou_base_api::InMemoryAuthResolver;
-use ou_cache::{DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{
+    CacheError, DistributedLock, LocalCacheBackend, LockLease, LockWhileAwayToo, ValkeyCacheBackend,
+};
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse;
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
@@ -39,7 +42,7 @@ use ou_monitor::grouping::compute_series_fingerprint;
 use ou_monitor::incoming_email_sweep::IncomingEmailOnlineStatusExecutor;
 use ou_monitor::incoming_request::INCOMING_REQUEST;
 use ou_monitor::lock_renewal::{
-    EvaluationLockGuard, ValkeyLockRenewer, MONITOR_EVALUATION_LOCK_LOST_MESSAGE,
+    DistributedLockRenewer, EvaluationLockGuard, MONITOR_EVALUATION_LOCK_LOST_MESSAGE,
 };
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, MONITOR_LOG_TABLE};
@@ -1781,7 +1784,7 @@ async fn background_lock_lease_renewal_and_loss_detection_on_live_valkey() -> Te
         .acquire(&key, Duration::from_millis(1500))
         .await?
         .ok_or("acquire initial lease")?;
-    let renewer = Arc::new(ValkeyLockRenewer::new(client.clone()));
+    let renewer = Arc::new(DistributedLockRenewer::new(Arc::clone(&lock)));
     let guard = EvaluationLockGuard::start(
         Arc::clone(&lock),
         lease,
@@ -1818,6 +1821,108 @@ async fn background_lock_lease_renewal_and_loss_detection_on_live_valkey() -> Te
     guard.release().await;
     let _: i64 = client.del(&key).await?;
     assert_eq!(EVALUATION_LOCK_TTL, Duration::from_millis(5000));
+    Ok(())
+}
+
+/// A Valkey that is away, as the server's cache says so.
+#[derive(Debug)]
+struct ValkeyIsAway;
+
+#[async_trait]
+impl DistributedLock for ValkeyIsAway {
+    async fn acquire(&self, _key: &str, _ttl: Duration) -> Result<Option<LockLease>, CacheError> {
+        Err(CacheError::Away("not connected".to_string()))
+    }
+
+    async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
+        Err(CacheError::Away("not connected".to_string()))
+    }
+}
+
+/// The lock that keeps two results of a monitor apart is held in this process then (#17209).
+#[tokio::test]
+async fn a_result_is_judged_and_its_incident_opened_while_valkey_is_away() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let lock = LockWhileAwayToo::new(
+        Arc::new(ValkeyIsAway),
+        Arc::new(LocalCacheBackend::new(100)),
+    );
+    let (evaluator, store) = build_evaluator_and_store(&pool, Arc::new(lock))?;
+    let says_down = json!([{
+        "checkOn": "Request Body",
+        "filterType": "Contains",
+        "value": "down",
+    }]);
+    let steps = single_criteria_steps("step-away", "criteria-away", &seeded, says_down, None);
+    let monitor_id =
+        seed_monitor(&pool, &store, &seeded, INCOMING_REQUEST, steps, None, false).await?;
+    let now = Utc::now();
+
+    let judged = evaluator
+        .evaluate_incoming_request(
+            &json!({
+                "monitorId": monitor_id,
+                "incomingRequestReceivedAt": now.to_rfc3339(),
+                "requestBody": { "state": "down" },
+            }),
+            None,
+            now,
+        )
+        .await?;
+    assert_eq!(judged.incidents_opened.len(), 1);
+    assert_eq!(
+        judged.status_changed_to,
+        Some(seeded.offline_status_id.to_string())
+    );
+    assert_eq!(
+        current_status(&store, monitor_id).await?,
+        seeded.offline_status_id.to_string()
+    );
+    Ok(())
+}
+
+/// #17211: each result waited for its log row and its metrics to be written, with its monitor
+/// held, for as long as ClickHouse hung.
+#[tokio::test]
+async fn a_result_is_judged_and_its_incident_opened_while_clickhouse_hangs() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    // Takes connections, and never says a word.
+    let hangs = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", hangs.local_addr()?);
+    let clickhouse = ClickHouseClient::new(ClickHouseConfig::new(url))?.writing_behind();
+    let seeded = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let evaluator = evaluator.with_clickhouse(clickhouse.clone());
+    let says_down = json!([{
+        "checkOn": "Request Body",
+        "filterType": "Contains",
+        "value": "down",
+    }]);
+    let steps = single_criteria_steps("step-hangs", "criteria-hangs", &seeded, says_down, None);
+    let monitor_id =
+        seed_monitor(&pool, &store, &seeded, INCOMING_REQUEST, steps, None, false).await?;
+    let now = Utc::now();
+    let request = json!({
+        "monitorId": monitor_id,
+        "incomingRequestReceivedAt": now.to_rfc3339(),
+        "requestBody": { "state": "down" },
+    });
+
+    let judged = evaluator.evaluate_incoming_request(&request, None, now);
+    let judged = tokio::time::timeout(Duration::from_secs(10), judged).await??;
+    assert_eq!(judged.incidents_opened.len(), 1);
+    assert_eq!(
+        current_status(&store, monitor_id).await?,
+        seeded.offline_status_id.to_string()
+    );
+    // Its log row waits for ClickHouse, and nobody for the row.
+    assert!(clickhouse.bytes_behind() > 0);
     Ok(())
 }
 

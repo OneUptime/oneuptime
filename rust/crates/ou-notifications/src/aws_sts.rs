@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use ou_http_kit::trusting_process_roots;
+use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
 use rand::RngCore;
 use reqwest::{redirect, Client};
@@ -780,7 +781,7 @@ impl AwsStsClient {
         for (name, value) in headers {
             req = req.header(name, value);
         }
-        let resp = req.send().await.map_err(|e| StsRequestError {
+        let resp = req.send().outside().await.map_err(|e| StsRequestError {
             kind: StsFailureKind::Unavailable,
             code: String::new(),
             raw_detail: format!("transport error: {e}"),
