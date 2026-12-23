@@ -4,7 +4,7 @@
 
 use async_trait::async_trait;
 use axum::extract::State as AxumState;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json as AxumJson, Router};
 use fred::prelude::KeysInterface;
@@ -24,6 +24,7 @@ use ou_workflow::{
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
@@ -374,10 +375,12 @@ impl WorkspaceAuthLoader for StaticWorkspaceAuth {
         Ok(match workspace_type {
             "Slack" => Some(WorkspaceAuthRecord {
                 auth_token: "xoxb-test-token".to_owned(),
+                workspace_project_id: None,
                 misc_data: None,
             }),
             "MicrosoftTeams" => Some(WorkspaceAuthRecord {
                 auth_token: "teams-test-token".to_owned(),
+                workspace_project_id: None,
                 misc_data: Some(json!({
                     "serviceUrl": self.base_url,
                     "teamId": "team-1",
@@ -385,6 +388,7 @@ impl WorkspaceAuthLoader for StaticWorkspaceAuth {
             }),
             "Mattermost" => Some(WorkspaceAuthRecord {
                 auth_token: "mm-test-token".to_owned(),
+                workspace_project_id: None,
                 misc_data: Some(json!({
                     "serverUrl": self.base_url,
                     "teamId": "mm-team-1",
@@ -422,6 +426,12 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
     type CapturedCalls = Arc<Mutex<Vec<(String, Value)>>>;
     let calls: CapturedCalls = Arc::new(Mutex::new(Vec::new()));
     let router = Router::new()
+        .route(
+            "/api/conversations.list",
+            post(|| async {
+                AxumJson(json!({ "ok": true, "channels": [{ "id": "C12345", "name": "ops" }] }))
+            }),
+        )
         .route(
             "/api/chat.postMessage",
             post(
@@ -528,7 +538,7 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
         .find(|(kind, _)| kind == "slack")
         .map(|(_, body)| body)
         .ok_or("Slack approval card must be delivered")?;
-    assert_eq!(slack_body["channel"], json!("ops"));
+    assert_eq!(slack_body["channel"], json!("C12345"));
     let slack_actions = slack_body["blocks"]
         .as_array()
         .and_then(|blocks| blocks.iter().find(|b| b["type"] == json!("actions")))
@@ -639,6 +649,56 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
     Ok(())
 }
 
+// A card is posted once: the server may have taken it before it said it could not. What the run's
+// log is told of it names neither the server nor the bot's token.
+#[tokio::test]
+async fn a_card_mattermost_did_not_take_is_not_posted_again(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let posts = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route(
+            "/api/v4/posts",
+            post(|AxumState(posts): AxumState<Arc<AtomicUsize>>| async move {
+                posts.fetch_add(1, Ordering::SeqCst);
+                StatusCode::SERVICE_UNAVAILABLE
+            }),
+        )
+        .with_state(Arc::clone(&posts));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let answers = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+
+    let card = json!({ "kind": "mattermost", "channel": "mmchan12345678901234567890" });
+    let mut said = Vec::new();
+    for base_url in [answers, format!("http://{closed}")] {
+        let policy = SsrfPolicy {
+            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_owned())],
+            ..SsrfPolicy::default()
+        };
+        let live = LiveIntegrationBackend::new()
+            .with_workspace_auth_loader(Arc::new(StaticWorkspaceAuth { base_url }))
+            .with_token_signing_key("test-workflow-approval-signing-key")
+            .with_ssrf_policy(policy);
+        let args = card.as_object().cloned().unwrap_or_default();
+        let sent = live
+            .execute_integration("request-approval-notify", PROJECT, &args)
+            .await;
+        said.push(sent.map_err(|err| err.to_string()));
+    }
+    assert_eq!(
+        said,
+        [
+            Err("Mattermost API returned HTTP 503".to_owned()),
+            Err("Could not reach Mattermost (ECONNREFUSED).".to_owned()),
+        ]
+    );
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
 #[derive(Debug)]
 struct TeamsEmptyGraphTokenAuth {
     service_url: String,
@@ -666,6 +726,7 @@ impl WorkspaceAuthLoader for TeamsEmptyGraphTokenAuth {
         // plus regional serviceUrl stored under installedTeams.
         Ok(Some(WorkspaceAuthRecord {
             auth_token: String::new(),
+            workspace_project_id: None,
             misc_data: Some(json!({
                 "teamId": "team-abc",
                 "tenantId": "tenant-123",

@@ -1,5 +1,8 @@
 //! PromQL AST and recursive-descent parser.
 
+use super::label_matchers::SelectorTest;
+use super::metric_names::METRIC_NAME_LABEL;
+
 // ============================================================================
 // 1. PromQL AST & Recursive-Descent Parser
 // ============================================================================
@@ -58,8 +61,6 @@ pub(super) struct RichVectorSelector {
 pub const PROMQL_MAX_RANGE_STEPS: usize = 11_000;
 /// Maximum raw ClickHouse rows fetched per selector before refusing with an error.
 pub const PROMQL_MAX_FETCH_ROWS: usize = 1_000_000;
-/// Default metadata lookback window (1 hour) for `/labels` and `/label/{name}/values`.
-pub(super) const DEFAULT_METADATA_LOOKBACK_MS: i64 = 3_600_000;
 
 /// PromQL aggregation operator (`sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`,
 /// `group`, `topk`, `bottomk`, `quantile`, `count_values`).
@@ -687,7 +688,7 @@ impl<'a> PromParser<'a> {
         } else if ch == '{' {
             let matchers = self.parse_label_matchers()?;
             RichPromExpr::VectorSelector(RichVectorSelector {
-                selector: VectorSelector::named_by_matchers(matchers),
+                selector: VectorSelector::named_by_matchers(matchers).checked()?,
                 at: None,
             })
         } else {
@@ -746,12 +747,19 @@ impl<'a> PromParser<'a> {
         } else {
             Vec::new()
         };
+        if let Some(again) = matchers.iter().find(|m| m.name == METRIC_NAME_LABEL) {
+            return Err(format!(
+                "The metric name is written twice: \"{ident}\" and \"{}\". Keep one.",
+                again.value
+            ));
+        }
+        let selector = VectorSelector {
+            metric_name: Some(ident),
+            matchers,
+            offset_ms: 0,
+        };
         Ok(RichPromExpr::VectorSelector(RichVectorSelector {
-            selector: VectorSelector {
-                metric_name: Some(ident),
-                matchers,
-                offset_ms: 0,
-            },
+            selector: selector.checked()?,
             at: None,
         }))
     }
@@ -1130,13 +1138,26 @@ impl VectorSelector {
     pub(super) fn named_by_matchers(mut matchers: Vec<LabelMatcher>) -> Self {
         let metric_name = matchers
             .iter()
-            .position(|m| m.name == "__name__" && m.op == MatchOp::Eq)
+            .position(|m| m.name == METRIC_NAME_LABEL && m.op == MatchOp::Eq)
             .map(|pos| matchers.remove(pos).value);
         Self {
             metric_name,
             matchers,
             offset_ms: 0,
         }
+    }
+
+    /// The selector, refused as Prometheus refuses it when one of its patterns is not a regular
+    /// expression, or when it would select every series of every metric.
+    fn checked(self) -> Result<Self, String> {
+        if SelectorTest::of(&self)?.accepts_anything() {
+            return Err(
+                "A selector needs a metric name or a label matcher that does not match an empty \
+                 value, such as {job=\"api\"}."
+                    .to_string(),
+            );
+        }
+        Ok(self)
     }
 }
 

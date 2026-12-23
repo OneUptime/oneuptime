@@ -428,11 +428,9 @@ impl PgWorkflowStore {
     /// whether it can be run again and with what, and what it runs as. A column with no
     /// value is left to its default.
     fn new_log_row(log: &WorkflowLogRecord) -> Result<PgRow, WorkflowError> {
-        let values = match &log.trigger_values {
-            Value::Object(values) => values.clone(),
-            _ => Map::new(),
-        };
-        let kept = run_again_values(&values);
+        // Null for a test of one step, and for a run started with more than its row keeps
+        // (`kept_trigger_values`): neither can be run again.
+        let kept = log.trigger_values.as_object().and_then(run_again_values);
         let (run_as, role_name) = match &log.run_as {
             WorkflowRunAs::Default => ("Default", None),
             WorkflowRunAs::ProjectOwner => ("ProjectOwner", None),
@@ -685,6 +683,42 @@ impl WorkflowStore for PgWorkflowStore {
             .find_rows("WorkflowLog", query, &LOG_COLUMNS, None, 1)
             .await?;
         Ok(rows.first().map(log_record))
+    }
+
+    async fn take_waiting_run(
+        &self,
+        log_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<WorkflowLogRecord>, WorkflowError> {
+        let Ok(id) = Uuid::parse_str(log_id) else {
+            return Ok(None);
+        };
+        // The second of two that ask at once waits for the row, and then finds it taken.
+        let taken: Option<Option<sqlx::types::Json<Value>>> = sqlx::query_scalar(
+            "WITH waiting AS ( \
+                 SELECT \"_id\", \"resumeData\" FROM \"WorkflowLog\" \
+                 WHERE \"_id\" = $1 AND \"workflowStatus\" = $2 FOR UPDATE \
+             ) \
+             UPDATE \"WorkflowLog\" AS run SET \"workflowStatus\" = $3, \"resumeData\" = NULL, \
+             \"resumeAt\" = NULL, \"updatedAt\" = $4 \
+             FROM waiting WHERE run.\"_id\" = waiting.\"_id\" \
+             RETURNING waiting.\"resumeData\"",
+        )
+        .bind(id)
+        .bind(status_text(WorkflowStatus::Waiting))
+        .bind(status_text(WorkflowStatus::Running))
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(stored)?;
+        let Some(resume_data) = taken else {
+            return Ok(None);
+        };
+        let resume_data = resume_data
+            .map(|data| data.0)
+            .filter(|data| !data.is_null());
+        let run = self.get_log(log_id).await?;
+        Ok(run.map(|run| WorkflowLogRecord { resume_data, ..run }))
     }
 
     async fn list_logs_for_workflow(

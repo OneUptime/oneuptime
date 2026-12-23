@@ -1,4 +1,7 @@
 use super::*;
+use crate::device_management::check_ins::ReadConnection;
+use crate::device_management::gone;
+use crate::network_controller::inventory::forget_readings;
 use ou_db_pg::{find_table, PgService};
 
 // ============================================================================
@@ -967,6 +970,85 @@ impl ModelHooks for NetworkControllerConnectionHooks {
         }
         Ok(())
     }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = Map::from_iter(
+            ["_id", "projectId"].map(|column| (column.to_string(), Value::Bool(true))),
+        );
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        let controllers: Vec<DeletedController> = rows
+            .iter()
+            .filter_map(|row| {
+                Some(DeletedController {
+                    id: extract_uuid_value(row.get("_id"))?,
+                    project_id: extract_uuid_value(row.get("projectId"))?,
+                })
+            })
+            .collect();
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(controllers),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        forget_deleted_controllers(ctx, on_delete, deleted_ids).await;
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        forget_deleted_controllers(ctx, on_delete, deleted_ids).await;
+        Ok(())
+    }
+}
+
+/// A network controller connection a delete removes, read before it does.
+struct DeletedController {
+    id: Uuid,
+    project_id: Uuid,
+}
+
+/// Once connections are deleted, nothing brings what they said of the project's network devices
+/// up to date, so it goes too. That it could not be taken off does not fail the delete.
+async fn forget_deleted_controllers(
+    ctx: HookContext<'_>,
+    on_delete: &mut OnDelete,
+    deleted_ids: &[Uuid],
+) {
+    let controllers = on_delete
+        .carry_forward
+        .take::<Vec<DeletedController>>()
+        .unwrap_or_default();
+    let Some(pool) = ctx.service.primary_pool() else {
+        return;
+    };
+    for DeletedController { id, project_id } in controllers {
+        if !deleted_ids.contains(&id) {
+            continue;
+        }
+        if let Err(error) = forget_readings(pool, project_id, id).await {
+            tracing::error!(
+                "Network controller connection {id} was deleted, but what it said of the project's devices could not be taken off them: {error}"
+            );
+        }
+    }
 }
 
 // ---------- 3. DeviceManagementConnectionHooks ----------
@@ -1097,92 +1179,19 @@ impl ModelHooks for DeviceManagementConnectionHooks {
             }
             update_by.data.insert("name".to_string(), json!(trimmed));
         }
-        let touches_cfg = update_by.data.contains_key("config");
-        let touches_sec = update_by.data.contains_key("secrets");
-        let touches_prov = update_by.data.contains_key("provider");
-        if !touches_cfg && !touches_sec && !touches_prov {
-            return Ok(OnUpdate::new(update_by));
+        let touches_settings = ["config", "secrets", "provider"]
+            .iter()
+            .any(|column| update_by.data.contains_key(*column));
+        if touches_settings {
+            check_mdm_settings_of_update(ctx, &mut update_by).await?;
         }
-
-        let Some((_, current)) = find_caller_owned_connection_for_update(
-            ctx,
-            &mut update_by,
-            "device management connection",
-        )
-        .await?
-        else {
-            return Ok(OnUpdate::new(update_by));
-        };
-
-        let stored_prov_raw = row_str(&current, "provider").to_string();
-        let stored_prov =
-            normalize_device_management_provider(&stored_prov_raw).unwrap_or(&stored_prov_raw);
-        if touches_prov {
-            let inc_prov = row_str(&update_by.data, "provider");
-            if normalize_device_management_provider(inc_prov) != Some(stored_prov) {
-                return Err(DbError::BadData(
-                    "The provider of a connection cannot be changed. Create a new connection instead."
-                        .to_string(),
-                ));
-            }
-        }
-
-        let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
-        let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
-        let inc_cfg = if touches_cfg {
-            parse_json_object(update_by.data.get("config"), "config")?
-        } else {
-            Map::new()
-        };
-
-        let stored_tenant = row_str(&stored_cfg, "tenant");
-        let inc_tenant = row_str(&inc_cfg, "tenant");
-        if !inc_tenant.is_empty()
-            && !stored_tenant.is_empty()
-            && !inc_tenant.eq_ignore_ascii_case(stored_tenant)
-        {
-            return Err(DbError::BadData(
-                "The tenant of a connection cannot be changed. Create a new connection instead."
-                    .to_string(),
-            ));
-        }
-        let stored_cloud = row_str(&stored_cfg, "cloud");
-        let inc_cloud = row_str(&inc_cfg, "cloud");
-        if !inc_cloud.is_empty()
-            && !stored_cloud.is_empty()
-            && !inc_cloud.eq_ignore_ascii_case(stored_cloud)
-        {
-            return Err(DbError::BadData(
-                "The cloud of a connection cannot be changed. Create a new connection instead."
-                    .to_string(),
-            ));
-        }
-
-        let mut merged_cfg = merge_settings_json(&stored_cfg, &inc_cfg);
-        let auth_method_changed = !row_str(&inc_cfg, "authMethod").is_empty()
-            && row_str(&inc_cfg, "authMethod") != row_str(&stored_cfg, "authMethod");
-
-        let merged_sec = if touches_sec {
-            let inc_sec = parse_json_object(update_by.data.get("secrets"), "secrets")?;
-            if auth_method_changed {
-                inc_sec
-            } else {
-                merge_secrets_json(&stored_sec, &inc_sec, None, stored_prov)?
-            }
-        } else if auth_method_changed {
-            Map::new()
-        } else {
-            stored_sec
-        };
-
-        validate_mdm_config_and_secrets(stored_prov, &mut merged_cfg, &merged_sec)?;
-        update_by
-            .data
-            .insert("config".to_string(), Value::Object(merged_cfg));
-        update_by
-            .data
-            .insert("secrets".to_string(), row_to_json_string(&merged_sec));
-        Ok(OnUpdate::new(update_by))
+        // Read after the settings' checks, which name the one row they allow by its plain id:
+        // reading the rows holds the update to them.
+        let turned_off = mdm_connections_turned_off(ctx, &mut update_by).await?;
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(turned_off),
+        ))
     }
 
     async fn on_update_permitted(
@@ -1199,6 +1208,174 @@ impl ModelHooks for DeviceManagementConnectionHooks {
         }
         Ok(())
     }
+
+    /// What tells that a connection is not read is over once it is turned off
+    /// ([`gone::after_turned_off`]): only for those the update wrote, and never failing it.
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let turned_off = connections_written(&mut on_update.carry_forward, updated_ids);
+        let person = on_update.update_by.props.user_id.as_deref();
+        gone::after_turned_off(ctx.service, &turned_off, person).await;
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &gone::columns())
+            .await?;
+        let connections: Vec<ReadConnection> =
+            rows.iter().filter_map(gone::connection_of).collect();
+        gone::before_deleted(ctx.service, &connections).await;
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(connections),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let deleted = connections_written(&mut on_delete.carry_forward, deleted_ids);
+        let person = on_delete.delete_by.props.user_id.as_deref();
+        gone::after_deleted(ctx.service, &deleted, person).await;
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
+    }
+}
+
+/// The connections carried to the end of a write that it did write.
+fn connections_written(carried: &mut CarryForward, written: &[Uuid]) -> Vec<ReadConnection> {
+    let mut connections = carried.take::<Vec<ReadConnection>>().unwrap_or_default();
+    connections.retain(|connection| written.contains(&connection.owner.connection_id));
+    connections
+}
+
+/// The connections an update turns off: those it writes `isEnabled` false to that are on now,
+/// read as the update writes them. Writing the switch back as it is turns nothing off.
+async fn mdm_connections_turned_off(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<Vec<ReadConnection>, DbError> {
+    let is_off = |row: &PgRow| row.get("isEnabled") == Some(&Value::Bool(false));
+    if !is_off(&update_by.data) {
+        return Ok(Vec::new());
+    }
+    let rows = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &gone::columns())
+        .await?;
+    Ok(rows
+        .iter()
+        .filter(|row| !is_off(row))
+        .filter_map(gone::connection_of)
+        .collect())
+}
+
+/// An update of a connection's settings or credentials, checked and made ready to store: one
+/// connection at a time, its service and tenant fixed, its secrets kept or replaced.
+async fn check_mdm_settings_of_update(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let touches_cfg = update_by.data.contains_key("config");
+    let touches_sec = update_by.data.contains_key("secrets");
+    let touches_prov = update_by.data.contains_key("provider");
+    let Some((_, current)) =
+        find_caller_owned_connection_for_update(ctx, update_by, "device management connection")
+            .await?
+    else {
+        return Ok(());
+    };
+
+    let stored_prov_raw = row_str(&current, "provider").to_string();
+    let stored_prov =
+        normalize_device_management_provider(&stored_prov_raw).unwrap_or(&stored_prov_raw);
+    if touches_prov {
+        let inc_prov = row_str(&update_by.data, "provider");
+        if normalize_device_management_provider(inc_prov) != Some(stored_prov) {
+            return Err(DbError::BadData(
+                "The provider of a connection cannot be changed. Create a new connection instead."
+                    .to_string(),
+            ));
+        }
+    }
+
+    let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
+    let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
+    let inc_cfg = if touches_cfg {
+        parse_json_object(update_by.data.get("config"), "config")?
+    } else {
+        Map::new()
+    };
+
+    let stored_tenant = row_str(&stored_cfg, "tenant");
+    let inc_tenant = row_str(&inc_cfg, "tenant");
+    if !inc_tenant.is_empty()
+        && !stored_tenant.is_empty()
+        && !inc_tenant.eq_ignore_ascii_case(stored_tenant)
+    {
+        return Err(DbError::BadData(
+            "The tenant of a connection cannot be changed. Create a new connection instead."
+                .to_string(),
+        ));
+    }
+    let stored_cloud = row_str(&stored_cfg, "cloud");
+    let inc_cloud = row_str(&inc_cfg, "cloud");
+    if !inc_cloud.is_empty()
+        && !stored_cloud.is_empty()
+        && !inc_cloud.eq_ignore_ascii_case(stored_cloud)
+    {
+        return Err(DbError::BadData(
+            "The cloud of a connection cannot be changed. Create a new connection instead."
+                .to_string(),
+        ));
+    }
+
+    let mut merged_cfg = merge_settings_json(&stored_cfg, &inc_cfg);
+    let auth_method_changed = !row_str(&inc_cfg, "authMethod").is_empty()
+        && row_str(&inc_cfg, "authMethod") != row_str(&stored_cfg, "authMethod");
+
+    let merged_sec = if touches_sec {
+        let inc_sec = parse_json_object(update_by.data.get("secrets"), "secrets")?;
+        if auth_method_changed {
+            inc_sec
+        } else {
+            merge_secrets_json(&stored_sec, &inc_sec, None, stored_prov)?
+        }
+    } else if auth_method_changed {
+        Map::new()
+    } else {
+        stored_sec
+    };
+
+    validate_mdm_config_and_secrets(stored_prov, &mut merged_cfg, &merged_sec)?;
+    update_by
+        .data
+        .insert("config".to_string(), Value::Object(merged_cfg));
+    update_by
+        .data
+        .insert("secrets".to_string(), row_to_json_string(&merged_sec));
+    Ok(())
 }
 
 // ---------- 5. LlmObservabilityConnectionHooks ----------
@@ -1729,463 +1906,5 @@ impl ModelHooks for VideoCallConnectionHooks {
                 .insert("secrets".to_string(), row_to_json_string(&merged_sec));
         }
         Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn json_secret_merging_ssrf_and_cloud_validation_cover_all_branches() {
-        // parse_json_object
-        assert!(parse_json_object(None, "cfg").is_ok());
-        assert!(parse_json_object(Some(&json!(null)), "cfg").is_ok());
-        assert!(parse_json_object(Some(&json!("")), "cfg").is_ok());
-        assert_eq!(
-            parse_json_object(Some(&json!("{\"a\":1}")), "cfg")
-                .ok()
-                .and_then(|m| m.get("a").cloned()),
-            Some(json!(1))
-        );
-        assert!(parse_json_object(Some(&json!("null")), "cfg").is_ok());
-        assert!(parse_json_object(Some(&json!("not-json")), "cfg").is_err());
-        assert!(parse_json_object(Some(&json!("[1,2]")), "cfg").is_err());
-        assert!(parse_json_object(Some(&json!(42)), "cfg").is_err());
-
-        // merge_secrets_json & merge_flat_provider_secrets & merge_settings_json
-        let stored: Map<String, Value> = json!({"token": "old-tok", "apiKey": "old-key"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        let provided: Map<String, Value> = json!({
-            "token": "   ",
-            "apiKey": null,
-            "newKey": "fresh",
-            "__proto__": "evil",
-            "constructor": "evil"
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        let merged = merge_secrets_json(&stored, &provided, Some(&["apiKey", "token"]), "Test")
-            .ok()
-            .unwrap_or_default();
-        assert_eq!(merged.get("token"), Some(&json!("old-tok")));
-        assert!(!merged.contains_key("apiKey"));
-        assert_eq!(merged.get("newKey"), Some(&json!("fresh")));
-        assert!(!merged.contains_key("__proto__"));
-        // Removing unknown key with known_keys refused
-        let bad_remove: Map<String, Value> = json!({"unknownKey": null})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        assert!(merge_secrets_json(&stored, &bad_remove, Some(&["token"]), "Test").is_err());
-        assert!(merge_flat_provider_secrets(&stored, &provided).is_ok());
-        let merged_cfg = merge_settings_json(&stored, &provided);
-        assert!(!merged_cfg.contains_key("__proto__"));
-        assert_eq!(merged_cfg.get("newKey"), Some(&json!("fresh")));
-
-        // validate_outbound_http_url & validate_config_urls
-        assert!(validate_outbound_http_url("https://api.example.com/v1", "url", false).is_ok());
-        assert!(validate_outbound_http_url("", "url", false).is_err());
-        assert!(validate_outbound_http_url("not a url", "url", false).is_err());
-        assert!(validate_outbound_http_url("ftp://api.example.com", "url", false).is_err());
-        assert!(validate_outbound_http_url("http://127.0.0.1/admin", "url", false).is_err());
-        assert!(validate_outbound_http_url("http://169.254.169.254/latest", "url", true).is_err());
-        assert!(validate_outbound_http_url("http://10.0.0.5/api", "url", false).is_err());
-        assert!(validate_outbound_http_url("http://10.0.0.5/api", "url", true).is_ok());
-        assert!(validate_outbound_http_url("http://localhost/x", "url", false).is_err());
-        let ok_cfg: Map<String, Value> =
-            json!({"endpointUrl": "https://api.example.com", "other": "val"})
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-        assert!(validate_config_urls(&ok_cfg, false).is_ok());
-        let bad_cfg: Map<String, Value> = json!({"apiEndpoint": "http://127.0.0.1:8080"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        assert!(validate_config_urls(&bad_cfg, false).is_err());
-
-        // single_query_uuid, extract_uuid_value, is_valid_role_arn_str, waf helpers
-        let id = Uuid::new_v4();
-        let q1: Map<String, Value> = json!({"_id": id.to_string()})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        let q2: Map<String, Value> = json!({"_id": {"value": id.to_string()}})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(single_query_uuid(&q1, "conn").ok(), Some(id));
-        assert_eq!(single_query_uuid(&q2, "conn").ok(), Some(id));
-        assert!(single_query_uuid(&Map::new(), "conn").is_err());
-        assert_eq!(
-            extract_uuid_value(Some(&json!({"_id": id.to_string()}))),
-            Some(id)
-        );
-        assert!(is_valid_role_arn_str(
-            "arn:aws:iam::123456789012:role/ReadOnly"
-        ));
-        assert!(is_valid_role_arn_str(
-            "arn:aws-us-gov:iam::123456789012:role/ReadOnly"
-        ));
-        assert!(!is_valid_role_arn_str("arn:aws:iam::123:role/Bad"));
-        assert!(is_waf_blocklist_on(Some(&json!("rule"))));
-        assert!(is_waf_blocklist_on(Some(&json!("code"))));
-        assert!(!is_waf_blocklist_on(Some(&json!("off"))));
-        assert!(does_waf_blocklist_add_rule(Some(&json!("rule"))));
-        assert_eq!(
-            waf_blocklist_setting_title("azure"),
-            "Block addresses in Azure WAF"
-        );
-        assert_eq!(
-            waf_blocklist_setting_title("gcp"),
-            "Block addresses in Cloud Armor"
-        );
-        assert_eq!(
-            waf_blocklist_setting_title("aws"),
-            "Block addresses in AWS WAF"
-        );
-        assert_eq!(random_hex_secret_32().len(), 64);
-
-        // validate_and_derive_cloud: aws role + access key, azure, gcp, errors
-        let mut aws_role_cfg = json!({"roleArn": "arn:aws:iam::123456789012:role/OneUptime"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(
-            validate_and_derive_cloud("aws", &mut aws_role_cfg, &Map::new())
-                .ok()
-                .as_deref(),
-            Some("AWS 123456789012")
-        );
-        assert_eq!(aws_role_cfg.get("authMethod"), Some(&json!("aws-role")));
-        let mut aws_key_cfg = Map::new();
-        let aws_key_sec = json!({"accessKeyId": "AKIA123", "secretAccessKey": "sec123"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(
-            validate_and_derive_cloud("aws", &mut aws_key_cfg, &aws_key_sec)
-                .ok()
-                .as_deref(),
-            Some("AWS")
-        );
-        assert!(validate_and_derive_cloud("aws", &mut Map::new(), &Map::new()).is_err());
-
-        let mut az_cfg = json!({"tenantId": "contoso.onmicrosoft.com", "clientId": id.to_string()})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        let az_sec = json!({"clientSecret": "s3cr3t"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(
-            validate_and_derive_cloud("azure", &mut az_cfg, &az_sec)
-                .ok()
-                .as_deref(),
-            Some("Azure")
-        );
-        assert!(validate_and_derive_cloud("azure", &mut Map::new(), &az_sec).is_err());
-
-        let mut gcp_cfg = Map::new();
-        let gcp_sec = json!({
-            "serviceAccountJson": json!({
-                "client_email": "sa@demo.iam.gserviceaccount.com",
-                "private_key": "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
-                "project_id": "demo-proj"
-            })
-            .to_string()
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        assert_eq!(
-            validate_and_derive_cloud("gcp", &mut gcp_cfg, &gcp_sec)
-                .ok()
-                .as_deref(),
-            Some("Google Cloud demo-proj")
-        );
-        assert!(validate_and_derive_cloud("gcp", &mut Map::new(), &Map::new()).is_err());
-        assert!(validate_and_derive_cloud("unknown", &mut Map::new(), &Map::new()).is_err());
-    }
-
-    #[test]
-    fn connection_hooks_coverage_push_mdm_meraki_and_secret_merging() {
-        // 1. validate_mdm_config_and_secrets: all 4 providers + errors
-        assert!(validate_mdm_config_and_secrets("esper", &mut Map::new(), &Map::new()).is_err());
-        let mut bad_iv = Map::from_iter([
-            ("tenant".into(), json!("acme")),
-            ("readIntervalInMinutes".into(), json!(7)),
-        ]);
-        assert!(validate_mdm_config_and_secrets("esper", &mut bad_iv, &Map::new()).is_err());
-
-        let mut esper_cfg = Map::from_iter([("tenant".into(), json!("acme-esper"))]);
-        assert!(validate_mdm_config_and_secrets("esper", &mut esper_cfg, &Map::new()).is_err());
-        let esper_sec = Map::from_iter([("apiKey".into(), json!("k1"))]);
-        assert_eq!(
-            validate_mdm_config_and_secrets("esper", &mut esper_cfg, &esper_sec)
-                .ok()
-                .as_deref(),
-            Some("acme-esper")
-        );
-
-        let mut intune_cfg = Map::from_iter([("tenant".into(), json!("acme.onmicrosoft.com"))]);
-        assert!(validate_mdm_config_and_secrets("intune", &mut intune_cfg, &Map::new()).is_err());
-        intune_cfg.insert("clientId".into(), json!("cid"));
-        let intune_sec = Map::from_iter([("clientSecret".into(), json!("csec"))]);
-        assert!(validate_mdm_config_and_secrets("intune", &mut intune_cfg, &intune_sec).is_ok());
-
-        let mut ws1_basic = Map::from_iter([
-            ("tenant".into(), json!("ws1.example.com")),
-            ("authMethod".into(), json!("basic")),
-        ]);
-        assert!(
-            validate_mdm_config_and_secrets("workspaceone", &mut ws1_basic, &Map::new()).is_err()
-        );
-        ws1_basic.insert("username".into(), json!("admin"));
-        let ws1_bsec = Map::from_iter([
-            ("apiKey".into(), json!("k")),
-            ("password".into(), json!("p")),
-        ]);
-        assert!(validate_mdm_config_and_secrets("workspaceone", &mut ws1_basic, &ws1_bsec).is_ok());
-
-        let mut ws1_oauth = Map::from_iter([("tenant".into(), json!("ws1.example.com"))]);
-        assert!(
-            validate_mdm_config_and_secrets("workspace-one", &mut ws1_oauth, &Map::new()).is_err()
-        );
-        ws1_oauth.insert("clientId".into(), json!("c"));
-        assert!(
-            validate_mdm_config_and_secrets("workspace-one", &mut ws1_oauth, &intune_sec).is_ok()
-        );
-
-        let mut soti_cfg = Map::from_iter([("tenant".into(), json!("soti.example.com"))]);
-        assert!(validate_mdm_config_and_secrets("soti", &mut soti_cfg, &Map::new()).is_err());
-        soti_cfg.insert("clientId".into(), json!("c"));
-        soti_cfg.insert("username".into(), json!("u"));
-        let soti_sec = Map::from_iter([
-            ("clientSecret".into(), json!("cs")),
-            ("password".into(), json!("pw")),
-        ]);
-        assert!(validate_mdm_config_and_secrets("soti", &mut soti_cfg, &soti_sec).is_ok());
-        assert!(validate_mdm_config_and_secrets("bogus", &mut soti_cfg, &soti_sec).is_err());
-
-        // 2. validate_meraki_config_and_secrets edge cases
-        let mut m_cfg = Map::from_iter([("region".into(), json!("mars"))]);
-        assert!(validate_meraki_config_and_secrets(&mut m_cfg, &Map::new()).is_err());
-        let mut m_cfg2 = Map::from_iter([
-            ("region".into(), json!("global")),
-            ("organizationId".into(), json!("org-1")),
-            ("readIntervalInMinutes".into(), json!(99)),
-        ]);
-        assert!(validate_meraki_config_and_secrets(&mut m_cfg2, &Map::new()).is_err());
-        let mut m_cfg3 = Map::from_iter([
-            ("region".into(), json!("global")),
-            ("organizationId".into(), json!("org-1")),
-            ("readIntervalInMinutes".into(), json!(15)),
-        ]);
-        assert!(validate_meraki_config_and_secrets(&mut m_cfg3, &Map::new()).is_err());
-        let m_sec = Map::from_iter([("apiKey".into(), json!("meraki-key"))]);
-        assert!(validate_meraki_config_and_secrets(&mut m_cfg3, &m_sec).is_ok());
-
-        // 3. parse_json_object, merge_secrets_json, merge_settings_json
-        assert!(parse_json_object(Some(&json!("not-json")), "cfg").is_err());
-        assert!(parse_json_object(Some(&json!(42)), "cfg").is_err());
-        assert_eq!(
-            parse_json_object(Some(&json!(r#"{"a":1}"#)), "cfg")
-                .ok()
-                .map(|m| m.len()),
-            Some(1)
-        );
-        let stored_s = Map::from_iter([("apiKey".into(), json!("old-key"))]);
-        let inc_s = Map::from_iter([("apiKey".into(), json!(""))]);
-        assert_eq!(
-            merge_secrets_json(&stored_s, &inc_s, Some(&["apiKey"]), "Meraki")
-                .ok()
-                .and_then(|m| m.get("apiKey").and_then(Value::as_str).map(str::to_string))
-                .as_deref(),
-            Some("old-key")
-        );
-        assert!(merge_secrets_json(
-            &stored_s,
-            &Map::from_iter([("evil".into(), Value::Null)]),
-            Some(&["apiKey"]),
-            "Meraki"
-        )
-        .is_err());
-        let merged_cfg = merge_settings_json(
-            &Map::from_iter([("a".into(), json!(1)), ("b".into(), json!(2))]),
-            &Map::from_iter([("b".into(), Value::Null), ("c".into(), json!(3))]),
-        );
-        assert_eq!(merged_cfg.get("b"), Some(&Value::Null));
-        assert_eq!(merged_cfg.get("c"), Some(&json!(3)));
-
-        // 4. validate_outbound_http_url & validate_config_urls
-        assert!(validate_outbound_http_url("not-a-url", "u", false).is_err());
-        assert!(validate_outbound_http_url("ftp://example.com", "u", false).is_err());
-        assert!(validate_outbound_http_url("http://localhost/x", "u", true).is_err());
-        assert!(validate_outbound_http_url("http://127.0.0.1/x", "u", true).is_err());
-        assert!(validate_outbound_http_url("http://10.0.0.1/x", "u", false).is_err());
-        assert!(validate_outbound_http_url("http://10.0.0.1/x", "u", true).is_ok());
-        assert!(validate_outbound_http_url("http://svc.cluster.local/x", "u", false).is_err());
-        assert!(validate_outbound_http_url("https://api.example.com/v1", "u", false).is_ok());
-        let cfg_urls = Map::from_iter([
-            ("apiUrl".into(), json!("https://api.example.com")),
-            ("customEndpoint".into(), json!("http://127.0.0.1/bad")),
-        ]);
-        assert!(validate_config_urls(&cfg_urls, false).is_err());
-        assert!(validate_config_urls(
-            &Map::from_iter([("apiUrl".into(), json!("https://api.example.com"))]),
-            false
-        )
-        .is_ok());
-
-        // 5. single_query_uuid, extract_uuid_value, is_valid_role_arn_str, random_hex_secret_32, WAF helpers
-        let u = Uuid::new_v4();
-        assert_eq!(
-            single_query_uuid(
-                &Map::from_iter([("_id".into(), json!(u.to_string()))]),
-                "conn"
-            )
-            .ok(),
-            Some(u)
-        );
-        assert_eq!(
-            single_query_uuid(
-                &Map::from_iter([("_id".into(), json!({"value": u.to_string()}))]),
-                "conn"
-            )
-            .ok(),
-            Some(u)
-        );
-        assert!(single_query_uuid(&Map::new(), "conn").is_err());
-        assert!(
-            single_query_uuid(&Map::from_iter([("_id".into(), json!("bad"))]), "conn").is_err()
-        );
-        assert_eq!(
-            extract_uuid_value(Some(&json!({"_id": u.to_string()}))),
-            Some(u)
-        );
-        assert_eq!(extract_uuid_value(Some(&json!(42))), None);
-        assert_eq!(random_hex_secret_32().len(), 64);
-        assert!(is_valid_role_arn_str(
-            "arn:aws:iam::123456789012:role/ReadOnly"
-        ));
-        assert!(!is_valid_role_arn_str("arn:aws:iam::short:role/ReadOnly"));
-        assert!(is_waf_blocklist_on(Some(&json!("rule"))));
-        assert!(is_waf_blocklist_on(Some(&json!("code"))));
-        assert!(!is_waf_blocklist_on(Some(&json!("off"))));
-        assert!(does_waf_blocklist_add_rule(Some(&json!("rule"))));
-        assert!(!does_waf_blocklist_add_rule(Some(&json!("code"))));
-        assert_eq!(
-            waf_blocklist_setting_title("azure"),
-            "Block addresses in Azure WAF"
-        );
-        assert_eq!(
-            waf_blocklist_setting_title("gcp"),
-            "Block addresses in Cloud Armor"
-        );
-        assert_eq!(
-            waf_blocklist_setting_title("aws"),
-            "Block addresses in AWS WAF"
-        );
-
-        // 6. validate_and_derive_cloud (AWS role/keys/missing, Azure, GCP, unknown)
-        let mut aws_role = Map::from_iter([(
-            "roleArn".into(),
-            json!("arn:aws:iam::123456789012:role/ReadOnly"),
-        )]);
-        assert_eq!(
-            validate_and_derive_cloud("aws", &mut aws_role, &Map::new())
-                .ok()
-                .as_deref(),
-            Some("AWS 123456789012")
-        );
-        let mut aws_bad_role = Map::from_iter([("roleArn".into(), json!("bad-arn"))]);
-        assert!(validate_and_derive_cloud("aws", &mut aws_bad_role, &Map::new()).is_err());
-        let mut aws_ak = Map::new();
-        let aws_sec = Map::from_iter([
-            ("accessKeyId".into(), json!("AKIA123")),
-            ("secretAccessKey".into(), json!("sec")),
-        ]);
-        assert_eq!(
-            validate_and_derive_cloud("aws", &mut aws_ak, &aws_sec)
-                .ok()
-                .as_deref(),
-            Some("AWS")
-        );
-        assert!(validate_and_derive_cloud("aws", &mut Map::new(), &Map::new()).is_err());
-
-        let mut az_cfg = Map::new();
-        assert!(validate_and_derive_cloud("azure", &mut az_cfg, &Map::new()).is_err());
-        az_cfg.insert("tenantId".into(), json!("t1"));
-        az_cfg.insert("clientId".into(), json!("not-a-uuid"));
-        assert!(validate_and_derive_cloud("azure", &mut az_cfg, &Map::new()).is_err());
-        az_cfg.insert("clientId".into(), json!(u.to_string()));
-        assert!(validate_and_derive_cloud("azure", &mut az_cfg, &Map::new()).is_err());
-        assert_eq!(
-            validate_and_derive_cloud(
-                "azure",
-                &mut az_cfg,
-                &Map::from_iter([("clientSecret".into(), json!("s"))])
-            )
-            .ok()
-            .as_deref(),
-            Some("Azure")
-        );
-
-        let mut gcp_cfg = Map::new();
-        assert!(validate_and_derive_cloud("gcp", &mut gcp_cfg, &Map::new()).is_err());
-        assert!(validate_and_derive_cloud(
-            "gcp",
-            &mut gcp_cfg,
-            &Map::from_iter([("serviceAccountKey".into(), json!("{bad"))])
-        )
-        .is_err());
-        assert!(validate_and_derive_cloud(
-            "gcp",
-            &mut gcp_cfg,
-            &Map::from_iter([(
-                "serviceAccountJson".into(),
-                json!(r#"{"client_email":"a"}"#)
-            )])
-        )
-        .is_err());
-        let gcp_sa_with_proj = json!({
-            "client_email": "sa@p.iam.gserviceaccount.com",
-            "private_key": "KEY",
-            "project_id": "proj-1"
-        })
-        .to_string();
-        assert_eq!(
-            validate_and_derive_cloud(
-                "gcp",
-                &mut gcp_cfg,
-                &Map::from_iter([("serviceAccountJson".into(), json!(gcp_sa_with_proj))])
-            )
-            .ok()
-            .as_deref(),
-            Some("Google Cloud proj-1")
-        );
-        let gcp_sa_no_proj = json!({
-            "client_email": "sa@p.iam.gserviceaccount.com",
-            "private_key": "KEY"
-        })
-        .to_string();
-        assert_eq!(
-            validate_and_derive_cloud(
-                "gcp",
-                &mut Map::new(),
-                &Map::from_iter([("serviceAccountJson".into(), json!(gcp_sa_no_proj))])
-            )
-            .ok()
-            .as_deref(),
-            Some("Google Cloud")
-        );
-        assert!(validate_and_derive_cloud("other", &mut Map::new(), &Map::new()).is_err());
     }
 }

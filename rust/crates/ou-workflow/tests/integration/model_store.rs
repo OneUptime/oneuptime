@@ -2,16 +2,21 @@
 //! caller reads, creates, changes and deletes, and what it never reaches.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
+use ou_db_pg::props::WorkflowRunAsAudit;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    PermissionScope, PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor,
-    UserPermission, UserType,
+    AuditEmitter, AuditEvent, DbError, InteractionProps, PermissionScope, PgHooks, PgRow,
+    PgService, PgServiceConfig, PlanType, RbacEngine, RecordingAuditEmitter,
+    RecordingWorkflowEmitter, SqlxPgExecutor, UserPermission, UserType, WorkflowTriggerEmitter,
 };
+use ou_schema_ir::PgTableDescriptor;
 use ou_testkit::TestPgDatabase;
-use ou_workflow::components::BaseModelStore;
+use ou_workflow::components::{BaseModelStore, CustomFieldMergeUpdate};
 use ou_workflow::principal::{RunAsAudit, RunAsGrant, RunAsKind, RunPrincipal, StepWrite};
 use ou_workflow::types::{
     ExecuteWorkflowRequest, WorkflowDefinition, WorkflowEdge, WorkflowGraph, WorkflowNode,
@@ -305,7 +310,7 @@ async fn a_run_changes_and_deletes_what_it_reaches() -> TestResult {
         return Ok(());
     };
     let (pool, project, run) = (&store.pool, store.project.as_str(), &store.run);
-    seed_incident(pool, project, "open", false, false).await?;
+    let open = seed_incident(pool, project, "open", false, false).await?;
     let secret = seed_incident(pool, project, "secret", true, false).await?;
     let renamed = store
         .store
@@ -317,16 +322,15 @@ async fn a_run_changes_and_deletes_what_it_reaches() -> TestResult {
             10,
         )
         .await?;
-    assert_eq!(
-        names(&renamed, "title"),
-        ["renamed"].map(String::from).into()
-    );
-    let title: String =
-        sqlx::query_scalar("SELECT title FROM \"Incident\" WHERE \"_id\" = $1::uuid")
-            .bind(&secret)
-            .fetch_one(pool)
-            .await?;
-    assert_eq!(title, "secret");
+    assert_eq!(renamed, 1);
+    for (incident, expected) in [(&open, "renamed"), (&secret, "secret")] {
+        let title: String =
+            sqlx::query_scalar("SELECT title FROM \"Incident\" WHERE \"_id\" = $1::uuid")
+                .bind(incident)
+                .fetch_one(pool)
+                .await?;
+        assert_eq!(title, expected);
+    }
     let none = store
         .store
         .update_many(
@@ -337,7 +341,7 @@ async fn a_run_changes_and_deletes_what_it_reaches() -> TestResult {
             1,
         )
         .await?;
-    assert!(none.is_empty());
+    assert_eq!(none, 0);
 
     seed_label(pool, project, "a").await?;
     seed_label(pool, project, "bb").await?;
@@ -739,6 +743,142 @@ fn run_as_audit_matches_node_workflow_principal_contract() {
     );
 }
 
+/// What a run may act as, given by a person or by an API key, and what its steps' caller says of
+/// it for the audit log: a key's id wins over a person's, and only a role has a name.
+fn grants_and_their_audit() -> Vec<(RunAsGrant, WorkflowRunAsAudit)> {
+    let audit = |run_as: &str, role: Option<&str>, user: Option<&str>, key: Option<&str>| {
+        let text = |value: &str| value.to_string();
+        WorkflowRunAsAudit {
+            run_as: run_as.to_string(),
+            custom_role_name: role.map(text),
+            given_by_user_id: user.map(text),
+            given_by_api_key_id: key.map(text),
+            given_by_name: user
+                .map(|_| text("Jane Doe"))
+                .or_else(|| key.map(|_| text("Terraform"))),
+        }
+    };
+    let by_person = |run_as: RunAsKind| RunAsGrant {
+        run_as,
+        custom_role_id: Some("role-1".to_string()),
+        custom_role_name: Some("Team Provisioner".to_string()),
+        role_permissions: vec![UserPermission::allow("ProjectAdmin")],
+        given_by_user_id: Some("person-1".to_string()),
+        given_by_api_key_id: None,
+        given_by_name: Some("Jane Doe".to_string()),
+    };
+    // A key was made by a person, who is on the workflow too.
+    let by_key = |run_as: RunAsKind| RunAsGrant {
+        given_by_api_key_id: Some("key-1".to_string()),
+        given_by_name: Some("Terraform".to_string()),
+        ..by_person(run_as)
+    };
+    vec![
+        (RunAsGrant::default(), audit("Default", None, None, None)),
+        // Who last chose the default permissions gave none.
+        (
+            by_person(RunAsKind::Default),
+            audit("Default", None, None, None),
+        ),
+        (
+            by_person(RunAsKind::ProjectOwner),
+            audit("ProjectOwner", None, Some("person-1"), None),
+        ),
+        (
+            by_key(RunAsKind::ProjectOwner),
+            audit("ProjectOwner", None, None, Some("key-1")),
+        ),
+        (
+            by_person(RunAsKind::CustomRole),
+            audit(
+                "CustomRole",
+                Some("Team Provisioner"),
+                Some("person-1"),
+                None,
+            ),
+        ),
+        (
+            by_key(RunAsKind::CustomRole),
+            audit("CustomRole", Some("Team Provisioner"), None, Some("key-1")),
+        ),
+    ]
+}
+
+/// A step's caller says what its run acts as and with whose permissions
+/// (`WorkflowPrincipal.getPropsWithoutPlan`), and holds the same permissions whoever gave them.
+#[test]
+fn a_steps_caller_says_what_its_run_acts_as_and_who_gave_it() {
+    let run = RunPrincipal {
+        project_id: "project-1".to_string(),
+        workflow_id: "workflow-1".to_string(),
+        workflow_name: Some("Tidy labels".to_string()),
+        ..RunPrincipal::default()
+    };
+    for (grant, audit) in grants_and_their_audit() {
+        let props = run.props(&grant);
+        assert_eq!(props.workflow_run_as_audit, Some(audit), "{grant:?}");
+        // The audit log records it beside the workflow alone.
+        assert_eq!(props.workflow_id.as_deref(), Some("workflow-1"));
+        let unnamed = RunAsGrant {
+            given_by_user_id: None,
+            given_by_api_key_id: None,
+            given_by_name: None,
+            ..grant.clone()
+        };
+        assert_eq!(
+            props.user_tenant_access_permission,
+            run.props(&unnamed).user_tenant_access_permission,
+            "{grant:?}"
+        );
+    }
+}
+
+/// The audit log's entry of each of a step's writes - a create, a change and a delete - names the
+/// workflow that made it, and what the run acted as and with whose permissions.
+#[tokio::test]
+async fn the_audit_entry_of_a_steps_write_names_its_workflow_and_what_it_ran_as() -> TestResult {
+    let Some(base) = start().await? else {
+        return Ok(());
+    };
+    let audit_log = Arc::new(RecordingAuditEmitter::default());
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(base.pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: concat!("model-store", "-secret").to_string(),
+            audit_emitter: Some(Arc::clone(&audit_log) as Arc<dyn AuditEmitter>),
+            ..PgServiceConfig::default()
+        },
+    );
+    let store = PgBaseModelStore::new(base.pool.clone(), Arc::new(service));
+
+    for (index, (grant, ran_as)) in grants_and_their_audit().into_iter().enumerate() {
+        let run = RunPrincipal {
+            grant: Some(grant),
+            ..base.run.clone()
+        };
+        let name = format!("Label {index}");
+        let label = query(json!({ "name": name, "color": "#000000" }));
+        let label = store.create_one("Label", &run, label).await?;
+        let named = query(json!({ "name": name }));
+        let white = query(json!({ "color": "#ffffff" }));
+        let changed = store.update_many("Label", &run, &named, &white, 1).await?;
+        assert_eq!(changed, 1);
+        assert_eq!(store.delete_many("Label", &run, &named, 1).await?, 1);
+
+        let mut entries = audit_entries(&audit_log);
+        entries.retain(|entry| label["_id"] == entry.record_id);
+        entries.sort_by(|a, b| a.operation.cmp(&b.operation));
+        let operations: Vec<&str> = entries.iter().map(|it| it.operation.as_str()).collect();
+        assert_eq!(operations, ["create", "delete", "update"]);
+        for entry in &entries {
+            assert_eq!(entry.actor_type, "Workflow", "{entry:?}");
+            assert_eq!(entry.actor_id.as_ref(), Some(&run.workflow_id));
+            assert_eq!(entry.workflow_run_as_audit.as_ref(), Some(&ran_as));
+        }
+    }
+    Ok(())
+}
+
 fn billing_subscription_plans() -> Vec<SubscriptionPlan> {
     SubscriptionPlan::from_env([
         (
@@ -1122,8 +1262,8 @@ impl BaseModelStore for CapturingModelStore {
         _query: &Map<String, Value>,
         _data: &Map<String, Value>,
         _limit: usize,
-    ) -> Result<Vec<Value>, ou_workflow::WorkflowError> {
-        Ok(Vec::new())
+    ) -> Result<usize, ou_workflow::WorkflowError> {
+        Ok(0)
     }
 
     async fn delete_many(
@@ -1560,5 +1700,418 @@ async fn base_model_triggers_find_and_incident_template_load_relations_with_rbac
     .await?;
     assert_eq!(attached_labels, vec![label_id]);
 
+    Ok(())
+}
+
+/// A store, and what its writes set off: how often the table's hooks ran, and what the audit log
+/// and other workflows were told.
+struct Observed {
+    store: PgBaseModelStore,
+    hooks: Arc<IncidentHooks>,
+    audit: Arc<RecordingAuditEmitter>,
+    workflows: Arc<RecordingWorkflowEmitter>,
+}
+
+/// The incidents' hooks. Before an update is written, something else writes the incident:
+/// `other_write`, as many times as `other_writes` says.
+struct IncidentHooks {
+    pool: PgPool,
+    other_write: &'static str,
+    other_writes: AtomicUsize,
+    before: AtomicUsize,
+    after: AtomicUsize,
+}
+
+#[async_trait]
+impl PgHooks for IncidentHooks {
+    async fn on_before_update(
+        &self,
+        _table: &'static PgTableDescriptor,
+        data: PgRow,
+        _props: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        self.before.fetch_add(1, Ordering::SeqCst);
+        let left = self
+            .other_writes
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            });
+        if left.is_ok() {
+            sqlx::query(self.other_write)
+                .execute(&self.pool)
+                .await
+                .map_err(|error| DbError::BadData(error.to_string()))?;
+        }
+        Ok(data)
+    }
+
+    async fn on_update_success(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _id: Uuid,
+        _affected: u64,
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        self.after.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A store on `pool` as OneUptime runs it, where something else writes the incidents
+/// `other_writes` times while the steps do.
+fn observed_store(pool: &PgPool, other_write: &'static str, other_writes: usize) -> Observed {
+    let hooks = Arc::new(IncidentHooks {
+        pool: pool.clone(),
+        other_write,
+        other_writes: AtomicUsize::new(other_writes),
+        before: AtomicUsize::new(0),
+        after: AtomicUsize::new(0),
+    });
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let workflows = Arc::new(RecordingWorkflowEmitter::default());
+    let mut service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: concat!("model-store", "-secret").to_string(),
+            rbac: RbacEngine::new().with_billing_enabled(true),
+            audit_emitter: Some(Arc::clone(&audit) as Arc<dyn AuditEmitter>),
+            workflow_emitter: Some(Arc::clone(&workflows) as Arc<dyn WorkflowTriggerEmitter>),
+            ..PgServiceConfig::default()
+        },
+    );
+    service.register_hooks("Incident", Arc::clone(&hooks) as Arc<dyn PgHooks>);
+    Observed {
+        store: PgBaseModelStore::new(pool.clone(), Arc::new(service)),
+        hooks,
+        audit,
+        workflows,
+    }
+}
+
+/// Every entry the audit log was told of, a change with the columns it changed or without them.
+fn audit_entries(audit: &RecordingAuditEmitter) -> Vec<AuditEvent> {
+    let with_columns = audit.updates().into_iter().map(|update| update.event);
+    audit.events().into_iter().chain(with_columns).collect()
+}
+
+/// Has an incident hold these custom fields.
+async fn seed_custom_fields(pool: &PgPool, incident: &str, custom_fields: Value) -> TestResult {
+    sqlx::query("UPDATE \"Incident\" SET \"customFields\" = $2::jsonb WHERE \"_id\" = $1::uuid")
+        .bind(incident)
+        .bind(custom_fields)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// An incident's custom fields, and how often it was written.
+async fn stored_custom_fields(pool: &PgPool, incident: &str) -> Fallible<(Value, i32)> {
+    Ok(sqlx::query_as(
+        "SELECT \"customFields\", version FROM \"Incident\" WHERE \"_id\" = $1::uuid",
+    )
+    .bind(incident)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Update Many Incidents as the step runs it, up to ten of those `matching`, with this Data. How
+/// many it says it updated, and what it says in the run's log.
+async fn merge_custom_fields(
+    store: &PgBaseModelStore,
+    run: &RunPrincipal,
+    matching: Value,
+    data: Value,
+) -> Result<(usize, Vec<String>), ou_workflow::WorkflowError> {
+    let (matching, data) = (query(matching), query(data));
+    let written = query(data["customFields"].clone());
+    let mut logs = Vec::new();
+    let updated = store
+        .update_many_merging_custom_fields(
+            CustomFieldMergeUpdate {
+                table_name: "Incident",
+                principal: run,
+                query: &matching,
+                data: &data,
+                written_custom_fields: &written,
+                skip: 0,
+                limit: 10,
+            },
+            &mut logs,
+        )
+        .await?;
+    Ok((updated, logs))
+}
+
+/// A run of a workflow whose custom role may read every incident, and what `edits` allows besides.
+fn custom_role(run: &RunPrincipal, edits: Option<UserPermission>) -> RunPrincipal {
+    let read = UserPermission {
+        permission: "ReadProjectIncident".to_string(),
+        label_ids: Vec::new(),
+        is_block_permission: false,
+        scope: Some(PermissionScope::All),
+        team_id: None,
+        team_name: None,
+    };
+    raised(
+        run,
+        RunAsGrant {
+            run_as: RunAsKind::CustomRole,
+            custom_role_id: Some(Uuid::new_v4().to_string()),
+            custom_role_name: Some("Notes".to_string()),
+            role_permissions: std::iter::once(read).chain(edits).collect(),
+            ..RunAsGrant::default()
+        },
+    )
+}
+
+fn paid_run(project: &str) -> RunPrincipal {
+    RunPrincipal {
+        project_id: project.to_string(),
+        workflow_id: Uuid::new_v4().to_string(),
+        workflow_name: Some("Count notifications".to_string()),
+        plan: Some(PlanType::Scale),
+        ..RunPrincipal::default()
+    }
+}
+
+/// The custom fields a step writes are set over those the incident holds, and that is an update
+/// like any other: the table's hooks run, its version goes up, and the audit log and the
+/// workflows that watch incidents are told, each custom field that changed by its name.
+#[tokio::test]
+async fn a_steps_custom_fields_are_written_as_any_other_update_is() -> TestResult {
+    let Some((_database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool).await?;
+    let incident = seed_incident(&pool, &project, "Checkout is down", false, false).await?;
+    let held = json!({ "Owner": "ops", "Notification Count": "1", "Ticket": "OPS-1" });
+    seed_custom_fields(&pool, &incident, held).await?;
+    let observed = observed_store(&pool, "", 0);
+
+    let data = json!({
+        "customFields": { "Notification Count": "2", "Ticket": null, "Region": "eu" },
+    });
+    let matching = json!({ "_id": incident });
+    let (updated, logs) =
+        merge_custom_fields(&observed.store, &paid_run(&project), matching, data).await?;
+    assert_eq!((updated, logs), (1, Vec::new()));
+    let merged =
+        json!({ "Owner": "ops", "Notification Count": "2", "Ticket": null, "Region": "eu" });
+    assert_eq!(
+        stored_custom_fields(&pool, &incident).await?,
+        (merged.clone(), 2)
+    );
+    assert_eq!(observed.hooks.before.load(Ordering::SeqCst), 1);
+    assert_eq!(observed.hooks.after.load(Ordering::SeqCst), 1);
+
+    let audited = audit_entries(&observed.audit);
+    assert_eq!(audited.len(), 1, "{audited:?}");
+    assert_eq!(audited[0].operation, "update");
+    assert_eq!(audited[0].record_id, incident);
+    assert_eq!(
+        audited[0].workflow_name.as_deref(),
+        Some("Count notifications")
+    );
+
+    let told = observed.workflows.events();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].trigger, "on-update");
+    assert_eq!(told[0].data.get("customFields"), Some(&merged));
+    let mut changed = told[0].updated_custom_fields.clone().unwrap_or_default();
+    changed.sort();
+    assert_eq!(changed, ["Notification Count", "Region", "Ticket"]);
+    Ok(())
+}
+
+/// A step's custom fields are written with the permission to change the record, not the one to
+/// read it: a custom role that only reads incidents writes none, and one that edits those of one
+/// label writes only those. A project that has not paid writes none either, and nobody's step
+/// reaches a private incident.
+#[tokio::test]
+async fn a_steps_custom_fields_need_the_permission_to_change_the_record() -> TestResult {
+    let Some((_database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool).await?;
+    let run = paid_run(&project);
+    let label = seed_label(&pool, &project, "payments").await?;
+    let held = json!({ "Count": "1" });
+    let mut incidents = Vec::new();
+    for (title, is_private) in [
+        ("Labelled", false),
+        ("Unlabelled", false),
+        ("Private", true),
+    ] {
+        let incident = seed_incident(&pool, &project, title, is_private, false).await?;
+        seed_custom_fields(&pool, &incident, held.clone()).await?;
+        incidents.push(incident);
+    }
+    sqlx::query(
+        "INSERT INTO \"IncidentLabel\" (\"incidentId\", \"labelId\") VALUES ($1::uuid, $2::uuid)",
+    )
+    .bind(&incidents[0])
+    .bind(&label)
+    .execute(&pool)
+    .await?;
+    let observed = observed_store(&pool, "", 0);
+    let (every, data) = (json!({}), json!({ "customFields": { "Count": "2" } }));
+    let versions = async |pool: &PgPool| -> Fallible<Vec<i32>> {
+        let mut versions = Vec::new();
+        for incident in &incidents {
+            versions.push(stored_custom_fields(pool, incident).await?.1);
+        }
+        Ok(versions)
+    };
+
+    let reader = custom_role(&run, None);
+    let refused = merge_custom_fields(&observed.store, &reader, every.clone(), data.clone()).await;
+    assert!(
+        matches!(&refused, Err(ou_workflow::WorkflowError::NotAuthorized(words))
+            if words.contains("update") && words.contains("Incident")),
+        "{refused:?}"
+    );
+    let unpaid = RunPrincipal {
+        is_subscription_unpaid: true,
+        ..run.clone()
+    };
+    let refused = merge_custom_fields(&observed.store, &unpaid, every.clone(), data.clone()).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(versions(&pool).await?, [1, 1, 1]);
+
+    let edits = UserPermission {
+        permission: "EditProjectIncident".to_string(),
+        label_ids: vec![label],
+        is_block_permission: false,
+        scope: Some(PermissionScope::Labels),
+        team_id: None,
+        team_name: None,
+    };
+    let editor = custom_role(&run, Some(edits));
+    let updated =
+        merge_custom_fields(&observed.store, &editor, every.clone(), data.clone()).await?;
+    assert_eq!(updated, (1, Vec::new()));
+    assert_eq!(versions(&pool).await?, [2, 1, 1]);
+
+    let updated = merge_custom_fields(&observed.store, &run, every, data).await?;
+    assert_eq!(updated, (2, Vec::new()));
+    assert_eq!(versions(&pool).await?, [3, 2, 1]);
+    Ok(())
+}
+
+/// A custom field something else sets while a step merges its own is kept, however often that
+/// happens (`writeMerged`): the step merges again over what the incident holds now. After five
+/// tries it writes over what it read last, and says so.
+#[tokio::test]
+async fn a_custom_field_set_while_a_step_merges_its_own_is_kept() -> TestResult {
+    const ANOTHER_FIELD: &str =
+        "UPDATE \"Incident\" SET version = version + 1, \"customFields\" = \
+         \"customFields\" || jsonb_build_object('Other ' || version, 'set')";
+    let Some((_database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool).await?;
+    let run = paid_run(&project);
+    for (other_writes, kept, says_so) in [(1, 1, false), (4, 4, false), (5, 5, true), (6, 5, true)]
+    {
+        let incident = seed_incident(&pool, &project, "Checkout is down", false, false).await?;
+        seed_custom_fields(&pool, &incident, json!({ "Count": "1" })).await?;
+        let observed = observed_store(&pool, ANOTHER_FIELD, other_writes);
+        let data = json!({ "customFields": { "Count": "2" } });
+        let matching = json!({ "_id": incident });
+        let (updated, logs) = merge_custom_fields(&observed.store, &run, matching, data).await?;
+        assert_eq!(updated, 1);
+        let mut merged = query(json!({ "Count": "2" }));
+        merged.extend((1..=kept).map(|other| (format!("Other {other}"), json!("set"))));
+        let (stored, _) = stored_custom_fields(&pool, &incident).await?;
+        assert_eq!(stored, Value::Object(merged), "{other_writes} other writes");
+        let said = format!("Incident {incident} kept changing while this step merged its custom fields, so they were merged into what it held a moment ago.");
+        assert_eq!(logs, Vec::from_iter(says_so.then_some(said)));
+        sqlx::query("DELETE FROM \"Incident\"")
+            .execute(&pool)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Two workflows one change starts, each writing a custom field of its own at the same moment:
+/// both are kept.
+#[tokio::test]
+async fn two_steps_that_merge_custom_fields_at_once_lose_neither() -> TestResult {
+    let Some((_database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool).await?;
+    let run = paid_run(&project);
+    let incident = seed_incident(&pool, &project, "Checkout is down", false, false).await?;
+    let store = observed_store(&pool, "", 0).store;
+    for round in 0..15 {
+        seed_custom_fields(&pool, &incident, json!({ "Owner": "ops" })).await?;
+        let write = |field: &'static str| {
+            let data = json!({ "customFields": { field: round } });
+            merge_custom_fields(&store, &run, json!({ "_id": incident }), data)
+        };
+        let (count, stamp) = tokio::join!(write("Count"), write("Stamp"));
+        assert_eq!((count?.0, stamp?.0), (1, 1));
+        let (stored, _) = stored_custom_fields(&pool, &incident).await?;
+        assert_eq!(
+            stored,
+            json!({ "Owner": "ops", "Count": round, "Stamp": round })
+        );
+    }
+    Ok(())
+}
+
+/// An incident that stops matching the step's query while the step merges into it is left alone,
+/// as an update in one statement would have left it.
+#[tokio::test]
+async fn an_incident_that_stops_matching_is_not_merged_into() -> TestResult {
+    const RESOLVES: &str = "UPDATE \"Incident\" SET version = version + 1, title = 'Resolved'";
+    let Some((_database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool).await?;
+    let incident = seed_incident(&pool, &project, "Open", false, false).await?;
+    seed_custom_fields(&pool, &incident, json!({ "Count": "1" })).await?;
+    let observed = observed_store(&pool, RESOLVES, 1);
+    let updated = merge_custom_fields(
+        &observed.store,
+        &paid_run(&project),
+        json!({ "title": "Open" }),
+        json!({ "customFields": { "Count": "2" } }),
+    )
+    .await?;
+    assert_eq!(updated, (0, Vec::new()));
+    assert_eq!(
+        stored_custom_fields(&pool, &incident).await?,
+        (json!({ "Count": "1" }), 2)
+    );
+    Ok(())
+}
+
+/// A step may make an incident private, as a Project Admin may, and says it updated it, though
+/// the workflow no longer reads it: with custom fields in its Data and without.
+#[tokio::test]
+async fn a_step_that_makes_an_incident_private_counts_it() -> TestResult {
+    let Some((_database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool).await?;
+    let run = paid_run(&project);
+    let store = observed_store(&pool, "", 0).store;
+    let first = seed_incident(&pool, &project, "First", false, false).await?;
+    let second = seed_incident(&pool, &project, "Second", false, false).await?;
+    let data = query(json!({ "isPrivate": true }));
+    let matching = query(json!({ "_id": first }));
+    let updated = store
+        .update_many("Incident", &run, &matching, &data, 1)
+        .await?;
+    assert_eq!(updated, 1);
+    let data = json!({ "isPrivate": true, "customFields": { "Count": "1" } });
+    let updated = merge_custom_fields(&store, &run, json!({ "_id": second }), data).await?;
+    assert_eq!(updated, (1, Vec::new()));
+    let private: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM \"Incident\" WHERE \"isPrivate\"")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(private, 2);
     Ok(())
 }

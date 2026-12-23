@@ -219,7 +219,7 @@ fn parse_iso_date(text: &str) -> Option<i64> {
 /// Text as a date: JavaScript's date time string format
 /// ([`parse_iso_date`]), or an RFC 2822 date such as
 /// `Thu, 01 Jan 1970 00:00:00 GMT`.
-fn parse_date_text(text: &str) -> Option<i64> {
+pub(crate) fn parse_date_text(text: &str) -> Option<i64> {
     parse_iso_date(text).or_else(|| {
         let date = chrono::DateTime::parse_from_rfc2822(text).ok()?;
         time_clip(date.timestamp_millis() as f64)
@@ -255,7 +255,7 @@ fn parse_date_input(value: &Value) -> Option<i64> {
 }
 
 /// `Date.prototype.toISOString`.
-fn iso_string(ms: i64) -> String {
+pub(crate) fn iso_string(ms: i64) -> String {
     let (year, month, day) = civil_from_days(ms.div_euclid(MS_PER_DAY));
     let in_day = ms.rem_euclid(MS_PER_DAY);
     let year = match year {

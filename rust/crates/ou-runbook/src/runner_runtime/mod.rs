@@ -59,7 +59,9 @@ pub use step_executor::{
     DefaultJsStepEvaluator, JsStepEvaluator, RunnerJsStepEvaluator, RunnerStepExecutor,
     GLOBAL_RUNNER_STEP_PROCESS_UNAVAILABLE_MESSAGE,
 };
-pub(crate) use step_executor::{run_command, shell_quote, CommandRun, Keep};
+pub(crate) use step_executor::{
+    run_command, shell_quote, CommandRun, Keep, TRUNCATED_OUTPUT_MARKER,
+};
 
 use ingest_client::build_runner_http_client;
 use job_lifecycle::{handle_prometheus_metrics, run_claimed_job_detailed};

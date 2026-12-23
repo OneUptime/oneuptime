@@ -2,7 +2,7 @@
 
 use super::PgRow;
 use crate::metadata::find_column;
-use crate::props::{DbError, InteractionProps};
+use crate::props::{DatabaseRequestType, DbError, InteractionProps, WorkflowRunAsAudit};
 use crate::session_audit::{SessionAuditEvent, SignInFailureAuditEvent};
 use async_trait::async_trait;
 use ou_cache::PubSubBackend;
@@ -170,6 +170,38 @@ pub struct AuditEvent {
     pub mcp_client_name: Option<String>,
     /// Workflow name, if used.
     pub workflow_name: Option<String>,
+    /// What that workflow ran as, and with whose permissions (#9766): only beside a workflow.
+    pub workflow_run_as_audit: Option<WorkflowRunAsAudit>,
+}
+
+impl AuditEvent {
+    /// The event of a write of the record `record_id` of `table`, made by `props`.
+    pub(super) fn of_write(
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        record_id: &str,
+        tenant_id: Option<String>,
+        props: &InteractionProps,
+    ) -> Self {
+        let (actor_type, actor_id) = props.actor_attribution();
+        Self {
+            table_name: table.table_name.to_string(),
+            operation: op.verb().to_string(),
+            record_id: record_id.to_string(),
+            tenant_id,
+            user_id: props.user_id.clone(),
+            actor_type: actor_type.to_string(),
+            actor_id,
+            api_key_name: props.api_key_name.clone(),
+            mcp_client_name: props.mcp_client_name.clone(),
+            workflow_name: props.workflow_name.clone(),
+            // Only on a workflow's entry: it rides beside the workflow's id.
+            workflow_run_as_audit: props
+                .workflow_id
+                .as_ref()
+                .and(props.workflow_run_as_audit.clone()),
+        }
+    }
 }
 
 /// One person's saved sign-in settings cleared, as the audit log records it
@@ -211,25 +243,39 @@ pub trait AuditEmitter: Send + Sync {
     /// logged.
     async fn record_sign_in_failures(&self, _events: Vec<SignInFailureAuditEvent>) {}
 
-    /// Records an Update a write OneUptime made for a person round the database's hooks - a
-    /// merge of exceptions, written with raw SQL - once it has committed (Node's
-    /// `AuditLogService.recordUpdate`): each column `after` holds, from its value in `before` to
-    /// its value in `after`. The `include_columns` are recorded even where the model's audit
-    /// configuration leaves them out because only OneUptime writes them; every other column of
-    /// the model stays as it is configured. Never fails: an entry that cannot be written is
-    /// logged. An emitter that keeps no columns records the event alone.
+    /// Records an Update and what it changed (Node's `AuditLogService.recordUpdate`): each column
+    /// `after` holds, from its value in `before` to its value in `after`. Told of every row an
+    /// update of the service changes, and of a write OneUptime made for a person round the
+    /// database's hooks - a merge of exceptions, written with raw SQL - once it has committed.
+    /// The `include_columns` are recorded even where the model's audit configuration leaves them
+    /// out because only OneUptime writes them; every other column of the model stays as it is
+    /// configured. Never fails: an entry that cannot be written is logged. An emitter that keeps
+    /// no columns records the event alone.
     async fn record_update(&self, update: AuditUpdate) {
         self.emit_audit(update.event).await;
     }
+
+    /// Records a Delete and what the record held (Node's `AuditLogService.recordDelete`), which
+    /// nothing can read any more: its entry is named by `before`, tells each value it held, and is
+    /// filed under the record it belonged to. `before` is the whole row as it was read before the
+    /// `DELETE`, in the shape of [`AuditUpdate::before`]: every column, and every relation as the
+    /// records it named. A relation nobody may read is left out. Told once the `DELETE` has run.
+    /// Never fails: an entry that cannot be written is logged. An emitter that keeps no columns
+    /// records the event alone.
+    async fn record_delete(&self, event: AuditEvent, before: Map<String, Value>) {
+        let _ = before;
+        self.emit_audit(event).await;
+    }
 }
 
-/// An Update a write round the database's hooks made, as [`AuditEmitter::record_update`] records
-/// it (Node's `recordUpdate` data).
+/// An Update, as [`AuditEmitter::record_update`] records it (Node's `recordUpdate` data).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuditUpdate {
     /// The record, who changed it, and how.
     pub event: AuditEvent,
-    /// The columns it changed, as they were.
+    /// The columns it changed, as they were. A list is the records it held, and a reference
+    /// written by its relation the one it named, each as `{"_id": ..., "name": ...}`. A secret is
+    /// here as it is kept or in the clear: the emitter records that it changed, never its value.
     pub before: Map<String, Value>,
     /// The same columns, as they are now.
     pub after: Map<String, Value>,
@@ -246,6 +292,7 @@ pub struct RecordingAuditEmitter {
     session_events: Mutex<Vec<SessionAuditEvent>>,
     sign_in_failures: Mutex<Vec<SignInFailureAuditEvent>>,
     updates: Mutex<Vec<AuditUpdate>>,
+    deletes: Mutex<Vec<(AuditEvent, Map<String, Value>)>>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -269,6 +316,12 @@ impl RecordingAuditEmitter {
     pub fn updates(&self) -> Vec<AuditUpdate> {
         self.updates.lock().clone()
     }
+
+    /// Returns a snapshot of every Delete recorded with the row it deleted. Its event is among
+    /// [`Self::events`] too, beside the deletes recorded without their row.
+    pub fn deletes(&self) -> Vec<(AuditEvent, Map<String, Value>)> {
+        self.deletes.lock().clone()
+    }
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -288,6 +341,11 @@ impl AuditEmitter for RecordingAuditEmitter {
 
     async fn record_update(&self, update: AuditUpdate) {
         self.updates.lock().push(update);
+    }
+
+    async fn record_delete(&self, event: AuditEvent, before: Map<String, Value>) {
+        self.events.lock().push(event.clone());
+        self.deletes.lock().push((event, before));
     }
 }
 

@@ -2,16 +2,19 @@
 //! 1. Atomic CAS `claim_waiting_execution` in `wake_waiting_execution` (concurrent wakes,
 //!    concurrent acknowledge, and concurrent transition to `Ended`).
 //! 2. `AlertIncidentRule` with `groupAlertsIntoExistingIncident = true` under 8 parallel alerts
-//!    holding its advisory lock across `PgService::create_with` (exact 1 incident, 8 links).
+//!    holding its lock across `PgService::create_with` (exact 1 incident, 8 links).
 //! 3. Episode auto-resolve (`auto_resolve_episodes`) racing against concurrent episode grouping
 //!    adding a new active alert (unified lock namespaces held across `PgService` timeline write;
 //!    an episode never ends resolved while holding an unresolved active alert).
 //! 4. Concurrent grouping of the same incident under `limitIncidentsToOneEpisode = true`
 //!    (single-episode check held inside the locked critical section).
+//! 5. More alerts at the same moment than the pool has connections: no lock holds one, so all of
+//!    them get their state and join the one episode.
 
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::domain_jobs::auto_resolve_episodes;
 use ou_domain_incidents::escalation::{
     EscalationEngine, ExecutionLogRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
@@ -27,6 +30,8 @@ use ou_domain_incidents::state::{
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
+use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::sync::Arc;
 use tokio::sync::Barrier;
@@ -751,5 +756,85 @@ async fn concurrent_grouping_of_same_record_respects_limit_to_one_episode() -> T
     .await?;
     assert_eq!(ep_count, 1);
     assert_eq!(member_count, 1);
+    Ok(())
+}
+
+/// An outage: every monitor of a data center opens its alert in the same moment.
+#[tokio::test]
+async fn more_alerts_at_once_than_the_pool_has_connections_are_all_grouped() -> TestResult {
+    const ALERTS: usize = 40;
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, ..) = seed_base_project(&pool).await?;
+    let severity = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'High', 'high', '#ff0000', 1)"#,
+    )
+    .bind(severity)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertGroupingRule" (
+               "_id", "version", "projectId", "name", "priority", "isEnabled",
+               "enableTimeWindow", "timeWindowMinutes"
+           ) VALUES ($1, 1, $2, 'All', 1, true, true, 60)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let few = PgPoolOptions::new()
+        .max_connections(10)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await?;
+    let service = Arc::new(build_service(&few)?);
+    let table = find_table("Alert").ok_or("no Alert table")?;
+    let at_once = Arc::new(Barrier::new(ALERTS));
+    let creates = (0..ALERTS).map(|number| {
+        let (service, at_once) = (Arc::clone(&service), Arc::clone(&at_once));
+        tokio::spawn(async move {
+            let Value::Object(alert) = json!({
+                "projectId": project_id,
+                "title": format!("Host {number} is down"),
+                "alertSeverityId": severity,
+            }) else {
+                return Ok(());
+            };
+            at_once.wait().await;
+            let root = InteractionProps::root();
+            service
+                .create(table, alert, &root, Vec::new())
+                .await
+                .map(|_| ())
+        })
+    });
+    for create in creates.collect::<Vec<_>>() {
+        create.await??;
+    }
+
+    let count = |sql: &'static str| {
+        let few = few.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .bind(project_id)
+                .fetch_one(&few)
+                .await
+        }
+    };
+    let all = i64::try_from(ALERTS)?;
+    let in_a_state = count(
+        r#"SELECT COUNT(DISTINCT "alertId") FROM "AlertStateTimeline" WHERE "projectId" = $1"#,
+    );
+    assert_eq!(in_a_state.await?, all);
+    let grouped = count(
+        r#"SELECT COUNT(DISTINCT "alertId") FROM "AlertEpisodeMember" WHERE "projectId" = $1"#,
+    );
+    assert_eq!(grouped.await?, all);
+    let episodes = count(r#"SELECT COUNT(*) FROM "AlertEpisode" WHERE "projectId" = $1"#);
+    assert_eq!(episodes.await?, 1);
+    few.close().await;
     Ok(())
 }

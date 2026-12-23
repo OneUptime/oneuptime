@@ -4503,6 +4503,7 @@ dependencies = [
  "ou-testkit",
  "ou-tz",
  "ou-wire",
+ "ou-workers",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
@@ -4657,6 +4658,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "fred",
  "futures",
  "http",
  "ou-admin",
@@ -4677,6 +4679,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
  "uuid",
  "yrs",
 ]

@@ -844,6 +844,7 @@ async fn job_result_reloads_runbook_variable_and_external_mcp_secrets_from_postg
             value: None,
             secret_value: Some(global_secret.to_owned()),
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: vec![runner_id],
         })
         .await?;
@@ -857,6 +858,7 @@ async fn job_result_reloads_runbook_variable_and_external_mcp_secrets_from_postg
             value: None,
             secret_value: Some(local_secret.to_owned()),
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: vec![runner_id],
         })
         .await?;

@@ -23,7 +23,7 @@ use super::stores::{NewCallLog, NewSmsLog, NotificationDataStore, TestedCallSmsC
 use super::NotificationRouterState;
 use crate::delivery_reports::with_provider_config;
 use crate::email_settings::{js_text, js_truthy};
-use crate::twilio_numbers::{failure_words, twilio_refusal, TwilioUse};
+use crate::twilio_numbers::{twilio_refusal, TwilioUse};
 use crate::voice_sms::{
     telephony_failure_reason, TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep,
 };
@@ -32,7 +32,6 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ou_base_api::router::route_error_answer;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider};
 use ou_setup::node_values::phone;
@@ -142,11 +141,7 @@ async fn test_send(
             &request_id,
         )
     };
-    let failed = |error: DbError| {
-        let wire = route_error_answer(&error, Some(&request_id));
-        let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        (status, Json(Value::Object(wire.body))).into_response()
-    };
+    let failed = |error: DbError| answers::db_error_answer(&error, &request_id);
     let store = state.data_store.as_deref().ok_or_else(|| {
         exception_answer(ExceptionCode::ServerException, NO_POSTGRES, &request_id)
     })?;
@@ -328,7 +323,7 @@ impl TestSend<'_> {
         let (store, id) = (self.store, log.id.as_str());
         let (status, why) = match sent {
             Ok(_) => (taken, None),
-            Err(error) => ("Error", Some(failure_words(error))),
+            Err(error) => ("Error", Some(error.to_string())),
         };
         let written = if self.calls {
             if let Ok(Some(sid)) = sent {
@@ -472,8 +467,10 @@ impl TestSend<'_> {
             (true, false) => "Success",
         };
         self.finish(&log, &sent, taken, dispatch).await;
-        sent.map(|_| Self::sent_from(from))
-            .map_err(|error| self.refuse(&error.to_string()))
+        sent.map(|_| Self::sent_from(from)).map_err(|error| {
+            tracing::warn!(%error, provider = label, "a project's telephony test was not taken");
+            self.refuse(&error.to_string())
+        })
     }
 }
 

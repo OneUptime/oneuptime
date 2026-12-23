@@ -519,25 +519,45 @@ async fn adversarial_map_set_weakmap_nested_cycles_and_overwrites_and_fuel() {
         "nested Map/Set/WeakMap/WeakSet/Object/Array/closure cycles must drop to 0 tracked bytes"
     );
 
-    // 3. Linear-scan Map.has / Set.delete lookups must exhaust low fuel cleanly.
-    let map_has_fuel = SandboxRunner::new()
+    // 3. A lookup costs the same however many entries a map or a set has.
+    let lookups = SandboxRunner::new()
         .run_code(
-            "const m = new Map(); for (let i = 0; i < 300; i++) m.set(i, i);\n\
-             let hits = 0; for (let j = 0; j < 400; j++) if (m.has(299)) hits++; return hits;",
+            "const m = new Map(); const s = new Set();\n\
+             for (let i = 0; i < 20000; i++) { m.set(i, i); s.add('k' + i); }\n\
+             let hits = 0;\n\
+             for (let i = 0; i < 20000; i++) { if (m.get(i) === i) hits++; if (s.delete('k' + i)) hits++; }\n\
+             return [hits, m.size, s.size];",
             SandboxOptions {
-                script_timeout_ms: 5_000,
-                fuel_limit: 60_000,
-                memory_limit_bytes: 8 * 1024 * 1024,
+                script_timeout_ms: 30_000,
+                fuel_limit: 2_000_000,
                 ..SandboxOptions::default()
             },
         )
         .await;
-    assert!(
-        map_has_fuel
-            .script_error
-            .as_deref()
-            .is_some_and(|e| e.to_ascii_lowercase().contains("fuel")
-                || e.to_ascii_lowercase().contains("instruction")),
-        "expected Map.has linear scans to exhaust fuel: {map_has_fuel:?}"
-    );
+    assert_eq!(lookups.script_error, None);
+    assert_eq!(lookups.return_value, serde_json::json!([40000, 20000, 0]));
+}
+
+#[tokio::test]
+async fn code_that_waits_counts_towards_the_memory_limit() {
+    let run = |waiting: u32| async move {
+        let code = format!(
+            "const never = new Promise(() => {{}});
+             async function waits(n) {{ if (n > 0) await waits(n - 1); await never; }}
+             for (let i = 0; i < {waiting}; i++) waits(9);
+             await sleep(1);
+             return 'done';"
+        );
+        SandboxRunner::new()
+            .run_code(&code, SandboxOptions::default())
+            .await
+    };
+    // Ten calls wait in each round.
+    let some = run(500).await;
+    assert_eq!(some.script_error, None);
+    assert_eq!(some.return_value, serde_json::json!("done"));
+    assert!(some.peak_memory_bytes > 5_000 * 2_048);
+    let too_many = run(100_000).await;
+    let error = too_many.script_error.unwrap_or_default();
+    assert!(error.contains("memory"), "{error}");
 }

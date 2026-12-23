@@ -1,6 +1,6 @@
 //! Regression tests for `#16087` (`CLOUD-03`):
 //! 1. Label-scoped grants cannot satisfy project-wide permission gates (`ProjectSMTPConfig`,
-//!    `ProjectCallSMSConfig`, raw SID phone release).
+//!    `ProjectCallSMSConfig`).
 //! 2. `POST /phone-number/purchase` ignores caller-supplied `voiceUrl` and always points Twilio at
 //!    the server's own `/notification/incoming-call/voice`, while `/purchase`, `/assign-existing`,
 //!    and `/release` enforce record-level `IncomingCallPolicy` update authorization and the
@@ -8,13 +8,14 @@
 //! 3. `/subscriber-notification-preview/{preview,send-test}` scopes `Incident` and `StatusPage`
 //!    reads through `PgService`, never leaks private incidents or unreadable status pages, computes
 //!    real `hiddenStatusPageCount` and `templateChoice` (including custom email templates), and
-//!    enforces `ProductKey::StatusPages` on `/send-test`.
+//!    enforces `ProductKey::StatusPages` on `/send-test`. The preview itself is in
+//!    `subscriber_preview_pg`.
 //! 4. `NotificationRouterState::with_shared_rate_limit_store_and_prefix` shares
 //!    `verification_rate_limit_store` across router instances.
 
 use crate::router_support::{
     delete_with_headers, get_with_headers, post_json_with_headers, router, FakeProvider,
-    RecordingMailTransport, TestAuthFixture, TestResult,
+    PostOffice, RecordingMailTransport, TestAuthFixture, TestResult,
 };
 use axum::http::StatusCode;
 use ou_base_api::{ProjectAuthState, UserSessionClaims};
@@ -297,28 +298,6 @@ async fn label_scoped_roles_cannot_bypass_project_wide_smtp_or_phone_lookup_rout
             .status,
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/purchase",
-            &headers,
-            &json!({ "phoneNumber": "+14155550123" })
-        )
-        .await?
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/release",
-            &headers,
-            &json!({ "phoneNumberId": "PN1" })
-        )
-        .await?
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
     assert!(
         twilio.requests().is_empty(),
         "label-scoped caller must never reach Twilio on project-wide routes"
@@ -598,16 +577,38 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
     seed_label(&pool, label_a, project_id, "Public Tier").await?;
     seed_label(&pool, label_b, project_id, "Restricted Tier").await?;
 
-    // Seed ProjectSMTPConfig for custom template testing.
+    // Seed ProjectSMTPConfig for custom template testing: one that asks nobody to sign in.
     sqlx::query(
         r#"INSERT INTO "ProjectSMTPConfig" (
-               "_id", "projectId", "name", "slug", "hostname", "port", "fromEmail", "fromName",
-               "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, 'Branded SMTP', $3, 'smtp.example.com', 587, 'status@example.com', 'Status', NOW(), NOW(), 1)"#,
+               "_id", "projectId", "name", "slug", "hostname", "port", "authType", "fromEmail",
+               "fromName", "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, 'Branded SMTP', $3, 'smtp.example.com', 587, 'None', 'status@example.com', 'Status', NOW(), NOW(), 1)"#,
     )
     .bind(smtp_cfg_id)
     .bind(project_id)
     .bind(format!("smtp-{}", smtp_cfg_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // One monitor, which every page lists and every incident is about.
+    let monitor_status_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version")
+           VALUES ($1, $2, 'Operational', 'operational', '#00ff00', 1, 1)"#,
+    )
+    .bind(monitor_status_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (
+               "_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version"
+           ) VALUES ($1, $2, 'API', 'api', 'API', $3, 1)"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .bind(monitor_status_id)
     .execute(&pool)
     .await?;
 
@@ -642,6 +643,17 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
             .bind(lbl)
             .execute(&pool)
             .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageResource" (
+                   "_id", "projectId", "statusPageId", "monitorId", "displayName", "order", "version"
+               ) VALUES ($1, $2, $3, $4, 'API', 1, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(sp_id)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await?;
     }
 
     // Subscribers: 1 on Page A, 3 on hidden Page B.
@@ -783,8 +795,17 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
             .bind(lbl)
             .execute(&pool)
             .await?;
+        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+            .bind(inc_id)
+            .bind(monitor_id)
+            .execute(&pool)
+            .await?;
     }
-    // Link Incident A to BOTH StatusPage A (readable) and StatusPage B (hidden from Label-A user).
+    // Limit Incident A to StatusPage A (readable) and StatusPage B (hidden from Label-A user).
+    sqlx::query(r#"UPDATE "Incident" SET "isScopedToStatusPages" = TRUE WHERE "_id" = $1"#)
+        .bind(inc_a_id)
+        .execute(&pool)
+        .await?;
     for sp_id in [sp_a_id, sp_b_id] {
         sqlx::query(
             r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId") VALUES ($1, $2)"#,
@@ -809,16 +830,22 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
         label_a_user_id,
         "label-a-preview@example.com",
         vec![
+            // Who may post a public note may see whom it would reach.
+            label_scoped_allow("CreateIncidentPublicNote", label_a),
             label_scoped_allow("ReadProjectIncident", label_a),
             label_scoped_allow("ReadProjectStatusPage", label_a),
         ],
     )
     .await?;
 
+    let post = Arc::new(PostOffice::default());
     let app = router(
-        NotificationRouterState::default()
-            .with_auth_resolver(Arc::clone(&auth.resolver) as _)
-            .with_pg_stores(pool.clone(), Arc::clone(&svc), None),
+        NotificationRouterState {
+            mail_service: Some(post.mail_service(&svc, PUBLIC_BASE)),
+            ..NotificationRouterState::default()
+        }
+        .with_auth_resolver(Arc::clone(&auth.resolver) as _)
+        .with_pg_stores(pool.clone(), Arc::clone(&svc), None),
     );
     let pid_str = project_id.to_string();
     let label_a_bearer = format!("Bearer {label_a_token}");
@@ -840,7 +867,7 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
     )
     .await?;
     assert_eq!(priv_res.status, StatusCode::NOT_FOUND);
-    assert_eq!(priv_res.error()?, "Incident not found.");
+    assert_eq!(priv_res.error()?, "Incident not found");
 
     // 2. Unreadable Label-B incident MUST return 404.
     let inc_b_res = post_json_with_headers(
@@ -855,10 +882,11 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
     )
     .await?;
     assert_eq!(inc_b_res.status, StatusCode::NOT_FOUND);
+    assert_eq!(inc_b_res.error()?, "Incident not found");
 
-    // 3. Readable Incident A linked to Page A (readable) + Page B (hidden):
+    // 3. Readable Incident A limited to Page A (readable) + Page B (hidden):
     //    returns ONLY Page A with its custom template, counts Page B in `hiddenStatusPageCount`,
-    //    and never includes Page B's 3 subscribers in `totalCounts`.
+    //    and says nothing of Page B's 3 subscribers.
     let inc_a_res = post_json_with_headers(
         &app,
         "/subscriber-notification-preview/preview",
@@ -874,14 +902,28 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
     let inc_a_json = inc_a_res.json()?;
     assert_eq!(inc_a_json["nothingSentReason"], serde_json::Value::Null);
     assert_eq!(inc_a_json["audience"]["hiddenStatusPageCount"], 1);
-    assert_eq!(inc_a_json["audience"]["totalCounts"]["email"], 1);
+    assert_eq!(
+        inc_a_json["audience"]["statusPages"],
+        json!([{
+            "statusPageId": sp_a_id,
+            "name": "A - Branded Page",
+            "subscriberCounts": { "email": 1, "sms": 0, "slack": 0, "microsoftTeams": 0, "webhook": 0 }
+        }])
+    );
+    assert!(!inc_a_json.to_string().contains("Secret Page"));
     let pages = inc_a_json["statusPages"]
         .as_array()
         .ok_or("missing statusPages array")?;
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0]["name"], "A - Branded Page");
     assert_eq!(pages[0]["subject"], "NOTE: Public API Latency");
-    assert_eq!(pages[0]["html"], "<p>Update: Mitigation deployed</p>");
+    assert_eq!(
+        pages[0]["html"],
+        format!(
+            "<p>Update: {}</p>",
+            ou_markdown::email::render_email_markdown("Mitigation deployed")
+        )
+    );
     assert_eq!(pages[0]["templateChoice"]["usesCustomTemplate"], true);
     assert_eq!(pages[0]["templateChoice"]["reason"], "CustomTemplate");
     assert_eq!(
@@ -900,7 +942,7 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
             "incident": {
                 "title": "EU <West> Outage",
                 "description": "Investigating",
-                "monitorIds": [],
+                "monitorIds": [monitor_id],
                 "statusPageIds": [
                     sp_a_id.to_string(),
                     sp_b_id.to_string(),
@@ -956,7 +998,7 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
             "incident": {
                 "title": "Attempt",
                 "description": "desc",
-                "monitorIds": [],
+                "monitorIds": [monitor_id],
                 "statusPageIds": [sp_b_id.to_string()],
                 "isPrivate": false,
                 "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": true
@@ -965,6 +1007,11 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
     )
     .await?;
     assert_eq!(send_hidden.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        send_hidden.error()?,
+        "This status page would not be sent this notification, or you do not have access to it."
+    );
+    assert!(post.take().is_empty());
 
     // 6. When `ProductKey::StatusPages` is switched off, `/send-test` returns 403 FORBIDDEN.
     let products_sp_off =
@@ -990,7 +1037,7 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
             "incident": {
                 "title": "Test",
                 "description": "desc",
-                "monitorIds": [],
+                "monitorIds": [monitor_id],
                 "statusPageIds": [sp_a_id.to_string()]
             }
         }),
@@ -1038,7 +1085,8 @@ async fn with_shared_rate_limit_store_and_prefix_wires_verification_rate_limit_s
 
     // SubscriberNotificationPreviewRateLimit allows 60 requests per 10 minutes per user.
     // Split 30 on app_a + 30 on app_b; the 61st on app_b MUST return 429, proving both
-    // routers share `verification_rate_limit_store`.
+    // routers share `verification_rate_limit_store`. A request is counted before the database
+    // is asked for anything, and these routers have none.
     for _ in 0..30 {
         let rep = post_json_with_headers(
             &app_a,
@@ -1047,7 +1095,7 @@ async fn with_shared_rate_limit_store_and_prefix_wires_verification_rate_limit_s
             &body,
         )
         .await?;
-        assert_eq!(rep.status, StatusCode::OK);
+        assert_eq!(rep.status, StatusCode::INTERNAL_SERVER_ERROR);
     }
     for _ in 0..30 {
         let rep = post_json_with_headers(
@@ -1057,7 +1105,7 @@ async fn with_shared_rate_limit_store_and_prefix_wires_verification_rate_limit_s
             &body,
         )
         .await?;
-        assert_eq!(rep.status, StatusCode::OK);
+        assert_eq!(rep.status, StatusCode::INTERNAL_SERVER_ERROR);
     }
     let throttled = post_json_with_headers(
         &app_b,

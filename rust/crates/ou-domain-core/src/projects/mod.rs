@@ -15,7 +15,7 @@ use team_members::*;
 use used_by::*;
 
 pub(super) use crate::billing_projects;
-pub(super) use crate::hooks::{ProjectBillingConfig, ProjectHooks, TeamMemberHooks};
+pub(super) use crate::hooks::{ProjectBillingConfig, ProjectHooks, TeamMemberHooks, SCIM_FEATURE};
 pub(super) use crate::reauthentication;
 pub(super) use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid};
 pub(super) use crate::sign_in_clearing;
@@ -345,7 +345,9 @@ pub(super) fn pg_service_for_team_member(state: &CoreDomainState, pool: &PgPool)
         return Arc::clone(svc);
     }
     let mut registry = PgHookRegistry::new();
-    let hooks = TeamMemberHooks::default().with_permissions(state.permissions.clone());
+    let hooks = TeamMemberHooks::default()
+        .with_permissions(state.permissions.clone())
+        .with_enterprise_features(Arc::clone(&state.enterprise_features));
     if let Err(err) = registry.register("TeamMember", Arc::new(hooks)) {
         tracing::warn!(error = %err, "failed to register fallback TeamMemberHooks");
     }
@@ -552,7 +554,7 @@ pub(super) async fn assert_may_leave_team(
     .fetch_one(pool)
     .await
     .map_err(|err| DomainError::Internal(err.to_string()))?;
-    if push_groups {
+    if push_groups && state.enterprise_features.is_feature_active(SCIM_FEATURE) {
         return Err(DomainError::BadData(
             LEAVE_MANAGED_BY_SCIM_MESSAGE.to_string(),
         ));

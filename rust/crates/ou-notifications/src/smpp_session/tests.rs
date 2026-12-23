@@ -789,22 +789,20 @@ async fn a_private_smsc_is_reached_where_the_instance_allows_private_targets() -
     let private = ssrf_policy_from_webhook_env(Some("true"), None);
     let listed = ssrf_policy_from_webhook_env(None, Some("10.20.30.40"));
 
-    let refused = resolve_validated_tcp_target(&strict, "10.20.30.40", 2775, false, "SMPP").await;
+    let refused = resolve_validated_tcp_target(&strict, "10.20.30.40", 2775, "SMPP").await;
     let said = refused.err().map(|err| err.to_string()).unwrap_or_default();
-    assert!(
-        said.contains("SMPP target blocked by SSRF policy"),
-        "{said}"
+    assert_eq!(
+        said,
+        "SMPP server points to a private network address and is not allowed. Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST."
     );
     for allowing in [&private, &listed] {
-        let reached =
-            resolve_validated_tcp_target(allowing, "10.20.30.40", 2775, true, "SMPP").await?;
+        let reached = resolve_validated_tcp_target(allowing, "10.20.30.40", 2775, "SMPP").await?;
         assert_eq!(reached.to_string(), "10.20.30.40:2775");
     }
-    let unique_local =
-        resolve_validated_tcp_target(&private, "[fd00::7]", 2775, false, "SMPP").await?;
+    let unique_local = resolve_validated_tcp_target(&private, "[fd00::7]", 2775, "SMPP").await?;
     assert_eq!(unique_local.to_string(), "[fd00::7]:2775");
     for forbidden in ["127.0.0.1", "169.254.169.254", "[::1]", "0.0.0.0"] {
-        let refused = resolve_validated_tcp_target(&private, forbidden, 2775, false, "SMPP").await;
+        let refused = resolve_validated_tcp_target(&private, forbidden, 2775, "SMPP").await;
         assert!(refused.is_err(), "{forbidden} was reached");
     }
     Ok(())

@@ -6,7 +6,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_markdown::{utf16_len, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
 use ou_notifications::messaging_push::NeverReachedRetry;
-use ou_notifications::voice_sms::TwilioRetryPolicy;
+use ou_notifications::voice_sms::{AvailableNumberSearch, OwnedPhoneNumber, TwilioRetryPolicy};
 use ou_notifications::{TelephonyError, TwilioClient, TwimlStep};
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -305,48 +305,74 @@ async fn a_request_twilio_may_have_taken_is_never_sent_again() -> TestResult {
     Ok(())
 }
 
+/// A search of a country's numbers, for any of them.
+fn numbers_of(country_code: &str) -> AvailableNumberSearch<'_> {
+    AvailableNumberSearch {
+        country_code,
+        area_code: None,
+        contains: None,
+        limit: 2,
+    }
+}
+
 #[tokio::test]
-async fn available_numbers_are_searched_by_country_and_area_code() -> TestResult {
+async fn available_numbers_are_searched_as_asked() -> TestResult {
     let server = FakeServer::start(vec![Answer::json(
         200,
         &json!({ "available_phone_numbers": [
-            { "phone_number": "+14155550100", "friendly_name": "(415) 555-0100", "iso_country": "US" },
-            { "phone_number": "+14155550101" },
-            { "friendly_name": "no number" }
+            {
+                "phone_number": "+14155550100",
+                "friendly_name": "(415) 555-0100",
+                "iso_country": "US",
+                "locality": "San Francisco",
+                "region": "CA",
+            },
+            { "friendly_name": "no number" },
+            { "phone_number": "+14155550101", "locality": null, "region": "" },
+            { "phone_number": "+14155550102" }
         ]}),
     )])
     .await?;
     let numbers = twilio(&server.base)
-        .search_available_numbers(" us ", Some("41 5"))
+        .search_available_numbers(&AvailableNumberSearch {
+            area_code: Some("41 5"),
+            contains: Some("55*"),
+            ..numbers_of("us")
+        })
         .await?;
     let request = server.request(0)?;
     assert_eq!(
         request.path,
         format!("/2010-04-01/Accounts/{SID}/AvailablePhoneNumbers/US/Local.json")
     );
-    assert_eq!(request.query.as_deref(), Some("AreaCode=41%205"));
+    assert_eq!(
+        request.query.as_deref(),
+        Some("VoiceEnabled=true&AreaCode=41+5&Contains=55*&PageSize=2")
+    );
+    // No more than were asked for, however many Twilio finds.
     assert_eq!(numbers.len(), 2);
     assert_eq!(numbers[0].friendly_name, "(415) 555-0100");
-    assert_eq!(numbers[0].iso_country, "US");
+    assert_eq!(numbers[0].iso_country, "us", "the country that was asked");
+    assert_eq!(numbers[0].locality.as_deref(), Some("San Francisco"));
+    assert_eq!(numbers[0].region.as_deref(), Some("CA"));
     assert_eq!(numbers[1].phone_number, "+14155550101");
     assert_eq!(numbers[1].friendly_name, "");
-    assert_eq!(numbers[1].iso_country, " us ");
+    assert_eq!(numbers[1].locality, None);
+    assert_eq!(numbers[1].region, None);
     Ok(())
 }
 
 #[tokio::test]
-async fn search_without_an_area_code_asks_for_none() -> TestResult {
+async fn a_search_for_any_number_names_neither_area_nor_digits() -> TestResult {
     let server = FakeServer::start(vec![Answer::json(200, &json!({}))]).await?;
-    let client = twilio(&server.base);
-    assert!(client
-        .search_available_numbers("GB", None)
-        .await?
-        .is_empty());
-    assert!(client
-        .search_available_numbers("GB", Some(""))
-        .await?
-        .is_empty());
-    assert!(server.requests().iter().all(|r| r.query.is_none()));
+    let numbers = twilio(&server.base)
+        .search_available_numbers(&numbers_of("GB"))
+        .await?;
+    assert!(numbers.is_empty());
+    assert_eq!(
+        server.request(0)?.query.as_deref(),
+        Some("VoiceEnabled=true&PageSize=2")
+    );
     Ok(())
 }
 
@@ -355,7 +381,7 @@ async fn search_refusal_is_read_before_any_json() -> TestResult {
     // An error page that is not JSON is Twilio's refusal, not an unreadable answer.
     let server = FakeServer::start(vec![Answer::new(401, "<html>Unauthorized</html>")]).await?;
     let error = twilio(&server.base)
-        .search_available_numbers("US", None)
+        .search_available_numbers(&numbers_of("US"))
         .await
         .err()
         .ok_or("refused")?;
@@ -367,7 +393,7 @@ async fn search_refusal_is_read_before_any_json() -> TestResult {
 async fn unreadable_search_answer_is_a_transport_error() -> TestResult {
     let server = FakeServer::start(vec![Answer::new(200, "{ not json")]).await?;
     let error = twilio(&server.base)
-        .search_available_numbers("US", None)
+        .search_available_numbers(&numbers_of("US"))
         .await
         .err()
         .ok_or("unreadable")?;
@@ -383,34 +409,71 @@ async fn number_is_purchased_with_its_voice_url() -> TestResult {
     )])
     .await?;
     let purchased = twilio(&server.base)
-        .purchase_number("+14155550100", Some("https://oneuptime.example/voice"))
+        .purchase_number("4155550100", "https://oneuptime.example/voice")
         .await?;
     assert_eq!(purchased.sid, "PN1");
-    assert_eq!(purchased.phone_number, "+14155550100");
+    assert_eq!(purchased.phone_number, "+14155550100", "as Twilio names it");
     let request = server.request(0)?;
+    assert_eq!(request.method, "POST");
     assert_eq!(
         request.path,
         format!("/2010-04-01/Accounts/{SID}/IncomingPhoneNumbers.json")
     );
-    assert_eq!(request.form_field("PhoneNumber"), "+14155550100");
     assert_eq!(
-        request.form_field("VoiceUrl"),
-        "https://oneuptime.example/voice"
+        request.body,
+        "PhoneNumber=4155550100&VoiceUrl=https%3A%2F%2Foneuptime.example%2Fvoice&VoiceMethod=POST"
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn purchase_answer_without_details_keeps_the_number_asked_for() -> TestResult {
-    let server = FakeServer::start(vec![Answer::json(201, &json!({}))]).await?;
-    let purchased = twilio(&server.base).purchase_number("+1555", None).await?;
-    assert_eq!(purchased.sid, "");
-    assert_eq!(purchased.phone_number, "+1555");
-    assert!(server
-        .request(0)?
-        .form()
-        .iter()
-        .all(|(k, _)| k != "VoiceUrl"));
+async fn an_owned_number_is_told_its_voice_url() -> TestResult {
+    let server = FakeServer::start(vec![Answer::json(
+        200,
+        &json!({ "sid": "PN1", "phone_number": "+14155550100", "friendly_name": "Support" }),
+    )])
+    .await?;
+    let assigned = twilio(&server.base)
+        .assign_existing_number("PN1", "https://oneuptime.example/voice")
+        .await?;
+    assert_eq!(assigned.sid, "PN1");
+    assert_eq!(assigned.phone_number, "+14155550100");
+    let request = server.request(0)?;
+    assert_eq!(request.method, "POST");
+    assert_eq!(
+        request.path,
+        format!("/2010-04-01/Accounts/{SID}/IncomingPhoneNumbers/PN1.json")
+    );
+    assert_eq!(
+        request.body,
+        "VoiceUrl=https%3A%2F%2Foneuptime.example%2Fvoice&VoiceMethod=POST"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_that_does_not_name_the_number_is_an_error() -> TestResult {
+    // With no id kept for it, a number could never be released.
+    let answers = [
+        json!({}),
+        json!({ "sid": "PN1" }),
+        json!({ "sid": "", "phone_number": "+14155550100" }),
+    ];
+    for answer in answers {
+        let server =
+            FakeServer::start(vec![Answer::json(201, &answer), Answer::json(200, &answer)]).await?;
+        let client = twilio(&server.base);
+        let bought = client.purchase_number("+1555", "https://v").await;
+        assert!(
+            matches!(bought, Err(TelephonyError::Transport(_))),
+            "{answer}"
+        );
+        let assigned = client.assign_existing_number("PN1", "https://v").await;
+        assert!(
+            matches!(assigned, Err(TelephonyError::Transport(_))),
+            "{answer}"
+        );
+    }
     Ok(())
 }
 
@@ -418,7 +481,7 @@ async fn purchase_answer_without_details_keeps_the_number_asked_for() -> TestRes
 async fn purchase_refusal_is_a_provider_error() -> TestResult {
     let server = FakeServer::start(vec![Answer::new(400, "number unavailable")]).await?;
     let error = twilio(&server.base)
-        .purchase_number("+1555", None)
+        .purchase_number("+1555", "https://oneuptime.example/voice")
         .await
         .err()
         .ok_or("refused")?;
@@ -427,11 +490,66 @@ async fn purchase_refusal_is_a_provider_error() -> TestResult {
 }
 
 #[tokio::test]
+async fn owned_numbers_are_listed_as_twilio_has_them() -> TestResult {
+    let server = FakeServer::start(vec![Answer::json(
+        200,
+        &json!({ "incoming_phone_numbers": [
+            {
+                "sid": "PN1",
+                "phone_number": "+14155550100",
+                "friendly_name": "Support",
+                "voice_url": "https://elsewhere.example/voice",
+            },
+            { "sid": "PN2", "phone_number": "+14155550101", "friendly_name": null, "voice_url": "" },
+            { "sid": "PN3", "phone_number": "+14155550102" },
+            { "sid": "PN4" }
+        ]}),
+    )])
+    .await?;
+    let owned =
+        |sid: &str, phone_number: &str, name: &str, voice_url: Option<&str>| OwnedPhoneNumber {
+            sid: sid.to_owned(),
+            phone_number: phone_number.to_owned(),
+            friendly_name: name.to_owned(),
+            voice_url: voice_url.map(str::to_owned),
+        };
+    assert_eq!(
+        twilio(&server.base).list_owned_numbers().await?,
+        [
+            owned(
+                "PN1",
+                "+14155550100",
+                "Support",
+                Some("https://elsewhere.example/voice")
+            ),
+            owned("PN2", "+14155550101", "", Some("")),
+            owned("PN3", "+14155550102", "", None),
+        ]
+    );
+    let request = server.request(0)?;
+    assert_eq!(
+        request.path,
+        format!("/2010-04-01/Accounts/{SID}/IncomingPhoneNumbers.json")
+    );
+    assert_eq!(request.query.as_deref(), Some("PageSize=100"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn number_is_released_once() -> TestResult {
-    let server = FakeServer::start(vec![Answer::new(204, ""), Answer::new(404, "")]).await?;
+    let server = FakeServer::start(vec![
+        Answer::new(204, ""),
+        Answer::new(404, ""),
+        Answer::json(400, &json!({ "code": 20404, "message": "not found" })),
+    ])
+    .await?;
     let client = twilio(&server.base);
     assert!(client.release_number("PN1").await?);
     assert!(!client.release_number("PN1").await?, "already released");
+    assert!(
+        !client.release_number("PN1").await?,
+        "Twilio's code for a number it does not have"
+    );
     let request = server.request(0)?;
     assert_eq!(request.method, "DELETE");
     assert_eq!(

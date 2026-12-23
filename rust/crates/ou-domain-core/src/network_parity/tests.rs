@@ -64,6 +64,10 @@ fn network_parity_helpers_cover_sites_likeness_logcat_mac_cidr_wildcards_and_sco
     ch_env.set("CLICKHOUSE_HOST", "127.0.0.1");
     ch_env.set("CLICKHOUSE_PORT", "8123");
     assert!(clickhouse_client_from_env(&ch_env).is_some());
+    // The CA of the install's own is what its certificate is checked with, so one that is none
+    // is no client, rather than a client no answer of which could be read.
+    ch_env.set("CLICKHOUSE_TLS_CA", "not a certificate");
+    assert!(clickhouse_client_from_env(&ch_env).is_none());
 
     // parse_delete_empty_site_ids
     let u1 = Uuid::new_v4();

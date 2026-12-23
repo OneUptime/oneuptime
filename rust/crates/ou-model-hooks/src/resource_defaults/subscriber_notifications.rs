@@ -666,10 +666,12 @@ fn apply_incident_created_resend_and_renotify(
             "subscriberNotificationStatusOnIncidentCreated".to_string(),
             Value::String("Pending".to_string()),
         );
-        server_cols.insert(
-            "subscriberNotificationStatusMessageOnIncidentCreated".to_string(),
-            Value::String(INCIDENT_RESEND_ALL_QUEUED_MESSAGE.to_string()),
-        );
+        if !patch.contains_key("subscriberNotificationStatusMessage") {
+            server_cols.insert(
+                "subscriberNotificationStatusMessage".to_string(),
+                Value::String(INCIDENT_RESEND_ALL_QUEUED_MESSAGE.to_string()),
+            );
+        }
         server_cols.insert("statusPagesNotifiedOnCreation".to_string(), json!([]));
         return Ok(());
     }
@@ -744,7 +746,7 @@ fn apply_incident_created_resend_and_renotify(
                 Value::String("Pending".to_string()),
             );
             server_cols.insert(
-                "subscriberNotificationStatusMessageOnIncidentCreated".to_string(),
+                "subscriberNotificationStatusMessage".to_string(),
                 Value::String(INCIDENT_RENOTIFY_QUEUED_MESSAGE.to_string()),
             );
         }

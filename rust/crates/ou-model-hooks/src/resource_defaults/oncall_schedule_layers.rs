@@ -1,32 +1,63 @@
 //! Hooks for `OnCallDutyPolicyScheduleLayer` and `OnCallDutyPolicyScheduleLayerUser`
-//! (`OnCallDutyPolicyScheduleLayerService.ts`, `OnCallDutyPolicyScheduleLayerUserService.ts`,
-//! `#11269`, `#11455`, `A4-T2-07`).
+//! (`OnCallDutyPolicyScheduleLayerService.ts`, `OnCallDutyPolicyScheduleLayerUserService.ts`).
 //!
-//! - Validates and normalizes `rotation` (`Recurring.fromWrittenJSON`) and `restrictionTimes`
-//!   (`RestrictionTimes.fromWrittenJSON` + `WeeklyWindowDays.checkWrittenWindows`) on create
-//!   and update.
-//! - Refreshes the parent `OnCallDutyPolicySchedule` roster (`currentUserIdOnRoster`,
-//!   `nextUserIdOnRoster`, handoff timestamps), increments `shiftConfigVersion`, and purges
-//!   calendar feed caches on create, update, and delete of both tables.
+//! - A layer is never stored in a state that pages nobody without saying so (#11269): its
+//!   rotation and its restriction times are read the way a write must say them
+//!   (`Recurring.fromWrittenJSON`, `RestrictionTimes.fromWrittenJSON`), and its windows of the
+//!   week are held to the days they name in its schedule's time zone (#11455).
+//! - A change of a schedule's layers, or of the people in them, is told
+//!   (`ScheduleLayerChanges.ts`, #7813): at once when a person or OneUptime itself made it, once
+//!   the layers have been quiet for a while when it came through the API.
+//!
+//! Who is on call after a change is worked out by the on-call engine alone (`ou-domain-incidents`).
+//! It compares what it finds with the roster the schedule keeps to know whom to tell, so nothing
+//! here writes that roster: the engine would find the change made already, and tell nobody.
 
 use super::*;
-use chrono::{Timelike, Weekday};
-use sqlx::Row;
+use crate::deps::ScheduleRosterRefresherRelay;
+use crate::weekly_windows::{
+    hold_windows_to_their_days, spells_two_types, unread_keys, RestrictionTimes, RestrictionType,
+    WrittenWindowsCheck,
+};
+use ou_db_pg::{MovedRow, UserType};
 use std::collections::{BTreeMap, BTreeSet};
 
-const ROTATION_INTERVALS: &[&str] = &["Hour", "Day", "Week", "Month", "Year"];
-const RESTRICTION_TYPES: &[&str] = &["None", "Daily", "Weekly"];
-const RESTRICTION_TYPE_KEY: &str = "restrictionType";
-const LEGACY_RESTRICTION_TYPE_KEY: &str = "restictionType";
-const DAY_NAMES_LIST: &[(&str, Weekday)] = &[
-    ("Sunday", Weekday::Sun),
-    ("Monday", Weekday::Mon),
-    ("Tuesday", Weekday::Tue),
-    ("Wednesday", Weekday::Wed),
-    ("Thursday", Weekday::Thu),
-    ("Friday", Weekday::Fri),
-    ("Saturday", Weekday::Sat),
-];
+/// Generation cache namespace for `OnDutyPoliciesCache` (matches `ou-domain-incidents`).
+pub const ON_DUTY_POLICIES_CACHE_NAMESPACE: &str = "on-duty-policies-generation";
+
+/// How long a schedule's layers stay unwritten before a change made through the API is told
+/// (`ScheduleLayerChanges.QUIET_PERIOD_IN_SECONDS`).
+const QUIET_PERIOD_SECONDS: f64 = 30.0;
+
+/// How often a rotation hands off, and how a refusal spells it.
+const ROTATION_INTERVALS: [&str; 5] = ["Hour", "Day", "Week", "Month", "Year"];
+const SPELLED_INTERVALS: &str = "Hour, Day, Week, Month or Year";
+
+/// The schedule each of these layers is in, and no person.
+const SCHEDULES_OF_LAYERS: &str = r#"SELECT DISTINCT "onCallDutyPolicyScheduleId", NULL::uuid
+    FROM "OnCallDutyPolicyScheduleLayer"
+    WHERE "_id" = ANY($1) AND "onCallDutyPolicyScheduleId" IS NOT NULL"#;
+
+/// The people in a layer.
+const PEOPLE_OF_LAYER: &str = r#"SELECT DISTINCT "userId"
+    FROM "OnCallDutyPolicyScheduleLayerUser"
+    WHERE "onCallDutyPolicyScheduleLayerId" = $1 AND "userId" IS NOT NULL"#;
+
+/// The schedule each of these layer users takes turns in, and the person.
+const SCHEDULES_OF_LAYER_USERS: &str = r#"SELECT DISTINCT
+        COALESCE(lu."onCallDutyPolicyScheduleId", l."onCallDutyPolicyScheduleId"), lu."userId"
+    FROM "OnCallDutyPolicyScheduleLayerUser" lu
+    LEFT JOIN "OnCallDutyPolicyScheduleLayer" l ON l."_id" = lu."onCallDutyPolicyScheduleLayerId"
+    WHERE lu."_id" = ANY($1)
+      AND COALESCE(lu."onCallDutyPolicyScheduleId", l."onCallDutyPolicyScheduleId") IS NOT NULL"#;
+
+/// Calendar feed cache key for a whole project (`on-call-calendar-feed-project-<pid>`).
+pub fn oncall_project_calendar_cache_key(project_id: &str) -> String {
+    format!(
+        "on-call-calendar-feed-project-{}",
+        project_id.trim().to_ascii_lowercase()
+    )
+}
 
 /// Calendar feed cache key for a single schedule (`on-call-calendar-feed-schedule-<id>`).
 pub fn oncall_schedule_calendar_cache_key(schedule_id: &str) -> String {
@@ -45,1019 +76,528 @@ pub fn oncall_user_calendar_cache_key(project_id: &str, user_id: &str) -> String
     )
 }
 
-fn default_layer_rotation() -> Value {
+// ============================================================================
+// Rotation
+// ============================================================================
+
+fn rotation_json(interval: &str, count: i64) -> Value {
     json!({
         "_type": "Recurring",
         "value": {
-            "intervalType": "Week",
-            "intervalCount": {
-                "_type": "PositiveNumber",
-                "value": 1
-            }
+            "intervalType": interval,
+            "intervalCount": {"_type": "PositiveNumber", "value": count},
         }
     })
 }
 
-fn default_layer_restriction_times() -> Value {
-    json!({
-        "_type": "RestrictionTimes",
-        "value": {
-            "restrictionType": "None",
-            "dayRestrictionTimes": null,
-            "weeklyRestrictionTimes": []
-        }
-    })
-}
-
-fn parse_positive_int(val: &Value) -> Option<i64> {
-    let raw = if let Some(obj) = val.as_object() {
-        if obj.get("_type").and_then(Value::as_str) != Some("PositiveNumber") {
-            return None;
-        }
-        obj.get("value")?
-    } else {
-        val
+/// The rotation a write gives a layer, as it is stored, or why it is refused
+/// (`Recurring.fromWrittenJSON`): an interval such as "Weekly", or a count under another key,
+/// says nothing a hand-off can be worked out from.
+fn read_written_rotation(written: &Value) -> Result<Value, DbError> {
+    let refused = |sentence: String| Err(DbError::BadData(sentence));
+    let is_rotation = written.get("_type").and_then(Value::as_str) == Some("Recurring");
+    let Some(value) = written
+        .get("value")
+        .and_then(Value::as_object)
+        .filter(|_| is_rotation)
+    else {
+        return refused(format!(
+            "rotation must be {{\"_type\": \"Recurring\", \"value\": {{\"intervalType\": \"Week\", \"intervalCount\": {{\"_type\": \"PositiveNumber\", \"value\": 1}}}}}}, with intervalType {SPELLED_INTERVALS}."
+        ));
     };
-    let num = match raw {
-        Value::Number(n) => n.as_i64().or_else(|| {
-            n.as_f64()
-                .filter(|f| f.is_finite() && f.fract() == 0.0)
-                .map(|f| f as i64)
-        }),
-        Value::String(s) => s.trim().parse::<i64>().ok(),
-        _ => None,
-    }?;
-    (num >= 1).then_some(num)
-}
-
-/// Validates and normalizes `OnCallDutyPolicyScheduleLayer.rotation` (`Recurring.fromWrittenJSON`).
-pub fn validate_written_rotation(raw: &Value) -> Result<Value, DbError> {
-    let intervals = "Hour, Day, Week, Month or Year";
-    let Some(outer) = raw.as_object() else {
-        return Err(DbError::BadData(format!(
-            "rotation must be {{\"_type\": \"Recurring\", \"value\": {{\"intervalType\": \"Week\", \"intervalCount\": {{\"_type\": \"PositiveNumber\", \"value\": 1}}}}}}, with intervalType {intervals}."
-        )));
+    let unread = unread_keys(
+        value,
+        &["intervalType", "intervalCount"],
+        "a rotation's keys are intervalType and intervalCount.",
+    );
+    let named = |key: &str| value.get(key).filter(|written| !written.is_null());
+    let Some(interval) = named("intervalType") else {
+        return refused(format!(
+            "rotation.value.intervalType is missing.{unread} Set intervalType to {SPELLED_INTERVALS}."
+        ));
     };
-    if outer.get("_type").and_then(Value::as_str) != Some("Recurring") {
-        return Err(DbError::BadData(format!(
-            "rotation must be {{\"_type\": \"Recurring\", \"value\": {{\"intervalType\": \"Week\", \"intervalCount\": {{\"_type\": \"PositiveNumber\", \"value\": 1}}}}}}, with intervalType {intervals}."
-        )));
-    }
-    let Some(value) = outer.get("value").and_then(Value::as_object) else {
-        return Err(DbError::BadData(format!(
-            "rotation must be {{\"_type\": \"Recurring\", \"value\": {{\"intervalType\": \"Week\", \"intervalCount\": {{\"_type\": \"PositiveNumber\", \"value\": 1}}}}}}, with intervalType {intervals}."
-        )));
+    let Some(interval) = ROTATION_INTERVALS
+        .into_iter()
+        .find(|known| interval.as_str() == Some(known))
+    else {
+        return refused(format!(
+            "rotation.value.intervalType is \"{}\", which is not an interval. Set it to {SPELLED_INTERVALS}.",
+            js::refused_value(&js::to_string(interval))
+        ));
     };
-
-    let unread: Vec<&str> = value
-        .keys()
-        .map(String::as_str)
-        .filter(|k| *k != "intervalType" && *k != "intervalCount")
-        .collect();
-    let unread_msg = if unread.is_empty() {
-        String::new()
-    } else {
-        let quoted: Vec<String> = unread.iter().map(|k| format!("\"{k}\"")).collect();
-        let verb = if unread.len() == 1 {
-            "is not a key"
-        } else {
-            "are not keys"
-        };
-        format!(
-            " {} {verb} OneUptime reads: a rotation's keys are intervalType and intervalCount.",
-            quoted.join(", ")
-        )
-    };
-
-    let interval_type = match value.get("intervalType") {
-        None | Some(Value::Null) => {
-            return Err(DbError::BadData(format!(
-                "rotation.value.intervalType is missing.{unread_msg} Set intervalType to {intervals}."
-            )));
-        }
-        Some(Value::String(s)) if ROTATION_INTERVALS.contains(&s.as_str()) => s.as_str(),
-        Some(other) => {
-            return Err(DbError::BadData(format!(
-                "rotation.value.intervalType is \"{}\", which is not an interval. Set it to {intervals}.",
-                display_refused(other)
-            )));
-        }
-    };
-
-    let count = match value.get("intervalCount") {
-        None | Some(Value::Null) => {
-            if !unread.is_empty() {
-                return Err(DbError::BadData(format!(
-                    "rotation.value has no intervalCount.{unread_msg} Send the number of intervals in each turn as intervalCount, such as {{\"_type\": \"PositiveNumber\", \"value\": 2}}."
-                )));
-            }
-            1
-        }
-        Some(written) => parse_positive_int(written).ok_or_else(|| {
+    let count = match named("intervalCount") {
+        Some(count) => read_count(count).ok_or_else(|| {
             DbError::BadData(
                 "rotation.value.intervalCount must be a whole number of at least 1, as {\"_type\": \"PositiveNumber\", \"value\": 1}."
                     .to_string(),
             )
         })?,
-    };
-
-    Ok(json!({
-        "_type": "Recurring",
-        "value": {
-            "intervalType": interval_type,
-            "intervalCount": {
-                "_type": "PositiveNumber",
-                "value": count
-            }
+        None if unread.is_empty() => 1,
+        None => {
+            return refused(format!(
+                "rotation.value has no intervalCount.{unread} Send the number of intervals in each turn as intervalCount, such as {{\"_type\": \"PositiveNumber\", \"value\": 2}}."
+            ))
         }
-    }))
-}
-
-fn display_refused(val: &Value) -> String {
-    match val {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
-fn has_calendar_date_prefix(trimmed: &str) -> bool {
-    let bytes = trimmed.as_bytes();
-    bytes.len() >= 10
-        && bytes[0..4].iter().all(u8::is_ascii_digit)
-        && bytes[4] == b'-'
-        && bytes[5..7].iter().all(u8::is_ascii_digit)
-        && bytes[7] == b'-'
-        && bytes[8..10].iter().all(u8::is_ascii_digit)
-}
-
-fn parse_written_moment(value: Option<&Value>, field_name: &str) -> Result<DateTime<Utc>, DbError> {
-    let Some(val) = value else {
-        return Err(DbError::BadData(format!(
-            "{field_name} is missing. Write it as {{\"_type\": \"DateTime\", \"value\": \"2025-01-06T09:00:00.000Z\"}}."
-        )));
     };
-    let text = match val {
-        Value::String(s) => Some(s.as_str()),
-        Value::Object(obj)
-            if matches!(
-                obj.get("_type").and_then(Value::as_str),
-                Some("DateTime" | "Date")
-            ) =>
-        {
-            obj.get("value").and_then(Value::as_str)
+    Ok(rotation_json(interval, count))
+}
+
+/// A whole number of at least 1, by itself or as `{"_type": "PositiveNumber", "value": 1}`
+/// (`PositiveNumber.fromJSON`).
+fn read_count(written: &Value) -> Option<i64> {
+    let number = match written.as_object() {
+        Some(wrapped) if wrapped.get("_type")?.as_str()? == "PositiveNumber" => {
+            wrapped.get("value")?
         }
+        Some(_) => return None,
+        None => written,
+    };
+    let count = match number {
+        Value::String(text) => ou_config::js::parse_int_i64(text),
+        Value::Number(count) => count.as_i64().or_else(|| {
+            count
+                .as_f64()
+                .filter(|count| count.fract() == 0.0)
+                .map(|count| count as i64)
+        }),
         _ => None,
-    };
-    let parsed = text
-        .map(str::trim)
-        .filter(|s| has_calendar_date_prefix(s))
-        .and_then(|s| parse_timestamp(Some(&Value::String(s.to_string()))));
-    parsed.ok_or_else(|| {
-        DbError::BadData(format!(
-            "{field_name} is \"{}\", which is not a date and time. Write it as {{\"_type\": \"DateTime\", \"value\": \"2025-01-06T09:00:00.000Z\"}}.",
-            display_refused(val)
-        ))
-    })
-}
-
-fn utc_second_of_day(dt: DateTime<Utc>) -> u32 {
-    dt.hour() * 3600 + dt.minute() * 60 + dt.second()
-}
-
-fn utc_second_of_week(dt: DateTime<Utc>) -> u32 {
-    let day = dt.weekday().num_days_from_sunday();
-    day * 86_400 + utc_second_of_day(dt)
-}
-
-fn weekday_name(day: Weekday) -> &'static str {
-    match day {
-        Weekday::Sun => "Sunday",
-        Weekday::Mon => "Monday",
-        Weekday::Tue => "Tuesday",
-        Weekday::Wed => "Wednesday",
-        Weekday::Thu => "Thursday",
-        Weekday::Fri => "Friday",
-        Weekday::Sat => "Saturday",
-    }
-}
-
-fn parse_day_name(val: &Value) -> Option<Weekday> {
-    let text = val.as_str()?.trim();
-    DAY_NAMES_LIST
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(text))
-        .map(|(_, wd)| *wd)
-}
-
-fn can_fall_on_day_in_some_tz(dt: DateTime<Utc>, target: Weekday) -> bool {
-    for offset_minutes in (-12 * 60..=14 * 60).step_by(30) {
-        let shifted = dt + ChronoDuration::minutes(offset_minutes);
-        if shifted.weekday() == target {
-            return true;
-        }
-    }
-    false
-}
-
-fn read_stored_restriction_type(val: Option<&Value>) -> Option<String> {
-    let inner = val?.as_object()?.get("value")?.as_object()?;
-    for key in [RESTRICTION_TYPE_KEY, LEGACY_RESTRICTION_TYPE_KEY] {
-        if let Some(s) = inner.get(key).and_then(Value::as_str) {
-            if RESTRICTION_TYPES.contains(&s) {
-                return Some(s.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn read_stored_weekly_windows(val: Option<&Value>) -> Vec<Value> {
-    val.and_then(Value::as_object)
-        .and_then(|o| o.get("value"))
-        .and_then(Value::as_object)
-        .and_then(|v| v.get("weeklyRestrictionTimes"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-}
-
-/// Validates and normalizes `OnCallDutyPolicyScheduleLayer.restrictionTimes`
-/// (`RestrictionTimes.fromWrittenJSON` + `WeeklyWindowDays.checkWrittenWindows`).
-pub fn validate_written_restriction_times(
-    raw: &Value,
-    current_type: Option<&str>,
-    schedule_timezone: Option<&str>,
-    stored_weekly_windows: Option<&[Value]>,
-) -> Result<Value, DbError> {
-    let spelled = "None, Daily or Weekly";
-    let Some(outer) = raw.as_object() else {
-        return Err(DbError::BadData(format!(
-            "restrictionTimes must be {{\"_type\": \"RestrictionTimes\", \"value\": {{\"{RESTRICTION_TYPE_KEY}\": \"None\"}}}}, with {RESTRICTION_TYPE_KEY} {spelled}."
-        )));
-    };
-    if outer.get("_type").and_then(Value::as_str) != Some("RestrictionTimes") {
-        return Err(DbError::BadData(format!(
-            "restrictionTimes must be {{\"_type\": \"RestrictionTimes\", \"value\": {{\"{RESTRICTION_TYPE_KEY}\": \"None\"}}}}, with {RESTRICTION_TYPE_KEY} {spelled}."
-        )));
-    }
-    let Some(value) = outer.get("value").and_then(Value::as_object) else {
-        return Err(DbError::BadData(format!(
-            "restrictionTimes.value must be an object with {RESTRICTION_TYPE_KEY}: {spelled}."
-        )));
-    };
-
-    let named = value.get(RESTRICTION_TYPE_KEY).filter(|v| !v.is_null());
-    let legacy = value
-        .get(LEGACY_RESTRICTION_TYPE_KEY)
-        .filter(|v| !v.is_null());
-
-    let rtype = match (named, legacy) {
-        (None, None) => {
-            let unread: Vec<&str> = value
-                .keys()
-                .map(String::as_str)
-                .filter(|k| {
-                    !matches!(
-                        *k,
-                        RESTRICTION_TYPE_KEY
-                            | LEGACY_RESTRICTION_TYPE_KEY
-                            | "dayRestrictionTimes"
-                            | "weeklyRestrictionTimes"
-                    )
-                })
-                .collect();
-            let suffix = if unread.is_empty() {
-                String::new()
-            } else {
-                let quoted: Vec<String> = unread.iter().map(|k| format!("\"{k}\"")).collect();
-                let verb = if unread.len() == 1 {
-                    "is not a key"
-                } else {
-                    "are not keys"
-                };
-                format!(
-                    " {} {verb} OneUptime reads: a restriction's keys are {RESTRICTION_TYPE_KEY}, dayRestrictionTimes and weeklyRestrictionTimes.",
-                    quoted.join(", ")
-                )
-            };
-            return Err(DbError::BadData(format!(
-                "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is missing. Set it to {spelled}.{suffix}"
-            )));
-        }
-        (n, l) => {
-            let n_str = match n {
-                Some(Value::String(s)) if RESTRICTION_TYPES.contains(&s.as_str()) => {
-                    Some(s.as_str())
-                }
-                Some(other) => {
-                    return Err(DbError::BadData(format!(
-                        "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is \"{}\", which is not a restriction type. Set it to {spelled}.",
-                        display_refused(other)
-                    )));
-                }
-                None => None,
-            };
-            let l_str = match l {
-                Some(Value::String(s)) if RESTRICTION_TYPES.contains(&s.as_str()) => {
-                    Some(s.as_str())
-                }
-                Some(other) => {
-                    return Err(DbError::BadData(format!(
-                        "restrictionTimes.value.{LEGACY_RESTRICTION_TYPE_KEY} is \"{}\", which is not a restriction type. Set it to {spelled}.",
-                        display_refused(other)
-                    )));
-                }
-                None => None,
-            };
-            match (n_str, l_str) {
-                (Some(ns), Some(ls)) if ns != ls => {
-                    if current_type == Some(ls) {
-                        ns
-                    } else if current_type == Some(ns) {
-                        ls
-                    } else {
-                        return Err(DbError::BadData(format!(
-                            "restrictionTimes.value names two restriction types: {RESTRICTION_TYPE_KEY} is \"{ns}\" and {LEGACY_RESTRICTION_TYPE_KEY} is \"{ls}\". Send {RESTRICTION_TYPE_KEY} alone: {LEGACY_RESTRICTION_TYPE_KEY} is its older spelling."
-                        )));
-                    }
-                }
-                (Some(ns), _) => ns,
-                (None, Some(ls)) => ls,
-                (None, None) => {
-                    return Err(DbError::BadData(format!(
-                        "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is missing. Set it to {spelled}."
-                    )));
-                }
-            }
-        }
-    };
-
-    let mut normalized_day = value
-        .get("dayRestrictionTimes")
-        .cloned()
-        .unwrap_or(Value::Null);
-    let mut normalized_weekly: Vec<Value> = match value.get("weeklyRestrictionTimes") {
-        Some(Value::Array(arr)) => arr.clone(),
-        _ => Vec::new(),
-    };
-
-    match rtype {
-        "Daily" => {
-            let Some(day_obj) = value.get("dayRestrictionTimes").and_then(Value::as_object) else {
-                return Err(DbError::BadData(format!(
-                    "A Daily restriction needs restrictionTimes.value.dayRestrictionTimes: {{\"startTime\": ..., \"endTime\": ...}}, the window the layer is on call each day. For on call around the clock, set {RESTRICTION_TYPE_KEY} to None."
-                )));
-            };
-            let start = parse_written_moment(
-                day_obj.get("startTime"),
-                "restrictionTimes.value.dayRestrictionTimes.startTime",
-            )?;
-            let end = parse_written_moment(
-                day_obj.get("endTime"),
-                "restrictionTimes.value.dayRestrictionTimes.endTime",
-            )?;
-            if utc_second_of_day(start) == utc_second_of_day(end) {
-                return Err(DbError::BadData(
-                    "Daily restriction 'From' and 'To' times cannot be the same. Choose a window with a positive duration, or set restrictions to None for 24/7 coverage."
-                        .to_string(),
-                ));
-            }
-            normalized_day = Value::Object(day_obj.clone());
-        }
-        "Weekly" => {
-            let Some(weekly_arr) = value
-                .get("weeklyRestrictionTimes")
-                .and_then(Value::as_array)
-            else {
-                return Err(DbError::BadData(format!(
-                    "A Weekly restriction needs restrictionTimes.value.weeklyRestrictionTimes: a list of windows, each {{\"startDay\", \"startTime\", \"endDay\", \"endTime\"}}. For on call around the clock, set {RESTRICTION_TYPE_KEY} to None."
-                )));
-            };
-            let tz: Option<Tz> = schedule_timezone
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(|s| s.parse::<Tz>().ok());
-            let stored_set: Vec<&Value> = stored_weekly_windows
-                .map(|slice| slice.iter().collect())
-                .unwrap_or_default();
-
-            let mut checked_windows = Vec::with_capacity(weekly_arr.len());
-            for (idx, win) in weekly_arr.iter().enumerate() {
-                let name = format!("restrictionTimes.value.weeklyRestrictionTimes[{idx}]");
-                let Some(win_obj) = win.as_object() else {
-                    return Err(DbError::BadData(format!(
-                        "{name} must be a window: {{\"startDay\", \"startTime\", \"endDay\", \"endTime\"}}."
-                    )));
-                };
-                let start =
-                    parse_written_moment(win_obj.get("startTime"), &format!("{name}.startTime"))?;
-                let end = parse_written_moment(win_obj.get("endTime"), &format!("{name}.endTime"))?;
-                if utc_second_of_week(start) == utc_second_of_week(end) {
-                    return Err(DbError::BadData(format!(
-                        "{name} opens and closes at the same moment of the week, so it is never open. Give it an end after its start, or set {RESTRICTION_TYPE_KEY} to None for on call around the clock."
-                    )));
-                }
-
-                let mut out_win = win_obj.clone();
-                let is_unchanged_stored = stored_set.contains(&win);
-                if !is_unchanged_stored {
-                    for (day_key, dt) in [("startDay", start), ("endDay", end)] {
-                        let actual_wd = match tz {
-                            Some(zone) => dt.with_timezone(&zone).weekday(),
-                            None => dt.weekday(),
-                        };
-                        match win_obj.get(day_key).filter(|v| !v.is_null()) {
-                            None => {
-                                out_win.insert(
-                                    day_key.to_string(),
-                                    Value::String(weekday_name(actual_wd).to_string()),
-                                );
-                            }
-                            Some(raw_day) => {
-                                let Some(named_wd) = parse_day_name(raw_day) else {
-                                    return Err(DbError::BadData(format!(
-                                        "{name}.{day_key} is \"{}\", which is not a day of the week. Choose Monday, Tuesday, Wednesday, Thursday, Friday, Saturday or Sunday.",
-                                        display_refused(raw_day)
-                                    )));
-                                };
-                                let agrees = match tz {
-                                    Some(_) => actual_wd == named_wd,
-                                    None => can_fall_on_day_in_some_tz(dt, named_wd),
-                                };
-                                if !agrees {
-                                    return Err(DbError::BadData(format!(
-                                        "{name}.{day_key} names {}, but its time falls on {}. A window is on call on the days it names.",
-                                        weekday_name(named_wd),
-                                        weekday_name(actual_wd)
-                                    )));
-                                }
-                                out_win.insert(
-                                    day_key.to_string(),
-                                    Value::String(weekday_name(named_wd).to_string()),
-                                );
-                            }
-                        }
-                    }
-                }
-                checked_windows.push(Value::Object(out_win));
-            }
-            normalized_weekly = checked_windows;
-        }
-        _ => {}
-    }
-
-    Ok(json!({
-        "_type": "RestrictionTimes",
-        "value": {
-            "restrictionType": rtype,
-            "dayRestrictionTimes": normalized_day,
-            "weeklyRestrictionTimes": normalized_weekly
-        }
-    }))
-}
-
-async fn read_schedule_timezone(pool: &PgPool, schedule_id: Uuid) -> Option<String> {
-    sqlx::query_scalar::<_, Option<String>>(
-        r#"SELECT "timezone" FROM "OnCallDutyPolicySchedule"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(schedule_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten()
-    .filter(|tz| !tz.trim().is_empty())
+    }?;
+    (count >= 1).then_some(count)
 }
 
 // ============================================================================
-// Schedule Roster Computation + shiftConfigVersion Bump + Calendar Cache Purge
+// Telling a change of the layers
 // ============================================================================
 
-#[derive(Debug, Clone, Copy)]
-struct ParsedRotation {
-    unit: RotationUnit,
-    count: i64,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum RotationUnit {
-    Hour,
-    Day,
-    Week,
-    Month,
-    Year,
-}
-
-fn parse_stored_rotation(val: Option<&Value>) -> ParsedRotation {
-    let default = ParsedRotation {
-        unit: RotationUnit::Day,
-        count: 1,
-    };
-    let Some(inner) = val
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("value"))
-        .and_then(Value::as_object)
-    else {
-        return default;
-    };
-    let unit = match inner.get("intervalType").and_then(Value::as_str) {
-        Some("Hour") => RotationUnit::Hour,
-        Some("Day") => RotationUnit::Day,
-        Some("Week") => RotationUnit::Week,
-        Some("Month") => RotationUnit::Month,
-        Some("Year") => RotationUnit::Year,
-        _ => RotationUnit::Day,
-    };
-    let count = inner
-        .get("intervalCount")
-        .and_then(parse_positive_int)
-        .unwrap_or(1);
-    ParsedRotation { unit, count }
-}
-
-fn step_rotation_dt(dt: DateTime<Utc>, rot: ParsedRotation, tz: Tz) -> DateTime<Utc> {
-    match rot.unit {
-        RotationUnit::Hour => dt + ChronoDuration::hours(rot.count),
-        RotationUnit::Day => step_calendar_days(dt, rot.count, tz),
-        RotationUnit::Week => step_calendar_days(dt, rot.count * 7, tz),
-        RotationUnit::Month => step_calendar_months(dt, rot.count as i32, tz),
-        RotationUnit::Year => step_calendar_months(dt, (rot.count * 12) as i32, tz),
-    }
-}
-
-fn local_to_utc(tz: Tz, naive: NaiveDateTime) -> DateTime<Utc> {
-    match tz.from_local_datetime(&naive) {
-        chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
-        chrono::LocalResult::Ambiguous(first, _) => first.with_timezone(&Utc),
-        chrono::LocalResult::None => (naive + ChronoDuration::hours(1)).and_utc(),
-    }
-}
-
-fn step_calendar_days(dt: DateTime<Utc>, days: i64, tz: Tz) -> DateTime<Utc> {
-    let local = dt.with_timezone(&tz).naive_local();
-    let date = if days >= 0 {
-        local.date().checked_add_days(Days::new(days as u64))
-    } else {
-        local
-            .date()
-            .checked_sub_days(Days::new(days.unsigned_abs()))
-    }
-    .unwrap_or(local.date());
-    local_to_utc(tz, date.and_time(local.time()))
-}
-
-fn step_calendar_months(dt: DateTime<Utc>, months: i32, tz: Tz) -> DateTime<Utc> {
-    let local = dt.with_timezone(&tz).naive_local();
-    let total_months = local.year() * 12 + (local.month0() as i32) + months;
-    let new_year = total_months.div_euclid(12);
-    let new_month0 = total_months.rem_euclid(12) as u32;
-    let last_day = last_day_of_month(new_year, new_month0 + 1);
-    let new_day = local.day().min(last_day);
-    let date = NaiveDate::from_ymd_opt(new_year, new_month0 + 1, new_day).unwrap_or(local.date());
-    local_to_utc(tz, date.and_time(local.time()))
-}
-
-fn last_day_of_month(year: i32, month: u32) -> u32 {
-    let next = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)
-    };
-    next.and_then(|d| d.pred_opt()).map_or(28, |d| d.day())
-}
-
-fn period_bounds_at(
-    starts_at: DateTime<Utc>,
-    hand_off_time: DateTime<Utc>,
-    rot: ParsedRotation,
-    tz: Tz,
-    at: DateTime<Utc>,
-) -> (DateTime<Utc>, DateTime<Utc>, usize) {
-    let anchor_local = hand_off_time.with_timezone(&tz);
-    let start_local = starts_at.with_timezone(&tz);
-    let first_boundary = match rot.unit {
-        RotationUnit::Hour => starts_at,
-        _ => {
-            let candidate =
-                local_to_utc(tz, start_local.date_naive().and_time(anchor_local.time()));
-            if candidate > starts_at {
-                candidate
-            } else {
-                step_rotation_dt(candidate, rot, tz)
-            }
-        }
-    };
-
-    if at < first_boundary {
-        return (starts_at, first_boundary, 0);
-    }
-
-    let mut period_start = first_boundary;
-    let mut period_end = step_rotation_dt(period_start, rot, tz);
-    let mut turn_idx: usize = 1;
-
-    // Jump close to `at` in O(1) for large elapsed times before stepping.
-    let approx_secs = match rot.unit {
-        RotationUnit::Hour => rot.count * 3600,
-        RotationUnit::Day => rot.count * 86_400,
-        RotationUnit::Week => rot.count * 7 * 86_400,
-        RotationUnit::Month => rot.count * 30 * 86_400,
-        RotationUnit::Year => rot.count * 365 * 86_400,
-    }
-    .max(3600);
-    let elapsed_secs = (at - period_start).num_seconds();
-    if elapsed_secs > approx_secs * 2 {
-        let jump = ((elapsed_secs / approx_secs) - 1).max(0);
-        if jump > 0 {
-            let jumped_rot = ParsedRotation {
-                unit: rot.unit,
-                count: rot.count.saturating_mul(jump),
-            };
-            let jumped = step_rotation_dt(period_start, jumped_rot, tz);
-            if jumped <= at {
-                period_start = jumped;
-                period_end = step_rotation_dt(period_start, rot, tz);
-                turn_idx = turn_idx.saturating_add(jump as usize);
-            }
-        }
-    }
-
-    for _ in 0..10_000 {
-        if at < period_end {
-            break;
-        }
-        period_start = period_end;
-        period_end = step_rotation_dt(period_start, rot, tz);
-        turn_idx = turn_idx.saturating_add(1);
-    }
-
-    (period_start, period_end, turn_idx)
-}
-
-fn is_active_under_restriction(restriction: Option<&Value>, tz: Tz, at: DateTime<Utc>) -> bool {
-    let Some(rtype) = read_stored_restriction_type(restriction) else {
-        return true;
-    };
-    let Some(inner) = restriction
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("value"))
-        .and_then(Value::as_object)
-    else {
-        return true;
-    };
-    let local = at.with_timezone(&tz);
-    match rtype.as_str() {
-        "None" => true,
-        "Daily" => {
-            let Some(day) = inner.get("dayRestrictionTimes").and_then(Value::as_object) else {
-                return true;
-            };
-            let (Some(s_dt), Some(e_dt)) = (
-                parse_timestamp(day.get("startTime")),
-                parse_timestamp(day.get("endTime")),
-            ) else {
-                return true;
-            };
-            let s_min = s_dt.with_timezone(&tz).num_seconds_from_midnight();
-            let e_min = e_dt.with_timezone(&tz).num_seconds_from_midnight();
-            let cur = local.num_seconds_from_midnight();
-            if s_min < e_min {
-                cur >= s_min && cur < e_min
-            } else {
-                cur >= s_min || cur < e_min
-            }
-        }
-        "Weekly" => {
-            let Some(wins) = inner
-                .get("weeklyRestrictionTimes")
-                .and_then(Value::as_array)
-            else {
-                return false;
-            };
-            let cur_sec =
-                local.weekday().num_days_from_monday() * 86_400 + local.num_seconds_from_midnight();
-            for win in wins {
-                let Some(obj) = win.as_object() else {
-                    continue;
-                };
-                let (Some(s_dt), Some(e_dt)) = (
-                    parse_timestamp(obj.get("startTime")),
-                    parse_timestamp(obj.get("endTime")),
-                ) else {
-                    continue;
-                };
-                let s_loc = s_dt.with_timezone(&tz);
-                let e_loc = e_dt.with_timezone(&tz);
-                let s_sec = s_loc.weekday().num_days_from_monday() * 86_400
-                    + s_loc.num_seconds_from_midnight();
-                let e_sec = e_loc.weekday().num_days_from_monday() * 86_400
-                    + e_loc.num_seconds_from_midnight();
-                let inside = if s_sec < e_sec {
-                    cur_sec >= s_sec && cur_sec < e_sec
-                } else {
-                    cur_sec >= s_sec || cur_sec < e_sec
-                };
-                if inside {
-                    return true;
-                }
-            }
-            false
-        }
-        _ => true,
-    }
-}
-
-struct ShiftCandidate {
-    user_id: Uuid,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-}
-
-fn next_active_shift_for_layer(
-    users: &[Uuid],
-    starts_at: DateTime<Utc>,
-    hand_off_time: DateTime<Utc>,
-    rot: ParsedRotation,
-    restriction: Option<&Value>,
-    tz: Tz,
-    now: DateTime<Utc>,
-) -> (Option<ShiftCandidate>, Option<ShiftCandidate>) {
-    if users.is_empty() {
-        return (None, None);
-    }
-    let eval_at = now.max(starts_at);
-    let (mut p_start, mut p_end, mut turn_idx) =
-        period_bounds_at(starts_at, hand_off_time, rot, tz, eval_at);
-
-    let current = if starts_at <= now && is_active_under_restriction(restriction, tz, now) {
-        let user_id = users[turn_idx % users.len()];
-        Some(ShiftCandidate {
-            user_id,
-            start: p_start.max(starts_at),
-            end: p_end,
-        })
-    } else {
-        None
-    };
-
-    // Find next turn starting after `now` (or the first active turn if starts_at > now).
-    let next = if starts_at > now {
-        Some(ShiftCandidate {
-            user_id: users[0],
-            start: starts_at,
-            end: p_end,
-        })
-    } else {
-        p_start = p_end;
-        p_end = step_rotation_dt(p_start, rot, tz);
-        turn_idx = turn_idx.saturating_add(1);
-        let next_user = users[turn_idx % users.len()];
-        Some(ShiftCandidate {
-            user_id: next_user,
-            start: p_start,
-            end: p_end,
-        })
-    };
-
-    (current, next)
-}
-
-/// Refreshes `OnCallDutyPolicySchedule` cached roster fields, increments `shiftConfigVersion`,
-/// and purges calendar feed caches (`A4-T2-07`). Best-effort: logs errors without failing the write.
-pub async fn refresh_schedule_roster_and_propagate(
+/// Has who is on call in `schedule_id` worked out again and its people told, `extra_user_ids`
+/// (those the change names) among them, and what is kept of its calendar feeds dropped. Never
+/// fails: what goes wrong is logged.
+///
+/// `refresher` does it at once where the server has one. Without one, the change is left due
+/// for the worker that tells the changes held for the API
+/// (`OnCallDutySchedule:TellLayerChanges`, every minute).
+pub async fn refresh_schedule_roster_via_refresher_or_fallback(
     pool: &PgPool,
     cache: Option<&dyn HookCache>,
+    refresher: Option<&ScheduleRosterRefresherRelay>,
     schedule_id: Uuid,
     extra_user_ids: &[Uuid],
 ) {
-    if let Err(err) = refresh_schedule_roster_inner(pool, cache, schedule_id, extra_user_ids).await
-    {
-        tracing::error!(
-            schedule_id = %schedule_id,
-            error = %err,
-            "Failed to refresh on-call schedule roster and propagate shiftConfigVersion"
-        );
+    let refresher = refresher.and_then(ScheduleRosterRefresherRelay::get);
+    let found: Result<Option<Uuid>, sqlx::Error> = sqlx::query_scalar(if refresher.is_some() {
+        r#"SELECT "projectId" FROM "OnCallDutyPolicySchedule"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+    } else {
+        r#"UPDATE "OnCallDutyPolicySchedule"
+           SET "rosterRefreshDueAt" = NOW(),
+               "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+           RETURNING "projectId""#
+    })
+    .bind(schedule_id)
+    .fetch_optional(pool)
+    .await;
+    let project_id = match found {
+        Ok(Some(project_id)) => project_id,
+        // The schedule is gone, and nobody is on call in it.
+        Ok(None) => return,
+        Err(err) => {
+            tracing::error!(
+                schedule_id = %schedule_id,
+                error = %err,
+                "A change to the layers of an on-call schedule could not be told; the next change to them, or its next hand-off, tells it"
+            );
+            return;
+        }
+    };
+    if let Some(refresher) = refresher {
+        refresher
+            .refresh_schedule(project_id, schedule_id, extra_user_ids)
+            .await;
+    }
+    if let Some(cache) = cache {
+        drop_kept_feeds(pool, cache, project_id, schedule_id, extra_user_ids).await;
     }
 }
 
-async fn refresh_schedule_roster_inner(
+/// Drops what is kept of who is on call in a schedule: in its calendar feed and its project's,
+/// in those of its people and of `extra_user_ids`, and in the project's on-duty policies.
+async fn drop_kept_feeds(
     pool: &PgPool,
-    cache: Option<&dyn HookCache>,
+    cache: &dyn HookCache,
+    project_id: Uuid,
     schedule_id: Uuid,
     extra_user_ids: &[Uuid],
-) -> Result<(), DbError> {
-    let sched_row = sqlx::query(
-        r#"SELECT "projectId", "timezone"
-           FROM "OnCallDutyPolicySchedule"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+) {
+    let project = project_id.to_string();
+    bump_cache_generations(
+        cache,
+        ON_DUTY_POLICIES_CACHE_NAMESPACE,
+        [project.as_str()],
+        DEFAULT_GENERATION_TTL,
     )
-    .bind(schedule_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let Some(sched_row) = sched_row else {
-        return Ok(());
-    };
-    let project_id: Uuid = sched_row
-        .try_get("projectId")
-        .map_err(|e| DbError::Database(e.to_string()))?;
-    let tz_str: Option<String> = sched_row.try_get("timezone").ok().flatten();
-    let tz: Tz = tz_str
-        .as_deref()
-        .map(str::trim)
-        .and_then(|s| s.parse::<Tz>().ok())
-        .unwrap_or(ou_tz::UTC);
-
-    let layer_rows = sqlx::query(
-        r#"SELECT "_id", "startsAt", "handOffTime", "rotation", "restrictionTimes", "order"
-           FROM "OnCallDutyPolicyScheduleLayer"
+    .await;
+    let mut people: BTreeSet<Uuid> = extra_user_ids.iter().copied().collect();
+    let members: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "userId" FROM "OnCallDutyPolicyScheduleLayerUser"
            WHERE "onCallDutyPolicyScheduleId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC NULLS LAST, "_id" ASC"#,
+             AND "userId" IS NOT NULL"#,
     )
     .bind(schedule_id)
     .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let layer_ids: Vec<Uuid> = layer_rows
-        .iter()
-        .filter_map(|r| r.try_get::<Uuid, _>("_id").ok())
-        .collect();
-
-    let mut users_by_layer: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
-    let mut all_user_ids: BTreeSet<Uuid> = extra_user_ids.iter().copied().collect();
-
-    if !layer_ids.is_empty() {
-        let user_rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            r#"SELECT "onCallDutyPolicyScheduleLayerId", "userId"
-               FROM "OnCallDutyPolicyScheduleLayerUser"
-               WHERE "onCallDutyPolicyScheduleLayerId" = ANY($1::uuid[])
-                 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC NULLS LAST, "_id" ASC"#,
-        )
-        .bind(&layer_ids)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        for (lid, uid) in user_rows {
-            users_by_layer.entry(lid).or_default().push(uid);
-            all_user_ids.insert(uid);
+    .await;
+    match members {
+        Ok(members) => people.extend(members),
+        Err(err) => tracing::error!(
+            schedule_id = %schedule_id,
+            error = %err,
+            "Could not read the people of an on-call schedule to drop their kept calendar feeds"
+        ),
+    }
+    let mut keys = vec![
+        oncall_schedule_calendar_cache_key(&schedule_id.to_string()),
+        oncall_project_calendar_cache_key(&project),
+    ];
+    keys.extend(
+        people
+            .iter()
+            .map(|user_id| oncall_user_calendar_cache_key(&project, &user_id.to_string())),
+    );
+    for key in keys {
+        if let Err(err) = cache.delete(&key).await {
+            tracing::warn!(key, error = %err, "Could not drop a kept on-call calendar feed");
         }
     }
+}
 
-    let now = Utc::now();
-    let mut current: Option<ShiftCandidate> = None;
-    let mut next: Option<ShiftCandidate> = None;
+/// Whether a write is told once its change is quiet (`ScheduleLayerChanges.isToldOnceQuiet`):
+/// one made through the API - an API key, an AI client over MCP, a workflow - not by a person
+/// in the Dashboard, nor by OneUptime itself.
+fn is_told_once_quiet(props: &InteractionProps) -> bool {
+    !props.is_root
+        && (matches!(props.user_type, UserType::Api | UserType::Workflow)
+            || props.api_key_id.is_some()
+            || props.mcp_oauth_grant_id.is_some())
+}
 
-    for row in &layer_rows {
-        let Ok(lid) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let Some(users) = users_by_layer.get(&lid).filter(|u| !u.is_empty()) else {
-            continue;
-        };
-        let starts_at: DateTime<Utc> = row
-            .try_get::<Option<DateTime<Utc>>, _>("startsAt")
-            .ok()
-            .flatten()
-            .unwrap_or(now);
-        let hand_off_time: DateTime<Utc> = row
-            .try_get::<Option<DateTime<Utc>>, _>("handOffTime")
-            .ok()
-            .flatten()
-            .unwrap_or(starts_at);
-        let rotation: Option<Value> = row.try_get("rotation").ok().flatten();
-        let restriction: Option<Value> = row.try_get("restrictionTimes").ok().flatten();
-        let rot = parse_stored_rotation(rotation.as_ref());
-
-        let (layer_cur, layer_next) = next_active_shift_for_layer(
-            users,
-            starts_at,
-            hand_off_time,
-            rot,
-            restriction.as_ref(),
-            tz,
-            now,
-        );
-        if current.is_none() {
-            current = layer_cur;
-        }
-        if let Some(cand) = layer_next {
-            let take = match &next {
-                None => true,
-                Some(existing) => cand.start < existing.start,
-            };
-            if take {
-                next = Some(cand);
-            }
-        }
-    }
-
-    // Apply project-wide active user overrides if any cover `now`.
-    type OverrideRow = (Option<Uuid>, Uuid, DateTime<Utc>, DateTime<Utc>);
-    let overrides: Vec<OverrideRow> = sqlx::query_as(
-        r#"SELECT "overrideUserId", "routeAlertsToUserId", "startsAt", "endsAt"
-           FROM "OnCallDutyPolicyUserOverride"
-           WHERE "projectId" = $1
-             AND "onCallDutyPolicyId" IS NULL
-             AND "deletedAt" IS NULL
-             AND "startsAt" <= $2
-             AND "endsAt" > $2
-           ORDER BY "createdAt" DESC"#,
-    )
-    .bind(project_id)
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    for (override_user_id, route_to_user_id, o_start, o_end) in overrides {
-        let applies = match (override_user_id, &current) {
-            (None, _) => true,
-            (Some(target), Some(cur)) => cur.user_id == target,
-            (Some(_), None) => false,
-        };
-        if applies {
-            current = Some(ShiftCandidate {
-                user_id: route_to_user_id,
-                start: o_start,
-                end: o_end,
-            });
-            all_user_ids.insert(route_to_user_id);
-            break;
-        }
-    }
-
+/// Holds a schedule's change until its layers have been quiet for a while
+/// (`ScheduleLayerChanges.hold`): every further write pushes it on.
+async fn hold_change(pool: &PgPool, schedule_id: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"UPDATE "OnCallDutyPolicySchedule"
-           SET "currentUserIdOnRoster" = $2,
-               "nextUserIdOnRoster" = $3,
-               "rosterStartAt" = $4,
-               "rosterHandoffAt" = $5,
-               "rosterNextStartAt" = $6,
-               "rosterNextHandoffAt" = $7,
-               "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1,
-               "version" = "version" + 1,
-               "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+           SET "rosterRefreshDueAt" = NOW() + make_interval(secs => $2)
+           WHERE "_id" = $1"#,
     )
     .bind(schedule_id)
-    .bind(current.as_ref().map(|c| c.user_id))
-    .bind(next.as_ref().map(|n| n.user_id))
-    .bind(current.as_ref().map(|c| c.start))
-    .bind(current.as_ref().map(|c| c.end))
-    .bind(next.as_ref().map(|n| n.start))
-    .bind(next.as_ref().map(|n| n.end))
+    .bind(QUIET_PERIOD_SECONDS)
     .execute(pool)
     .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
+    .map(drop)
+}
 
-    if let Some(cache) = cache {
-        let sched_key = oncall_schedule_calendar_cache_key(&schedule_id.to_string());
-        let _ = cache.delete(&sched_key).await;
-        let pid_str = project_id.to_string();
-        for uid in all_user_ids {
-            let user_key = oncall_user_calendar_cache_key(&pid_str, &uid.to_string());
-            let _ = cache.delete(&user_key).await;
+/// What the two hooks tell a change with.
+#[derive(Clone, Default)]
+struct LayerChanges {
+    cache: Option<Arc<dyn HookCache>>,
+    refresher: ScheduleRosterRefresherRelay,
+}
+
+impl std::fmt::Debug for LayerChanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayerChanges")
+            .field("has_cache", &self.cache.is_some())
+            .field("refresher", &self.refresher)
+            .finish()
+    }
+}
+
+impl LayerChanges {
+    /// After rows of these schedules' layers are written
+    /// (`ScheduleLayerChanges.afterLayersWritten`): each schedule's change is told once, however
+    /// many of its rows were, now or once it is quiet, with the people its rows name.
+    async fn tell(
+        &self,
+        ctx: HookContext<'_>,
+        props: &InteractionProps,
+        changed: impl IntoIterator<Item = (Uuid, Option<Uuid>)>,
+    ) {
+        let Some(pool) = ctx.service.primary_pool() else {
+            return;
+        };
+        let mut people_by_schedule: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
+        for (schedule_id, user_id) in changed {
+            people_by_schedule
+                .entry(schedule_id)
+                .or_default()
+                .extend(user_id);
+        }
+        for (schedule_id, people) in people_by_schedule {
+            if is_told_once_quiet(props) {
+                let Err(err) = hold_change(pool, schedule_id).await else {
+                    continue;
+                };
+                tracing::error!(
+                    schedule_id = %schedule_id,
+                    error = %err,
+                    "The change to the layers of an on-call schedule could not be held until it is quiet; it is told now"
+                );
+            }
+            let people: Vec<Uuid> = people.into_iter().collect();
+            refresh_schedule_roster_via_refresher_or_fallback(
+                pool,
+                self.cache.as_deref(),
+                Some(&self.refresher),
+                schedule_id,
+                &people,
+            )
+            .await;
         }
     }
 
-    Ok(())
+    /// The same for the rows of `ids`, whose schedules `schedules_of` reads as they are now.
+    async fn tell_rows(
+        &self,
+        ctx: HookContext<'_>,
+        props: &InteractionProps,
+        schedules_of: &'static str,
+        ids: &[Uuid],
+    ) {
+        let Some(pool) = ctx.service.primary_pool().filter(|_| !ids.is_empty()) else {
+            return;
+        };
+        let changed: Result<Vec<(Uuid, Option<Uuid>)>, sqlx::Error> =
+            sqlx::query_as(schedules_of).bind(ids).fetch_all(pool).await;
+        match changed {
+            Ok(changed) => self.tell(ctx, props, changed).await,
+            Err(err) => tracing::error!(
+                table = ctx.table.table_name,
+                error = %err,
+                "Could not read the on-call schedules a change to their layers is in; nobody is told of it"
+            ),
+        }
+    }
+}
+
+fn uuid_of(row: &PgRow, column: &str) -> Option<Uuid> {
+    let id = row.get(column).and_then(relation_id::read)?;
+    Uuid::parse_str(id.trim()).ok()
+}
+
+fn moved_ids(changed_rows: &[MovedRow]) -> Vec<Uuid> {
+    changed_rows
+        .iter()
+        .filter_map(|row| Uuid::parse_str(row.id.trim()).ok())
+        .collect()
+}
+
+fn columns(names: &[&str]) -> Map<String, Value> {
+    names
+        .iter()
+        .map(|name| ((*name).to_string(), Value::Bool(true)))
+        .collect()
+}
+
+/// The one row a person's delete removes, carried to tell its schedule once it is gone.
+#[derive(Debug)]
+struct RemovedRow {
+    id: Uuid,
+    schedule_id: Uuid,
+    /// Who is on call through it no more: the database takes a layer's people with the layer.
+    people: Vec<Uuid>,
+}
+
+/// Before a layer, or a person in one, is deleted: a person's delete names the row it removes,
+/// and is held to it. OneUptime's own delete may take any, and whoever makes it tells the
+/// change of the schedules it is in.
+async fn hold_delete_to_one_row(
+    ctx: HookContext<'_>,
+    mut delete_by: DeleteBy,
+    select: &Map<String, Value>,
+    [names_no_row, names_more_rows]: [&str; 2],
+) -> Result<(DeleteBy, Option<RemovedRow>), DbError> {
+    if delete_by.props.is_root {
+        return Ok((delete_by, None));
+    }
+    if js::is_falsy(delete_by.query.get("_id")) {
+        return Err(DbError::BadData(names_no_row.to_string()));
+    }
+    let found = ctx
+        .service
+        .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, select)
+        .await?;
+    if found.writes_more {
+        return Err(DbError::BadData(names_more_rows.to_string()));
+    }
+    let removed = found.row.and_then(|row| {
+        Some(RemovedRow {
+            id: uuid_of(&row, "_id")?,
+            schedule_id: uuid_of(&row, "onCallDutyPolicyScheduleId")?,
+            people: uuid_of(&row, "userId").into_iter().collect(),
+        })
+    });
+    Ok((delete_by, removed))
+}
+
+fn carrying((delete_by, removed): (DeleteBy, Option<RemovedRow>)) -> OnDelete {
+    match removed {
+        Some(removed) => OnDelete::with_carry_forward(delete_by, CarryForward::new(removed)),
+        None => OnDelete::new(delete_by),
+    }
+}
+
+/// Once it is deleted, and only if it was: its schedule's change is told.
+async fn tell_removed_row(
+    changes: &LayerChanges,
+    ctx: HookContext<'_>,
+    on_delete: &mut OnDelete,
+    deleted_ids: &[Uuid],
+) {
+    let removed = on_delete.carry_forward.take::<RemovedRow>();
+    if let Some(removed) = removed.filter(|row| deleted_ids.contains(&row.id)) {
+        let mut changed = vec![(removed.schedule_id, None)];
+        let people = removed.people.into_iter();
+        changed.extend(people.map(|user_id| (removed.schedule_id, Some(user_id))));
+        changes.tell(ctx, &on_delete.delete_by.props, changed).await;
+    }
 }
 
 // ============================================================================
 // OnCallDutyPolicyScheduleLayerHooks
 // ============================================================================
 
-#[derive(Debug, Clone)]
-struct DeletedLayerSnapshot {
-    id: Uuid,
-    schedule_id: Uuid,
-    user_ids: Vec<Uuid>,
-}
-
-/// `OnCallDutyPolicyScheduleLayer` hooks (`OnCallDutyPolicyScheduleLayerService.ts`, `A4-T2-07`).
-#[derive(Clone, Default)]
+/// `OnCallDutyPolicyScheduleLayer` hooks (`OnCallDutyPolicyScheduleLayerService.ts`).
+#[derive(Debug, Clone, Default)]
 pub struct OnCallDutyPolicyScheduleLayerHooks {
-    cache: Option<Arc<dyn HookCache>>,
-}
-
-impl std::fmt::Debug for OnCallDutyPolicyScheduleLayerHooks {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OnCallDutyPolicyScheduleLayerHooks")
-            .field("has_cache", &self.cache.is_some())
-            .finish()
-    }
+    changes: LayerChanges,
 }
 
 impl OnCallDutyPolicyScheduleLayerHooks {
-    /// Creates hooks with an optional cache for calendar feed invalidation.
+    /// Hooks that drop what is kept of a changed schedule from `cache`.
     pub fn new(cache: Option<Arc<dyn HookCache>>) -> Self {
-        Self { cache }
+        Self {
+            changes: LayerChanges {
+                cache,
+                ..LayerChanges::default()
+            },
+        }
     }
+
+    /// The same, having each change told at once through `refresher`.
+    pub fn with_schedule_roster_refresher(
+        mut self,
+        refresher: ScheduleRosterRefresherRelay,
+    ) -> Self {
+        self.changes.refresher = refresher;
+        self
+    }
+}
+
+/// The time zones of these schedules, by id: the zone each one's times are read in. One without
+/// a zone is not in it, and is read in the server's.
+async fn schedule_timezones(
+    ctx: HookContext<'_>,
+    schedule_ids: BTreeSet<String>,
+) -> Result<HashMap<String, String>, DbError> {
+    let Some(table) = find_table("OnCallDutyPolicySchedule").filter(|_| !schedule_ids.is_empty())
+    else {
+        return Ok(HashMap::new());
+    };
+    let query = Map::from_iter([(
+        "_id".to_string(),
+        json!({"_type": "Includes", "value": schedule_ids}),
+    )]);
+    let found = ctx
+        .service
+        .find_by(
+            table,
+            query,
+            Some(&columns(&["_id", "timezone"])),
+            None,
+            0,
+            LIMIT_PER_PROJECT,
+            &root_props(),
+            false,
+        )
+        .await?;
+    Ok(found
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let zone = row.get("timezone").and_then(Value::as_str)?;
+            Some((schedule_id_of(row, "_id")?, zone.to_string()))
+        })
+        .collect())
+}
+
+fn schedule_id_of(row: &PgRow, column: &str) -> Option<String> {
+    let id = row.get(column).and_then(relation_id::read)?;
+    Some(id.trim().to_ascii_lowercase())
+}
+
+/// The type the layers an update writes have now (`readCurrentRestrictionType`), and the update
+/// held to them: which of two spellings that disagree changed is read from it. More than one
+/// type among them, and neither is.
+async fn current_restriction_type(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<Option<RestrictionType>, DbError> {
+    let layers = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &columns(&["restrictionTimes"]))
+        .await?;
+    let mut types = layers.iter().map(|layer| {
+        RestrictionTimes::read(layer.get("restrictionTimes"))
+            .map_or(RestrictionType::None, |stored| stored.restriction_type)
+    });
+    let first = types.next();
+    Ok(first.filter(|first| types.all(|other| other == *first)))
+}
+
+/// The restriction an update gives its layers. A Weekly one is judged for each layer in its own
+/// schedule's zone, against the windows it holds now, and the update held to those layers
+/// (`holdWindowsToTheirDaysOnUpdate`).
+async fn read_updated_restriction(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+    written: &Value,
+) -> Result<RestrictionTimes, DbError> {
+    let current = if spells_two_types(written) {
+        current_restriction_type(ctx, update_by).await?
+    } else {
+        None
+    };
+    let restriction = RestrictionTimes::read_written(written, current)?;
+    if restriction.restriction_type != RestrictionType::Weekly {
+        return Ok(restriction);
+    }
+    let select = columns(&["onCallDutyPolicyScheduleId", "restrictionTimes"]);
+    let layers = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await?;
+    let schedule_of = |layer: &PgRow| schedule_id_of(layer, "onCallDutyPolicyScheduleId");
+    let zones = schedule_timezones(ctx, layers.iter().filter_map(schedule_of).collect()).await?;
+    let mut held: Option<RestrictionTimes> = None;
+    for layer in &layers {
+        let stored = RestrictionTimes::read(layer.get("restrictionTimes"))
+            .map(|stored| stored.weekly)
+            .unwrap_or_default();
+        let zone = schedule_of(layer).and_then(|id| zones.get(&id));
+        let for_layer = hold_windows_to_their_days(
+            &restriction,
+            &WrittenWindowsCheck::of_a_layer(zone.map(String::as_str), &stored),
+        )?;
+        // One value is written to every layer: a day left out that reads otherwise in another
+        // of their zones is named, not guessed.
+        if held.as_ref().is_some_and(|held| *held != for_layer) {
+            return Err(DbError::BadData(
+                "This update writes layers of schedules in different time zones, where a day a window leaves out reads otherwise. Name each window's startDay and endDay."
+                    .to_string(),
+            ));
+        }
+        held = Some(for_layer);
+    }
+    Ok(held.unwrap_or(restriction))
 }
 
 #[async_trait]
@@ -1067,67 +607,47 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let Some(schedule_id_str) = create_by
-            .data
-            .get("onCallDutyPolicyScheduleId")
-            .and_then(relation_id::read)
-            .or_else(|| {
-                create_by
-                    .data
-                    .get("onCallDutyPolicySchedule")
-                    .and_then(relation_id::read)
-            })
-        else {
+        let schedule_id = ["onCallDutyPolicyScheduleId", "onCallDutyPolicySchedule"]
+            .into_iter()
+            .find_map(|column| create_by.data.get(column).and_then(relation_id::read));
+        let Some(schedule_id) = schedule_id else {
             return Err(DbError::BadData(
                 "onCallDutyPolicyScheduleId is required".to_string(),
             ));
         };
-        create_by.data.insert(
-            "onCallDutyPolicyScheduleId".to_string(),
-            Value::String(schedule_id_str.clone()),
-        );
-
-        let rotation_in = create_by
-            .data
-            .get("rotation")
-            .filter(|v| !v.is_null())
-            .cloned()
-            .unwrap_or_else(default_layer_rotation);
-        let validated_rot = validate_written_rotation(&rotation_in)?;
-        create_by.data.insert("rotation".to_string(), validated_rot);
-
-        let restriction_in = create_by
-            .data
-            .get("restrictionTimes")
-            .filter(|v| !v.is_null())
-            .cloned()
-            .unwrap_or_else(default_layer_restriction_times);
-        let schedule_tz = match (
-            ctx.service.primary_pool(),
-            Uuid::parse_str(&schedule_id_str).ok(),
-        ) {
-            (Some(pool), Some(sid)) => read_schedule_timezone(pool, sid).await,
-            _ => None,
-        };
-        let validated_rt = validate_written_restriction_times(
-            &restriction_in,
-            None,
-            schedule_tz.as_deref(),
-            None,
-        )?;
         create_by
             .data
-            .insert("restrictionTimes".to_string(), validated_rt);
+            .insert("onCallDutyPolicyScheduleId".to_string(), json!(schedule_id));
+
+        // Left out, they are what every new layer starts with: a weekly hand-off, on call around
+        // the clock.
+        let written = |column: &str| {
+            let written = create_by.data.get(column);
+            written.filter(|_| !js::is_falsy(written))
+        };
+        let rotation = match written("rotation") {
+            Some(written) => read_written_rotation(written)?,
+            None => rotation_json("Week", 1),
+        };
+        let mut restriction = match written("restrictionTimes") {
+            Some(written) => RestrictionTimes::read_written(written, None)?,
+            None => RestrictionTimes::around_the_clock(),
+        };
+        if restriction.restriction_type == RestrictionType::Weekly {
+            let schedule = schedule_id.trim().to_ascii_lowercase();
+            let zones = schedule_timezones(ctx, BTreeSet::from([schedule.clone()])).await?;
+            restriction = hold_windows_to_their_days(
+                &restriction,
+                &WrittenWindowsCheck::of_a_layer(zones.get(&schedule).map(String::as_str), &[]),
+            )?;
+        }
+        create_by.data.insert("rotation".to_string(), rotation);
+        create_by
+            .data
+            .insert("restrictionTimes".to_string(), restriction.to_json());
 
         if order_is_unset(&create_by.data) {
-            let mut scope = Map::new();
-            scope.insert(
-                "onCallDutyPolicyScheduleId".to_string(),
-                Value::String(schedule_id_str),
-            );
-            if let Some(pid) = project_id_of(&create_by.data, &create_by.props) {
-                scope.insert("projectId".to_string(), Value::String(pid));
-            }
+            let scope = list_of(&create_by, "onCallDutyPolicyScheduleId", schedule_id);
             let order = next_append_order(ctx, scope).await?;
             create_by.data.insert("order".to_string(), json!(order));
         }
@@ -1138,19 +658,14 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
+        on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        if let (Some(pool), Some(schedule_id)) = (
-            ctx.service.primary_pool(),
-            created
-                .get("onCallDutyPolicyScheduleId")
-                .and_then(relation_id::read)
-                .and_then(|s| Uuid::parse_str(&s).ok()),
-        ) {
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), schedule_id, &[])
-                .await;
-        }
+        let ids: Vec<Uuid> = uuid_of(&created, "_id").into_iter().collect();
+        let props = &on_create.create_by.props;
+        self.changes
+            .tell_rows(ctx, props, SCHEDULES_OF_LAYERS, &ids)
+            .await;
         Ok(created)
     }
 
@@ -1159,189 +674,72 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if let Some(raw_rot) = update_by
-            .data
-            .get("rotation")
-            .filter(|v| !v.is_null())
-            .cloned()
-        {
-            let validated_rot = validate_written_rotation(&raw_rot)?;
-            update_by.data.insert("rotation".to_string(), validated_rot);
+        let written = |update_by: &UpdateBy, column: &str| {
+            let written = update_by.data.get(column);
+            written.filter(|written| !written.is_null()).cloned()
+        };
+        if let Some(rotation) = written(&update_by, "rotation") {
+            let rotation = read_written_rotation(&rotation)?;
+            update_by.data.insert("rotation".to_string(), rotation);
         }
-
-        if let Some(raw_rt) = update_by
-            .data
-            .get("restrictionTimes")
-            .filter(|v| !v.is_null())
-            .cloned()
-        {
-            let select = Map::from_iter([
-                ("_id".to_string(), Value::Bool(true)),
-                ("onCallDutyPolicyScheduleId".to_string(), Value::Bool(true)),
-                ("restrictionTimes".to_string(), Value::Bool(true)),
-            ]);
-            let layers = ctx
-                .service
-                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-                .await?;
-
-            let current_types: BTreeSet<String> = layers
-                .iter()
-                .map(|l| {
-                    read_stored_restriction_type(l.get("restrictionTimes"))
-                        .unwrap_or_else(|| "None".to_string())
-                })
-                .collect();
-            let single_current_type = if current_types.len() == 1 {
-                current_types.into_iter().next()
-            } else {
-                None
-            };
-
-            let mut checked: Option<Value> = None;
-            if layers.is_empty() {
-                checked = Some(validate_written_restriction_times(
-                    &raw_rt,
-                    single_current_type.as_deref(),
-                    None,
-                    None,
-                )?);
-            } else {
-                for layer in &layers {
-                    let schedule_tz = match (
-                        ctx.service.primary_pool(),
-                        layer
-                            .get("onCallDutyPolicyScheduleId")
-                            .and_then(relation_id::read)
-                            .and_then(|s| Uuid::parse_str(&s).ok()),
-                    ) {
-                        (Some(pool), Some(sid)) => read_schedule_timezone(pool, sid).await,
-                        _ => None,
-                    };
-                    let stored_weekly = read_stored_weekly_windows(layer.get("restrictionTimes"));
-                    let for_layer = validate_written_restriction_times(
-                        &raw_rt,
-                        single_current_type.as_deref(),
-                        schedule_tz.as_deref(),
-                        Some(&stored_weekly),
-                    )?;
-                    if let Some(ref prev) = checked {
-                        if prev != &for_layer {
-                            return Err(DbError::BadData(
-                                "This update writes layers of schedules in different time zones, where a day a window leaves out reads otherwise. Name each window's startDay and endDay."
-                                    .to_string(),
-                            ));
-                        }
-                    }
-                    checked = Some(for_layer);
-                }
-            }
-            if let Some(validated_rt) = checked {
-                update_by
-                    .data
-                    .insert("restrictionTimes".to_string(), validated_rt);
-            }
+        if let Some(restriction) = written(&update_by, "restrictionTimes") {
+            let restriction = read_updated_restriction(ctx, &mut update_by, &restriction).await?;
+            update_by
+                .data
+                .insert("restrictionTimes".to_string(), restriction.to_json());
         }
-
         Ok(OnUpdate::new(update_by))
     }
 
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
-        _on_update: &mut OnUpdate,
+        on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if updated_ids.is_empty() {
-            return Ok(());
-        }
-        let Some(pool) = ctx.service.primary_pool() else {
-            return Ok(());
-        };
-        let schedule_ids: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT DISTINCT "onCallDutyPolicyScheduleId"
-               FROM "OnCallDutyPolicyScheduleLayer"
-               WHERE "_id" = ANY($1::uuid[]) AND "onCallDutyPolicyScheduleId" IS NOT NULL"#,
-        )
-        .bind(updated_ids)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+        let props = &on_update.update_by.props;
+        self.changes
+            .tell_rows(ctx, props, SCHEDULES_OF_LAYERS, updated_ids)
+            .await;
+        Ok(())
+    }
 
-        for sid in schedule_ids {
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), sid, &[]).await;
-        }
+    async fn on_move_in_list_success(
+        &self,
+        ctx: HookContext<'_>,
+        _row: &PgRow,
+        changed_rows: &[MovedRow],
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        self.changes
+            .tell_rows(ctx, props, SCHEDULES_OF_LAYERS, &moved_ids(changed_rows))
+            .await;
         Ok(())
     }
 
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        mut delete_by: DeleteBy,
+        delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        if !delete_by.props.is_root && delete_by.query.get("_id").is_none_or(Value::is_null) {
-            return Err(DbError::BadData(
-                "_id should be present when deleting a schedule layer. Please try the delete with objectId"
-                    .to_string(),
-            ));
-        }
-
-        let select = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("onCallDutyPolicyScheduleId".to_string(), Value::Bool(true)),
-        ]);
-        let rows = ctx
-            .service
-            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
-            .await?;
-
-        if !delete_by.props.is_root && rows.len() > 1 {
-            return Err(DbError::BadData(
-                "Delete one schedule layer at a time.".to_string(),
-            ));
-        }
-
-        let mut snapshots = Vec::new();
-        let pool = ctx.service.primary_pool();
-        for row in &rows {
-            let (Some(id), Some(schedule_id)) = (
-                row.get("_id")
-                    .and_then(relation_id::read)
-                    .and_then(|s| Uuid::parse_str(&s).ok()),
-                row.get("onCallDutyPolicyScheduleId")
-                    .and_then(relation_id::read)
-                    .and_then(|s| Uuid::parse_str(&s).ok()),
-            ) else {
-                continue;
-            };
-            let user_ids = if let Some(pool) = pool {
-                sqlx::query_scalar::<_, Uuid>(
-                    r#"SELECT DISTINCT "userId"
-                       FROM "OnCallDutyPolicyScheduleLayerUser"
-                       WHERE "onCallDutyPolicyScheduleLayerId" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(id)
+        let (delete_by, mut removed) = hold_delete_to_one_row(
+            ctx,
+            delete_by,
+            &columns(&["onCallDutyPolicyScheduleId"]),
+            [
+                "_id should be present when deleting a schedule layer. Please try the delete with objectId",
+                "Delete one schedule layer at a time.",
+            ],
+        )
+        .await?;
+        if let (Some(layer), Some(pool)) = (&mut removed, ctx.service.primary_pool()) {
+            layer.people = sqlx::query_scalar(PEOPLE_OF_LAYER)
+                .bind(layer.id)
                 .fetch_all(pool)
                 .await
-                .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            snapshots.push(DeletedLayerSnapshot {
-                id,
-                schedule_id,
-                user_ids,
-            });
+                .map_err(|err| DbError::Database(err.to_string()))?;
         }
-
-        if snapshots.is_empty() {
-            Ok(OnDelete::new(delete_by))
-        } else {
-            Ok(OnDelete::with_carry_forward(
-                delete_by,
-                CarryForward::new(snapshots),
-            ))
-        }
+        Ok(carrying((delete_by, removed)))
     }
 
     async fn on_delete_success(
@@ -1350,63 +748,49 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if deleted_ids.is_empty() {
-            return Ok(());
-        }
-        let Some(snapshots) = on_delete.carry_forward.take::<Vec<DeletedLayerSnapshot>>() else {
-            return Ok(());
-        };
-        let Some(pool) = ctx.service.primary_pool() else {
-            return Ok(());
-        };
-        let deleted_set: HashSet<Uuid> = deleted_ids.iter().copied().collect();
-        let mut users_by_schedule: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
-        for snap in snapshots {
-            if deleted_set.contains(&snap.id) {
-                users_by_schedule
-                    .entry(snap.schedule_id)
-                    .or_default()
-                    .extend(snap.user_ids);
-            }
-        }
-        for (sid, users) in users_by_schedule {
-            let extra: Vec<Uuid> = users.into_iter().collect();
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), sid, &extra).await;
-        }
+        tell_removed_row(&self.changes, ctx, on_delete, deleted_ids).await;
         Ok(())
     }
+}
+
+/// The list a new row is numbered in: its schedule's layers, or its layer's people, in its
+/// project.
+fn list_of(create_by: &CreateBy, column: &str, id: String) -> Map<String, Value> {
+    let mut scope = Map::from_iter([(column.to_string(), Value::String(id))]);
+    if let Some(project_id) = project_id_of(&create_by.data, &create_by.props) {
+        scope.insert("projectId".to_string(), Value::String(project_id));
+    }
+    scope
 }
 
 // ============================================================================
 // OnCallDutyPolicyScheduleLayerUserHooks
 // ============================================================================
 
-#[derive(Debug, Clone)]
-struct DeletedLayerUserSnapshot {
-    id: Uuid,
-    schedule_id: Uuid,
-    user_id: Option<Uuid>,
-}
-
-/// `OnCallDutyPolicyScheduleLayerUser` hooks
-/// (`OnCallDutyPolicyScheduleLayerUserService.ts`, `A4-T2-07`).
-#[derive(Clone, Default)]
+/// `OnCallDutyPolicyScheduleLayerUser` hooks (`OnCallDutyPolicyScheduleLayerUserService.ts`).
+#[derive(Debug, Clone, Default)]
 pub struct OnCallDutyPolicyScheduleLayerUserHooks {
-    cache: Option<Arc<dyn HookCache>>,
-}
-
-impl std::fmt::Debug for OnCallDutyPolicyScheduleLayerUserHooks {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OnCallDutyPolicyScheduleLayerUserHooks")
-            .field("has_cache", &self.cache.is_some())
-            .finish()
-    }
+    changes: LayerChanges,
 }
 
 impl OnCallDutyPolicyScheduleLayerUserHooks {
-    /// Creates hooks with an optional cache for calendar feed invalidation.
+    /// Hooks that drop what is kept of a changed schedule from `cache`.
     pub fn new(cache: Option<Arc<dyn HookCache>>) -> Self {
-        Self { cache }
+        Self {
+            changes: LayerChanges {
+                cache,
+                ..LayerChanges::default()
+            },
+        }
+    }
+
+    /// The same, having each change told at once through `refresher`.
+    pub fn with_schedule_roster_refresher(
+        mut self,
+        refresher: ScheduleRosterRefresherRelay,
+    ) -> Self {
+        self.changes.refresher = refresher;
+        self
     }
 }
 
@@ -1417,183 +801,87 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerUserHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let Some(layer_id) = relation_id::read_consistent(
+        let layer_id = relation_id::read_consistent(
             &create_by.data,
             &[
                 "onCallDutyPolicyScheduleLayerId",
                 "onCallDutyPolicyScheduleLayer",
             ],
             "On-Call Duty Policy Schedule Layer",
-        )?
-        else {
+        )?;
+        let Some(layer_id) = layer_id else {
             return Err(DbError::BadData(
                 "onCallDutyPolicyScheduleLayerId is required".to_string(),
             ));
         };
-
         if relation_id::read_consistent(&create_by.data, &["userId", "user"], "User")?.is_none() {
             return Err(DbError::BadData("userId is required".to_string()));
         }
-
         if order_is_unset(&create_by.data) {
-            let mut scope = Map::new();
-            scope.insert(
-                "onCallDutyPolicyScheduleLayerId".to_string(),
-                Value::String(layer_id),
-            );
-            if let Some(pid) = project_id_of(&create_by.data, &create_by.props) {
-                scope.insert("projectId".to_string(), Value::String(pid));
-            }
+            let scope = list_of(&create_by, "onCallDutyPolicyScheduleLayerId", layer_id);
             let order = next_append_order(ctx, scope).await?;
             create_by.data.insert("order".to_string(), json!(order));
         }
-
         Ok(OnCreate::new(create_by))
     }
 
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
+        on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let Some(pool) = ctx.service.primary_pool() else {
-            return Ok(created);
-        };
-        let schedule_id = created
-            .get("onCallDutyPolicyScheduleId")
-            .and_then(relation_id::read)
-            .and_then(|s| Uuid::parse_str(&s).ok());
-        let user_id = created
-            .get("userId")
-            .and_then(relation_id::read)
-            .and_then(|s| Uuid::parse_str(&s).ok());
-        let resolved_sid = match schedule_id {
-            Some(sid) => Some(sid),
-            None => {
-                if let Some(lid) = created
-                    .get("onCallDutyPolicyScheduleLayerId")
-                    .and_then(relation_id::read)
-                    .and_then(|s| Uuid::parse_str(&s).ok())
-                {
-                    sqlx::query_scalar::<_, Option<Uuid>>(
-                        r#"SELECT "onCallDutyPolicyScheduleId" FROM "OnCallDutyPolicyScheduleLayer" WHERE "_id" = $1"#,
-                    )
-                    .bind(lid)
-                    .fetch_optional(pool)
-                    .await
-                    .ok()
-                    .flatten()
-                    .flatten()
-                } else {
-                    None
-                }
-            }
-        };
-        if let Some(sid) = resolved_sid {
-            let extra: Vec<Uuid> = user_id.into_iter().collect();
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), sid, &extra).await;
-        }
+        let ids: Vec<Uuid> = uuid_of(&created, "_id").into_iter().collect();
+        let props = &on_create.create_by.props;
+        self.changes
+            .tell_rows(ctx, props, SCHEDULES_OF_LAYER_USERS, &ids)
+            .await;
         Ok(created)
     }
 
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
-        _on_update: &mut OnUpdate,
+        on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if updated_ids.is_empty() {
-            return Ok(());
-        }
-        let Some(pool) = ctx.service.primary_pool() else {
-            return Ok(());
-        };
-        let rows: Vec<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
-            r#"SELECT lu."onCallDutyPolicyScheduleId", lu."userId"
-               FROM "OnCallDutyPolicyScheduleLayerUser" lu
-               WHERE lu."_id" = ANY($1::uuid[])"#,
-        )
-        .bind(updated_ids)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+        let props = &on_update.update_by.props;
+        self.changes
+            .tell_rows(ctx, props, SCHEDULES_OF_LAYER_USERS, updated_ids)
+            .await;
+        Ok(())
+    }
 
-        let mut users_by_schedule: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
-        for (sid_opt, uid_opt) in rows {
-            if let Some(sid) = sid_opt {
-                let entry = users_by_schedule.entry(sid).or_default();
-                if let Some(uid) = uid_opt {
-                    entry.insert(uid);
-                }
-            }
-        }
-        for (sid, users) in users_by_schedule {
-            let extra: Vec<Uuid> = users.into_iter().collect();
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), sid, &extra).await;
-        }
+    async fn on_move_in_list_success(
+        &self,
+        ctx: HookContext<'_>,
+        _row: &PgRow,
+        changed_rows: &[MovedRow],
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let ids = moved_ids(changed_rows);
+        self.changes
+            .tell_rows(ctx, props, SCHEDULES_OF_LAYER_USERS, &ids)
+            .await;
         Ok(())
     }
 
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        mut delete_by: DeleteBy,
+        delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        if !delete_by.props.is_root && delete_by.query.get("_id").is_none_or(Value::is_null) {
-            return Err(DbError::BadData(
-                "_id should be present when deleting status page resource. Please try the delete with objectId"
-                    .to_string(),
-            ));
-        }
-
-        let select = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("onCallDutyPolicyScheduleId".to_string(), Value::Bool(true)),
-            ("userId".to_string(), Value::Bool(true)),
-        ]);
-        let rows = ctx
-            .service
-            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
-            .await?;
-
-        if !delete_by.props.is_root && rows.len() > 1 {
-            return Err(DbError::BadData(
-                "Remove one person from a schedule layer at a time.".to_string(),
-            ));
-        }
-
-        let snapshots: Vec<DeletedLayerUserSnapshot> = rows
-            .iter()
-            .filter_map(|row| {
-                let id = row
-                    .get("_id")
-                    .and_then(relation_id::read)
-                    .and_then(|s| Uuid::parse_str(&s).ok())?;
-                let schedule_id = row
-                    .get("onCallDutyPolicyScheduleId")
-                    .and_then(relation_id::read)
-                    .and_then(|s| Uuid::parse_str(&s).ok())?;
-                let user_id = row
-                    .get("userId")
-                    .and_then(relation_id::read)
-                    .and_then(|s| Uuid::parse_str(&s).ok());
-                Some(DeletedLayerUserSnapshot {
-                    id,
-                    schedule_id,
-                    user_id,
-                })
-            })
-            .collect();
-
-        if snapshots.is_empty() {
-            Ok(OnDelete::new(delete_by))
-        } else {
-            Ok(OnDelete::with_carry_forward(
-                delete_by,
-                CarryForward::new(snapshots),
-            ))
-        }
+        let held = hold_delete_to_one_row(
+            ctx,
+            delete_by,
+            &columns(&["onCallDutyPolicyScheduleId", "userId"]),
+            [
+                "_id should be present when deleting status page resource. Please try the delete with objectId",
+                "Remove one person from a schedule layer at a time.",
+            ],
+        )
+        .await?;
+        Ok(carrying(held))
     }
 
     async fn on_delete_success(
@@ -1602,32 +890,88 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerUserHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if deleted_ids.is_empty() {
-            return Ok(());
-        }
-        let Some(snapshots) = on_delete
-            .carry_forward
-            .take::<Vec<DeletedLayerUserSnapshot>>()
-        else {
-            return Ok(());
-        };
-        let Some(pool) = ctx.service.primary_pool() else {
-            return Ok(());
-        };
-        let deleted_set: HashSet<Uuid> = deleted_ids.iter().copied().collect();
-        let mut users_by_schedule: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
-        for snap in snapshots {
-            if deleted_set.contains(&snap.id) {
-                let entry = users_by_schedule.entry(snap.schedule_id).or_default();
-                if let Some(uid) = snap.user_id {
-                    entry.insert(uid);
-                }
-            }
-        }
-        for (sid, users) in users_by_schedule {
-            let extra: Vec<Uuid> = users.into_iter().collect();
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), sid, &extra).await;
-        }
+        tell_removed_row(&self.changes, ctx, on_delete, deleted_ids).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(value: Value) -> Result<Value, String> {
+        read_written_rotation(&value).map_err(|err| match err {
+            DbError::BadData(sentence) => sentence,
+            other => format!("{other:?}"),
+        })
+    }
+
+    /// What Node's own `Recurring.fromWrittenJSON` answered for these values.
+    #[test]
+    fn a_rotation_is_read_the_way_a_write_must_say_it() {
+        let recurring = |value: Value| json!({"_type": "Recurring", "value": value});
+        for (count, turns) in [
+            (Value::Null, 1),
+            (json!(2), 2),
+            (json!(1000), 1000),
+            (json!(" 2 "), 2),
+            (json!("2.0"), 2),
+            (json!({"_type": "PositiveNumber", "value": 3}), 3),
+            (json!({"_type": "PositiveNumber", "value": "4"}), 4),
+        ] {
+            let said = json!({"intervalType": "Day", "intervalCount": count});
+            assert_eq!(read(recurring(said)), Ok(rotation_json("Day", turns)));
+        }
+        for count in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!("x"),
+            json!(""),
+            json!("0x10"),
+            json!(true),
+            json!([2]),
+            json!({"value": 3}),
+            json!({"_type": "Number", "value": 3}),
+            json!({"_type": "PositiveNumber", "value": 0}),
+            json!({"_type": "PositiveNumber"}),
+        ] {
+            let said = json!({"intervalType": "Day", "intervalCount": count});
+            assert_eq!(
+                read(recurring(said)),
+                Err("rotation.value.intervalCount must be a whole number of at least 1, as {\"_type\": \"PositiveNumber\", \"value\": 1}.".to_string()),
+                "{count}"
+            );
+        }
+        let known = "Hour, Day, Week, Month or Year";
+        let shape = format!("rotation must be {{\"_type\": \"Recurring\", \"value\": {{\"intervalType\": \"Week\", \"intervalCount\": {{\"_type\": \"PositiveNumber\", \"value\": 1}}}}}}, with intervalType {known}.");
+        for (said, sentence) in [
+            (json!("Week"), shape.clone()),
+            (json!([]), shape.clone()),
+            (json!({"value": {"intervalType": "Week"}}), shape.clone()),
+            (recurring(Value::Null), shape),
+            (
+                recurring(json!({})),
+                format!("rotation.value.intervalType is missing. Set intervalType to {known}."),
+            ),
+            (
+                recurring(json!({"type": "Week"})),
+                format!("rotation.value.intervalType is missing. \"type\" is not a key OneUptime reads: a rotation's keys are intervalType and intervalCount. Set intervalType to {known}."),
+            ),
+            (
+                recurring(json!({"intervalType": "Weekly"})),
+                format!("rotation.value.intervalType is \"Weekly\", which is not an interval. Set it to {known}."),
+            ),
+            (
+                recurring(json!({"intervalType": {"a": 1}})),
+                format!("rotation.value.intervalType is \"[object Object]\", which is not an interval. Set it to {known}."),
+            ),
+            (
+                recurring(json!({"intervalType": "Week", "count": 2})),
+                "rotation.value has no intervalCount. \"count\" is not a key OneUptime reads: a rotation's keys are intervalType and intervalCount. Send the number of intervals in each turn as intervalCount, such as {\"_type\": \"PositiveNumber\", \"value\": 2}.".to_string(),
+            ),
+        ] {
+            assert_eq!(read(said.clone()), Err(sentence), "{said}");
+        }
     }
 }

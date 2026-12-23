@@ -633,6 +633,7 @@ pub(super) async fn run_after_save_schedule_layers(
         api_key_name: None,
         mcp_client_name: None,
         workflow_name: None,
+        workflow_run_as_audit: None,
     };
     for del in &plan.layer_deletes {
         state

@@ -170,11 +170,11 @@ impl BaseModelStore for InMemoryBaseModelStore {
         query: &Map<String, Value>,
         data: &Map<String, Value>,
         limit: usize,
-    ) -> Result<Vec<Value>, WorkflowError> {
+    ) -> Result<usize, WorkflowError> {
         let project_id = principal.project_id.as_str();
         let priv_set = self.private_ids.lock().clone();
         let mut records = self.records.lock();
-        let mut updated = Vec::new();
+        let mut updated = 0;
         for ((tbl, id), rec) in records.iter_mut() {
             if tbl != table_name {
                 continue;
@@ -193,8 +193,8 @@ impl BaseModelStore for InMemoryBaseModelStore {
                         rec.insert(k.clone(), v.clone());
                     }
                 }
-                updated.push(Value::Object(rec.clone()));
-                if updated.len() >= limit {
+                updated += 1;
+                if updated >= limit {
                     break;
                 }
             }

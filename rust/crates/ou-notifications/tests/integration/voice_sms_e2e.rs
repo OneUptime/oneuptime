@@ -15,8 +15,8 @@ use ou_notifications::voice_sms::{
     mask_twilio_account_sid, resolve_spoken_voice, rewrite_twilio_public_path,
     verify_gateway_status_callback, verify_plivo_v3_signature, verify_twilio_webhook_signature,
     with_twilio_callback_retry_fragment, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage,
-    GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
+    AvailableNumberSearch, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayActionLinks,
+    GatewayInLanguage, GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
 };
 use serde_json::json;
 use sha2::Sha256;
@@ -288,12 +288,19 @@ async fn twilio_client_sms_call_and_phone_number_lifecycle() -> TestResult {
         .await?;
     assert_eq!(call_sid, "CA999");
 
-    let avail = twilio.search_available_numbers("US", Some("415")).await?;
+    let avail = twilio
+        .search_available_numbers(&AvailableNumberSearch {
+            country_code: "US",
+            area_code: Some("415"),
+            contains: None,
+            limit: 10,
+        })
+        .await?;
     assert_eq!(avail.len(), 1);
     assert_eq!(avail[0].phone_number, "+14155550101");
 
     let bought = twilio
-        .purchase_number("+14155550101", Some("https://oneuptime.local/incoming"))
+        .purchase_number("+14155550101", "https://oneuptime.local/incoming")
         .await?;
     assert_eq!(bought.sid, "PN123");
 

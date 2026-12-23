@@ -5,6 +5,7 @@ use axum::body::Body;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
+use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use ou_analytics_api::caller::CallerResolver;
 use ou_analytics_api::scope::{extract_api_key_from_headers, CallerContext, ScopeError};
@@ -12,7 +13,7 @@ use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_wire::{HEADER_MULTI_TENANT, HEADER_TENANT_ID};
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -140,6 +141,27 @@ impl Drop for MockClickHouse {
 
 pub const TEST_TENANT_ID: &str = "11111111-1111-1111-1111-111111111111";
 
+/// The service every [`telemetry_row`] is of.
+pub const TEST_SERVICE_ID: &str = "33333333-3333-4000-8000-000000000001";
+
+/// A row of telemetry of the test project at `at`, with `more` of its table's columns, as ingest
+/// writes one.
+pub fn telemetry_row(at: DateTime<Utc>, more: Value) -> Value {
+    let mut row = json!({
+        "_id": format!("{}-{more}", at.timestamp_millis()),
+        "projectId": TEST_TENANT_ID,
+        "primaryEntityId": TEST_SERVICE_ID,
+        "time": at.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
+        "timeUnixNano": at.timestamp_nanos_opt(),
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+    });
+    if let (Some(row), Some(more)) = (row.as_object_mut(), more.as_object()) {
+        row.extend(more.clone());
+    }
+    row
+}
+
 pub async fn send_json(
     router: &Router,
     method: Method,
@@ -226,6 +248,15 @@ pub fn server_admin_headers() -> [(&'static str, &'static str); 3] {
         ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
         ("x-ou-is-master-admin", "true"),
     ]
+}
+
+/// ClickHouse's answer to a query it stopped at its `max_execution_time`, as
+/// the server sends it: ou-db-ch tells a timeout by its code and type, as Node does.
+pub const TIMED_OUT: &str = "Code: 159. DB::Exception: Timeout exceeded: elapsed 1000.206 ms, maximum: 1000 ms. (TIMEOUT_EXCEEDED) (version 26.7.38.18 (official build))";
+
+/// `text` as a query string holds it.
+pub fn url_encoded(text: &str) -> String {
+    text.bytes().map(|byte| format!("%{byte:02X}")).collect()
 }
 
 pub fn ndjson(rows: &[Value]) -> String {

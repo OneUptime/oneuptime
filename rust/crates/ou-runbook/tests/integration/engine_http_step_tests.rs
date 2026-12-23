@@ -690,6 +690,7 @@ async fn http_step_resolves_variables_redacts_secrets_and_fails_closed_on_missin
             value: Some(format!("http://api.test:{port}")),
             secret_value: None,
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: Vec::new(),
         },
         RunbookVariableRecord {
@@ -701,6 +702,7 @@ async fn http_step_resolves_variables_redacts_secrets_and_fails_closed_on_missin
             value: None,
             secret_value: Some(secret.to_string()),
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: Vec::new(),
         },
         RunbookVariableRecord {
@@ -712,6 +714,7 @@ async fn http_step_resolves_variables_redacts_secrets_and_fails_closed_on_missin
             value: Some("v1/deploy".to_string()),
             secret_value: None,
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: Vec::new(),
         },
         RunbookVariableRecord {
@@ -723,6 +726,7 @@ async fn http_step_resolves_variables_redacts_secrets_and_fails_closed_on_missin
             value: Some("line1\n\"quoted\"".to_string()),
             secret_value: None,
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: Vec::new(),
         },
     ];
@@ -982,6 +986,7 @@ async fn http_step_honors_ca_certificate_variable_and_allow_self_signed() -> Tes
         value: Some(ca_pem.clone()),
         secret_value: None,
         is_available_to_global_runners: false,
+        allow_all_project_runners: false,
         runner_ids: Vec::new(),
     };
     let (status, _, step) = run_http_step_with_variables(
@@ -1035,6 +1040,7 @@ async fn http_step_honors_ca_certificate_variable_and_allow_self_signed() -> Tes
         value: None,
         secret_value: Some(key_pem.clone()),
         is_available_to_global_runners: false,
+        allow_all_project_runners: false,
         runner_ids: Vec::new(),
     };
     let (status, _, bad_var_step) = run_http_step_with_variables(

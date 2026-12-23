@@ -1261,8 +1261,19 @@ async fn phone_number_release_and_alt_dtmf_callbacks_propagate_errors_instead_of
         "DB row must not be deleted when Twilio release config could not be resolved"
     );
 
-    // 2. When Twilio release succeeds but the DB soft-delete fails, the handler MUST return 500.
+    // 2. When Twilio release succeeds (using project-owned config) but the row cannot be deleted,
+    //    the handler MUST return 500.
     let ok_twilio = FakeProvider::start(StatusCode::NO_CONTENT, "").await?;
+    sqlx::query(
+        r#"UPDATE "ProjectCallSMSConfig"
+           SET "twilioAccountSID" = 'AC16426',
+               "twilioAuthToken" = 'tok-16426',
+               "twilioPrimaryPhoneNumber" = '+15550001000'
+           WHERE "_id" = $1"#,
+    )
+    .bind(config_id)
+    .execute(&pool)
+    .await?;
     sqlx::query(
         r#"CREATE OR REPLACE FUNCTION fail_r2_t7_10_update() RETURNS trigger AS $$
            BEGIN
@@ -1273,19 +1284,14 @@ async fn phone_number_release_and_alt_dtmf_callbacks_propagate_errors_instead_of
     .execute(&pool)
     .await?;
     sqlx::query(
-        r#"CREATE TRIGGER fail_icp_phone_update BEFORE UPDATE ON "IncomingCallPolicyPhoneNumber"
+        r#"CREATE TRIGGER fail_icp_phone_delete BEFORE UPDATE OR DELETE ON "IncomingCallPolicyPhoneNumber"
            FOR EACH ROW EXECUTE FUNCTION fail_r2_t7_10_update();"#,
     )
     .execute(&pool)
     .await?;
     let db_fail_app = router(
         NotificationRouterState {
-            twilio_client: Some(Arc::new(TwilioClient::new(
-                "AC16426",
-                "tok-16426",
-                "+15550001000",
-                Some(ok_twilio.base_url.clone()),
-            ))),
+            twilio_api_base_url_override: Some(ok_twilio.base_url.clone()),
             ..NotificationRouterState::default()
         }
         .with_auth_resolver(Arc::clone(&auth.resolver) as _)

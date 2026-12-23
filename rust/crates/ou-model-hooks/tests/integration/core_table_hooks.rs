@@ -2204,7 +2204,7 @@ async fn backup_setting_singleton_validation_secrets_and_schedule_recompute() ->
                 vec![],
             )
             .await,
-        Err(DbError::BadData(msg)) if msg.contains("already exist")
+        Err(DbError::BadData(msg)) if msg.contains("Backups are already set up.")
     ));
 
     // Non-root find strips secrets
@@ -3459,39 +3459,26 @@ async fn a_notification_rule_is_for_a_member_of_the_project_and_reaches_only_the
         )
         .await;
     assert!(
-        matches!(&others_method, Err(DbError::BadData(m)) if m == "Notification method does not belong to this user."),
+        matches!(
+            &others_method,
+            Err(DbError::BadData(m))
+                if m == "The Email notification method referenced by this rule belongs to a different user. A notification rule can only use notification methods owned by the user the rule belongs to. The offending value was sent in userEmailId."
+        ),
         "{others_method:?}"
     );
 
-    // Two methods in one rule are refused.
-    let two_methods = h
-        .service
-        .create(
-            rules,
-            rule(
-                h.user_id,
-                json!({ "userEmailId": own_email.to_string(), "userSmsId": own_sms.to_string() }),
-            ),
-            &owner,
-            vec![],
-        )
-        .await;
-    assert!(
-        matches!(&two_methods, Err(DbError::BadData(m)) if m == "A notification rule can target only one notification method at a time."),
-        "{two_methods:?}"
-    );
+    // Nothing was saved so far. A rule for a member is, on their own methods: on one, or on the
+    // two an API request may name.
     assert_eq!(count_rules(h.user_id).await?, 0);
-
-    // A rule for a member, on their own method, is saved.
-    h.service
-        .create(
-            rules,
-            rule(h.user_id, json!({ "userEmailId": own_email.to_string() })),
-            &owner,
-            vec![],
-        )
-        .await?;
-    assert_eq!(count_rules(h.user_id).await?, 1);
+    for methods in [
+        json!({ "userEmailId": own_email.to_string() }),
+        json!({ "userEmailId": own_email.to_string(), "userSmsId": own_sms.to_string() }),
+    ] {
+        h.service
+            .create(rules, rule(h.user_id, methods), &owner, vec![])
+            .await?;
+    }
+    assert_eq!(count_rules(h.user_id).await?, 2);
 
     // A person has one setting per event.
     let event = "Send incident created notification when I am the owner of the incident";

@@ -304,6 +304,7 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "LlmObservabilityConnection",
             "Monitor",
             "MonitorGroup",
+            "MonitorProbe",
             "MonitorStatusTimeline",
             "MonitorTemplate",
             "NetworkControllerConnection",
@@ -324,6 +325,7 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "TeamMember",
             "TeamPermission",
             "User",
+            "UserNotificationRule",
             "VideoCallConnection",
         ]
     );
@@ -2833,7 +2835,7 @@ async fn deleting_last_team_member_runs_leave_project_cleanup() -> TestResult {
     let res = delete(&svc, "TeamMember", &tm_bo_id.to_string(), &root).await?;
     assert_eq!(res, Ok(1));
 
-    // Verify Bo's layer user was removed & Ada resequenced to order 1, schedule roster cleared.
+    // Verify Bo's layer user was removed & Ada resequenced to order 1.
     let remaining_layer_users: Vec<(Uuid, Option<i32>)> = sqlx::query_as(
         r#"SELECT "userId", "order" FROM "OnCallDutyPolicyScheduleLayerUser"
            WHERE "onCallDutyPolicyScheduleLayerId" = $1 AND "deletedAt" IS NULL"#,
@@ -2846,14 +2848,20 @@ async fn deleting_last_team_member_runs_leave_project_cleanup() -> TestResult {
         vec![(Uuid::parse_str(ADA)?, Some(1))]
     );
 
-    let (cur_roster, next_roster): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
-        r#"SELECT "currentUserIdOnRoster", "nextUserIdOnRoster"
+    // No one here works out who is on call now: the schedule is due for the job that does, which
+    // tells whoever comes on call by who the stored roster still names. Its calendars, kept under
+    // its version, show the change at once.
+    let (on_roster, is_due, version): (Option<Uuid>, bool, i32) = sqlx::query_as(
+        r#"SELECT "currentUserIdOnRoster", "rosterRefreshDueAt" IS NOT NULL, "shiftConfigVersion"
            FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
     )
     .bind(schedule_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!((cur_roster, next_roster), (None, None));
+    assert_eq!(
+        (on_roster, is_due, version),
+        (Some(Uuid::parse_str(BO)?), true, 1)
+    );
 
     // Escalation rule user deleted.
     let rule_users: i64 = sqlx::query_scalar(

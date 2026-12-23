@@ -1,4 +1,4 @@
-//! State-change follow-ups, cross-replica PostgreSQL advisory locking, `miscDataProps`
+//! State-change follow-ups, the lock a state change holds, `miscDataProps`
 //! notes/root-cause side effects, linked-alert synchronization (`IncidentAlertHooks`),
 //! episode state cascading, recurring maintenance template scheduling
 //! (`ScheduledMaintenanceTemplateHooks`), and reminder rule hooks (`#14418`, `#14419`, `#14420`).
@@ -18,11 +18,10 @@ pub(super) use crate::monitor_pause::{
     is_event_holding, pause_monitors_on_maintenance_start, release_monitors_on_incident_resolve,
     release_monitors_on_maintenance_end,
 };
-pub(super) use crate::record_locks::{RecordLockGuard, RecordLocks};
+pub(super) use crate::record_locks::{LockName, LockTimes, RecordLock};
 pub(super) use crate::rules::{
-    advisory_lock_key, load_maintenance_states, load_state_definitions,
-    on_incident_state_changed_sla, refresh_open_records_for_reminder_rule,
-    refresh_reminder_schedule, ReminderRecordKind,
+    load_maintenance_states, load_state_definitions, on_incident_state_changed_sla,
+    refresh_open_records_for_reminder_rule, refresh_reminder_schedule, ReminderRecordKind,
 };
 pub(super) use crate::state::{
     is_acknowledged_among, is_resolved_among, StateDefinition, StateTimelineRecordKind,
@@ -48,10 +47,10 @@ pub(super) use ou_model_hooks::incident_feed::FeedApiKeyActor;
 pub(super) use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 pub(super) use ou_model_hooks::record_entries::{display_number, RecordEntry, RecordFeeds};
 pub(super) use serde_json::{json, Map, Value};
-pub(super) use sqlx::{PgPool, Postgres, Transaction};
+pub(super) use sqlx::PgPool;
 pub(super) use std::collections::HashSet;
-pub(super) use std::sync::{Arc, LazyLock};
-pub(super) use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+pub(super) use std::sync::Arc;
+use std::time::Duration;
 pub(super) use uuid::Uuid;
 
 mod model_hooks;
@@ -100,82 +99,35 @@ pub(super) fn register(
 }
 
 // ============================================================================
-// Cross-Replica PostgreSQL Advisory Lock for State Timeline Writes (`#14418` F6)
+// The lock a change of a record's state holds (Node's `StateChangeLock`)
 // ============================================================================
 
-/// In-process per-record state-change lock.
-static STATE_CHANGES: LazyLock<RecordLocks<String>> = LazyLock::new(RecordLocks::new);
+/// How long a state change waits for another server's, and lasts once that server died:
+/// `Semaphore.lock`'s own times, which Node's `StateChangeLock` takes.
+const STATE_CHANGE_LOCK: LockTimes = LockTimes {
+    lasts: Duration::from_secs(5),
+    wait: Duration::from_secs(10),
+};
 
-/// Limits concurrent in-process advisory-lock transactions so test pools with
-/// `max_connections(2)` always retain at least one free connection for `PgService`
-/// queries/writes while cross-replica calls still serialize in PostgreSQL.
-static SMALL_POOL_ADVISORY_GATE: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(1)));
-
-/// Held state-change lock combining in-process serialization with a PostgreSQL
-/// `pg_advisory_xact_lock` transaction (automatically rolled back on drop).
+/// The lock a change of a record's state holds from before it reads the record's timeline until
+/// the record is in its new state, so two changes never close the same row.
 #[derive(Debug)]
-pub(crate) struct TimelineStateLock {
-    pg_tx: Option<Transaction<'static, Postgres>>,
-    _pool_gate: Option<OwnedSemaphorePermit>,
-    _local: RecordLockGuard<'static, String>,
-}
+pub(crate) struct TimelineStateLock(RecordLock);
 
 impl TimelineStateLock {
-    /// Acquires both the local per-record lock and a cross-replica PostgreSQL advisory
-    /// transaction lock (`pg_advisory_xact_lock`) on `(timeline_table, record_id)`.
-    pub(crate) async fn acquire(
-        postgres: Option<&PgPool>,
-        timeline_table: &str,
-        record_id: &str,
-    ) -> Result<Self, DbError> {
-        let lower_id = record_id.to_ascii_lowercase();
-        let local = STATE_CHANGES
-            .lock(format!("{timeline_table}.create {lower_id}"))
-            .await;
-
-        let (pool_gate, pg_tx) = if let Some(pool) = postgres {
-            let max_conns = pool.options().get_max_connections();
-            // On pools with <= 2 connections (like `fresh_pool`), gate to 1 advisory tx
-            // in-process so at least 1 connection always stays free for `PgService` SQL.
-            let gate = if max_conns <= 2 {
-                Some(
-                    Arc::clone(&SMALL_POOL_ADVISORY_GATE)
-                        .acquire_owned()
-                        .await
-                        .map_err(|e| DbError::Database(e.to_string()))?,
-                )
-            } else {
-                None
-            };
-            let mut tx = pool
-                .begin()
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-            sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                .bind(advisory_lock_key(timeline_table, &lower_id))
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-            (gate, Some(tx))
-        } else {
-            (None, None)
-        };
-
-        Ok(Self {
-            pg_tx,
-            _pool_gate: pool_gate,
-            _local: local,
-        })
+    /// Waits for the lock of `record_id` in `timeline_table`: `mutex:<table>.create-<id>`, the one
+    /// Node's servers take, so the two wait for each other while an installation is upgraded.
+    pub(crate) async fn acquire(timeline_table: &str, record_id: &str) -> Self {
+        let name = LockName::new(
+            format!("{timeline_table}.create"),
+            record_id.to_ascii_lowercase(),
+        );
+        Self(RecordLock::take(name, STATE_CHANGE_LOCK).await)
     }
 
-    /// Explicitly releases the PostgreSQL advisory lock transaction before dropping local guards.
-    pub(crate) async fn release(mut self) {
-        if let Some(tx) = self.pg_tx.take() {
-            if let Err(err) = tx.rollback().await {
-                tracing::warn!(error = %err, "Failed rolling back advisory lock transaction");
-            }
-        }
+    /// Lets go of it, before what follows on the change.
+    pub(crate) async fn release(self) {
+        self.0.release().await;
     }
 }
 

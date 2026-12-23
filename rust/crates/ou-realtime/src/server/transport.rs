@@ -147,7 +147,7 @@ impl RealtimeServer {
                 self.postmortem_known
                     .lock()
                     .remove(&(sid.clone(), room.clone()));
-                let released = self.postmortem_awareness.lock().release_room(&sid, &room);
+                let released = self.postmortem_awareness.release_room(&sid, &room);
                 if let Some(released) = released {
                     self.broadcast_released_awareness(&sid, vec![released])
                         .await;
@@ -178,7 +178,7 @@ impl RealtimeServer {
                     Ok(HandshakeAuthResult::SsoRequired) => {
                         self.rooms.leave_project_rooms(&sid, &pid);
                         self.forget_postmortem_known_for_project(&sid, &pid);
-                        let released = self.postmortem_awareness.lock().release_project(&sid, &pid);
+                        let released = self.postmortem_awareness.release_project(&sid, &pid);
                         self.broadcast_released_awareness(&sid, released).await;
                         sock.emit_event(
                             server_events::PROJECT_ROOMS_LEFT,
@@ -198,7 +198,7 @@ impl RealtimeServer {
                     Ok(HandshakeAuthResult::NotAuthorized) => {
                         self.rooms.leave_project_rooms(&sid, &pid);
                         self.forget_postmortem_known_for_project(&sid, &pid);
-                        let released = self.postmortem_awareness.lock().release_project(&sid, &pid);
+                        let released = self.postmortem_awareness.release_project(&sid, &pid);
                         self.broadcast_released_awareness(&sid, released).await;
                         sock.emit_event(
                             server_events::PROJECT_ROOMS_LEFT,
@@ -472,7 +472,7 @@ impl RealtimeServer {
     pub(super) fn evict_socket_session(&self, socket_id: &str, newly_ended: bool) {
         self.rooms.leave_all(socket_id);
         self.forget_postmortem_known_for_socket(socket_id);
-        let released = self.postmortem_awareness.lock().release_socket(socket_id);
+        let released = self.postmortem_awareness.release_socket(socket_id);
         self.broadcast_released_awareness_sync(socket_id, released);
         if let (true, Some(sock)) = (newly_ended, self.get_socket(socket_id)) {
             sock.emit_event(server_events::AUTHENTICATION_REQUIRED, json!({}));
@@ -571,7 +571,7 @@ impl RealtimeServer {
         }
         self.rooms.leave_all(socket_id);
         self.forget_postmortem_known_for_socket(socket_id);
-        let released = self.postmortem_awareness.lock().release_socket(socket_id);
+        let released = self.postmortem_awareness.release_socket(socket_id);
         self.broadcast_released_awareness_sync(socket_id, released);
         self.sessions.forget_socket(socket_id);
     }
@@ -800,7 +800,6 @@ impl RealtimeServer {
                             .remove(&(sock.socket_id.clone(), room.clone()));
                         let released = self
                             .postmortem_awareness
-                            .lock()
                             .release_room(&sock.socket_id, &room);
                         if let Some(released) = released {
                             self.broadcast_released_awareness(&sock.socket_id, vec![released])
@@ -853,57 +852,76 @@ impl RealtimeServer {
             return join_refused(PostmortemDocumentRefusal::NotAuthorized);
         }
 
+        // Ended while the join was decided: never let in.
+        if self.sessions.has_ended(&sock.socket_id) {
+            return join_refused(PostmortemDocumentRefusal::AuthenticationRequired);
+        }
+
+        // In the room before the document is read (#12169): an edit kept after the read reaches
+        // the page as it is delivered, and one kept before is in what it reads. Read first, an
+        // edit kept in between reached the page neither way.
         let room = postmortem_document_room_id(&tenant_id, &incident_id);
+        let was_in_room = self.rooms.is_in_room(&sock.socket_id, &room);
         if !self
             .rooms
-            .can_join(&sock.socket_id, &room, self.limits.max_rooms_per_socket)
+            .try_join(&sock.socket_id, &room, self.limits.max_rooms_per_socket)
         {
             return join_refused(PostmortemDocumentRefusal::Failed);
         }
-
-        match self
+        let opened = self
             .postmortem_store
             .open_document_for_page(&tenant_id, &incident_id, &state_vec)
-            .await
+            .await;
+
+        // A join that is not kept leaves the room as it found it, and one whose session ended
+        // meanwhile leaves it whatever it was there for: neither is handed the document.
+        let has_ended = self.sessions.has_ended(&sock.socket_id);
+        let is_in_room = self.rooms.is_in_room(&sock.socket_id, &room);
+        let opening = match opened {
+            Ok(opening) if !has_ended && is_in_room => opening,
+            not_kept => {
+                if !was_in_room || has_ended {
+                    self.rooms.leave(&sock.socket_id, &room);
+                }
+                return join_refused(match not_kept {
+                    _ if has_ended => PostmortemDocumentRefusal::AuthenticationRequired,
+                    Err(refusal) => refusal,
+                    // Put out of the room meanwhile: its person may read the postmortem no more.
+                    Ok(_) => PostmortemDocumentRefusal::NotAuthorized,
+                });
+            }
+        };
+
+        let known_key = (sock.socket_id.clone(), room);
         {
-            // Ended while the document was read: never kept, and not handed the document.
-            Ok(_) if self.sessions.has_ended(&sock.socket_id) => {
-                join_refused(PostmortemDocumentRefusal::AuthenticationRequired)
-            }
-            Ok(opening) => {
-                if !self
-                    .rooms
-                    .try_join(&sock.socket_id, &room, self.limits.max_rooms_per_socket)
-                {
-                    return join_refused(PostmortemDocumentRefusal::Failed);
-                }
-                if let Some(known) = opening.known {
-                    self.postmortem_known
-                        .lock()
-                        .insert((sock.socket_id.clone(), room), known);
-                } else {
-                    self.postmortem_known
-                        .lock()
-                        .remove(&(sock.socket_id.clone(), room));
-                }
-                // Broadcast any external note merged during open to the other pages in the room.
-                if let Some(merged_update) = opening.merged_update {
-                    self.broadcast_postmortem_update(
-                        &tenant_id,
-                        &incident_id,
-                        merged_update,
-                        Some(&sock.socket_id),
-                    )
-                    .await;
-                }
-                PostmortemDocumentJoinAnswer::Joined {
-                    is_joined: true,
-                    can_edit: access == PostmortemAccess::ReadWrite,
-                    update: opening.update,
-                    state_vector: opening.state_vector,
-                }
-            }
-            Err(refusal) => join_refused(refusal),
+            let mut known = self.postmortem_known.lock();
+            match opening.known {
+                Some(state) => known.insert(known_key.clone(), state),
+                None => known.remove(&known_key),
+            };
+        }
+        // Its connection closed while the document was read: nothing is kept of it.
+        if self.get_socket(&sock.socket_id).is_none() {
+            self.rooms.leave(&sock.socket_id, &known_key.1);
+            self.postmortem_known.lock().remove(&known_key);
+            return join_refused(PostmortemDocumentRefusal::Failed);
+        }
+
+        // The pages already in the room hear what a note written elsewhere changed.
+        if let Some(merged_update) = opening.merged_update {
+            self.broadcast_postmortem_update(
+                &tenant_id,
+                &incident_id,
+                merged_update,
+                Some(&sock.socket_id),
+            )
+            .await;
+        }
+        PostmortemDocumentJoinAnswer::Joined {
+            is_joined: true,
+            can_edit: access == PostmortemAccess::ReadWrite,
+            update: opening.update,
+            state_vector: opening.state_vector,
         }
     }
 
@@ -1019,7 +1037,6 @@ impl RealtimeServer {
                 .remove(&(sock.socket_id.clone(), room.clone()));
             let released = self
                 .postmortem_awareness
-                .lock()
                 .release_room(&sock.socket_id, &room);
             if let Some(released) = released {
                 self.broadcast_released_awareness(&sock.socket_id, vec![released])
@@ -1033,14 +1050,18 @@ impl RealtimeServer {
         if decoded.is_empty() {
             return;
         }
-        // Only the awareness client IDs this socket owns: drop any client ID claimed by another page.
-        let kept = self.postmortem_awareness.lock().claim(
-            &room,
-            &tenant_id,
-            &incident_id,
-            &sock.socket_id,
-            &decoded,
-        );
+        // Only the clients this page speaks for: never those of another page, on any replica.
+        let kept = self
+            .postmortem_awareness
+            .claim(&room, &tenant_id, &incident_id, &sock.socket_id, &decoded)
+            .await;
+        // The page was put out, or went away, while Valkey was asked: what it just claimed is let
+        // go of. The others heard its cursors go as it did.
+        if !self.rooms.is_in_room(&sock.socket_id, &room) {
+            self.postmortem_awareness
+                .release_room(&sock.socket_id, &room);
+            return;
+        }
         if kept.is_empty() {
             return;
         }

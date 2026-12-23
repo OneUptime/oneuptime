@@ -6,30 +6,22 @@ use super::*;
 // Shared relation-key helper & StatusPageResourceHooks (#14443 Finding 9)
 // ============================================================================
 
-/// Reads an ID from either the ID column (`id_key`) or relation key (`rel_key`),
-/// rejecting disagreement when both are present and non-null, and normalizing
-/// into `id_key`.
+/// Reads a reference under both of its names, the id column (`id_key`) and the relation
+/// (`rel_key`), and leaves its id in the id column: whether the write says anything of it, and
+/// the id it names. Two names that disagree are refused (`RelationIdUtil.readConsistent`).
 pub(super) fn read_consistent_relation_into(
     data: &mut PgRow,
     id_key: &str,
     rel_key: &str,
     label: &str,
 ) -> Result<(bool, Option<String>), DbError> {
-    let touched = data.contains_key(id_key) || data.contains_key(rel_key);
-    let from_id = data.get(id_key).and_then(ou_db_pg::relation_id::read);
-    let from_rel = data.get(rel_key).and_then(ou_db_pg::relation_id::read);
-    if let (Some(a), Some(b)) = (&from_id, &from_rel) {
-        if !a.eq_ignore_ascii_case(b) {
-            return Err(DbError::BadData(format!(
-                "{label} ID mismatch between {id_key} and {rel_key}."
-            )));
-        }
-    }
-    let resolved = from_id.or(from_rel);
-    if let Some(ref id) = resolved {
+    let keys = [id_key, rel_key];
+    let touched = relation_id::is_present(data, &keys);
+    let id = relation_id::read_consistent(data, &keys, label)?;
+    if let Some(id) = &id {
         data.insert(id_key.to_string(), Value::String(id.clone()));
     }
-    Ok((touched, resolved))
+    Ok((touched, id))
 }
 
 pub const STATUS_PAGE_RESOURCE_BOTH_TARGETS_MESSAGE: &str =
@@ -39,46 +31,234 @@ pub const STATUS_PAGE_RESOURCE_NO_TARGET_MESSAGE: &str =
 pub const STATUS_PAGE_RESOURCE_TARGET_CLEARED_MESSAGE: &str =
     "A status page resource needs a monitor or a monitor group to show, and this change leaves it with neither. Send the monitor or the monitor group it shows in the same change.";
 
-pub(super) fn duplicate_status_page_resource_error(is_monitor: bool) -> DbError {
-    let thing = if is_monitor {
-        "monitor"
-    } else {
-        "monitor group"
-    };
-    DbError::BadData(format!(
-        "This {thing} is already added to this status page. A {thing} can only be added once so it is not shown twice to your customers."
-    ))
+/// What a status page resource shows: a monitor, or a monitor group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ResourceTarget {
+    Monitor(String),
+    MonitorGroup(String),
 }
 
-/// Validates target exclusivity & presence for a `StatusPageResource` create write.
-pub fn validate_status_page_resource_targets_on_create(
-    data: &mut PgRow,
-) -> Result<(Option<String>, Option<String>), DbError> {
-    let (_, monitor_id) = read_consistent_relation_into(data, "monitorId", "monitor", "Monitor")?;
-    let (_, monitor_group_id) =
-        read_consistent_relation_into(data, "monitorGroupId", "monitorGroup", "Monitor Group")?;
-    if monitor_id.is_some() && monitor_group_id.is_some() {
-        return Err(DbError::BadData(
-            STATUS_PAGE_RESOURCE_BOTH_TARGETS_MESSAGE.to_string(),
-        ));
+impl ResourceTarget {
+    /// The one thing `data` says the resource shows, kept in its id column: `None` when it
+    /// names neither. A write that names both is refused.
+    pub(super) fn read(data: &mut PgRow) -> Result<Option<Self>, DbError> {
+        let (_, monitor) = read_consistent_relation_into(data, "monitorId", "monitor", "Monitor")?;
+        let (_, monitor_group) =
+            read_consistent_relation_into(data, "monitorGroupId", "monitorGroup", "Monitor Group")?;
+        match (monitor, monitor_group) {
+            (Some(_), Some(_)) => Err(DbError::BadData(
+                STATUS_PAGE_RESOURCE_BOTH_TARGETS_MESSAGE.to_string(),
+            )),
+            (Some(monitor), None) => Ok(Some(Self::Monitor(monitor))),
+            (None, monitor_group) => Ok(monitor_group.map(Self::MonitorGroup)),
+        }
     }
-    if monitor_id.is_none() && monitor_group_id.is_none() {
-        return Err(DbError::BadData(
-            STATUS_PAGE_RESOURCE_NO_TARGET_MESSAGE.to_string(),
-        ));
+
+    /// The column that names it, the names of the other kind's column and its id.
+    fn columns(&self) -> (&'static str, [&'static str; 2], &str) {
+        match self {
+            Self::Monitor(id) => ("monitorId", MONITOR_GROUP_KEYS, id),
+            Self::MonitorGroup(id) => ("monitorGroupId", MONITOR_KEYS, id),
+        }
     }
-    Ok((monitor_id, monitor_group_id))
+
+    /// Whether `row` shows it already, in whatever case its id was sent.
+    fn is_shown_by(&self, row: &PgRow) -> bool {
+        let (column, _, id) = self.columns();
+        text_of_id(row, column).is_some_and(|stored| stored.eq_ignore_ascii_case(id.trim()))
+    }
+
+    /// Why the page of the resource, which shows it already, does not show it again.
+    pub(super) fn shown_already(&self) -> DbError {
+        let thing = match self {
+            Self::Monitor(_) => "monitor",
+            Self::MonitorGroup(_) => "monitor group",
+        };
+        DbError::BadData(format!(
+            "This {thing} is already added to this status page. A {thing} can only be added once so it is not shown twice to your customers."
+        ))
+    }
+
+    /// Whether another resource of the page shows it (`isResourceAlreadyOnStatusPage`): any
+    /// but the one with the id `except`, in the page's own project.
+    async fn is_on_page(
+        &self,
+        ctx: HookContext<'_>,
+        page: &ResourcePage,
+        except: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let (column, _, id) = self.columns();
+        let mut query = object_of([
+            ("statusPageId", json!(page.status_page_id)),
+            ("projectId", json!(page.project_id)),
+            (column, json!(id)),
+        ]);
+        if let Some(except) = except {
+            query.insert(
+                "_id".to_string(),
+                json!({ "_type": "NotEqual", "value": except }),
+            );
+        }
+        let shown = ctx
+            .service
+            .find_by(
+                ctx.table,
+                query,
+                Some(&object_of([("_id", json!(true))])),
+                None,
+                0,
+                1,
+                &root_props(),
+                false,
+            )
+            .await?;
+        Ok(!shown.rows.is_empty())
+    }
 }
 
-/// `StatusPageResource` hooks (`StatusPageResourceService`):
-/// - Enforces single target (monitor XOR monitor group), rejects duplicates per status page,
-///   appends `order` on create, prevents clearing targets on update, and requires `_id` on
-///   non-root delete.
+/// The status page a resource is on, and its project.
+struct ResourcePage {
+    status_page_id: String,
+    project_id: String,
+}
+
+const MONITOR_KEYS: [&str; 2] = ["monitorId", "monitor"];
+const MONITOR_GROUP_KEYS: [&str; 2] = ["monitorGroupId", "monitorGroup"];
+
+/// A JSON object of `entries`: a query, a select.
+pub(super) fn object_of<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
+    entries
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value))
+        .collect()
+}
+
+/// The id `row` holds in `column`.
+fn text_of_id(row: &PgRow, column: &str) -> Option<String> {
+    row.get(column).and_then(relation_id::read)
+}
+
+/// `StatusPageResource` hooks (`StatusPageResourceService`): a resource shows a monitor or a
+/// monitor group, one of them and never both; a status page shows each once; a resource made
+/// without a number goes after the others of its list; and a person deletes one at a time.
+///
+/// An update is judged for every resource it writes, and writes only the ones judged.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StatusPageResourceHooks;
 
+impl StatusPageResourceHooks {
+    /// Refuses an update that clears what a resource shows and names nothing in its place: a
+    /// monitor's row holds no group, so clearing its monitor leaves it showing nothing, while
+    /// clearing the group it never had changes nothing. Only the rows say which.
+    async fn check_target_is_not_cleared(
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        // What the reference the write leaves alone still holds.
+        let left_showing = if relation_id::is_present(&update_by.data, &MONITOR_KEYS) {
+            "monitorGroupId"
+        } else if relation_id::is_present(&update_by.data, &MONITOR_GROUP_KEYS) {
+            "monitorId"
+        } else {
+            return Ok(());
+        };
+        let select = object_of([("_id", json!(true)), (left_showing, json!(true))]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+        if rows
+            .iter()
+            .all(|row| text_of_id(row, left_showing).is_some())
+        {
+            return Ok(());
+        }
+        Err(DbError::BadData(
+            STATUS_PAGE_RESOURCE_TARGET_CLEARED_MESSAGE.to_string(),
+        ))
+    }
+
+    /// Refuses an update that points a resource at something its page shows already.
+    async fn check_target_is_not_on_its_page(
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+        target: &ResourceTarget,
+    ) -> Result<(), DbError> {
+        let select = [
+            "_id",
+            "statusPageId",
+            "projectId",
+            "monitorId",
+            "monitorGroupId",
+        ]
+        .map(|column| (column, json!(true)));
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &object_of(select))
+            .await?;
+        // One update that points two resources of a page at one thing shows it twice.
+        let mut pages_given_it = HashSet::new();
+        for row in &rows {
+            // The dashboard's form sends the monitor back on every save. A resource that shows
+            // it already is saved as it is, also on a page that shows it twice from before
+            // that was refused.
+            if target.is_shown_by(row) {
+                continue;
+            }
+            let (Some(status_page_id), Some(project_id)) = (
+                text_of_id(row, "statusPageId"),
+                text_of_id(row, "projectId"),
+            ) else {
+                continue;
+            };
+            let is_second_of_its_page = !pages_given_it.insert(status_page_id.to_lowercase());
+            let page = ResourcePage {
+                status_page_id,
+                project_id,
+            };
+            let id = text_of_id(row, "_id");
+            if is_second_of_its_page || target.is_on_page(ctx, &page, id.as_deref()).await? {
+                return Err(target.shown_already());
+            }
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl ModelHooks for StatusPageResourceHooks {
+    /// What a resource shows is the write's own shape: checked before any record is looked up,
+    /// whoever sends it.
+    async fn check_create_before_references(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        match ResourceTarget::read(&mut create_by.data)? {
+            Some(_) => Ok(()),
+            None => Err(DbError::BadData(
+                STATUS_PAGE_RESOURCE_NO_TARGET_MESSAGE.to_string(),
+            )),
+        }
+    }
+
+    async fn check_update_before_references(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let target = ResourceTarget::read(&mut update_by.data)?;
+        if target.is_none()
+            && relation_id::is_present(&update_by.data, &MONITOR_KEYS)
+            && relation_id::is_present(&update_by.data, &MONITOR_GROUP_KEYS)
+        {
+            return Err(DbError::BadData(
+                STATUS_PAGE_RESOURCE_TARGET_CLEARED_MESSAGE.to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
@@ -92,63 +272,40 @@ impl ModelHooks for StatusPageResourceHooks {
         )?;
         let Some(status_page_id) = status_page_id else {
             return Err(DbError::BadData(
-                "Status Page Resource statusPageId is required".to_string(),
+                "Pick the status page to add this resource to.".to_string(),
             ));
         };
-
-        let (monitor_id, monitor_group_id) =
-            validate_status_page_resource_targets_on_create(&mut create_by.data)?;
-
-        let mut dup_q = Map::new();
-        dup_q.insert(
-            "statusPageId".to_string(),
-            Value::String(status_page_id.clone()),
-        );
-        let is_monitor = if let Some(ref mid) = monitor_id {
-            dup_q.insert("monitorId".to_string(), Value::String(mid.clone()));
-            true
-        } else if let Some(ref mgid) = monitor_group_id {
-            dup_q.insert("monitorGroupId".to_string(), Value::String(mgid.clone()));
-            false
-        } else {
-            true
+        let (_, group_id) = read_consistent_relation_into(
+            &mut create_by.data,
+            "statusPageGroupId",
+            "statusPageGroup",
+            "Status Page Group",
+        )?;
+        let Some(project_id) = project_id_of(&create_by.data, &create_by.props) else {
+            return Err(DbError::BadData(
+                "The status page resource has no project.".to_string(),
+            ));
         };
-        let mut sel = Map::new();
-        sel.insert("_id".to_string(), Value::Bool(true));
-        let existing = ctx
-            .service
-            .find_by(
-                ctx.table,
-                dup_q,
-                Some(&sel),
-                None,
-                0,
-                1,
-                &InteractionProps::root_no_hooks(),
-                false,
-            )
-            .await?
-            .rows;
-        if !existing.is_empty() {
-            return Err(duplicate_status_page_resource_error(is_monitor));
+        let page = ResourcePage {
+            status_page_id,
+            project_id,
+        };
+        if let Some(target) = ResourceTarget::read(&mut create_by.data)? {
+            if target.is_on_page(ctx, &page, None).await? {
+                return Err(target.shown_already());
+            }
         }
 
         if order_is_unset(&create_by.data) {
-            let mut scope = Map::new();
-            scope.insert("statusPageId".to_string(), Value::String(status_page_id));
             // Node's getOrderList: a resource in no group goes after the page's other
             // resources in no group, not after every resource of the page.
-            let group = create_by
-                .data
-                .get("statusPageGroupId")
-                .or_else(|| create_by.data.get("statusPageGroup"))
-                .and_then(ou_db_pg::relation_id::read)
-                .map_or_else(|| json!({ "_type": "IsNull" }), Value::String);
-            scope.insert("statusPageGroupId".to_string(), group);
-            if let Some(pid) = project_id_of(&create_by.data, &create_by.props) {
-                scope.insert("projectId".to_string(), Value::String(pid));
-            }
-            let order = next_append_order(ctx, scope).await?;
+            let group = group_id.map_or_else(|| json!({ "_type": "IsNull" }), Value::String);
+            let list = object_of([
+                ("statusPageId", json!(page.status_page_id)),
+                ("statusPageGroupId", group),
+                ("projectId", json!(page.project_id)),
+            ]);
+            let order = next_append_order(ctx, list).await?;
             create_by.data.insert("order".to_string(), json!(order));
         }
 
@@ -160,133 +317,59 @@ impl ModelHooks for StatusPageResourceHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let (touched_monitor, new_monitor_id) =
-            read_consistent_relation_into(&mut update_by.data, "monitorId", "monitor", "Monitor")?;
-        let (touched_group, new_group_id) = read_consistent_relation_into(
-            &mut update_by.data,
-            "monitorGroupId",
-            "monitorGroup",
-            "Monitor Group",
-        )?;
-        if new_monitor_id.is_some() && new_group_id.is_some() {
-            return Err(DbError::BadData(
-                STATUS_PAGE_RESOURCE_BOTH_TARGETS_MESSAGE.to_string(),
-            ));
+        let Some(target) = ResourceTarget::read(&mut update_by.data)? else {
+            Self::check_target_is_not_cleared(ctx, &mut update_by).await?;
+            return Ok(OnUpdate::new(update_by));
+        };
+        // A resource pointed at a monitor shows it instead of the monitor group it showed, and
+        // the other way round. A write that names the other one, to clear it, says so itself.
+        let (_, other_keys, _) = target.columns();
+        if !relation_id::is_present(&update_by.data, &other_keys) {
+            relation_id::stamp(&mut update_by.data, &other_keys, None);
         }
-        // Switching target kind clears the opposite target column automatically.
-        if new_monitor_id.is_some() {
-            update_by
-                .data
-                .insert("monitorGroupId".to_string(), Value::Null);
-            update_by.data.remove("monitorGroup");
-        } else if new_group_id.is_some() {
-            update_by.data.insert("monitorId".to_string(), Value::Null);
-            update_by.data.remove("monitor");
-        }
-
-        if touched_monitor || touched_group {
-            let mut sel = Map::new();
-            sel.insert("_id".to_string(), Value::Bool(true));
-            sel.insert("statusPageId".to_string(), Value::Bool(true));
-            sel.insert("monitorId".to_string(), Value::Bool(true));
-            sel.insert("monitorGroupId".to_string(), Value::Bool(true));
-            let rows = ctx
-                .service
-                .find_by(
-                    ctx.table,
-                    update_by.query.clone(),
-                    Some(&sel),
-                    None,
-                    0,
-                    LIMIT_PER_PROJECT,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?
-                .rows;
-            for row in rows {
-                let row_id = row
-                    .get("_id")
-                    .and_then(ou_db_pg::relation_id::read)
-                    .unwrap_or_default();
-                let page_id = row
-                    .get("statusPageId")
-                    .and_then(ou_db_pg::relation_id::read)
-                    .unwrap_or_default();
-                let effective_monitor = if new_monitor_id.is_some() {
-                    new_monitor_id.clone()
-                } else if new_group_id.is_some() || touched_monitor {
-                    None
-                } else {
-                    row.get("monitorId").and_then(ou_db_pg::relation_id::read)
-                };
-                let effective_group = if new_group_id.is_some() {
-                    new_group_id.clone()
-                } else if new_monitor_id.is_some() || touched_group {
-                    None
-                } else {
-                    row.get("monitorGroupId")
-                        .and_then(ou_db_pg::relation_id::read)
-                };
-                if effective_monitor.is_none() && effective_group.is_none() {
-                    return Err(DbError::BadData(
-                        STATUS_PAGE_RESOURCE_TARGET_CLEARED_MESSAGE.to_string(),
-                    ));
-                }
-                if !page_id.is_empty() {
-                    let mut dup_q = Map::new();
-                    dup_q.insert("statusPageId".to_string(), Value::String(page_id));
-                    let is_monitor = if let Some(ref mid) = effective_monitor {
-                        dup_q.insert("monitorId".to_string(), Value::String(mid.clone()));
-                        true
-                    } else if let Some(ref mgid) = effective_group {
-                        dup_q.insert("monitorGroupId".to_string(), Value::String(mgid.clone()));
-                        false
-                    } else {
-                        continue;
-                    };
-                    let mut dup_sel = Map::new();
-                    dup_sel.insert("_id".to_string(), Value::Bool(true));
-                    let dups = ctx
-                        .service
-                        .find_by(
-                            ctx.table,
-                            dup_q,
-                            Some(&dup_sel),
-                            None,
-                            0,
-                            10,
-                            &InteractionProps::root_no_hooks(),
-                            false,
-                        )
-                        .await?
-                        .rows;
-                    if dups.iter().any(|d| {
-                        d.get("_id")
-                            .and_then(ou_db_pg::relation_id::read)
-                            .is_some_and(|id| !id.eq_ignore_ascii_case(&row_id))
-                    }) {
-                        return Err(duplicate_status_page_resource_error(is_monitor));
-                    }
-                }
-            }
-        }
-
+        Self::check_target_is_not_on_its_page(ctx, &mut update_by, &target).await?;
         Ok(OnUpdate::new(update_by))
     }
 
     async fn on_before_delete(
         &self,
-        _ctx: HookContext<'_>,
-        delete_by: DeleteBy,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        if !delete_by.props.is_root && !delete_by.query.contains_key("_id") {
-            return Err(DbError::BadData(
-                "_id should be present when deleting status page resource. Please try the delete with objectId"
-                    .to_string(),
-            ));
-        }
+        let refusals = DeleteOfOne {
+            without_id: "Name the status page resource to delete by its ID.",
+            of_several: "Delete one status page resource at a time.",
+        };
+        refusals.check(ctx, &mut delete_by).await?;
         Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// What a delete anyone but OneUptime makes is refused with, on a table whose rows are deleted
+/// one at a time.
+struct DeleteOfOne {
+    without_id: &'static str,
+    of_several: &'static str,
+}
+
+impl DeleteOfOne {
+    /// Holds the delete to the one row it removes.
+    async fn check(self, ctx: HookContext<'_>, delete_by: &mut DeleteBy) -> Result<(), DbError> {
+        if delete_by.props.is_root {
+            return Ok(());
+        }
+        if js::is_falsy(delete_by.query.get("_id")) {
+            return Err(DbError::BadData(self.without_id.to_string()));
+        }
+        let select = object_of([("_id", json!(true))]);
+        let found = ctx
+            .service
+            .find_one_row_and_hold_delete_to_it(ctx.table, delete_by, &select)
+            .await?;
+        if found.writes_more {
+            return Err(DbError::BadData(self.of_several.to_string()));
+        }
+        Ok(())
     }
 }
 
@@ -424,7 +507,7 @@ pub fn validate_group_parent_chain(
 /// - Validates `statusAggregation` and `offlineThresholdPercent`.
 /// - Validates `parentStatusPageGroupId` (not self, exists on same status page, no cycle,
 ///   depth < 10 levels including moved subtree).
-/// - Appends `order` on create and requires `_id` on non-root delete.
+/// - Appends `order` on create, and has a person delete one group at a time.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StatusPageGroupHooks;
 
@@ -528,17 +611,17 @@ impl ModelHooks for StatusPageGroupHooks {
             ));
         };
 
-        validate_status_page_group_aggregation(&create_by.data)?;
-
         let (_, parent_id) = read_consistent_relation_into(
             &mut create_by.data,
             "parentStatusPageGroupId",
             "parentStatusPageGroup",
             "Parent Group",
         )?;
-        if let Some(ref pid) = parent_id {
-            Self::assert_parent_valid(ctx, None, pid, &status_page_id).await?;
+        if let Some(parent_id) = &parent_id {
+            Self::assert_parent_valid(ctx, None, parent_id, &status_page_id).await?;
         }
+
+        validate_status_page_group_aggregation(&create_by.data)?;
 
         if order_is_unset(&create_by.data) {
             let mut scope = Map::new();
@@ -571,18 +654,8 @@ impl ModelHooks for StatusPageGroupHooks {
             sel.insert("statusPageId".to_string(), Value::Bool(true));
             let rows = ctx
                 .service
-                .find_by(
-                    ctx.table,
-                    update_by.query.clone(),
-                    Some(&sel),
-                    None,
-                    0,
-                    LIMIT_PER_PROJECT,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?
-                .rows;
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &sel)
+                .await?;
             for row in rows {
                 let row_id = row.get("_id").and_then(ou_db_pg::relation_id::read);
                 let page_id = row
@@ -599,15 +672,14 @@ impl ModelHooks for StatusPageGroupHooks {
 
     async fn on_before_delete(
         &self,
-        _ctx: HookContext<'_>,
-        delete_by: DeleteBy,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        if !delete_by.props.is_root && !delete_by.query.contains_key("_id") {
-            return Err(DbError::BadData(
-                "_id should be present when deleting status page group. Please try the delete with objectId"
-                    .to_string(),
-            ));
-        }
+        let refusals = DeleteOfOne {
+            without_id: "_id should be present when deleting status page group. Please try the delete with objectId",
+            of_several: "Delete one status page group at a time.",
+        };
+        refusals.check(ctx, &mut delete_by).await?;
         Ok(OnDelete::new(delete_by))
     }
 }

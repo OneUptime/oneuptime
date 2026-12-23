@@ -92,6 +92,7 @@ pub mod runbook_variable;
 pub mod runner;
 pub mod runner_job;
 pub mod saved_views;
+pub mod scim_team_locks;
 pub mod security_playbook;
 pub mod security_playbook_steps;
 pub mod service_ai_note;
@@ -118,11 +119,15 @@ pub mod user_web_authn;
 pub mod vercel_marketplace_installation;
 pub mod views;
 pub mod wave4_defaults_and_checks;
+mod weekly_windows;
 pub mod workflow;
 pub mod workspace_project_auth_token;
 pub mod xcp_ng_events;
 
-pub use deps::{DashboardUrl, HookCache, ModelHookDeps, UserSeatLimitChecker};
+pub use deps::{
+    AiFirstResponderHandoff, AiFirstResponderHandoffRelay, DashboardUrl, HookCache, ModelHookDeps,
+    ScheduleRosterRefresher, ScheduleRosterRefresherRelay, UserSeatLimitChecker,
+};
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
 pub use private_user_invitations::{
     InvitationCount, InvitationDecision, PrivateUserInvitation, PrivateUserInvitations,
@@ -407,14 +412,16 @@ fn telemetry_and_resource_default_hooks(
         ),
         (
             "OnCallDutyPolicyScheduleLayer",
-            Arc::new(resource_defaults::OnCallDutyPolicyScheduleLayerHooks::new(
-                deps.cache.clone(),
-            )),
+            Arc::new(
+                resource_defaults::OnCallDutyPolicyScheduleLayerHooks::new(deps.cache.clone())
+                    .with_schedule_roster_refresher(deps.schedule_roster_refresher.clone()),
+            ),
         ),
         (
             "OnCallDutyPolicyScheduleLayerUser",
             Arc::new(
-                resource_defaults::OnCallDutyPolicyScheduleLayerUserHooks::new(deps.cache.clone()),
+                resource_defaults::OnCallDutyPolicyScheduleLayerUserHooks::new(deps.cache.clone())
+                    .with_schedule_roster_refresher(deps.schedule_roster_refresher.clone()),
             ),
         ),
         (

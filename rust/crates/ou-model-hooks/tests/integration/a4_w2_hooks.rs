@@ -457,6 +457,23 @@ async fn a4_t2_01_non_root_updates_succeed_for_server_owned_derived_columns() ->
     Ok(())
 }
 
+/// What a change to a schedule's layers leaves on it: the version of its calendars, moved on, and
+/// the change, due for the worker that tells it. Who is on call is the engine's alone to write:
+/// written with the change, it hid the change from the engine, and nobody was told (#16813).
+async fn told_version(pool: &PgPool, schedule_id: Uuid) -> TestResult<i32> {
+    let (current, next, is_due, version): (Option<Uuid>, Option<Uuid>, Option<bool>, i32) =
+        sqlx::query_as(
+            r#"SELECT "currentUserIdOnRoster", "nextUserIdOnRoster",
+                      "rosterRefreshDueAt" <= NOW(), COALESCE("shiftConfigVersion", 0)
+               FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+        )
+        .bind(schedule_id)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!((current, next, is_due), (None, None, Some(true)));
+    Ok(version)
+}
+
 #[tokio::test]
 async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_cache() -> TestResult
 {
@@ -622,12 +639,7 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
     let layer_uuid = Uuid::parse_str(&layer_id)?;
 
     assert!(cache.get(&sched_key).await?.is_none());
-    let v1: i32 = sqlx::query_scalar(
-        r#"SELECT COALESCE("shiftConfigVersion", 0) FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
-    )
-    .bind(schedule_uuid)
-    .fetch_one(&pool)
-    .await?;
+    let v1 = told_version(&pool, schedule_uuid).await?;
     assert!(v1 >= 1, "layer create must bump shiftConfigVersion");
 
     // 4. Invalid update on layer is refused; valid legacy spelling normalizes & bumps version.
@@ -651,7 +663,7 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
         .await;
     assert!(matches!(bad_upd, Err(DbError::BadData(_))));
 
-    // 5. Creating layer users refreshes currentUserIdOnRoster, bumps shiftConfigVersion, purges caches.
+    // 5. Creating layer users leaves the change due, bumps shiftConfigVersion, purges caches.
     cache
         .set(
             &sched_key,
@@ -682,14 +694,7 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
     assert!(cache.get(&sched_key).await?.is_none());
     assert!(cache.get(&user_a_key).await?.is_none());
 
-    let (roster_after_a, v2): (Option<Uuid>, i32) = sqlx::query_as(
-        r#"SELECT "currentUserIdOnRoster", COALESCE("shiftConfigVersion", 0)
-           FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
-    )
-    .bind(schedule_uuid)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(roster_after_a.map(|u| u.to_string()), Some(user_a.clone()));
+    let v2 = told_version(&pool, schedule_uuid).await?;
     assert!(v2 > v1);
 
     let lu_b = create_row(
@@ -706,7 +711,7 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
     .await?;
     let lu_b_uuid = Uuid::parse_str(&id_of(&lu_b)?)?;
 
-    // Updating order puts user_b ahead of user_a -> currentUserIdOnRoster switches to user_b!
+    // Updating order puts user_b ahead of user_a.
     cache
         .set(
             &user_b_key,
@@ -725,20 +730,10 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
     )
     .await?;
     assert!(cache.get(&user_b_key).await?.is_none());
-    let (roster_after_reorder, v3): (Option<Uuid>, i32) = sqlx::query_as(
-        r#"SELECT "currentUserIdOnRoster", COALESCE("shiftConfigVersion", 0)
-           FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
-    )
-    .bind(schedule_uuid)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        roster_after_reorder.map(|u| u.to_string()),
-        Some(user_b.clone())
-    );
+    let v3 = told_version(&pool, schedule_uuid).await?;
     assert!(v3 > v2);
 
-    // 6. Deleting layer user lu_b moves currentUserIdOnRoster back to user_a and bumps version!
+    // 6. Deleting layer user lu_b bumps the version, and drops the feed of the person removed.
     cache
         .set(
             &sched_key,
@@ -757,20 +752,10 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
         .await?;
     assert!(cache.get(&sched_key).await?.is_none());
     assert!(cache.get(&user_b_key).await?.is_none());
-    let (roster_after_del_user, v4): (Option<Uuid>, i32) = sqlx::query_as(
-        r#"SELECT "currentUserIdOnRoster", COALESCE("shiftConfigVersion", 0)
-           FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
-    )
-    .bind(schedule_uuid)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        roster_after_del_user.map(|u| u.to_string()),
-        Some(user_a.clone())
-    );
+    let v4 = told_version(&pool, schedule_uuid).await?;
     assert!(v4 > v3);
 
-    // 7. Deleting the layer clears currentUserIdOnRoster, bumps shiftConfigVersion, purges caches!
+    // 7. Deleting the layer bumps shiftConfigVersion and purges caches.
     cache
         .set(
             &sched_key,
@@ -789,14 +774,7 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
         .await?;
     assert!(cache.get(&sched_key).await?.is_none());
     assert!(cache.get(&user_a_key).await?.is_none());
-    let (roster_after_del_layer, v5): (Option<Uuid>, i32) = sqlx::query_as(
-        r#"SELECT "currentUserIdOnRoster", COALESCE("shiftConfigVersion", 0)
-           FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
-    )
-    .bind(schedule_uuid)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(roster_after_del_layer, None);
+    let v5 = told_version(&pool, schedule_uuid).await?;
     assert!(v5 > v4);
 
     Ok(())

@@ -1,8 +1,7 @@
-//! The notification router's voice, SMS, Call & SMS Gateway and phone number
-//! endpoints, with Twilio and the gateway faked on 127.0.0.1.
+//! The notification router's voice, SMS and Call & SMS Gateway endpoints, with Twilio and the
+//! gateway faked on 127.0.0.1.
 use crate::router_support::{
-    assert_unexplained, post_json, post_json_with_headers, router, send, FakeProvider, Reply,
-    TestAuthFixture, TestResult,
+    assert_unexplained, post_json, router, send, FakeProvider, Reply, TestResult,
 };
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -103,11 +102,7 @@ async fn sms_send_answers_500_with_twilios_refusal() -> TestResult {
 
 #[tokio::test]
 async fn twilio_endpoints_answer_400_without_a_twilio_client() -> TestResult {
-    let auth = TestAuthFixture::build()?;
-    let app = router(
-        NotificationRouterState::default().with_auth_resolver(Arc::clone(&auth.resolver) as _),
-    );
-    let bearer = format!("Bearer {}", auth.owner_token);
+    let app = router(NotificationRouterState::default());
     let internal_requests = [
         ("/sms/send", json!({ "to": "+1555", "message": "hi" })),
         (
@@ -122,21 +117,6 @@ async fn twilio_endpoints_answer_400_without_a_twilio_client() -> TestResult {
             reply.error()?.contains("Twilio is not configured"),
             "{path}"
         );
-    }
-    let user_requests = [
-        ("/phone-number/search", json!({ "countryCode": "US" })),
-        ("/phone-number/purchase", json!({ "phoneNumber": "+1555" })),
-        ("/phone-number/release", json!({ "phoneNumberId": "PN1" })),
-    ];
-    for (path, body) in user_requests {
-        let reply = post_json_with_headers(
-            &app,
-            path,
-            &[("authorization", &bearer), ("tenantid", &auth.project_id)],
-            &body,
-        )
-        .await?;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{path}");
     }
     Ok(())
 }
@@ -753,153 +733,5 @@ async fn gateway_status_callback_is_refused_while_not_configured() -> TestResult
     let reply = send(&without_gateway, gateway_callback("gw-token", &signature)?).await?;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert_eq!(reply.error()?, "call and sms gateway not configured");
-    Ok(())
-}
-
-// ----------------------------------------------------------------------------
-// Phone numbers
-// ----------------------------------------------------------------------------
-
-#[tokio::test]
-async fn phone_number_search_lists_the_numbers_twilio_offers() -> TestResult {
-    let auth = TestAuthFixture::build()?;
-    let twilio = twilio_answering(
-        StatusCode::OK,
-        r#"{"available_phone_numbers":[{"phone_number":"+15551230000","friendly_name":"(555) 123-0000","iso_country":"US"}]}"#,
-    )
-    .await?;
-    let app = router(
-        state_with_twilio(&twilio.base_url).with_auth_resolver(Arc::clone(&auth.resolver) as _),
-    );
-    let bearer = format!("Bearer {}", auth.owner_token);
-
-    let reply = post_json_with_headers(
-        &app,
-        "/phone-number/search",
-        &[("authorization", &bearer), ("tenantid", &auth.project_id)],
-        &json!({ "countryCode": "us", "areaCode": "555" }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.json()?,
-        json!({
-            "availableNumbers": [
-                { "phoneNumber": "+15551230000", "friendlyName": "(555) 123-0000", "country": "US" }
-            ]
-        })
-    );
-    let request = twilio.single_request()?;
-    assert_eq!(request.method, "GET");
-    assert_eq!(
-        request.path,
-        format!("/2010-04-01/Accounts/{ACCOUNT_SID}/AvailablePhoneNumbers/US/Local.json")
-    );
-    assert_eq!(request.query.as_deref(), Some("AreaCode=555"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn phone_number_purchase_buys_the_number_with_its_voice_url() -> TestResult {
-    let auth = TestAuthFixture::build()?;
-    let twilio = twilio_answering(
-        StatusCode::CREATED,
-        r#"{"sid":"PN77","phone_number":"+15551230000"}"#,
-    )
-    .await?;
-    let mut state =
-        state_with_twilio(&twilio.base_url).with_auth_resolver(Arc::clone(&auth.resolver) as _);
-    state.twilio_public_base_url = "https://oneuptime.example.com".to_owned();
-    let app = router(state);
-    let bearer = format!("Bearer {}", auth.owner_token);
-
-    let reply = post_json_with_headers(
-        &app,
-        "/phone-number/purchase",
-        &[("authorization", &bearer), ("tenantid", &auth.project_id)],
-        &json!({ "phoneNumber": "+15551230000", "voiceUrl": "https://attacker.example/hijack" }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.json()?,
-        json!({ "success": true, "phoneNumberId": "PN77", "phoneNumber": "+15551230000" })
-    );
-    let request = twilio.single_request()?;
-    assert_eq!(
-        request.path,
-        format!("/2010-04-01/Accounts/{ACCOUNT_SID}/IncomingPhoneNumbers.json")
-    );
-    assert_eq!(
-        request.form_value("PhoneNumber").as_deref(),
-        Some("+15551230000")
-    );
-    assert_eq!(
-        request.form_value("VoiceUrl").as_deref(),
-        Some("https://oneuptime.example.com/notification/incoming-call/voice")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn phone_number_release_deletes_the_number_at_twilio() -> TestResult {
-    let auth = TestAuthFixture::build()?;
-    let twilio = twilio_answering(StatusCode::NO_CONTENT, "").await?;
-    let app = router(
-        state_with_twilio(&twilio.base_url).with_auth_resolver(Arc::clone(&auth.resolver) as _),
-    );
-    let bearer = format!("Bearer {}", auth.owner_token);
-
-    let reply = post_json_with_headers(
-        &app,
-        "/phone-number/release",
-        &[("authorization", &bearer), ("tenantid", &auth.project_id)],
-        &json!({ "phoneNumberId": "PN77" }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({ "success": true, "released": true }));
-    let request = twilio.single_request()?;
-    assert_eq!(request.method, "DELETE");
-    assert_eq!(
-        request.path,
-        format!("/2010-04-01/Accounts/{ACCOUNT_SID}/IncomingPhoneNumbers/PN77.json")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn phone_number_endpoints_answer_500_when_twilio_refuses() -> TestResult {
-    let auth = TestAuthFixture::build()?;
-    let twilio = twilio_answering(
-        StatusCode::FORBIDDEN,
-        r#"{"code":20008,"message":"Resource not accessible with Test Account Credentials"}"#,
-    )
-    .await?;
-    let app = router(
-        state_with_twilio(&twilio.base_url).with_auth_resolver(Arc::clone(&auth.resolver) as _),
-    );
-    let bearer = format!("Bearer {}", auth.owner_token);
-    let requests = [
-        ("/phone-number/search", json!({ "countryCode": "US" })),
-        (
-            "/phone-number/purchase",
-            json!({ "phoneNumber": "+15551230000" }),
-        ),
-        ("/phone-number/release", json!({ "phoneNumberId": "PN77" })),
-    ];
-    for (path, body) in requests {
-        let reply = post_json_with_headers(
-            &app,
-            path,
-            &[("authorization", &bearer), ("tenantid", &auth.project_id)],
-            &body,
-        )
-        .await?;
-        assert_unexplained(&reply)?;
-    }
     Ok(())
 }

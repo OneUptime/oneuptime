@@ -263,12 +263,13 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
             kind: TelephonyProviderKind::Plivo,
             api_key: "AUTH_ID".to_owned(),
             api_secret: Some("AUTH_TOK".to_owned()),
+            webhook_secret: Some("AUTH_TOK".to_owned()),
             ..AlternativeProviderConfig::default()
         }),
         call_alt_provider: Some(AlternativeProviderConfig {
-            kind: TelephonyProviderKind::Plivo,
-            api_key: "AUTH_ID".to_owned(),
-            api_secret: Some("AUTH_TOK_2".to_owned()),
+            kind: TelephonyProviderKind::Vonage,
+            api_key: "APP_ID".to_owned(),
+            api_secret: Some("PRIVATE_KEY".to_owned()),
             ..AlternativeProviderConfig::default()
         }),
         ..ServerTelephonyConfig::default()
@@ -281,11 +282,15 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
         Some(("https://gw.example".to_owned(), "gw-sec".to_owned()))
     );
     let _gw_client = cfg_obj.gateway.as_ref().ok_or("missing gw")?.to_client();
-    let plivo_secs = cfg_obj.collect_alt_provider_secrets(TelephonyProviderKind::Plivo);
-    assert_eq!(plivo_secs, vec!["AUTH_ID", "AUTH_TOK", "AUTH_TOK_2"]);
-    assert!(cfg_obj
-        .collect_alt_provider_secrets(TelephonyProviderKind::Telnyx)
-        .is_empty());
+    // Each channel's webhooks are checked with what its own provider has for them.
+    for (provider, is_call, secret) in [
+        (TelephonyProviderKind::Plivo, false, Some("AUTH_TOK")),
+        (TelephonyProviderKind::Plivo, true, None),
+        (TelephonyProviderKind::Vonage, true, None),
+        (TelephonyProviderKind::Telnyx, false, None),
+    ] {
+        assert_eq!(cfg_obj.webhook_secret(provider, is_call), secret);
+    }
 
     // 2) Live Postgres GlobalConfig row loaded via BOTH PgService and raw PgPool
     sqlx::query(

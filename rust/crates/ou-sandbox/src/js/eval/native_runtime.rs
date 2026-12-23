@@ -1,287 +1,21 @@
-//! Native runtime methods (`Promise`, `Date`, `WeakMap`/`WeakSet`, `Symbol`/`BigInt`/`Reflect`/`Proxy`, binary/Intl/Generator, bound methods).
+//! Native runtime methods (`Date`, `WeakMap`/`WeakSet`, `Symbol`/`BigInt`/`Reflect`/`Proxy`, binary/Intl/Generator, bound methods).
 
 use super::*;
 
+/// `new Proxy(target, handler)`
+pub(super) fn new_proxy(args: Vec<JsValue>) -> Result<JsValue, SandboxError> {
+    let mut args = args.into_iter();
+    match (args.next(), args.next()) {
+        (Some(target), Some(handler)) if target.is_object() && handler.is_object() => {
+            ProxyData::new(target, handler).map(|proxy| JsValue::Native(NativeHandle::Proxy(proxy)))
+        }
+        _ => Err(SandboxError::RuntimeError(
+            "TypeError: Cannot create proxy with a non-object as target or handler".to_string(),
+        )),
+    }
+}
+
 impl Evaluator {
-    pub(super) async fn call_promise_ns_method(
-        &self,
-        method: &str,
-        args: Vec<JsValue>,
-        depth: usize,
-        callee: Callee<'_>,
-    ) -> Result<JsValue, SandboxError> {
-        match method {
-            "resolve" => {
-                let val = args.into_iter().next().unwrap_or(JsValue::Undefined);
-                if matches!(val, JsValue::Promise(_)) {
-                    Ok(val)
-                } else {
-                    Ok(JsValue::Promise(PromiseState::new_fulfilled(val)))
-                }
-            }
-            "reject" => {
-                let val = args.into_iter().next().unwrap_or(JsValue::Undefined);
-                Ok(JsValue::Promise(PromiseState::new_rejected(val, None)))
-            }
-            "all" => {
-                let source = args.into_iter().next().unwrap_or(JsValue::Undefined);
-                let Some(items) = self.iterated(source)? else {
-                    return Ok(JsValue::Promise(PromiseState::new_rejected(
-                        JsValue::error_instance(
-                            "TypeError",
-                            "Promise.all argument is not iterable".to_string(),
-                        ),
-                        None,
-                    )));
-                };
-                let mut results = Vec::with_capacity(items.len());
-                for item in items {
-                    match self.await_value(item, depth + 1).await {
-                        Ok(v) => results.push(v),
-                        Err(err) if is_catchable(&err) => {
-                            let val = self.caught_from_error(&err);
-                            return Ok(JsValue::Promise(PromiseState::new_rejected(
-                                val,
-                                Some(err),
-                            )));
-                        }
-                        Err(fatal) => return Err(fatal),
-                    }
-                }
-                Ok(JsValue::Promise(PromiseState::new_fulfilled(
-                    JsValue::array(results),
-                )))
-            }
-            "allSettled" => {
-                let source = args.into_iter().next().unwrap_or(JsValue::Undefined);
-                let items = self.iterated(source)?.unwrap_or_default();
-                let mut results = Vec::with_capacity(items.len());
-                for item in items {
-                    let mut entry = JsObjectData::new();
-                    match self.await_value(item, depth + 1).await {
-                        Ok(v) => {
-                            entry.insert("status".to_string(), JsValue::string("fulfilled"));
-                            entry.insert("value".to_string(), v);
-                        }
-                        Err(err) if is_catchable(&err) => {
-                            let reason = self.caught_from_error(&err);
-                            entry.insert("status".to_string(), JsValue::string("rejected"));
-                            entry.insert("reason".to_string(), reason);
-                        }
-                        Err(fatal) => return Err(fatal),
-                    }
-                    results.push(JsValue::object_data(entry));
-                }
-                Ok(JsValue::Promise(PromiseState::new_fulfilled(
-                    JsValue::array(results),
-                )))
-            }
-            "race" => self.call_promise_race(args, depth).await,
-            "any" => {
-                let source = args.into_iter().next().unwrap_or(JsValue::Undefined);
-                let items = self.iterated(source)?.unwrap_or_default();
-                let mut errors = Vec::new();
-                for item in items {
-                    match self.await_value(item, depth + 1).await {
-                        Ok(v) => {
-                            return Ok(JsValue::Promise(PromiseState::new_fulfilled(v)));
-                        }
-                        Err(err) if is_catchable(&err) => {
-                            errors.push(self.caught_from_error(&err));
-                        }
-                        Err(fatal) => return Err(fatal),
-                    }
-                }
-                let agg = new_error(
-                    "AggregateError",
-                    &[
-                        JsValue::array(errors),
-                        JsValue::string("All promises were rejected"),
-                    ],
-                );
-                Ok(JsValue::Promise(PromiseState::new_rejected(agg, None)))
-            }
-            _ => Err(callee.not_a_function()),
-        }
-    }
-
-    pub(super) async fn call_promise_race(
-        &self,
-        args: Vec<JsValue>,
-        depth: usize,
-    ) -> Result<JsValue, SandboxError> {
-        let source = args.into_iter().next().unwrap_or(JsValue::Undefined);
-        let items = self
-            .iterated_async(source, false, depth + 1)
-            .await?
-            .unwrap_or_default();
-        if items.is_empty() {
-            return Ok(JsValue::Promise(PromiseState::new_pending()));
-        }
-        // Check for already-settled or non-promise values first.
-        for item in &items {
-            match item {
-                JsValue::Promise(p) => {
-                    let settled = {
-                        let guard = p.lock();
-                        match &*guard {
-                            PromiseState::Fulfilled(v) => Some(Ok(v.clone())),
-                            PromiseState::Rejected { value, host_error } => {
-                                Some(Err((value.clone(), host_error.clone())))
-                            }
-                            _ => None,
-                        }
-                    };
-                    if let Some(Ok(v)) = settled {
-                        return Ok(JsValue::Promise(PromiseState::new_fulfilled(v)));
-                    }
-                    if let Some(Err((v, he))) = settled {
-                        return Ok(JsValue::Promise(PromiseState::new_rejected(v, he)));
-                    }
-                }
-                other => {
-                    return Ok(JsValue::Promise(PromiseState::new_fulfilled(other.clone())));
-                }
-            }
-        }
-        // Race all promises (timers, sleep(), and concurrent HTTP ops) simultaneously!
-        let promises: Vec<Arc<Mutex<PromiseState>>> = items
-            .into_iter()
-            .filter_map(|v| match v {
-                JsValue::Promise(p) => Some(p),
-                _ => None,
-            })
-            .collect();
-        loop {
-            self.host.check_budget(1)?;
-            self.drain_microtasks(depth + 1).await?;
-            let now = Instant::now();
-            let mut earliest_sleep: Option<Instant> = None;
-            let mut has_pending_http = false;
-            for p in &promises {
-                let ready_op = {
-                    let mut guard = p.lock();
-                    match &mut *guard {
-                        PromiseState::Fulfilled(v) => {
-                            return Ok(JsValue::Promise(PromiseState::new_fulfilled(v.clone())));
-                        }
-                        PromiseState::Rejected { value, host_error } => {
-                            return Ok(JsValue::Promise(PromiseState::new_rejected(
-                                value.clone(),
-                                host_error.clone(),
-                            )));
-                        }
-                        PromiseState::Deferred { op, .. } => match op {
-                            Some(DeferredPromiseOp::Sleep { fire_at, .. }) => {
-                                if *fire_at <= now {
-                                    op.take()
-                                } else {
-                                    earliest_sleep = Some(match earliest_sleep {
-                                        Some(cur) => cur.min(*fire_at),
-                                        None => *fire_at,
-                                    });
-                                    None
-                                }
-                            }
-                            Some(DeferredPromiseOp::Http(http)) => {
-                                if http.result.lock().is_some() {
-                                    op.take()
-                                } else {
-                                    has_pending_http = true;
-                                    None
-                                }
-                            }
-                            None => None,
-                        },
-                        PromiseState::Pending { .. } => None,
-                    }
-                };
-                match ready_op {
-                    Some(DeferredPromiseOp::Sleep { timer_id, .. }) => {
-                        self.host.timers.finish(timer_id);
-                        self.settle_promise_fulfilled(p, JsValue::Undefined);
-                        return Ok(JsValue::Promise(PromiseState::new_fulfilled(
-                            JsValue::Undefined,
-                        )));
-                    }
-                    Some(DeferredPromiseOp::Http(http_op)) => {
-                        if let Some(bridge_res) = http_op.result.lock().take() {
-                            match self.finalize_http_response(
-                                bridge_res,
-                                &http_op.sanitized,
-                                http_op.response_config,
-                            ) {
-                                Ok(resp) => {
-                                    self.settle_promise_fulfilled(p, resp.clone());
-                                    return Ok(JsValue::Promise(PromiseState::new_fulfilled(resp)));
-                                }
-                                Err(err) if is_catchable(&err) => {
-                                    let val = self.caught_from_error(&err);
-                                    self.settle_promise_rejected(p, val.clone(), Some(err.clone()));
-                                    return Ok(JsValue::Promise(PromiseState::new_rejected(
-                                        val,
-                                        Some(err),
-                                    )));
-                                }
-                                Err(fatal) => return Err(fatal),
-                            }
-                        }
-                    }
-                    None => {}
-                }
-            }
-            self.fire_due_timers(depth + 1).await?;
-            // Re-check if firing timers settled a promise before sleeping.
-            let any_settled = promises.iter().any(|p| {
-                matches!(
-                    &*p.lock(),
-                    PromiseState::Fulfilled(_) | PromiseState::Rejected { .. }
-                )
-            });
-            if any_settled {
-                continue;
-            }
-            let next_timer = match (self.next_timer_instant(), earliest_sleep) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            };
-            if !has_pending_http && next_timer.is_none() {
-                return Ok(JsValue::Promise(PromiseState::new_pending()));
-            }
-            self.host.begin_wait();
-            let notified = self.http_notify.notified();
-            let rem = self.host.remaining_duration();
-            if rem.is_zero() {
-                self.cancel_all_timers();
-                return Err(self.host.overall_timeout());
-            }
-            match next_timer {
-                Some(next_at) => {
-                    let wait = next_at.saturating_duration_since(Instant::now());
-                    if !has_pending_http && wait > rem {
-                        self.cancel_all_timers();
-                        return Err(self.host.overall_timeout());
-                    }
-                    let cap = wait.min(rem);
-                    if !cap.is_zero() {
-                        tokio::select! {
-                            () = notified => {}
-                            () = tokio::time::sleep(cap) => {}
-                        }
-                    }
-                }
-                None => {
-                    if tokio::time::timeout(rem, notified).await.is_err() {
-                        self.cancel_all_timers();
-                        return Err(self.host.overall_timeout());
-                    }
-                }
-            }
-        }
-    }
-
     pub(super) fn call_date_native_method(
         &self,
         handle: &NativeHandle,
@@ -316,135 +50,6 @@ impl Evaluator {
                         date::from_components(&nums)
                     };
                     Ok(JsValue::Number(t))
-                }
-                _ => Err(callee.not_a_function()),
-            },
-            _ => Err(callee.not_a_function()),
-        }
-    }
-
-    pub(super) fn call_weak_collection_method(
-        &self,
-        handle: &NativeHandle,
-        method: &str,
-        args: Vec<JsValue>,
-        callee: Callee<'_>,
-    ) -> Result<JsValue, SandboxError> {
-        match handle {
-            NativeHandle::WeakMap(entries_cell) => match method {
-                "get" => {
-                    let key = args.first().unwrap_or(&JsValue::Undefined);
-                    let Some(addr) = key.object_identity_addr() else {
-                        return Ok(JsValue::Undefined);
-                    };
-                    let guard = entries_cell.lock();
-                    let val = self
-                        .find_in_slice(&guard, |(k, _)| *k == addr)?
-                        .and_then(|idx| guard.get(idx))
-                        .map(|(_, v)| v.clone())
-                        .unwrap_or(JsValue::Undefined);
-                    Ok(val)
-                }
-                "has" => {
-                    let key = args.first().unwrap_or(&JsValue::Undefined);
-                    let Some(addr) = key.object_identity_addr() else {
-                        return Ok(JsValue::Bool(false));
-                    };
-                    let guard = entries_cell.lock();
-                    let found = self.find_in_slice(&guard, |(k, _)| *k == addr)?;
-                    Ok(JsValue::Bool(found.is_some()))
-                }
-                "set" => {
-                    let key = args.first().unwrap_or(&JsValue::Undefined);
-                    let val = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                    let Some(addr) = key.object_identity_addr() else {
-                        return Err(SandboxError::RuntimeError(
-                            "TypeError: Invalid value used as weak map key".to_string(),
-                        ));
-                    };
-                    {
-                        let mut guard = entries_cell.lock();
-                        if let Some(idx) = self.find_in_slice(&guard, |(k, _)| *k == addr)? {
-                            guard.edit(|entries| entries[idx].1 = val);
-                        } else {
-                            if guard.len() == guard.capacity() {
-                                let growth = guard.capacity().max(4).saturating_mul(size_of::<(
-                                    usize,
-                                    JsValue,
-                                )>(
-                                ));
-                                self.host.memory.ensure_room(growth)?;
-                            }
-                            guard.edit(|entries| entries.push((addr, val)));
-                        }
-                    }
-                    self.host.memory.check()?;
-                    Ok(JsValue::Native(NativeHandle::WeakMap(Arc::clone(
-                        entries_cell,
-                    ))))
-                }
-                "delete" => {
-                    let key = args.first().unwrap_or(&JsValue::Undefined);
-                    let Some(addr) = key.object_identity_addr() else {
-                        return Ok(JsValue::Bool(false));
-                    };
-                    let mut guard = entries_cell.lock();
-                    let before = guard.len();
-                    if let Some(idx) = self.find_in_slice(&guard, |(k, _)| *k == addr)? {
-                        guard.edit(|entries| {
-                            entries.remove(idx);
-                        });
-                    }
-                    Ok(JsValue::Bool(guard.len() < before))
-                }
-                _ => Err(callee.not_a_function()),
-            },
-            NativeHandle::WeakSet(values_cell) => match method {
-                "has" => {
-                    let key = args.first().unwrap_or(&JsValue::Undefined);
-                    let Some(addr) = key.object_identity_addr() else {
-                        return Ok(JsValue::Bool(false));
-                    };
-                    let guard = values_cell.lock();
-                    let found = self.find_in_slice(&guard, |k| *k == addr)?;
-                    Ok(JsValue::Bool(found.is_some()))
-                }
-                "add" => {
-                    let key = args.first().unwrap_or(&JsValue::Undefined);
-                    let Some(addr) = key.object_identity_addr() else {
-                        return Err(SandboxError::RuntimeError(
-                            "TypeError: Invalid value used in weak set".to_string(),
-                        ));
-                    };
-                    {
-                        let mut guard = values_cell.lock();
-                        if self.find_in_slice(&guard, |k| *k == addr)?.is_none() {
-                            if guard.len() == guard.capacity() {
-                                let growth =
-                                    guard.capacity().max(4).saturating_mul(size_of::<usize>());
-                                self.host.memory.ensure_room(growth)?;
-                            }
-                            guard.edit(|values| values.push(addr));
-                        }
-                    }
-                    self.host.memory.check()?;
-                    Ok(JsValue::Native(NativeHandle::WeakSet(Arc::clone(
-                        values_cell,
-                    ))))
-                }
-                "delete" => {
-                    let key = args.first().unwrap_or(&JsValue::Undefined);
-                    let Some(addr) = key.object_identity_addr() else {
-                        return Ok(JsValue::Bool(false));
-                    };
-                    let mut guard = values_cell.lock();
-                    let before = guard.len();
-                    if let Some(idx) = self.find_in_slice(&guard, |k| *k == addr)? {
-                        guard.edit(|values| {
-                            values.remove(idx);
-                        });
-                    }
-                    Ok(JsValue::Bool(guard.len() < before))
                 }
                 _ => Err(callee.not_a_function()),
             },
@@ -509,27 +114,14 @@ impl Evaluator {
             NativeHandle::ReflectNs => self.call_reflect_method(method, args, depth, callee).await,
             NativeHandle::ProxyNs => match method {
                 "revocable" => {
-                    let target_obj = args.first().cloned().unwrap_or(JsValue::Undefined);
-                    let handler_obj = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                    let proxy = JsValue::Native(NativeHandle::Proxy(Arc::new(ProxyData {
-                        target: target_obj,
-                        handler: handler_obj,
-                    })));
-                    let revoke = JsValue::Function(Arc::new(JsFunction {
-                        name: Some("revoke".to_string()),
-                        params: Arc::new(Vec::new()),
-                        body: Arc::new(Vec::new()),
-                        closure: EnvFrame::root(),
-                        is_arrow: false,
-                        is_async: false,
-                        is_generator: false,
-                        source: None,
-                        bound_this: None,
-                        bound_args: Vec::new(),
-                        super_class: None,
-                        prototype_obj: None,
-                        props: Arc::new(OnceLock::new()),
-                    }));
+                    let proxy = new_proxy(args)?;
+                    let revoke = JsFunction::of_the_engine(
+                        "revoke",
+                        Arc::default(),
+                        Arc::default(),
+                        EnvFrame::root(),
+                    )
+                    .into_value();
                     let mut out = JsObjectData::new();
                     out.insert("proxy".to_string(), proxy);
                     out.insert("revoke".to_string(), revoke);
@@ -681,43 +273,12 @@ impl Evaluator {
                 }
                 _ => Err(callee.not_a_function()),
             },
-            NativeHandle::Generator(gen_cell) => match method {
-                "next" => {
-                    let mut guard = gen_cell.lock();
-                    let mut res = JsObjectData::new();
-                    if guard.done {
-                        res.insert("value".to_string(), JsValue::Undefined);
-                        res.insert("done".to_string(), JsValue::Bool(true));
-                    } else if guard.index < guard.items.len() {
-                        let v = guard.items[guard.index].clone();
-                        guard.index += 1;
-                        res.insert("value".to_string(), v);
-                        res.insert("done".to_string(), JsValue::Bool(false));
-                    } else {
-                        guard.done = true;
-                        let ret = std::mem::replace(&mut guard.return_value, JsValue::Undefined);
-                        res.insert("value".to_string(), ret);
-                        res.insert("done".to_string(), JsValue::Bool(true));
-                    }
-                    Ok(JsValue::object_data(res))
-                }
-                "return" => {
-                    let mut guard = gen_cell.lock();
-                    guard.done = true;
-                    let val = args.into_iter().next().unwrap_or(JsValue::Undefined);
-                    let mut res = JsObjectData::new();
-                    res.insert("value".to_string(), val);
-                    res.insert("done".to_string(), JsValue::Bool(true));
-                    Ok(JsValue::object_data(res))
-                }
-                "throw" => {
-                    let mut guard = gen_cell.lock();
-                    guard.done = true;
-                    let err = args.into_iter().next().unwrap_or(JsValue::Undefined);
-                    Err(self.throw_value(err))
-                }
-                _ => Err(callee.not_a_function()),
-            },
+            NativeHandle::Iterator(_)
+            | NativeHandle::Generator(_)
+            | NativeHandle::AsyncGenerator(_) => {
+                self.call_iterator_method(handle, method, args, depth, callee)
+                    .await
+            }
             _ => Err(callee.not_a_function()),
         }
     }

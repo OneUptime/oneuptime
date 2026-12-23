@@ -1,5 +1,6 @@
 //! Statement execution, loops, block scoping, pattern binding, and class evaluation.
 
+use super::iteration::Iteration;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -30,9 +31,7 @@ impl Evaluator {
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = Result<ControlFlow, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
-            if depth > MAX_RECURSION_DEPTH {
-                return Err(stack_exceeded());
-            }
+            self.check_depth(depth)?;
             self.host.check_budget(1)?;
 
             match stmt {
@@ -234,7 +233,7 @@ impl Evaluator {
                     let Some(fin_body) = finally_block else {
                         return outcome;
                     };
-                    if matches!(outcome, Err(ref error) if !is_catchable(error)) {
+                    if matches!(outcome, Err(ref error) if ends_the_run(error)) {
                         return outcome;
                     }
                     let in_flight = self.thrown.lock().take();
@@ -444,106 +443,72 @@ impl Evaluator {
             body,
         } = spec;
         let val = self.eval_expr(target, Arc::clone(&env), depth + 1).await?;
-        let item_name = Expr::Ident(".for".to_string());
-
-        // Live array iteration for `for [await] (x of arr)`: items pushed during the loop are visited!
-        if is_of {
-            if let JsValue::Array(cell) = val {
-                let mut idx = 0usize;
-                loop {
-                    self.host.check_budget(1)?;
-                    let next_item = {
-                        let guard = cell.lock();
-                        if idx >= guard.items.len() {
-                            None
-                        } else {
-                            Some(guard.items[idx].clone())
-                        }
-                    };
-                    let Some(mut item) = next_item else {
-                        break;
-                    };
-                    idx += 1;
-                    if is_await {
-                        item = self.await_value(item, depth + 1).await?;
-                    }
-                    let iter_env = match binding_kind {
-                        Some(VarKind::Const | VarKind::Let) => EnvFrame::child(Arc::clone(&env)),
-                        Some(VarKind::Var) | None => Arc::clone(&env),
-                    };
-                    self.bind_pattern(
-                        binding,
-                        item,
-                        Some(&item_name),
-                        binding_kind,
-                        &iter_env,
-                        depth + 1,
-                    )
-                    .await?;
-                    match self.exec_stmt(body, iter_env, depth + 1).await? {
-                        ControlFlow::None | ControlFlow::Continue(None) => {}
-                        ControlFlow::Continue(Some(ref l)) if label == Some(l.as_str()) => {}
-                        ControlFlow::Break(None) => break,
-                        ControlFlow::Break(Some(ref l)) if label == Some(l.as_str()) => break,
-                        cf => return Ok(cf),
-                    }
-                }
-                return Ok(ControlFlow::None);
-            }
-        }
-
-        let items: Vec<JsValue> = if is_of {
-            self.iterated_async(val, is_await, depth + 1)
+        let mut iteration = if is_of {
+            self.iteration(val, is_await, depth + 1)
                 .await?
-                .ok_or_else(|| not_iterable(target))?
+                .ok_or_else(|| not_iterable(target, is_await))?
         } else {
-            match val {
-                JsValue::Object(cell) => {
-                    let keys = enumerable_keys_in_chain(&cell);
-                    let bytes: usize = keys.iter().map(String::len).sum();
-                    self.ensure_room_for_strings(bytes, keys.len())?;
-                    keys.into_iter().map(JsValue::string).collect()
-                }
-                other => {
-                    let count = match other {
-                        JsValue::Array(cell) => cell.len(),
-                        JsValue::String(s) => utf16_len(&s),
-                        JsValue::Native(NativeHandle::TypedArray(ta)) => ta.length,
-                        _ => 0,
-                    };
-                    let digits = count.to_string().len();
-                    self.ensure_room_for_strings(digits.saturating_mul(count), count)?;
-                    (0..count).map(|i| JsValue::string(i.to_string())).collect()
-                }
-            }
+            Iteration::List(self.enumerated_keys(val)?.into_iter())
         };
-        for mut item in items {
-            self.host.check_budget(1)?;
-            if is_of && is_await {
+        let awaits_items = is_await && !iteration.awaits_its_steps();
+        let item_name = Expr::Ident(".for".to_string());
+        while let Some(mut item) = self.next_item(&mut iteration, depth + 1).await? {
+            if awaits_items {
                 item = self.await_value(item, depth + 1).await?;
             }
             let iter_env = match binding_kind {
                 Some(VarKind::Const | VarKind::Let) => EnvFrame::child(Arc::clone(&env)),
                 Some(VarKind::Var) | None => Arc::clone(&env),
             };
-            self.bind_pattern(
-                binding,
-                item,
-                Some(&item_name),
-                binding_kind,
-                &iter_env,
-                depth + 1,
-            )
-            .await?;
-            match self.exec_stmt(body, iter_env, depth + 1).await? {
-                ControlFlow::None | ControlFlow::Continue(None) => {}
-                ControlFlow::Continue(Some(ref l)) if label == Some(l.as_str()) => {}
-                ControlFlow::Break(None) => break,
-                ControlFlow::Break(Some(ref l)) if label == Some(l.as_str()) => break,
-                cf => return Ok(cf),
-            }
+            let bound = self
+                .bind_pattern(
+                    binding,
+                    item,
+                    Some(&item_name),
+                    binding_kind,
+                    &iter_env,
+                    depth + 1,
+                )
+                .await;
+            let ran = match bound {
+                Ok(()) => self.exec_stmt(body, iter_env, depth + 1).await,
+                Err(error) => Err(error),
+            };
+            let is_own = |given: &Option<String>| given.is_none() || given.as_deref() == label;
+            let left_with = match ran {
+                Ok(ControlFlow::None) => continue,
+                Ok(ControlFlow::Continue(ref to)) if is_own(to) => continue,
+                Ok(ControlFlow::Break(ref from)) if is_own(from) => ControlFlow::None,
+                Ok(ControlFlow::Throw(value)) => {
+                    let error = self.throw_value(value);
+                    return Err(self.close_after(&iteration, error, depth + 1).await);
+                }
+                Ok(flow) => flow,
+                Err(error) => return Err(self.close_after(&iteration, error, depth + 1).await),
+            };
+            self.close(&iteration, depth + 1).await?;
+            return Ok(left_with);
         }
         Ok(ControlFlow::None)
+    }
+
+    /// The keys a `for…in` goes through.
+    fn enumerated_keys(&self, value: JsValue) -> Result<Vec<JsValue>, SandboxError> {
+        let count = match value {
+            JsValue::Object(cell) => {
+                let keys = enumerable_keys_in_chain(&cell);
+                let bytes: usize = keys.iter().map(String::len).sum();
+                self.ensure_room_for_strings(bytes, keys.len())?;
+                return Ok(keys.into_iter().map(JsValue::string).collect());
+            }
+            JsValue::Array(cell) => cell.len(),
+            JsValue::String(text) => utf16_len(&text),
+            JsValue::Native(NativeHandle::TypedArray(array)) => array.length,
+            _ => 0,
+        };
+        let digits = count.to_string().len();
+        self.ensure_room_for_strings(digits.saturating_mul(count), count)?;
+        Ok((0..count).map(|i| JsValue::string(i.to_string())).collect())
     }
 
     pub(super) async fn exec_block(
@@ -576,9 +541,7 @@ impl Evaluator {
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = Result<(), SandboxError>> + Send + 'a>> {
         Box::pin(async move {
-            if depth > MAX_RECURSION_DEPTH {
-                return Err(stack_exceeded());
-            }
+            self.check_depth(depth)?;
             match pattern {
                 BindingPattern::Ident(name) => match kind {
                     Some(VarKind::Const) => EnvFrame::define_const(env, name.clone(), value),
@@ -705,72 +668,112 @@ impl Evaluator {
                     }
                     Ok(())
                 }
-                BindingPattern::Array(items_pat) => {
-                    let has_rest = items_pat
-                        .iter()
-                        .any(|item| matches!(item, ArrayPatternItem::Rest(_)));
-                    let elements: Vec<JsValue> = match &value {
-                        JsValue::Array(cell) => cell.snapshot(),
-                        JsValue::String(text) => {
-                            if has_rest {
-                                self.chars_of(text)?
-                            } else {
-                                text.chars()
-                                    .take(items_pat.len())
-                                    .map(|c| JsValue::string(c.to_string()))
-                                    .collect()
-                            }
-                        }
-                        JsValue::Bytes(bytes) => {
-                            let take_n = if has_rest {
-                                bytes.len()
-                            } else {
-                                items_pat.len()
-                            };
-                            bytes
-                                .iter()
-                                .take(take_n)
-                                .map(|b| JsValue::Number(f64::from(*b)))
-                                .collect()
-                        }
-                        _ => match self.iterated_async(value.clone(), false, depth + 1).await? {
-                            Some(items) => items,
-                            None => return Err(not_destructurable(&value, source)),
-                        },
+                BindingPattern::Array(items) => {
+                    let Some(mut iteration) =
+                        self.pattern_items(value.clone(), items, depth + 1).await?
+                    else {
+                        return Err(not_destructurable(&value, source));
                     };
-                    let mut iter = elements.into_iter();
-                    for item in items_pat {
-                        match item {
-                            ArrayPatternItem::Hole => {
-                                let _ = iter.next();
-                            }
-                            ArrayPatternItem::Item {
-                                pattern: sub_pat,
-                                default,
-                            } => {
-                                let mut elem = iter.next().unwrap_or(JsValue::Undefined);
-                                if matches!(elem, JsValue::Undefined) {
-                                    if let Some(def_expr) = default {
-                                        elem = self
-                                            .eval_expr(def_expr, Arc::clone(env), depth + 1)
-                                            .await?;
-                                    }
-                                }
-                                self.bind_pattern(sub_pat, elem, None, kind, env, depth + 1)
-                                    .await?;
-                            }
-                            ArrayPatternItem::Rest(rest_pat) => {
-                                let rest_arr = JsValue::array(iter.collect());
-                                self.bind_pattern(rest_pat, rest_arr, None, kind, env, depth + 1)
-                                    .await?;
-                                break;
-                            }
-                        }
+                    let mut is_done = false;
+                    let bound = self
+                        .bind_items(items, &mut iteration, &mut is_done, kind, env, depth + 1)
+                        .await;
+                    match bound {
+                        // What the iterator itself failed with leaves it done.
+                        bound if is_done => bound,
+                        Ok(()) => self.close(&iteration, depth + 1).await,
+                        Err(error) => Err(self.close_after(&iteration, error, depth + 1).await),
                     }
-                    Ok(())
                 }
             }
         })
+    }
+
+    /// How to go through a value for an array pattern. Of a text or of bytes,
+    /// only as many as the pattern takes are read.
+    async fn pattern_items(
+        &self,
+        value: JsValue,
+        pattern: &[ArrayPatternItem],
+        depth: usize,
+    ) -> Result<Option<Iteration>, SandboxError> {
+        let takes_all = pattern
+            .iter()
+            .any(|item| matches!(item, ArrayPatternItem::Rest(_)));
+        let items = match &value {
+            JsValue::String(text) if !takes_all => text
+                .chars()
+                .take(pattern.len())
+                .map(|c| JsValue::string(c.to_string()))
+                .collect(),
+            JsValue::Bytes(bytes) if !takes_all => bytes
+                .iter()
+                .take(pattern.len())
+                .map(|byte| JsValue::Number(f64::from(*byte)))
+                .collect(),
+            _ => return self.iteration(value, false, depth).await,
+        };
+        let items: Vec<JsValue> = items;
+        Ok(Some(Iteration::List(items.into_iter())))
+    }
+
+    /// Binds each item of an array pattern to the next one of `iteration`.
+    async fn bind_items(
+        &self,
+        pattern: &[ArrayPatternItem],
+        iteration: &mut Iteration,
+        is_done: &mut bool,
+        kind: Option<VarKind>,
+        env: &Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<(), SandboxError> {
+        for place in pattern {
+            let (sub_pattern, default) = match place {
+                ArrayPatternItem::Hole => {
+                    self.next_unless_done(iteration, is_done, depth).await?;
+                    continue;
+                }
+                ArrayPatternItem::Item { pattern, default } => (pattern, default),
+                ArrayPatternItem::Rest(rest) => {
+                    let mut items = Vec::new();
+                    while let Some(item) = self.next_unless_done(iteration, is_done, depth).await? {
+                        self.host
+                            .memory
+                            .ensure_room(items.len().saturating_mul(size_of::<JsValue>()))?;
+                        items.push(item);
+                    }
+                    self.bind_pattern(rest, JsValue::array(items), None, kind, env, depth)
+                        .await?;
+                    continue;
+                }
+            };
+            let mut item = self
+                .next_unless_done(iteration, is_done, depth)
+                .await?
+                .unwrap_or(JsValue::Undefined);
+            if let (JsValue::Undefined, Some(default)) = (&item, default) {
+                item = self.eval_expr(default, Arc::clone(env), depth).await?;
+            }
+            self.bind_pattern(sub_pattern, item, None, kind, env, depth)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn next_unless_done(
+        &self,
+        iteration: &mut Iteration,
+        is_done: &mut bool,
+        depth: usize,
+    ) -> Result<Option<JsValue>, SandboxError> {
+        if *is_done {
+            return Ok(None);
+        }
+        // Whatever ends it, the iterator is not told of an end again.
+        *is_done = true;
+        let item = self.next_item(iteration, depth).await?;
+        *is_done = item.is_none();
+        Ok(item)
     }
 
     pub(super) async fn eval_class(
@@ -798,6 +801,8 @@ impl Evaluator {
             }
             None => None,
         };
+
+        let levels = JsClass::levels_with(super_class.as_ref())?;
 
         let constructor = def
             .constructor
@@ -877,6 +882,8 @@ impl Evaluator {
             instance_fields,
             closure: self.closure_over(&env),
             source: def.source.clone(),
+            levels,
+            charged: Charged::new(size_of::<JsClass>()),
         });
 
         for block in &def.static_blocks {

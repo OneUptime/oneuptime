@@ -3135,9 +3135,9 @@ async fn global_probe_move_add_follow_ups_and_group_switch_actor_attribution_pg(
     let to_probe = Uuid::new_v4();
     let add_probe = Uuid::new_v4();
     for (id, name, slug, status) in [
-        (from_probe, "Dead Global", "dead-global", "Disconnected"),
-        (to_probe, "Live Global", "live-global", "Connected"),
-        (add_probe, "Fresh Global", "fresh-global", "Connected"),
+        (from_probe, "Dead Global", "dead-global", "disconnected"),
+        (to_probe, "Live Global", "live-global", "connected"),
+        (add_probe, "Fresh Global", "fresh-global", "connected"),
     ] {
         sqlx::query(
             r#"INSERT INTO "Probe" ("_id", "version", "name", "slug", "key", "probeVersion", "isGlobalProbe", "connectionStatus")
@@ -3802,7 +3802,9 @@ async fn network_inventory_devices_sites_alert_policies_auto_import_and_vmware_o
         .ok_or("policy sync 2")?;
     assert_eq!(res2.monitors_updated, 1);
 
-    let deleted_cnt = engine.delete_monitors_of_policy(policy_id).await;
+    let deleted_cnt = engine
+        .delete_monitors_of_policy(project_id, policy_id)
+        .await?;
     assert_eq!(deleted_cnt, 1);
 
     // 3. AutoImporter::process_scan + run_rule (dry run + live + exclusion + disabled refusal)

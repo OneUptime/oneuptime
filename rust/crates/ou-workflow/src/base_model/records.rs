@@ -723,19 +723,19 @@ pub(super) async fn update(
         } else {
             Page::FIRST
         };
+        let merged = CustomFieldMergeUpdate {
+            table_name: table.name(),
+            principal,
+            query: &query,
+            data: &data,
+            written_custom_fields: &written_cf,
+            skip: page.skip,
+            limit: page.limit,
+        };
         store
-            .update_many_merging_custom_fields(CustomFieldMergeUpdate {
-                table_name: table.name(),
-                principal,
-                query: &query,
-                data: &data,
-                written_custom_fields: &written_cf,
-                skip: page.skip,
-                limit: page.limit,
-            })
+            .update_many_merging_custom_fields(merged, logs)
             .await
             .map_err(store_failed)?
-            .len()
     } else if many {
         let page = PageNumbers::read(args, logs).page()?;
         let mut updated = 0;
@@ -743,8 +743,7 @@ pub(super) async fn update(
             updated += store
                 .update_many(table.name(), principal, &by_id(id), &data, 1)
                 .await
-                .map_err(store_failed)?
-                .len();
+                .map_err(store_failed)?;
         }
         updated
     } else {
@@ -752,7 +751,6 @@ pub(super) async fn update(
             .update_many(table.name(), principal, &query, &data, 1)
             .await
             .map_err(store_failed)?
-            .len()
     };
     logs.push(format!(
         "Updated {updated} {}(s).",

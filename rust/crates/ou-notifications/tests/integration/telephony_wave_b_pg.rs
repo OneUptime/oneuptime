@@ -6,8 +6,8 @@
 //!   - `first_rule.order != 1` updating `currentEscalationRuleOrder`
 //!   - No on-call engineer available -> `NoAnswer` + `notify_missed_call` + spoken hangup
 //!   - Policy not found (404), dial-status log not found (404), item not found (hangup), item
-//!     mismatched call log (400), Plivo/Telnyx/Vonage/SIP bad signature (403) & unconfigured (400),
-//!     GlobalConfig server Twilio auth token fallback
+//!     mismatched call log (400), Plivo bad signature (403), a policy without a configuration
+//!     of its own (400), whatever the server's own Twilio token signed
 //!   - Faulty `IncomingCallStore` covering every DB error -> 500 branch & default trait methods
 //! - `router::alt_callbacks::handlers`:
 //!   - Azure Event Grid `SubscriptionValidationEvent` (`validationResponse`), `CreateCallFailed`
@@ -164,7 +164,7 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
         .await?;
     }
 
-    // Seed GlobalConfig with Twilio auth token so incoming call exercises GlobalConfig server token fallback!
+    // The server's own Twilio account, which takes no part in a project's incoming calls.
     let gc_uuid = Uuid::try_parse(GLOBAL_CONFIG_ID)?;
     let server_tw_tok = "global-server-twilio-tok-wave-b";
     sqlx::query(
@@ -223,7 +223,6 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     .execute(&pool)
     .await?;
 
-    // IncomingCallPolicy without projectCallSMSConfigId -> falls back to GlobalConfig Twilio token!
     // Escalation rule has order = 2 (exercises `first_rule.order != 1` update!).
     let routing_phone = "+15557770001";
     sqlx::query(
@@ -274,21 +273,60 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     .await?;
     assert_eq!(r_nf.status, StatusCode::NOT_FOUND);
 
-    // 2. Schedule currentUserIdOnRoster = user_a -> dials +15551110001 (and updates currentEscalationRuleOrder = 2!)
+    // 2. A policy without a configuration takes no calls, not even one the server's own account
+    //    signed; it does with the project's.
     let voice_params = BTreeMap::from([
         ("To".to_owned(), vec![routing_phone.to_owned()]),
         ("From".to_owned(), vec!["+15559990000".to_owned()]),
         ("CallSid".to_owned(), vec!["CA_ROSTER_1".to_owned()]),
     ]);
-    let r_roster = send(
+    let unconfigured = send(
         &app,
         signed_twilio_form("/incoming-call/voice", server_tw_tok, &voice_params)?,
+    )
+    .await?;
+    assert_eq!(unconfigured.status, StatusCode::BAD_REQUEST);
+    assert_eq!(unconfigured.text(), "Policy not configured correctly");
+
+    let project_tw_tok = "project-twilio-tok-wave-b";
+    let twilio_cfg_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ProjectCallSMSConfig" (
+               "_id", "projectId", "name", "slug", "providerType",
+               "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, 'Twilio IC', $3, 'Twilio', 'AC_IC_B', $4, '+15557770001', NOW(), NOW(), 1)"#,
+    )
+    .bind(twilio_cfg_id)
+    .bind(project_id)
+    .bind(format!("twilio-{}", twilio_cfg_id.simple()))
+    .bind(project_tw_tok)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "IncomingCallPolicy" SET "projectCallSMSConfigId" = $1 WHERE "_id" = $2"#,
+    )
+    .bind(twilio_cfg_id)
+    .bind(policy_id)
+    .execute(&pool)
+    .await?;
+    let by_the_server = send(
+        &app,
+        signed_twilio_form("/incoming-call/voice", server_tw_tok, &voice_params)?,
+    )
+    .await?;
+    assert_eq!(by_the_server.status, StatusCode::FORBIDDEN);
+
+    // 3. Schedule currentUserIdOnRoster = user_a -> dials +15551110001 (and updates currentEscalationRuleOrder = 2!)
+    let r_roster = send(
+        &app,
+        signed_twilio_form("/incoming-call/voice", project_tw_tok, &voice_params)?,
     )
     .await?;
     assert_eq!(r_roster.status, StatusCode::OK, "body: {}", r_roster.text());
     assert!(r_roster.text().contains("+15551110001"));
 
-    // 3. Active OnCallDutyPolicyUserOverride substituting user_b for user_a -> dials +15551110002!
+    // 4. Active OnCallDutyPolicyUserOverride substituting user_b for user_a -> dials +15551110002!
     let ov_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicyUserOverride" (
@@ -304,13 +342,13 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     .await?;
     let r_ov = send(
         &app,
-        signed_twilio_form("/incoming-call/voice", server_tw_tok, &voice_params)?,
+        signed_twilio_form("/incoming-call/voice", project_tw_tok, &voice_params)?,
     )
     .await?;
     assert_eq!(r_ov.status, StatusCode::OK);
     assert!(r_ov.text().contains("+15551110002"));
 
-    // 4. Active override with routeAlertsToUserId = NULL -> no responder available -> NoAnswer hangup!
+    // 5. Active override with routeAlertsToUserId = NULL -> no responder available -> NoAnswer hangup!
     sqlx::query(
         r#"UPDATE "OnCallDutyPolicyUserOverride" SET "routeAlertsToUserId" = NULL WHERE "_id" = $1"#,
     )
@@ -319,13 +357,13 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     .await?;
     let r_no_ans = send(
         &app,
-        signed_twilio_form("/incoming-call/voice", server_tw_tok, &voice_params)?,
+        signed_twilio_form("/incoming-call/voice", project_tw_tok, &voice_params)?,
     )
     .await?;
     assert_eq!(r_no_ans.status, StatusCode::OK);
     assert!(r_no_ans.text().contains("<Hangup/>"));
 
-    // 5. Remove override & clear currentUserIdOnRoster -> falls back to ScheduleLayerUser (user_layer: +15551110003)!
+    // 6. Remove override & clear currentUserIdOnRoster -> falls back to ScheduleLayerUser (user_layer: +15551110003)!
     sqlx::query(r#"DELETE FROM "OnCallDutyPolicyUserOverride" WHERE "_id" = $1"#)
         .bind(ov_id)
         .execute(&pool)
@@ -338,13 +376,13 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     .await?;
     let r_layer = send(
         &app,
-        signed_twilio_form("/incoming-call/voice", server_tw_tok, &voice_params)?,
+        signed_twilio_form("/incoming-call/voice", project_tw_tok, &voice_params)?,
     )
     .await?;
     assert_eq!(r_layer.status, StatusCode::OK);
     assert!(r_layer.text().contains("+15551110003"));
 
-    // 6. Dial-status error paths: call log not found (404), item not found (hangup), item mismatched call log (400)
+    // 7. Dial-status error paths: call log not found (404), item not found (hangup), item mismatched call log (400)
     let ds_params = BTreeMap::from([("DialCallStatus".to_owned(), vec!["no-answer".to_owned()])]);
     let missing_path = format!(
         "/incoming-call/dial-status/{}/{}",
@@ -353,7 +391,7 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     );
     let r_ds_404 = send(
         &app,
-        signed_twilio_form(&missing_path, server_tw_tok, &ds_params)?,
+        signed_twilio_form(&missing_path, project_tw_tok, &ds_params)?,
     )
     .await?;
     assert_eq!(r_ds_404.status, StatusCode::NOT_FOUND);
@@ -381,7 +419,7 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     );
     let r_item_none = send(
         &app,
-        signed_twilio_form(&missing_item_path, server_tw_tok, &ds_params)?,
+        signed_twilio_form(&missing_item_path, project_tw_tok, &ds_params)?,
     )
     .await?;
     assert_eq!(r_item_none.status, StatusCode::OK);
@@ -394,12 +432,12 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     );
     let r_mismatch = send(
         &app,
-        signed_twilio_form(&mismatch_path, server_tw_tok, &ds_params)?,
+        signed_twilio_form(&mismatch_path, project_tw_tok, &ds_params)?,
     )
     .await?;
     assert_eq!(r_mismatch.status, StatusCode::BAD_REQUEST);
 
-    // 7. Plivo config with invalid signature -> 403 Forbidden
+    // 8. Plivo config with invalid signature -> 403 Forbidden
     let plivo_cfg_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "ProjectCallSMSConfig" (
@@ -444,7 +482,6 @@ enum FailPoint {
     None,
     FindPolicyByPhone,
     FindCallSmsConfig,
-    FindTwilioToken,
     CreateCallLog,
     ListEscalationRules,
     CreateCallLogItem,
@@ -457,7 +494,6 @@ enum FailPoint {
 #[derive(Debug)]
 struct FaultyIncomingCallStore {
     fail: FailPoint,
-    use_default_call_sms: bool,
 }
 
 impl FaultyIncomingCallStore {
@@ -522,12 +558,6 @@ impl IncomingCallStore for FaultyIncomingCallStore {
         }
         Ok(Some("cfg-1".to_owned()))
     }
-    async fn find_twilio_auth_token(&self, _: &str) -> Result<Option<String>, DbError> {
-        if self.fail == FailPoint::FindTwilioToken {
-            return Err(DbError::Database("db err".to_owned()));
-        }
-        Ok(Some("tok-ic-test".to_owned()))
-    }
     async fn find_call_sms_config(
         &self,
         _: &str,
@@ -535,15 +565,12 @@ impl IncomingCallStore for FaultyIncomingCallStore {
         if self.fail == FailPoint::FindCallSmsConfig {
             return Err(DbError::Database("db err".to_owned()));
         }
-        if self.use_default_call_sms {
-            return Ok(None);
-        }
         Ok(Some(ProjectCallSmsConfigRecord {
             id: "cfg-1".to_owned(),
             project_id: "proj-1".to_owned(),
             provider_type: Some("Twilio".to_owned()),
             twilio_account_sid: Some("AC1".to_owned()),
-            twilio_auth_token: None,
+            twilio_auth_token: Some("tok-ic-test".to_owned()),
             twilio_primary_phone_number: Some("+15550001111".to_owned()),
             twilio_call_voice: None,
             provider_config: None,
@@ -649,18 +676,13 @@ async fn incoming_call_faulty_store_covers_every_db_error_branch() -> TestResult
     for fp in [
         FailPoint::FindPolicyByPhone,
         FailPoint::FindCallSmsConfig,
-        FailPoint::FindTwilioToken,
         FailPoint::CreateCallLog,
         FailPoint::ListEscalationRules,
         FailPoint::CreateCallLogItem,
     ] {
         let state = NotificationRouterState {
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
-            twilio_webhook_auth_token: Some("tok-ic-test".to_owned()),
-            incoming_call_store: Some(Arc::new(FaultyIncomingCallStore {
-                fail: fp,
-                use_default_call_sms: fp == FailPoint::FindTwilioToken,
-            })),
+            incoming_call_store: Some(Arc::new(FaultyIncomingCallStore { fail: fp })),
             ..NotificationRouterState::default()
         };
         let app = router(state);
@@ -676,15 +698,12 @@ async fn incoming_call_faulty_store_covers_every_db_error_branch() -> TestResult
         FailPoint::FindCallLogById,
         FailPoint::FindPolicyById,
         FailPoint::FindPhoneConfigId,
+        FailPoint::FindCallSmsConfig,
         FailPoint::FindCallLogItemById,
     ] {
         let state = NotificationRouterState {
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
-            twilio_webhook_auth_token: Some("tok-ic-test".to_owned()),
-            incoming_call_store: Some(Arc::new(FaultyIncomingCallStore {
-                fail: fp,
-                use_default_call_sms: true,
-            })),
+            incoming_call_store: Some(Arc::new(FaultyIncomingCallStore { fail: fp })),
             ..NotificationRouterState::default()
         };
         let app = router(state);
@@ -703,7 +722,6 @@ async fn incoming_call_faulty_store_covers_every_db_error_branch() -> TestResult
     // Also exercise default trait methods on a minimal IncomingCallStore impl
     let minimal = FaultyIncomingCallStore {
         fail: FailPoint::None,
-        use_default_call_sms: true,
     };
     minimal
         .notify_missed_call(

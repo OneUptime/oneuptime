@@ -2,7 +2,10 @@
 //! runs it, rows written with the foreign keys off, and what a run logs.
 
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
+};
 use ou_testkit::TestPgDatabase;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -15,6 +18,7 @@ use std::future::Future;
 use std::sync::Arc;
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
 
 pub type AnyError = Box<dyn std::error::Error + Send + Sync>;
 pub type TestResult = Result<(), AnyError>;
@@ -98,6 +102,24 @@ pub async fn logged_while<T>(work: impl Future<Output = T>) -> Result<(T, Vec<St
     let returned = work.with_subscriber(subscriber).await;
     let text = String::from_utf8(lines.0.lock().clone())?;
     Ok((returned, text.lines().map(str::to_string).collect()))
+}
+
+/// Somebody whose teams give them `permission` in `project`, signed in.
+pub fn signed_in(user: Uuid, project: Uuid, permission: &str) -> InteractionProps {
+    let project = project.to_string();
+    let mut props = InteractionProps::for_user(user.to_string(), Some(&project));
+    props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![project.clone()],
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
+    props.user_tenant_access_permission.insert(
+        project,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow(permission)],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
 }
 
 /// A connection of its own to `db` with the foreign keys off, as rows whose project, probe or

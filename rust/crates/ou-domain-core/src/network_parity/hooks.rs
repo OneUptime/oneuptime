@@ -920,19 +920,42 @@ impl ModelHooks for NetworkAlertPolicyHooks {
         Ok(())
     }
 
-    async fn on_delete_success(
+    /// The policy's monitors go before the policy does (`NetworkAlertPolicyService.onBeforeDelete`):
+    /// those of the policies this delete removes and no others, since the delete is held to the
+    /// policies its caller may delete. A monitor that cannot be deleted keeps its policy too.
+    async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        _on_delete: &mut OnDelete,
-        deleted_ids: &[Uuid],
-    ) -> Result<(), DbError> {
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+        ]);
+        let policies = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
         let Some(pool) = ctx.service.primary_pool() else {
-            return Ok(());
+            return Ok(OnDelete::new(delete_by));
         };
         let engine = PolicyEngine::new(ctx.service, pool, &self.plans);
-        for &pid in deleted_ids {
-            engine.delete_monitors_of_policy(pid).await;
+        for policy in &policies {
+            let (Some(policy_id), Some(project_id)) = (
+                json_uuid_field(policy, "_id"),
+                json_uuid_field(policy, "projectId"),
+            ) else {
+                continue;
+            };
+            let deleted = engine
+                .delete_monitors_of_policy(project_id, policy_id)
+                .await?;
+            if deleted > 0 {
+                tracing::debug!(
+                    "NetworkAlertPolicy {policy_id} deleted; removed {deleted} monitor(s) it owned."
+                );
+            }
         }
-        Ok(())
+        Ok(OnDelete::new(delete_by))
     }
 }

@@ -651,6 +651,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
         api_key_name: None,
         mcp_client_name: None,
         workflow_name: None,
+        workflow_run_as_audit: None,
     };
     assert!(!recorder.record_event(&label_event, now).await?);
 
@@ -739,6 +740,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
         api_key_name: None,
         mcp_client_name: None,
         workflow_name: None,
+        workflow_run_as_audit: None,
     };
     assert!(recorder.record_event(&tl_event, now).await?);
 
@@ -993,6 +995,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 },
                 now,
             )

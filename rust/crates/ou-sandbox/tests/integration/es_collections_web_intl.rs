@@ -901,7 +901,7 @@ async fn promise_combinators_race_with_timers_and_http_and_axios_body_modes() {
             ]);
 
             // Axios body encoding variants: null+json, form-urlencoded (nested/array/null), multipart (Buffer + string)
-            await axios.post("https://example.com/null", null, { headers: { "Content-Type": "application/json" } });
+            await axios({ method: "post", url: "https://example.com/null", data: null, headers: { "Content-Type": "application/json" } });
             await axios.post("https://example.com/form", { a: "1", b: null, arr: [1, 2], nested: { k: "v" } }, {
                 headers: { "Content-Type": "application/x-www-form-urlencoded" },
             });

@@ -661,23 +661,8 @@ async fn eval_transform_call(
         let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
         let desc = lower == "sort_desc";
         series.sort_by(|a, b| {
-            let av = a.samples.last().map(|p| p.value).unwrap_or(f64::NAN);
-            let bv = b.samples.last().map(|p| p.value).unwrap_or(f64::NAN);
-            if av.is_nan() {
-                return if bv.is_nan() {
-                    std::cmp::Ordering::Equal
-                } else {
-                    std::cmp::Ordering::Greater
-                };
-            }
-            if bv.is_nan() {
-                return std::cmp::Ordering::Less;
-            }
-            if desc {
-                bv.total_cmp(&av)
-            } else {
-                av.total_cmp(&bv)
-            }
+            let last = |series: &EvalSeries| series.samples.last().map_or(f64::NAN, |p| p.value);
+            compare_values(last(a), last(b), desc)
         });
         return Ok(Some(EvalValue::Vector(series)));
     }

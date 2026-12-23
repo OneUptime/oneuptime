@@ -292,6 +292,27 @@ fn statement_identifiers_patterns_dates_and_hex_scrubbing() -> Result<(), Box<dy
     s_arr.push_text_array_param(&["a".to_string(), "b".to_string()], ParamOptions::plain());
     assert!(s_arr.sql.contains(":Array(String)}"));
 
+    // A list longer than one parameter may be is sent in several, a text that is longer alone.
+    let mut s_arr_long = Statement::from_sql("name IN ").with_max_hex_len(16);
+    let texts = ["one", "it's", "a much longer text than fits", "two", "six"];
+    s_arr_long.push_text_array_param(&texts.map(String::from), ParamOptions::plain());
+    assert_eq!(
+        s_arr_long.sql,
+        "name IN arrayConcat({p0:Array(String)}, {p1:Array(String)}, {p2:Array(String)})"
+    );
+    let sent: Vec<&str> = s_arr_long.params.values().map(String::as_str).collect();
+    assert_eq!(
+        sent,
+        [
+            r"['one','it\'s']",
+            "['a much longer text than fits']",
+            "['two','six']"
+        ]
+    );
+    let mut s_arr_one = Statement::new().with_max_hex_len(16);
+    s_arr_one.push_text_array_param(&[texts[2].to_string()], ParamOptions::plain());
+    assert_eq!(s_arr_one.sql, "{p0:Array(String)}");
+
     let mut s_arr_hex = Statement::new();
     s_arr_hex.push_text_array_param(
         &["a".to_string(), "[HASHED:0123456789abcdef]".to_string()],

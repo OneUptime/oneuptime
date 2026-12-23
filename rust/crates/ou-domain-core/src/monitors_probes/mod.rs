@@ -8,6 +8,7 @@ mod service_and_k8s_queries;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use global_probe_follow_up::{follow_probes_of, tie_new_monitor, AUTOMATIC_TIE};
 pub use groups_probes_captures::*;
 use monitors_templates::*;
 use service_and_k8s_queries::{

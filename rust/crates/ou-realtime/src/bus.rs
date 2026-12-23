@@ -263,16 +263,6 @@ impl ActiveRoomRegistry {
             .insert(room.to_string());
     }
 
-    /// Returns `true` if `socket_id` is already in `room` or currently holds fewer
-    /// than `max_rooms_per_socket` distinct rooms.
-    pub fn can_join(&self, socket_id: &str, room: &str, max_rooms_per_socket: usize) -> bool {
-        let maps = self.maps.lock();
-        match maps.socket_to_rooms.get(socket_id) {
-            Some(rooms) => rooms.contains(room) || rooms.len() < max_rooms_per_socket,
-            None => max_rooms_per_socket > 0,
-        }
-    }
-
     /// Atomically adds `socket_id` to `room` if it is already in `room` or currently
     /// holds fewer than `max_rooms_per_socket` distinct rooms. Returns `false` when
     /// the socket is at its room limit.

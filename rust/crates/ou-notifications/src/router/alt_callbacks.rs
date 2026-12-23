@@ -137,7 +137,44 @@ pub const fn provider_kind_db_name(kind: TelephonyProviderKind) -> &'static str 
     }
 }
 
-pub(super) fn read_json_str(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
+/// The provider a configuration is of: Twilio when it names none, as every one was Twilio's
+/// before there was a choice.
+pub(crate) fn provider_kind_of(config: &ProjectCallSmsConfigRecord) -> TelephonyProviderKind {
+    config
+        .provider_type
+        .as_deref()
+        .and_then(parse_telephony_provider_kind)
+        .unwrap_or(TelephonyProviderKind::Twilio)
+}
+
+/// What the webhooks of a configuration's provider are checked with: the secret it was given for
+/// them, never one that only the requests to the provider are made with. None when it has none,
+/// and for a provider whose webhooks are checked otherwise or not at all.
+pub(crate) fn webhook_secret(config: &ProjectCallSmsConfigRecord) -> Option<String> {
+    let secrets = parse_secrets_object(config.provider_secrets.as_deref());
+    let secret = |name: &str| read_json_str(&secrets, &[name]);
+    match provider_kind_of(config) {
+        TelephonyProviderKind::Twilio => config
+            .twilio_auth_token
+            .clone()
+            .filter(|token| !token.trim().is_empty()),
+        // A public key is no secret: the Dashboard's form saves it among the settings.
+        TelephonyProviderKind::Telnyx => secret("publicKey").or_else(|| {
+            let settings = config.provider_config.as_ref().and_then(Value::as_object)?;
+            read_json_str(settings, &["publicKey"])
+        }),
+        TelephonyProviderKind::Vonage => secret("signatureSecret"),
+        TelephonyProviderKind::Plivo => secret("authToken"),
+        TelephonyProviderKind::AwsEndUserMessaging => secret("webhookVerifyToken"),
+        TelephonyProviderKind::AzureAcs => secret("webhookSecret"),
+        TelephonyProviderKind::SipVoiceGateway => {
+            secret("gatewaySecret").or_else(|| secret("sharedSecret"))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn read_json_str(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
     for key in keys {
         if let Some(val) = obj.get(*key) {
             if let Some(s) = val.as_str() {
@@ -162,7 +199,7 @@ pub(super) fn read_json_str(obj: &serde_json::Map<String, Value>, keys: &[&str])
 
 /// A number of a provider's settings, as Node's `readNumber` read it: a JSON number, or text
 /// that is one.
-fn read_json_number(obj: &serde_json::Map<String, Value>, key: &str) -> Option<f64> {
+pub(crate) fn read_json_number(obj: &serde_json::Map<String, Value>, key: &str) -> Option<f64> {
     match obj.get(key)? {
         Value::Number(number) => number.as_f64(),
         Value::String(text) if !text.trim().is_empty() => text.trim().parse::<f64>().ok(),
@@ -190,7 +227,7 @@ fn low_byte(number: f64) -> u8 {
     (number.trunc() as i64 & 0xff) as u8
 }
 
-pub(super) fn parse_secrets_object(raw: Option<&str>) -> serde_json::Map<String, Value> {
+pub(crate) fn parse_secrets_object(raw: Option<&str>) -> serde_json::Map<String, Value> {
     raw.and_then(|s| serde_json::from_str::<Value>(s).ok())
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default()
@@ -239,13 +276,17 @@ pub fn project_call_sms_config_to_alternative_config(
         .cloned()
         .unwrap_or_default();
     let sec = parse_secrets_object(record.provider_secrets.as_deref());
-    build_alt_config_from_maps(
+    let config = build_alt_config_from_maps(
         kind,
         &cfg,
         &sec,
         record.twilio_call_voice.as_deref(),
         is_call,
-    )
+    )?;
+    Some(AlternativeProviderConfig {
+        webhook_secret: webhook_secret(record),
+        ..config
+    })
 }
 
 /// Parses an inline `customProviderConfig` JSON object from `/sms/send` or `/call/make-call`.
@@ -553,6 +594,7 @@ fn build_alt_config_from_maps(
         reject_unauthorized,
         smpp,
         snpp,
+        webhook_secret: None,
     })
 }
 
@@ -677,12 +719,17 @@ pub fn verify_telnyx_webhook_signature(
     key.verify(&msg, &sig_bytes).is_ok()
 }
 
-/// Verifies a Vonage HS256 webhook JWT (`VonageAuth.verifyVonageWebhookJwt`), including
-/// optional `exp` (with 30s grace) and `payload_hash` (SHA-256 hex of raw body).
+/// Whether Vonage sent a webhook: its `Authorization` is an HS256 JWT signed with the account's
+/// signature secret, not expired, and made for this very body
+/// (`VonageAuth.verifyVonageWebhookJwt`).
+///
+/// `payload_hash` is the SHA-256 of the body, in hex. Vonage always sends it with a body, so a
+/// token that lacks it does not vouch for one: it may be another webhook's, sent again with a
+/// body of the sender's own.
 pub fn verify_vonage_webhook_jwt(
     authorization_header: Option<&str>,
     signature_secret: &str,
-    raw_body: Option<&[u8]>,
+    raw_body: &[u8],
     now_epoch_secs: i64,
 ) -> bool {
     let secret = signature_secret.trim();
@@ -690,10 +737,9 @@ pub fn verify_vonage_webhook_jwt(
     if secret.is_empty() || header.is_empty() {
         return false;
     }
-    let token = if header.len() > 7 && header[..7].eq_ignore_ascii_case("bearer ") {
-        header[7..].trim()
-    } else {
-        header
+    let token = match header.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("bearer ") => header[7..].trim(),
+        _ => header,
     };
     let mut parts = token.split('.');
     let (Some(h_b64), Some(p_b64), Some(s_b64), None) =
@@ -701,13 +747,11 @@ pub fn verify_vonage_webhook_jwt(
     else {
         return false;
     };
-    let Ok(header_bytes) = URL_SAFE_NO_PAD.decode(h_b64.trim_end_matches('=')) else {
-        return false;
+    let json_part = |part: &str| -> Option<Value> {
+        let decoded = URL_SAFE_NO_PAD.decode(part.trim_end_matches('=')).ok()?;
+        serde_json::from_slice(&decoded).ok()
     };
-    let Ok(header_json) = serde_json::from_slice::<Value>(&header_bytes) else {
-        return false;
-    };
-    if header_json.get("alg").and_then(Value::as_str) != Some("HS256") {
+    if json_part(h_b64).is_none_or(|header| header["alg"] != "HS256") {
         return false;
     }
     let Ok(received_sig) = URL_SAFE_NO_PAD.decode(s_b64.trim_end_matches('=')) else {
@@ -719,27 +763,24 @@ pub fn verify_vonage_webhook_jwt(
     if !bool::from(received_sig.as_slice().ct_eq(expected_sig.as_ref())) {
         return false;
     }
-    let Ok(payload_bytes) = URL_SAFE_NO_PAD.decode(p_b64.trim_end_matches('=')) else {
+    let Some(claims) = json_part(p_b64) else {
         return false;
     };
-    let Ok(claims) = serde_json::from_slice::<Value>(&payload_bytes) else {
-        return false;
+    let not_expired = match &claims["exp"] {
+        Value::Null => true,
+        exp => exp
+            .as_f64()
+            .is_some_and(|exp| exp >= (now_epoch_secs - 30) as f64),
     };
-    if let Some(exp) = claims.get("exp").and_then(Value::as_i64) {
-        if exp < now_epoch_secs - 30 {
-            return false;
-        }
-    }
-    if let (Some(claimed_hash), Some(body_bytes)) =
-        (claims.get("payload_hash").and_then(Value::as_str), raw_body)
-    {
-        let actual_hash = hex::encode(Sha256::digest(body_bytes));
-        let normalized_claimed = claimed_hash.trim().to_ascii_lowercase();
-        if !constant_time_str_eq(&actual_hash, &normalized_claimed) {
-            return false;
-        }
-    }
-    true
+    let made_for_body = match &claims["payload_hash"] {
+        Value::Null => raw_body.is_empty(),
+        Value::String(claimed) => constant_time_str_eq(
+            &hex::encode(Sha256::digest(raw_body)),
+            &claimed.trim().to_ascii_lowercase(),
+        ),
+        _ => false,
+    };
+    not_expired && made_for_body
 }
 
 /// Verifies a Sinch Voice callback HMAC-SHA256 `Authorization: Application {key}:{sig}` header
@@ -1129,6 +1170,114 @@ mod tests {
                 ),
                 "expected timestamp {bad_ts} to be rejected"
             );
+        }
+    }
+
+    /// A Vonage webhook's `Authorization` with these claims, signed with `secret`.
+    fn vonage_authorization(claims: &str, secret: &str) -> String {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+        let input = format!("{header}.{}", URL_SAFE_NO_PAD.encode(claims));
+        let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+        let signature = URL_SAFE_NO_PAD.encode(hmac::sign(&key, input.as_bytes()).as_ref());
+        format!("Bearer {input}.{signature}")
+    }
+
+    const NOW: i64 = 1_700_000_000;
+
+    #[test]
+    fn a_vonage_token_vouches_for_the_body_it_was_made_for_alone() {
+        let body = br#"{"uuid":"call-1","status":"answered"}"#;
+        let hash = hex::encode(Sha256::digest(body));
+        let accepted = |claims: Value, body: &[u8]| {
+            let authorization = vonage_authorization(&claims.to_string(), "secret");
+            verify_vonage_webhook_jwt(Some(&authorization), "secret", body, NOW)
+        };
+        assert!(accepted(json!({ "payload_hash": hash }), body));
+        let written_otherwise = format!(" {} ", hash.to_uppercase());
+        assert!(accepted(json!({ "payload_hash": written_otherwise }), body));
+
+        // Another body under the same token.
+        for other in [&b"{}"[..], b"", br#"{"uuid":"call-2","status":"answered"}"#] {
+            assert!(!accepted(json!({ "payload_hash": hash }), other));
+        }
+        // A token that says nothing of the body, or says it wrong.
+        for claims in [
+            json!({ "iat": NOW, "api_key": "abcd1234" }),
+            json!({ "payload_hash": null }),
+            json!({ "payload_hash": "" }),
+            json!({ "payload_hash": &hash[..63] }),
+            json!({ "payload_hash": [hash.clone()] }),
+            json!({ "payload_hash": true }),
+            json!([]),
+        ] {
+            assert!(!accepted(claims.clone(), body), "{claims}");
+        }
+
+        // A request without a body, as a GET is, has nothing to hash.
+        assert!(accepted(json!({ "iat": NOW }), b""));
+        let of_nothing = hex::encode(Sha256::digest(b""));
+        assert!(accepted(json!({ "payload_hash": of_nothing }), b""));
+    }
+
+    #[test]
+    fn a_vonage_token_is_refused_when_it_is_malformed_expired_or_another_account_s() {
+        let body = b"{}";
+        let hash = hex::encode(Sha256::digest(body));
+        let verified = |authorization: &str, secret: &str| {
+            verify_vonage_webhook_jwt(Some(authorization), secret, body, NOW)
+        };
+        let genuine = vonage_authorization(&json!({ "payload_hash": hash }).to_string(), "secret");
+        let token = genuine.trim_start_matches("Bearer ").to_owned();
+        for as_sent in [genuine.clone(), token.clone(), format!("bearer  {token} ")] {
+            assert!(verified(&as_sent, " secret "), "{as_sent}");
+        }
+
+        assert!(!verify_vonage_webhook_jwt(None, "secret", body, NOW));
+        for secret in ["", " ", "another-secret", "secre"] {
+            assert!(!verified(&genuine, secret), "{secret:?}");
+        }
+        let (unsigned, signature) = token.rsplit_once('.').unwrap_or_default();
+        for malformed in [
+            String::new(),
+            "Bearer ".to_owned(),
+            "Bearer é.é.é".to_owned(),
+            unsigned.to_owned(),
+            format!("{unsigned}."),
+            format!("{unsigned}.{}", &signature[1..]),
+            format!("{unsigned}.***"),
+            format!("{token}.{signature}"),
+        ] {
+            assert!(!verified(&malformed, "secret"), "{malformed:?}");
+        }
+
+        // Signed right, but by its own word with something else.
+        for header in [r#"{"alg":"none"}"#, r#"{"alg":"HS512"}"#, "{}", "HS256"] {
+            let claims = json!({ "payload_hash": hash }).to_string();
+            let input = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(header),
+                URL_SAFE_NO_PAD.encode(claims)
+            );
+            let key = hmac::Key::new(hmac::HMAC_SHA256, b"secret");
+            let signature = URL_SAFE_NO_PAD.encode(hmac::sign(&key, input.as_bytes()).as_ref());
+            assert!(
+                !verified(&format!("{input}.{signature}"), "secret"),
+                "{header}"
+            );
+        }
+
+        for (exp, accepted) in [
+            (json!(NOW + 60), true),
+            (json!(NOW - 30), true),
+            (json!(NOW as f64 - 29.5), true),
+            (Value::Null, true),
+            (json!(NOW - 31), false),
+            (json!(NOW as f64 - 30.5), false),
+            (json!((NOW + 60).to_string()), false),
+        ] {
+            let claims = json!({ "payload_hash": hash, "exp": exp }).to_string();
+            let authorization = vonage_authorization(&claims, "secret");
+            assert_eq!(verified(&authorization, "secret"), accepted, "{exp}");
         }
     }
 

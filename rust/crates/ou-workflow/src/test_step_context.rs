@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{DnsLookup, SandboxError, SandboxRunner};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::components::{
     ApprovalStore, ChildWorkflowInvoker, ComponentRunContext, InMemoryBaseModelStore,
@@ -60,6 +60,8 @@ pub(crate) struct StepHarness {
     pub(crate) backend: Arc<dyn IntegrationBackend>,
     pub(crate) remaining_ms: u64,
     pub(crate) script_timeout_ms: u64,
+    /// The step's settings as they are saved, when the step is to be told them.
+    pub(crate) configured_arguments: Option<Map<String, Value>>,
     pub(crate) principal: RunPrincipal,
     pub(crate) models: Arc<InMemoryBaseModelStore>,
     pub(crate) logs: Vec<String>,
@@ -78,6 +80,7 @@ impl StepHarness {
             backend: Arc::new(RecordingIntegrationBackend::default()),
             remaining_ms: 60_000,
             script_timeout_ms: 5_000,
+            configured_arguments: None,
             principal: RunPrincipal {
                 project_id: "proj-1".to_string(),
                 workflow_id: "wf-1".to_string(),
@@ -100,6 +103,7 @@ impl StepHarness {
             started_by_user_id: None,
             remaining_workflow_ms: self.remaining_ms,
             script_timeout_ms: self.script_timeout_ms,
+            configured_arguments: self.configured_arguments.as_ref(),
             now: Utc::now(),
             ssrf_policy: &self.policy,
             dns_lookup: Arc::clone(&self.dns),

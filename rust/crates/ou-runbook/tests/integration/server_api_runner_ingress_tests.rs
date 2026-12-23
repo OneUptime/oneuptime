@@ -572,6 +572,7 @@ async fn a_pinned_ssh_step_is_handed_only_to_a_runner_that_checks_host_keys() ->
             value: None,
             secret_value: Some("ssh-secret-password".to_string()),
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: vec![old, new],
         });
     let old_features = json!({ "features": ["kubectl-script", "mcp-proxy"] });

@@ -886,7 +886,7 @@ pub(super) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
 }
 
 // ============================================================================
-// 6. POST /workflow/incoming-email/trigger [cluster-key]
+// 6. POST /workflow/incoming-email/deliver [cluster-key]
 // ============================================================================
 
 pub(super) async fn handle_incoming_email_delivery(
@@ -905,11 +905,8 @@ pub(super) fn delivery_status(status: &str) -> Response {
 }
 
 /// `IncomingEmailWorkflowTrigger.deliverEmail`, at `INCOMING_EMAIL_TRIGGER_DELIVERY_PATH`:
-/// an address that cannot be a workflow's is no workflow, before the email is asked for.
-///
-/// Not ported: the run's values are the email as it came, where Node's are
-/// `IncomingEmailTrigger.getReturnValues` (its fields, normalized) with
-/// MonitorPayloadRedaction's redactions; here only the address's key is masked.
+/// an address that cannot be a workflow's is no workflow, before the email is asked for. The
+/// run is handed the trigger's values, without the keys of the addresses the email was sent to.
 pub(super) async fn deliver_email(
     state: &WorkflowState,
     raw_query: Option<&str>,
@@ -926,7 +923,7 @@ pub(super) async fn deliver_email(
     if !is_uuid(&secret_key) {
         return Ok(delivery_status("NoWorkflow"));
     }
-    let Some(email) = body.get("email").filter(|email| email.is_object()) else {
+    let Some(email) = body.get("email").and_then(Value::as_object) else {
         return Err(bad_request("The email to deliver is missing."));
     };
     let workflow = state
@@ -947,9 +944,8 @@ pub(super) async fn deliver_email(
         return Ok(delivery_status("WorkflowDisabled"));
     }
 
-    // The address's key is masked everywhere in what the run is handed.
-    let masked = crate::redaction::redact_secrets_from_json(email, &[secret_key]);
-    enqueue_run(state, run_request(wf.id, masked)).await?;
+    let values = crate::incoming_email::delivered_email_values(email, &secret_key, Utc::now());
+    enqueue_run(state, run_request(wf.id, values)).await?;
     Ok(delivery_status("Scheduled"))
 }
 

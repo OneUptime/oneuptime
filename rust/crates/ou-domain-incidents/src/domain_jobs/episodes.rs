@@ -85,24 +85,22 @@ struct AutoResolveEpisodeRow {
     is_private: bool,
 }
 
-fn episode_resolution_lock_keys(
+/// Waits for the locks an episode is resolved under: its group's, then its own.
+async fn take_resolution_locks(
     ep_table: &str,
     project_id: Uuid,
     ep_id: Uuid,
     grouping_rule_id: Option<Uuid>,
     grouping_key: Option<&str>,
-) -> Vec<i64> {
-    let mut keys = Vec::with_capacity(2);
-    if let (Some(rule_id), Some(gkey)) = (grouping_rule_id, grouping_key) {
-        if !gkey.is_empty() {
-            keys.push(episode_grouping_lock_key(project_id, rule_id, gkey));
-        }
-    }
-    keys.push(episode_record_lock_key(ep_table, ep_id));
-    keys
+) -> RuleLocks {
+    let group = grouping_rule_id
+        .zip(grouping_key.filter(|key| !key.is_empty()))
+        .map(|(rule_id, key)| episode_grouping_lock(ep_table, project_id, rule_id, key));
+    let episode = episode_membership_lock(ep_table, ep_id);
+    RuleLocks::take(group.into_iter().chain([episode])).await
 }
 
-/// Re-checks under an already-held [`AdvisoryLockGuard`] that the episode is still unresolved
+/// Re-checks under the locks of [`take_resolution_locks`] that the episode is still unresolved
 /// and every non-deleted member is in a resolved state.
 async fn recheck_all_members_resolved_under_lock(
     deps: &ExecutorDeps,
@@ -293,22 +291,19 @@ async fn auto_resolve_single_episode(
         return Ok(false);
     };
 
-    // Hold unified grouping + episode advisory locks ACROSS both the member re-check and the
-    // PgService timeline write so a member joining concurrently cannot be stranded in a
-    // Resolved episode.
-    let lock_keys = episode_resolution_lock_keys(
+    // Held across both the member re-check and the PgService timeline write, so a member joining
+    // at the same time is not left in a resolved episode.
+    let locks = take_resolution_locks(
         tables.ep_table,
         row.project_id,
         row.ep_id,
         row.grouping_rule_id,
         row.grouping_key.as_deref(),
-    );
-    let lock_guard = AdvisoryLockGuard::acquire(&deps.pool, &lock_keys)
-        .await
-        .map_err(|e| e.to_string())?;
+    )
+    .await;
 
     if !recheck_all_members_resolved_under_lock(deps, tables, row.ep_id, &states).await? {
-        lock_guard.release().await;
+        locks.release().await;
         return Ok(false);
     }
 
@@ -334,7 +329,7 @@ async fn auto_resolve_single_episode(
         },
     )
     .await;
-    lock_guard.release().await;
+    locks.release().await;
     write_res?;
     Ok(true)
 }
@@ -578,18 +573,16 @@ pub async fn resolve_inactive_episodes(
                     return Ok(false);
                 };
 
-                // Hold unified grouping + episode advisory locks ACROSS both the activity re-check
-                // and the PgService timeline write so concurrent joins win cleanly.
-                let lock_keys = episode_resolution_lock_keys(
+                // Held across both the activity re-check and the PgService timeline write, so a
+                // member that joins at the same time wins.
+                let locks = take_resolution_locks(
                     ep_table,
                     project_id,
                     ep_id,
                     grouping_rule_id,
                     grouping_key.as_deref(),
-                );
-                let lock_guard = AdvisoryLockGuard::acquire(&deps.pool, &lock_keys)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                )
+                .await;
 
                 type FreshInactiveRow = (Option<Uuid>, Option<DateTime<Utc>>, DateTime<Utc>);
                 let fresh: Option<FreshInactiveRow> =
@@ -611,7 +604,7 @@ pub async fn resolve_inactive_episodes(
                     None => false,
                 };
                 if !still_inactive {
-                    lock_guard.release().await;
+                    locks.release().await;
                     return Ok(false);
                 }
 
@@ -634,7 +627,7 @@ pub async fn resolve_inactive_episodes(
                     },
                 )
                 .await;
-                lock_guard.release().await;
+                locks.release().await;
                 write_res?;
                 Ok(true)
             }

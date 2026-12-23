@@ -201,6 +201,31 @@ pub(super) fn has_one_of_contacts(row: &PgRow, contacts: &[(&str, String)]) -> b
     })
 }
 
+/// The list a subscription names its resources in, and what refusals call it.
+const SUBSCRIBED_RESOURCES: &str = "statusPageResources";
+const SUBSCRIBED_RESOURCES_TITLE: &str = "Subscribed to Resources";
+
+/// A resource and the status page it is asked about or on, by their ids in lower case.
+type ResourceOfPage = (Option<String>, String);
+
+/// A subscriber's status page and the resources of it that the subscriber holds, by their ids
+/// in lower case.
+struct SubscribedResources {
+    status_page_id: Option<String>,
+    held: HashSet<String>,
+}
+
+/// The ids a list of a subscriber's resources names, each once, as written (`getNamedIds`).
+fn resources_named(list: Option<&Value>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    list.map(resolve_reference_ids)
+        .unwrap_or_default()
+        .iter()
+        .map(|id| js::trim(id).to_string())
+        .filter(|id| !id.is_empty() && seen.insert(id.to_lowercase()))
+        .collect()
+}
+
 impl StatusPageSubscriberHooks {
     pub fn new(billing_enabled: bool, postgres: Option<PgPool>) -> Self {
         Self {
@@ -305,62 +330,127 @@ impl StatusPageSubscriberHooks {
         Ok(())
     }
 
-    pub(super) async fn validate_resources_belong_to_page(
+    /// The resources a subscription names are its own status page's
+    /// (`StatusPageSubscriberResources`). Of `named`, those one of `subscribers` does not hold
+    /// yet and that are no resource of its page are refused, all in one answer and as an id
+    /// that names nothing is. What a subscriber holds already it keeps: the dashboard sends the
+    /// whole list back on every save, and a resource may have left the page since.
+    async fn check_resources_are_of_their_pages(
         ctx: HookContext<'_>,
-        status_page_id: &str,
-        data: &PgRow,
+        subscribers: &[SubscribedResources],
+        named: &[String],
     ) -> Result<(), DbError> {
-        let Some(raw_resources) = data.get("statusPageResources") else {
-            return Ok(());
-        };
-        if raw_resources.is_null() {
-            return Ok(());
-        }
-        let ids: Vec<String> = raw_resources
-            .as_array()
-            .map(|arr| arr.iter().filter_map(ou_db_pg::relation_id::read).collect())
-            .unwrap_or_default();
-        if ids.is_empty() {
-            return Ok(());
-        }
-        let Some(res_table) = find_table("StatusPageResource") else {
-            return Ok(());
-        };
-        let mut rq = Map::new();
-        rq.insert(
-            "statusPageId".to_string(),
-            Value::String(status_page_id.to_string()),
-        );
-        let mut rsel = Map::new();
-        rsel.insert("_id".to_string(), Value::Bool(true));
-        let page_resources = ctx
-            .service
-            .find_by(
-                res_table,
-                rq,
-                Some(&rsel),
-                None,
-                0,
-                LIMIT_PER_PROJECT,
-                &InteractionProps::root_no_hooks(),
-                false,
-            )
-            .await?
-            .rows;
-        let valid_ids: HashSet<String> = page_resources
-            .into_iter()
-            .filter_map(|r| r.get("_id").and_then(ou_db_pg::relation_id::read))
-            .map(|s| s.to_ascii_lowercase())
-            .collect();
-        if ids
+        let added: HashSet<ResourceOfPage> = subscribers
             .iter()
-            .any(|id| !valid_ids.contains(&id.to_ascii_lowercase()))
-        {
-            return Err(DbError::BadData(
-                "One or more selected resources do not belong to this status page.".to_string(),
-            ));
+            .flat_map(|subscriber| {
+                named
+                    .iter()
+                    .map(|id| id.to_lowercase())
+                    .filter(|id| !subscriber.held.contains(id))
+                    .map(|id| (subscriber.status_page_id.clone(), id))
+            })
+            .collect();
+        let on_pages = Self::resources_on_their_pages(ctx, &added).await?;
+        let refused: HashSet<&str> = added
+            .difference(&on_pages)
+            .map(|(_, id)| id.as_str())
+            .collect();
+        let refused: Vec<ProjectScopedReference> = named
+            .iter()
+            .filter(|id| refused.contains(id.to_lowercase().as_str()))
+            .map(|id| {
+                ProjectScopedReference::new(SUBSCRIBED_RESOURCES_TITLE, id, "StatusPageResource")
+            })
+            .collect();
+        if refused.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        Err(DbError::BadData(refusal_message(
+            Some("status page subscriber"),
+            &describe_references(&refused),
+        )))
+    }
+
+    /// Those of `asked` that are resources of the status page they are asked about.
+    async fn resources_on_their_pages(
+        ctx: HookContext<'_>,
+        asked: &HashSet<ResourceOfPage>,
+    ) -> Result<HashSet<ResourceOfPage>, DbError> {
+        let mut pages = HashSet::new();
+        let mut ids = HashSet::new();
+        for (page, id) in asked {
+            // What is no id names no resource, and a subscriber on no page has none to add.
+            if let (Some(page), Ok(_)) = (page, Uuid::parse_str(id)) {
+                pages.insert(page.as_str());
+                ids.insert(id.as_str());
+            }
+        }
+        let pages: Vec<&str> = pages.into_iter().collect();
+        let ids: Vec<&str> = ids.into_iter().collect();
+        let mut on_pages = HashSet::new();
+        for ids in ids.chunks(LIMIT_PER_PROJECT as usize) {
+            let found = ctx
+                .service
+                .find_by(
+                    table_named("StatusPageResource")?,
+                    object_of([
+                        ("_id", json!({ "_type": "Includes", "value": ids })),
+                        (
+                            "statusPageId",
+                            json!({ "_type": "Includes", "value": pages }),
+                        ),
+                    ]),
+                    Some(&object_of([
+                        ("_id", json!(true)),
+                        ("statusPageId", json!(true)),
+                    ])),
+                    None,
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &InteractionProps::root_no_hooks(),
+                    false,
+                )
+                .await?;
+            on_pages.extend(found.rows.iter().filter_map(|row| {
+                let id = row.get("_id").and_then(relation_id::read)?;
+                let page = row.get("statusPageId").and_then(relation_id::read)?;
+                Some((Some(page.to_lowercase()), id.to_lowercase()))
+            }));
+        }
+        Ok(on_pages)
+    }
+
+    /// The same for an update: of the subscribers it writes, and it writes only those.
+    async fn check_resources_on_update(
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let named = resources_named(update_by.data.get(SUBSCRIBED_RESOURCES));
+        if named.is_empty() {
+            return Ok(());
+        }
+        let select = object_of([
+            ("_id", json!(true)),
+            ("statusPageId", json!(true)),
+            (SUBSCRIBED_RESOURCES, json!({ "_id": true })),
+        ]);
+        let subscribers: Vec<SubscribedResources> = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?
+            .iter()
+            .map(|row| SubscribedResources {
+                status_page_id: row
+                    .get("statusPageId")
+                    .and_then(relation_id::read)
+                    .map(|page| page.to_lowercase()),
+                held: resources_named(row.get(SUBSCRIBED_RESOURCES))
+                    .iter()
+                    .map(|id| id.to_lowercase())
+                    .collect(),
+            })
+            .collect();
+        Self::check_resources_are_of_their_pages(ctx, &subscribers, &named).await
     }
 }
 
@@ -396,6 +486,13 @@ impl ModelHooks for StatusPageSubscriberHooks {
             }
         }
 
+        let subscriber = SubscribedResources {
+            status_page_id: Some(status_page_id.to_lowercase()),
+            held: HashSet::new(),
+        };
+        let named = resources_named(create_by.data.get(SUBSCRIBED_RESOURCES));
+        Self::check_resources_are_of_their_pages(ctx, &[subscriber], &named).await?;
+
         let (status_page, project_id, is_free_plan, is_unpaid) =
             load_subscriber_page_and_project_policy(ctx, &status_page_id, &mut create_by).await?;
 
@@ -406,8 +503,6 @@ impl ModelHooks for StatusPageSubscriberHooks {
             &mut create_by,
         )
         .await?;
-
-        Self::validate_resources_belong_to_page(ctx, &status_page_id, &create_by.data).await?;
 
         let billing_enabled = self.billing_enabled || ctx.service.rbac().is_billing_enabled;
         if billing_enabled && !create_by.props.is_root && !create_by.props.is_master_admin {
@@ -571,32 +666,7 @@ impl ModelHooks for StatusPageSubscriberHooks {
             validate_subscriber_generic_webhook(&w)?;
         }
 
-        if update_by.data.contains_key("statusPageResources") {
-            let mut sel = Map::new();
-            sel.insert("statusPageId".to_string(), Value::Bool(true));
-            let rows = ctx
-                .service
-                .find_by(
-                    ctx.table,
-                    update_by.query.clone(),
-                    Some(&sel),
-                    None,
-                    0,
-                    LIMIT_PER_PROJECT,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?
-                .rows;
-            for row in rows {
-                if let Some(page_id) = row
-                    .get("statusPageId")
-                    .and_then(ou_db_pg::relation_id::read)
-                {
-                    Self::validate_resources_belong_to_page(ctx, &page_id, &update_by.data).await?;
-                }
-            }
-        }
+        Self::check_resources_on_update(ctx, &mut update_by).await?;
 
         // A cancelled subscription turned back on, where its contact is taken.
         if update_by.data.get("isUnsubscribed") == Some(&Value::Bool(false)) {
@@ -782,31 +852,22 @@ impl ModelHooks for CustomRoleHooks {
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        delete_by: DeleteBy,
+        mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
         if delete_by.props.is_root {
             return Ok(OnDelete::new(delete_by));
         }
 
-        let mut select = Map::new();
-        select.insert("_id".to_string(), Value::Bool(true));
-        select.insert("projectId".to_string(), Value::Bool(true));
-        select.insert("name".to_string(), Value::Bool(true));
-
+        // The roles the delete removes, and the delete held to them.
+        let select = object_of([
+            ("_id", json!(true)),
+            ("projectId", json!(true)),
+            ("name", json!(true)),
+        ]);
         let roles = ctx
             .service
-            .find_by(
-                ctx.table,
-                delete_by.query.clone(),
-                Some(&select),
-                None,
-                0,
-                LIMIT_PER_PROJECT,
-                &delete_by.props,
-                false,
-            )
-            .await?
-            .rows;
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
 
         let mut role_ids: Vec<Uuid> = Vec::new();
         let mut role_names: Vec<String> = Vec::new();

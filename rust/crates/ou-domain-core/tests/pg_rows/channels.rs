@@ -12,11 +12,10 @@ use ou_domain_core::pg_store::{
 };
 use ou_domain_core::users::compute_verification_code_digest;
 use ou_domain_core::{
-    ChannelStore, DomainError, NotificationChannelRecord, PushDeviceRecord, TelegramChannelRecord,
+    ChannelStore, DomainError, NotificationChannelRecord, PushDeviceChange, PushDeviceRecord,
     VerificationChannelKind,
 };
 use ou_testkit::or_skip;
-use serde_json::json;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -608,40 +607,50 @@ async fn telegram_workspace_and_webhook_channels_are_nodes_rows(pool: &PgPool) -
         ),
         ("424242", TELEGRAM_TOKEN, false)
     );
-    store
-        .upsert_telegram_channel(TelegramChannelRecord {
-            verification_token: "rotated".to_string(),
-            ..read.clone()
-        })
+    // A new code takes the place of the one it was asked for: a second request that read the
+    // same row replaces nothing, and neither does one on a row whose chat was linked since.
+    assert!(
+        store
+            .replace_telegram_verification_token(TELEGRAM, TELEGRAM_TOKEN, "rotated")
+            .await?
+    );
+    assert!(
+        !store
+            .replace_telegram_verification_token(TELEGRAM, TELEGRAM_TOKEN, "too late")
+            .await?
+    );
+    sqlx::query(r#"UPDATE "UserTelegram" SET "isVerified" = true WHERE "_id" = $1"#)
+        .bind(id(TELEGRAM)?)
+        .execute(pool)
         .await?;
-    store
-        .upsert_telegram_channel(TelegramChannelRecord {
-            verification_token: "rotated".to_string(),
-            ..read.clone()
-        })
-        .await?;
-    let row: (String, i32, Option<String>) = sqlx::query_as(
-        r#"SELECT "verificationCode", "version", "telegramUserHandle" FROM "UserTelegram"
-           WHERE "_id" = $1"#,
+    assert!(
+        !store
+            .replace_telegram_verification_token(TELEGRAM, "rotated", "after its chat was linked")
+            .await?
+    );
+    let row: (String, i32, Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "verificationCode", "version", "telegramUserHandle", "telegramChatId"
+           FROM "UserTelegram" WHERE "_id" = $1"#,
     )
     .bind(id(TELEGRAM)?)
     .fetch_one(pool)
     .await?;
-    assert_eq!(row, ("rotated".to_string(), 2, Some("@olive".to_string())));
-    let made = TelegramChannelRecord {
-        id: MISSING.to_string(),
-        chat_id: String::new(),
-        ..read
-    };
-    store.upsert_telegram_channel(made).await?;
-    let chat: Option<String> =
-        sqlx::query_scalar(r#"SELECT "telegramChatId" FROM "UserTelegram" WHERE "_id" = $1"#)
-            .bind(id(MISSING)?)
-            .fetch_one(pool)
-            .await?;
-    assert_eq!(chat, None);
+    assert_eq!(
+        row,
+        (
+            "rotated".to_string(),
+            2,
+            Some("@olive".to_string()),
+            Some("424242".to_string())
+        )
+    );
     for row in [OTHERS_EMAIL, "not-a-uuid"] {
         assert!(store.get_telegram_channel(row).await?.is_none());
+        assert!(
+            !store
+                .replace_telegram_verification_token(row, "rotated", "a third")
+                .await?
+        );
     }
 
     for (table, columns, row, values) in [
@@ -670,9 +679,10 @@ async fn telegram_workspace_and_webhook_channels_are_nodes_rows(pool: &PgPool) -
         .execute(pool)
         .await?;
     }
+    // Added by name, and not found in Mattermost yet: there is no account to send to.
     sqlx::query(
         r#"INSERT INTO "UserMattermost" ("_id", "projectId", "userId", "mattermostUserName",
-           "isVerified", "version") VALUES ($1, $2, $3, 'olive', true, 1)"#,
+           "isVerified", "version") VALUES ($1, $2, $3, 'olive', false, 1)"#,
     )
     .bind(id(MATTERMOST)?)
     .bind(id(PROJECT)?)
@@ -691,20 +701,34 @@ async fn telegram_workspace_and_webhook_channels_are_nodes_rows(pool: &PgPool) -
     ] {
         sqlx::query(
             r#"INSERT INTO "UserWebhook" ("_id", "projectId", "userId", "name", "webhookUrl",
-               "version") VALUES ($1, $2, $3, 'On call', $4, 1)"#,
+               "secret", "version") VALUES ($1, $2, $3, 'On call', $4, $5, 1)"#,
         )
         .bind(id(row)?)
         .bind(id(PROJECT)?)
         .bind(id(USER)?)
         .bind(address)
+        .bind((row == WEBHOOK).then(|| ou_crypto::encrypt("sign with this", SECRET)))
         .execute(pool)
         .await?;
     }
-    for (kind, row, target) in [
-        ("slack", SLACK, "U024BE7LH"),
-        ("Microsoft-Teams", TEAMS, "29:1a2b"),
-        ("mattermost", MATTERMOST, "olive"),
-        ("webhook", WEBHOOK, "https://hooks.acme.test/page"),
+    for (kind, row, target, is_verified, secret) in [
+        ("slack", SLACK, "U024BE7LH", true, None),
+        ("Microsoft-Teams", TEAMS, "29:1a2b", true, None),
+        ("mattermost", MATTERMOST, "", false, None),
+        (
+            "webhook",
+            WEBHOOK,
+            "https://hooks.acme.test/page",
+            true,
+            Some("sign with this"),
+        ),
+        (
+            "webhook",
+            PLAIN_WEBHOOK,
+            "https://hooks.acme.test/plain",
+            true,
+            None,
+        ),
     ] {
         let channel = store
             .get_testable_channel(kind, row)
@@ -718,6 +742,11 @@ async fn telegram_workspace_and_webhook_channels_are_nodes_rows(pool: &PgPool) -
                 channel.target.as_str()
             ),
             (kind.to_ascii_lowercase(), PROJECT, USER, target)
+        );
+        assert_eq!(
+            (channel.is_verified, channel.secret.as_deref()),
+            (is_verified, secret),
+            "{kind}"
         );
     }
     for (kind, row) in [
@@ -792,10 +821,25 @@ fn device(row: &str, user: &str) -> PushDeviceRecord {
         user_id: user.to_string(),
         device_token: format!("ExponentPushToken[{row}]"),
         platform: "ios".to_string(),
+        device_name: None,
         is_verified: true,
         critical_alerts_enabled: false,
-        critical_alert_preferences: json!({}),
+        critical_alert_sound: "default".to_string(),
+        critical_alert_volume: 100,
     }
+}
+
+/// When the device's row was last written.
+async fn last_written(
+    pool: &PgPool,
+    device: &str,
+) -> Result<DateTime<Utc>, Box<dyn std::error::Error>> {
+    Ok(
+        sqlx::query_scalar(r#"SELECT "updatedAt" FROM "UserPush" WHERE "_id" = $1"#)
+            .bind(id(device)?)
+            .fetch_one(pool)
+            .await?,
+    )
 }
 
 /// A push device keeps its critical alerts' sound and whole-percent volume
@@ -822,16 +866,20 @@ async fn push_devices_and_custom_channels_are_nodes_rows(pool: &PgPool) -> TestR
         (
             phone.device_token.as_str(),
             phone.platform.as_str(),
+            phone.device_name.as_deref(),
             phone.is_verified,
             phone.critical_alerts_enabled,
-            phone.critical_alert_preferences.clone(),
+            phone.critical_alert_sound.as_str(),
+            phone.critical_alert_volume,
         ),
         (
             "fcm-token",
             "android",
+            Some("Pixel"),
             true,
             true,
-            json!({ "sound": "siren", "volume": 40 })
+            "siren",
+            40
         )
     );
 
@@ -848,20 +896,93 @@ async fn push_devices_and_custom_channels_are_nodes_rows(pool: &PgPool) -> TestR
     .await?;
     assert_eq!(tablet, ("default".to_string(), 100, "ios".to_string(), 1));
     let mut louder = device(TABLET, USER);
-    louder.critical_alert_preferences = json!({ "sound": "klaxon", "volume": 30 });
+    louder.device_name = Some("Olive's iPad".to_string());
+    louder.critical_alert_sound = "klaxon".to_string();
+    louder.critical_alert_volume = 30;
     store.upsert_push_device(louder.clone()).await?;
-    store.upsert_push_device(louder.clone()).await?;
-    // A volume Node's column cannot hold leaves the one it holds.
-    louder.critical_alert_preferences = json!({ "volume": 0.8 });
     store.upsert_push_device(louder).await?;
-    let tablet: (String, i32, i32) = sqlx::query_as(
-        r#"SELECT "criticalAlertSound", "criticalAlertVolume", "version" FROM "UserPush"
-           WHERE "_id" = $1"#,
+    let tablet: (String, i32, Option<String>, i32) = sqlx::query_as(
+        r#"SELECT "criticalAlertSound", "criticalAlertVolume", "deviceName", "version"
+           FROM "UserPush" WHERE "_id" = $1"#,
     )
     .bind(id(TABLET)?)
     .fetch_one(pool)
     .await?;
-    assert_eq!(tablet, ("klaxon".to_string(), 30, 2));
+    assert_eq!(
+        tablet,
+        (
+            "klaxon".to_string(),
+            30,
+            Some("Olive's iPad".to_string()),
+            2
+        )
+    );
+    // A change writes what it states, and the rest stays. One that states nothing new is
+    // written all the same: the device was heard from.
+    let before = last_written(pool, TABLET).await?;
+    let quieter = PushDeviceChange {
+        critical_alert_volume: Some(20),
+        ..PushDeviceChange::default()
+    };
+    assert!(store.change_push_device(TABLET, quieter.clone()).await?);
+    let heard_from = last_written(pool, TABLET).await?;
+    assert!(heard_from > before);
+    assert!(store.change_push_device(TABLET, quieter).await?);
+    assert!(last_written(pool, TABLET).await? > heard_from);
+    // One that asks how the device is, is written only while it is so.
+    let gone = PushDeviceChange {
+        is_verified: Some(false),
+        only_with_token: Some("another token".to_string()),
+        ..PushDeviceChange::default()
+    };
+    assert!(!store.change_push_device(TABLET, gone).await?);
+    let renewed = PushDeviceChange {
+        device_token: Some("ExponentPushToken[renewed]".to_string()),
+        platform: Some("android".to_string()),
+        device_name: Some("Olive's tablet".to_string()),
+        critical_alerts_enabled: Some(true),
+        critical_alert_sound: Some("rising".to_string()),
+        only_with_token: Some(format!("ExponentPushToken[{TABLET}]")),
+        only_while_verified: Some(false),
+        ..PushDeviceChange::default()
+    };
+    assert!(!store.change_push_device(TABLET, renewed.clone()).await?);
+    let renewed = PushDeviceChange {
+        only_while_verified: Some(true),
+        ..renewed
+    };
+    assert!(store.change_push_device(TABLET, renewed).await?);
+    let tablet = store
+        .get_push_device(TABLET)
+        .await?
+        .ok_or("the device is not read")?;
+    assert_eq!(
+        (
+            tablet.device_token.as_str(),
+            tablet.platform.as_str(),
+            tablet.device_name.as_deref(),
+            tablet.is_verified,
+            tablet.critical_alerts_enabled,
+            tablet.critical_alert_sound.as_str(),
+            tablet.critical_alert_volume,
+        ),
+        (
+            "ExponentPushToken[renewed]",
+            "android",
+            Some("Olive's tablet"),
+            true,
+            true,
+            "rising",
+            20
+        )
+    );
+    for row in [MISSING, "not-a-uuid"] {
+        assert!(
+            !store
+                .change_push_device(row, PushDeviceChange::default())
+                .await?
+        );
+    }
 
     let mine: Vec<String> = store
         .list_push_devices_for_user(USER)
@@ -980,15 +1101,9 @@ async fn a_database_that_cannot_be_reached_is_said_so(pool: &PgPool) -> TestResu
     ));
     assert!(unavailable(
         store
-            .upsert_telegram_channel(TelegramChannelRecord {
-                id: TELEGRAM.to_string(),
-                project_id: PROJECT.to_string(),
-                user_id: USER.to_string(),
-                chat_id: String::new(),
-                verification_token: TELEGRAM_TOKEN.to_string(),
-                is_verified: false,
-            })
+            .replace_telegram_verification_token(TELEGRAM, "rotated", TELEGRAM_TOKEN)
             .await
+            .map(|_| ())
     ));
     assert!(unavailable(
         store
@@ -1002,6 +1117,12 @@ async fn a_database_that_cannot_be_reached_is_said_so(pool: &PgPool) -> TestResu
     ));
     assert!(unavailable(
         store.upsert_push_device(device(PHONE, USER)).await
+    ));
+    assert!(unavailable(
+        store
+            .change_push_device(PHONE, PushDeviceChange::default())
+            .await
+            .map(|_| ())
     ));
     assert!(unavailable(
         store.delete_push_device(PHONE).await.map(|_| ())

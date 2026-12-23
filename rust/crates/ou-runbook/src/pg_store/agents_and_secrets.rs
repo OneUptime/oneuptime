@@ -1169,6 +1169,7 @@ impl PgRunbookStore {
                     value,
                     secret_value,
                     is_available_to_global_runners,
+                    allow_all_project_runners: false,
                     runner_ids: Vec::new(),
                 });
             }
@@ -1215,6 +1216,7 @@ impl PgRunbookStore {
                         value,
                         secret_value,
                         is_available_to_global_runners,
+                        allow_all_project_runners: false,
                         runner_ids: Vec::new(),
                     });
                 }
@@ -1257,7 +1259,7 @@ impl PgRunbookStore {
         if !missing_globals.is_empty() {
             if let Ok(wf_rows) = sqlx::query(
                 r#"
-                SELECT "_id", "name", "isSecret", "content"
+                SELECT "_id", "name", "isSecret", "content", "variableType", "oauthAccessToken"
                 FROM "WorkflowVariable"
                 WHERE "projectId" = $1
                   AND "workflowId" IS NULL
@@ -1277,12 +1279,24 @@ impl PgRunbookStore {
                     let Ok(name) = row.try_get::<String, _>("name") else {
                         continue;
                     };
-                    let is_secret = row.try_get::<bool, _>("isSecret").unwrap_or(false);
-                    let raw_content = row.try_get::<Option<String>, _>("content").ok().flatten();
-                    let resolved_content = if is_secret {
-                        self.decrypt_secret_column(raw_content)
-                    } else {
-                        raw_content
+                    let stored = |column: &str| {
+                        row.try_get::<Option<String>, _>(column)
+                            .ok()
+                            .flatten()
+                            .filter(|stored| !stored.is_empty())
+                    };
+                    // An OAuth 2.0 variable's value is the access token last fetched for it, a
+                    // secret whatever the variable says of itself; its content is empty.
+                    let is_oauth2 =
+                        stored("variableType").as_deref() == Some(OAUTH2_WORKFLOW_VARIABLE_TYPE);
+                    let is_secret = is_oauth2 || row.try_get("isSecret").unwrap_or(true);
+                    let content = match is_oauth2 {
+                        true => stored("oauthAccessToken"),
+                        false => stored("content"),
+                    };
+                    let (value, secret_value) = match is_secret {
+                        true => (None, self.decrypt_secret_column(content)),
+                        false => (content, None),
                     };
                     records.push(RunbookVariableRecord {
                         id,
@@ -1290,10 +1304,12 @@ impl PgRunbookStore {
                         runbook_id: None,
                         name,
                         is_secret,
-                        value: (!is_secret).then(|| resolved_content.clone()).flatten(),
-                        secret_value: is_secret.then_some(resolved_content).flatten(),
-                        // WorkflowVariable secrets are never available to shared Global Runners.
+                        value,
+                        secret_value,
+                        // A workflow variable has no list of Runners: a secret one reaches every
+                        // Runner of its project, and no global one.
                         is_available_to_global_runners: false,
+                        allow_all_project_runners: true,
                         runner_ids: Vec::new(),
                     });
                 }

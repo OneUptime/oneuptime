@@ -232,7 +232,6 @@ struct Written {
     users: HashMap<String, UserRecord>,
     members: HashMap<String, TeamMemberRecord>,
     monitors: monitors::MonitorsWritten,
-    channels: channels::ChannelsWritten,
     settings: settings::SettingsWritten,
     network: network::NetworkWritten,
 }
@@ -826,19 +825,22 @@ async fn seed_global_config(
         cfg.microsoft_teams_app_health.clone(),
         cfg.backup_script_last_run.clone(),
     );
+    let telegram_bot = cfg.telegram_bot_username.clone();
     store.set_global_config(cfg).await?;
 
-    // How the Slack and Microsoft Teams apps fare, and the last backup run:
-    // written by the code that learns them, never with the settings.
+    // How the Slack and Microsoft Teams apps fare, the last backup run, and
+    // what the Telegram bot is called: written by the code that learns them,
+    // never with the settings.
     sqlx::query(
         r#"UPDATE "GlobalConfig" SET "slackAppHealth" = $2, "microsoftTeamsAppHealth" = $3,
-             "backupScriptLastRun" = $4
+             "backupScriptLastRun" = $4, "telegramBotUsername" = $5
            WHERE "_id" = $1"#,
     )
     .bind(Uuid::nil())
     .bind(&app_health.0)
     .bind(&app_health.1)
     .bind(&app_health.2)
+    .bind(&telegram_bot)
     .execute(store.pool())
     .await
     .map_err(sql)?;

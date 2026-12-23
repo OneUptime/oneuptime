@@ -7,6 +7,7 @@ pub mod api;
 pub mod check_ins;
 pub mod device;
 pub mod esper;
+pub(crate) mod gone;
 pub mod hosts;
 pub mod identity;
 pub mod intune;

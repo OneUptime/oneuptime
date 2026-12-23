@@ -175,6 +175,29 @@ async fn text_parameters_reach_clickhouse_as_written() -> TestResult {
     Ok(())
 }
 
+/// ClickHouse refuses a parameter of more than 128 KiB, and a project can have thousands of
+/// metrics or services to name in one: such a list reaches it whole all the same.
+#[tokio::test]
+async fn a_list_longer_than_one_parameter_may_be_reaches_clickhouse_whole() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);
+    let names: Vec<String> = (0..10_000)
+        .map(|number| format!("http.server.request.duration.of.route.{number}"))
+        .collect();
+    let mut statement = Statement::from_sql(
+        "SELECT number FROM numbers(10002) \
+         WHERE concat('http.server.request.duration.of.route.', toString(number)) NOT IN ",
+    );
+    statement.push_text_array_param(&names, ParamOptions::plain());
+    let rows = client
+        .query_statement_json_values(&statement, &QuerySettings::default())
+        .await?;
+    assert_eq!(
+        rows,
+        [json!({ "number": 10000 }), json!({ "number": 10001 })]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_refusal_that_quotes_a_time_limit_is_no_timeout() -> TestResult {
     let client = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);

@@ -81,10 +81,10 @@ pub enum NativeHandle {
     Map(MapCell),
     /// ES6 `Set` instance (insertion-ordered unique values, tracked & cycle-broken).
     Set(SetCell),
-    /// ES6 `WeakMap` instance (keyed by object heap address, tracked & cycle-broken).
-    WeakMap(WeakMapCell),
-    /// ES6 `WeakSet` instance (keyed by object heap address, tracked).
-    WeakSet(WeakSetCell),
+    /// ES6 `WeakMap` instance (tracked & cycle-broken).
+    WeakMap(MapCell),
+    /// ES6 `WeakSet` instance (tracked & cycle-broken).
+    WeakSet(SetCell),
     /// ES6 `ArrayBuffer` instance (tracked in `MemoryTracker`).
     ArrayBuffer(ArrayBufferCell),
     /// ES6 `TypedArray` view over an `ArrayBuffer`.
@@ -93,16 +93,20 @@ pub enum NativeHandle {
     DataView(Arc<DataViewData>),
     /// ES6 `Proxy` instance.
     Proxy(Arc<ProxyData>),
-    /// Generator iterator returned by calling a `function*`.
-    Generator(Arc<Mutex<GeneratorData>>),
+    /// What a built-in value's `entries()`, `keys()`, `values()` or `matchAll()` gives.
+    Iterator(Arc<Mutex<ListIterator>>),
+    /// What calling a `function*` gives.
+    Generator(Arc<Generator>),
+    /// What calling an `async function*` gives.
+    AsyncGenerator(Arc<AsyncGenerator>),
     /// `Intl.DateTimeFormat` or `Intl.NumberFormat` instance.
     IntlFormat(Arc<IntlFormatter>),
     /// Built-in global function (`setTimeout`, `clearTimeout`, `sleep`, `parseInt`, etc.).
     BuiltinFn(Builtin),
     /// Bound `resolve` function for `new Promise((resolve, reject) => ...)`.
-    PromiseResolve(Arc<Mutex<PromiseState>>),
+    PromiseResolve(Arc<Resolver>),
     /// Bound `reject` function for `new Promise((resolve, reject) => ...)`.
-    PromiseReject(Arc<Mutex<PromiseState>>),
+    PromiseReject(Arc<Resolver>),
     /// Bound method on a native namespace (boxed to keep `JsValue <= 40` bytes).
     NativeMethod(Box<(NativeHandle, String)>),
     /// Callable method read from a JS value or built-in prototype (`p.then`, `Object.prototype.hasOwnProperty`, etc.).
@@ -121,7 +125,7 @@ impl NativeHandle {
     }
 
     /// How `String()` prints this handle.
-    pub(super) fn printed(&self) -> String {
+    pub fn printed(&self) -> String {
         let native = |name: &str| format!("function {name}() {{ [native code] }}");
         match self {
             Self::GlobalThis(_) => "[object global]".to_string(),
@@ -167,7 +171,9 @@ impl NativeHandle {
                     .collect::<Vec<_>>()
                     .join(",")
             }
+            Self::Iterator(iterator) => format!("[object {}]", iterator.lock().tag),
             Self::Generator(_) => "[object Generator]".to_string(),
+            Self::AsyncGenerator(_) => "[object AsyncGenerator]".to_string(),
             Self::IntlFormat(f) => match f.as_ref() {
                 IntlFormatter::DateTimeFormat { .. } => "[object Intl.DateTimeFormat]".to_string(),
                 IntlFormatter::NumberFormat { .. } => "[object Intl.NumberFormat]".to_string(),
@@ -337,7 +343,7 @@ pub enum JsValue {
     /// Regular expression instance
     RegExp(Arc<JsRegExp>),
     /// JavaScript `Promise`
-    Promise(Arc<Mutex<PromiseState>>),
+    Promise(Arc<JsPromise>),
     /// Native host capability or method
     Native(NativeHandle),
 }
@@ -346,6 +352,34 @@ impl JsValue {
     /// A mutable `Date` instance holding `ms` milliseconds since 1970 UTC.
     pub fn date(ms: f64) -> Self {
         Self::Native(NativeHandle::Date(Arc::new(Mutex::new(ms))))
+    }
+
+    /// Whether letting go of this value may let go of other values with it
+    /// (see `heap::let_go`).
+    pub fn may_hold_a_cell(&self) -> bool {
+        matches!(
+            self,
+            Self::Array(_)
+                | Self::Object(_)
+                | Self::Function(_)
+                | Self::Class(_)
+                | Self::Promise(_)
+                | Self::Native(
+                    NativeHandle::Map(_)
+                        | NativeHandle::Set(_)
+                        | NativeHandle::WeakMap(_)
+                        | NativeHandle::WeakSet(_)
+                        | NativeHandle::Proxy(_)
+                        | NativeHandle::Iterator(_)
+                        | NativeHandle::Generator(_)
+                        | NativeHandle::AsyncGenerator(_)
+                        | NativeHandle::PromiseResolve(_)
+                        | NativeHandle::PromiseReject(_)
+                        | NativeHandle::NativeMethod(_)
+                        | NativeHandle::ValueMethod(_)
+                        | NativeHandle::Axios(_)
+                )
+        )
     }
 
     /// Reads the timestamp from a `Date` value, if this is one.
@@ -524,14 +558,14 @@ impl JsValue {
     /// fails as V8's isolate would, and the text is only as long as it fit.
     pub fn to_js_string(&self) -> String {
         match self {
-            Self::Array(_) | Self::Bytes(_) => {
+            Self::Array(_) | Self::Bytes(_) | Self::Object(_) => {
                 let mut out = String::new();
                 if let Err(needed) = self.write_js_string(&mut out, heap::room()) {
                     heap::exceed(needed);
                 }
                 out
             }
-            other => other.to_js_string_inner(),
+            other => other.single_text(),
         }
     }
 
@@ -539,18 +573,81 @@ impl JsValue {
     /// bytes: `Err` with the bytes the text needs once it would pass them,
     /// `out` then holding as much of it as fit.
     pub fn write_js_string(&self, out: &mut String, room: usize) -> Result<(), usize> {
-        let mut visited = Vec::new();
-        self.write_js_string_inner(out, room, &mut visited)
+        /// An array or an error whose parts are being written.
+        struct Open {
+            addr: usize,
+            parts: std::vec::IntoIter<JsValue>,
+            separator: &'static str,
+            is_first: bool,
+        }
+
+        // Lists in lists go as deep as the script made them, deeper than a
+        // stack could follow.
+        let mut open: Vec<Open> = Vec::new();
+        let mut inside = HashSet::new();
+        let mut next = Some(self.clone());
+        loop {
+            if let Some(value) = next.take() {
+                match value.text_parts() {
+                    // An array inside itself has no text there.
+                    Some((addr, parts, separator)) if inside.insert(addr) => open.push(Open {
+                        addr,
+                        parts: parts.into_iter(),
+                        separator,
+                        is_first: true,
+                    }),
+                    Some(_) => {}
+                    None => value.write_single_text(out, room)?,
+                }
+            }
+            let Some(list) = open.last_mut() else {
+                return Ok(());
+            };
+            match list.parts.next() {
+                Some(part) => {
+                    if !std::mem::take(&mut list.is_first) {
+                        push_within(out, list.separator, room)?;
+                    }
+                    next = Some(part).filter(|part| !matches!(part, Self::Null | Self::Undefined));
+                }
+                None => {
+                    inside.remove(&list.addr);
+                    open.pop();
+                }
+            }
+        }
     }
 
-    pub(super) fn write_js_string_inner(
-        &self,
-        out: &mut String,
-        room: usize,
-        visited: &mut Vec<usize>,
-    ) -> Result<(), usize> {
+    /// The parts that make up the text of an array or an error, with what is
+    /// written between them and the address of the value.
+    fn text_parts(&self) -> Option<(usize, Vec<Self>, &'static str)> {
         match self {
-            Self::String(s) => push_within(out, s, room),
+            Self::Array(cell) => Some((cell.addr(), cell.snapshot(), ",")),
+            Self::Object(cell) => {
+                let kind = cell.find_in_chain(|object| match &object.proto {
+                    ObjectProto::Error(kind) => Some(*kind),
+                    ObjectProto::Class(class) => class.inherited_error_name(),
+                    _ => None,
+                })?;
+                let part = |name: &str| match cell.find_in_chain(|object| object.get(name).cloned())
+                {
+                    None | Some(Self::Undefined) => None,
+                    Some(Self::Null) => Some(Self::string("null")),
+                    part => part,
+                };
+                let name = part("name").unwrap_or_else(|| Self::string(kind));
+                let mut parts = vec![name];
+                parts.extend(part("message"));
+                parts.retain(|part| !matches!(part, Self::String(text) if text.is_empty()));
+                Some((cell.addr(), parts, ": "))
+            }
+            _ => None,
+        }
+    }
+
+    fn write_single_text(&self, out: &mut String, room: usize) -> Result<(), usize> {
+        match self {
+            Self::String(text) => push_within(out, text, room),
             Self::Bytes(bytes) => {
                 for (index, byte) in bytes.iter().enumerate() {
                     if index > 0 {
@@ -560,34 +657,12 @@ impl JsValue {
                 }
                 Ok(())
             }
-            Self::Array(cell) => {
-                let addr = cell.addr();
-                if visited.contains(&addr) {
-                    return Ok(());
-                }
-                visited.push(addr);
-                let items = cell.snapshot();
-                let mut written = Ok(());
-                for (index, item) in items.iter().enumerate() {
-                    if index > 0 {
-                        written = push_within(out, ",", room);
-                    }
-                    if written.is_ok() && !matches!(item, Self::Null | Self::Undefined) {
-                        written = item.write_js_string_inner(out, room, visited);
-                    }
-                    if written.is_err() {
-                        break;
-                    }
-                }
-                visited.pop();
-                written
-            }
-            other => push_within(out, &other.to_js_string_inner(), room),
+            other => push_within(out, &other.single_text(), room),
         }
     }
 
-    /// The text of a value that is no array, string or byte array.
-    pub(super) fn to_js_string_inner(&self) -> String {
+    /// The text of a value that no other values are part of.
+    fn single_text(&self) -> String {
         match self {
             Self::Undefined => "undefined".to_string(),
             Self::Null => "null".to_string(),
@@ -597,33 +672,7 @@ impl JsValue {
             Self::Symbol(sym) => sym.display(),
             Self::String(s) => s.to_string(),
             Self::Bytes(_) | Self::Array(_) => self.to_js_string(),
-            Self::Object(cell) => {
-                let guard = cell.lock();
-                if let ObjectProto::Error(default_name) = guard.proto {
-                    let name = guard
-                        .get("name")
-                        .map(|v| match v {
-                            Self::Undefined => default_name.to_string(),
-                            other => other.to_js_string(),
-                        })
-                        .unwrap_or_else(|| default_name.to_string());
-                    let msg = guard
-                        .get("message")
-                        .map(|v| match v {
-                            Self::Undefined => String::new(),
-                            other => other.to_js_string(),
-                        })
-                        .unwrap_or_default();
-                    return if name.is_empty() {
-                        msg
-                    } else if msg.is_empty() {
-                        name
-                    } else {
-                        format!("{name}: {msg}")
-                    };
-                }
-                "[object Object]".to_string()
-            }
+            Self::Object(_) => "[object Object]".to_string(),
             Self::RegExp(re) => re.to_js_string(),
             Self::Promise(_) => "[object Promise]".to_string(),
             Self::Native(NativeHandle::Date(time)) => date::display_string(*time.lock()),
@@ -647,10 +696,8 @@ impl JsValue {
     /// Console log formatting (JSON-stringifies objects/arrays like `VMRunner.ts`).
     pub fn to_console_string(&self) -> String {
         match self {
-            Self::Array(_)
-            | Self::Object(_)
-            | Self::Bytes(_)
-            | Self::Native(NativeHandle::Date(_)) => {
+            Self::Null => "null".to_string(),
+            object if object.type_of() == "object" => {
                 let mut text = String::new();
                 match json::stringify_into(
                     &mut text,
@@ -741,6 +788,15 @@ impl JsValue {
             Self::Native(NativeHandle::TypedArray(t)) => Some(Arc::as_ptr(t) as usize),
             Self::Native(NativeHandle::DataView(d)) => Some(Arc::as_ptr(d) as usize),
             Self::Native(NativeHandle::Proxy(p)) => Some(Arc::as_ptr(p) as usize),
+            Self::Native(NativeHandle::Iterator(i)) => Some(Arc::as_ptr(i) as usize),
+            Self::Native(NativeHandle::Generator(g)) => Some(Arc::as_ptr(g) as usize),
+            Self::Native(NativeHandle::AsyncGenerator(g)) => Some(Arc::as_ptr(g) as usize),
+            Self::Native(NativeHandle::PromiseResolve(p) | NativeHandle::PromiseReject(p)) => {
+                Some(Arc::as_ptr(p) as usize)
+            }
+            Self::Native(NativeHandle::Hash(h)) => Some(Arc::as_ptr(h) as usize),
+            Self::Native(NativeHandle::IntlFormat(f)) => Some(Arc::as_ptr(f) as usize),
+            Self::Native(NativeHandle::Axios(Some(a))) => Some(Arc::as_ptr(a) as usize),
             _ => None,
         }
     }
@@ -1118,7 +1174,9 @@ pub(super) fn native_strict_eq(a: &NativeHandle, b: &NativeHandle) -> bool {
         (NativeHandle::TypedArray(x), NativeHandle::TypedArray(y)) => Arc::ptr_eq(x, y),
         (NativeHandle::DataView(x), NativeHandle::DataView(y)) => Arc::ptr_eq(x, y),
         (NativeHandle::Proxy(x), NativeHandle::Proxy(y)) => Arc::ptr_eq(x, y),
+        (NativeHandle::Iterator(x), NativeHandle::Iterator(y)) => Arc::ptr_eq(x, y),
         (NativeHandle::Generator(x), NativeHandle::Generator(y)) => Arc::ptr_eq(x, y),
+        (NativeHandle::AsyncGenerator(x), NativeHandle::AsyncGenerator(y)) => Arc::ptr_eq(x, y),
         (NativeHandle::IntlFormat(x), NativeHandle::IntlFormat(y)) => Arc::ptr_eq(x, y),
         (NativeHandle::GlobalThis(x), NativeHandle::GlobalThis(y)) => Weak::ptr_eq(x, y),
         (NativeHandle::HttpModule { is_https: x }, NativeHandle::HttpModule { is_https: y }) => {

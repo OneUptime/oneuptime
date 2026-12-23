@@ -9,6 +9,7 @@
 use crate::email_log::EmailAbout;
 use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use crate::email_templates::EmailEnvelope;
+use crate::phone_number_providers::NumberAccount;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::escape::escape_html;
@@ -262,17 +263,13 @@ pub trait IncomingCallStore: Send + Sync + fmt::Debug {
         routing_phone_number: Option<&str>,
     ) -> Result<Option<String>, DbError>;
 
-    /// Reads the Twilio auth token for a `ProjectCallSMSConfig` row.
-    async fn find_twilio_auth_token(&self, config_id: &str) -> Result<Option<String>, DbError>;
-
-    /// Reads the full `ProjectCallSMSConfig` row (including Telnyx/Vonage/Plivo/SIP provider
-    /// type & secrets) for multi-provider webhook signature verification (`#14417` Finding 3).
+    /// The call and SMS configuration `config_id`, whose secrets a webhook is checked with. None
+    /// for one that is gone, and for one that takes no calls: used for SMS only, or of a
+    /// provider whose calls do not reach OneUptime.
     async fn find_call_sms_config(
         &self,
-        _config_id: &str,
-    ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
-        Ok(None)
-    }
+        config_id: &str,
+    ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError>;
 
     /// Notifies incoming-call policy owners (`IncomingCallPolicyOwnerUser` /
     /// `IncomingCallPolicyOwnerTeam` / fallback project owners) when an incoming call goes
@@ -658,16 +655,20 @@ impl IncomingCallStore for PgIncomingCallStore {
         Ok(None)
     }
 
-    async fn find_twilio_auth_token(&self, config_id: &str) -> Result<Option<String>, DbError> {
-        let cfg = self.data_store.find_call_sms_config(config_id).await?;
-        Ok(cfg.and_then(|c| c.twilio_auth_token))
-    }
-
     async fn find_call_sms_config(
         &self,
         config_id: &str,
     ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
-        self.data_store.find_call_sms_config(config_id).await
+        let Ok(id) = parse_uuid(config_id) else {
+            return Ok(None);
+        };
+        let service = self.data_store.pg_service().ok_or_else(|| {
+            DbError::Database("the incoming call store has no database service".to_owned())
+        })?;
+        let account = NumberAccount::read(service, id).await?;
+        Ok(account
+            .filter(NumberAccount::answers_calls)
+            .map(|account| account.record))
     }
 
     async fn notify_missed_call(
@@ -1105,6 +1106,7 @@ impl IncomingCallStore for PgIncomingCallStore {
 
 mod formats;
 mod handlers;
+mod webhook_auth;
 
 pub use formats::{
     generate_greeting_and_dial_ncco, generate_greeting_and_dial_plivo_xml,
@@ -1112,10 +1114,7 @@ pub use formats::{
     generate_hangup_plivo_xml, generate_hangup_sip_actions, generate_hangup_twiml,
     plivo_dial_result, vonage_dial_result, IncomingCallAnswerFormat, ProviderDialResult,
 };
-pub use handlers::{
-    extract_incoming_call_fields, verify_incoming_call_webhook, IncomingCallAuthOutcome,
-    IncomingCallWebhookFields,
-};
+pub use handlers::{extract_incoming_call_fields, IncomingCallWebhookFields};
 pub(crate) use handlers::{
     handle_incoming_call_dial_status_path, handle_incoming_call_dial_status_query,
     handle_incoming_call_voice,
@@ -1127,14 +1126,8 @@ use formats::greeting_voice;
 mod tests {
     use super::formats::{is_bare_digits, sip_language, with_leading_plus, without_leading_plus};
     use super::*;
-    use crate::router::alt_callbacks::AltProviderCallbackSecrets;
     use crate::router::parse_form_params;
     use crate::router::stores::ProjectCallSmsConfigRecord;
-    use aws_lc_rs::hmac;
-    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
-    use axum::http::HeaderMap;
-    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-    use base64::Engine as _;
     use serde_json::Value;
     use std::collections::BTreeMap;
 
@@ -1155,34 +1148,31 @@ mod tests {
     #[test]
     fn the_sip_voice_gateway_is_answered_with_its_json_steps_and_twilio_with_twiml(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let none = HeaderMap::new();
-        let mut signed = HeaderMap::new();
-        signed.insert("x-oneuptime-signature", "sha256=abc".parse()?);
-        let gateway = sip_gateway_config(Some(json!({"voiceLanguage": " de-DE "})));
         let mut twilio = sip_gateway_config(None);
-        twilio.provider_type = Some("Twilio".to_owned());
-
-        // The gateway's provisioning, or its signature, picks its steps.
-        assert_eq!(
-            IncomingCallAnswerFormat::of_request(Some(&gateway), &none),
-            IncomingCallAnswerFormat::SipGatewayActions {
-                language: "de-DE".to_owned()
-            }
-        );
-        assert_eq!(
-            IncomingCallAnswerFormat::of_request(None, &signed),
-            IncomingCallAnswerFormat::SipGatewayActions {
-                language: "en-US".to_owned()
-            }
-        );
-        assert_eq!(
-            IncomingCallAnswerFormat::of_request(Some(&twilio), &none),
-            IncomingCallAnswerFormat::Twiml
-        );
-        assert_eq!(
-            IncomingCallAnswerFormat::of_request(None, &none),
-            IncomingCallAnswerFormat::Twiml
-        );
+        let steps_in =
+            |settings: Option<Value>| IncomingCallAnswerFormat::of(&sip_gateway_config(settings));
+        for (settings, language) in [
+            (
+                Some(json!({ "voiceLanguage": " de-DE ", "voice": "fr-FR" })),
+                "de-DE",
+            ),
+            (Some(json!({ "voice": "fr-FR" })), "fr-FR"),
+            (Some(json!({ "voiceLanguage": " " })), "en-US"),
+            (None, "en-US"),
+        ] {
+            let language = language.to_owned();
+            assert_eq!(
+                steps_in(settings),
+                IncomingCallAnswerFormat::SipGatewayActions { language }
+            );
+        }
+        for provider_type in [Some("Twilio"), Some("Telnyx"), None] {
+            twilio.provider_type = provider_type.map(str::to_owned);
+            assert_eq!(
+                IncomingCallAnswerFormat::of(&twilio),
+                IncomingCallAnswerFormat::Twiml
+            );
+        }
 
         // Node's SipVoiceGatewayIncomingCallProvider, step for step.
         let dial: Value = serde_json::from_str(&generate_greeting_and_dial_sip_actions(
@@ -1221,7 +1211,6 @@ mod tests {
     #[test]
     fn vonage_is_answered_with_an_ncco_and_plivo_with_plivo_xml(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let none = HeaderMap::new();
         let mut vonage = sip_gateway_config(None);
         vonage.provider_type = Some("Vonage".to_owned());
         let mut plivo = sip_gateway_config(Some(json!({"callVoice": " WOMAN "})));
@@ -1230,17 +1219,17 @@ mod tests {
         plivo_of_the_config.provider_type = Some("Plivo".to_owned());
         plivo_of_the_config.twilio_call_voice = Some("MAN".to_owned());
         assert_eq!(
-            IncomingCallAnswerFormat::of_request(Some(&vonage), &none),
+            IncomingCallAnswerFormat::of(&vonage),
             IncomingCallAnswerFormat::VonageNcco
         );
         assert_eq!(
-            IncomingCallAnswerFormat::of_request(Some(&plivo), &none),
+            IncomingCallAnswerFormat::of(&plivo),
             IncomingCallAnswerFormat::PlivoXml {
                 voice: Some("WOMAN".to_owned())
             }
         );
         assert_eq!(
-            IncomingCallAnswerFormat::of_request(Some(&plivo_of_the_config), &none),
+            IncomingCallAnswerFormat::of(&plivo_of_the_config),
             IncomingCallAnswerFormat::PlivoXml {
                 voice: Some("MAN".to_owned())
             }
@@ -1409,100 +1398,6 @@ mod tests {
         assert_eq!(vfields.caller_phone.as_deref(), Some("14155550299"));
         assert_eq!(vfields.provider_call_id.as_deref(), Some("vonage-call-1"));
         assert_eq!(vfields.dial_duration_secs, Some(42));
-    }
-
-    #[test]
-    fn verifies_telnyx_ed25519_and_vonage_hs256_incoming_call_webhooks(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // 1. Telnyx Ed25519
-        let seed = [7u8; 32];
-        let kp = Ed25519KeyPair::from_seed_unchecked(&seed)?;
-        let pub_b64 = STANDARD.encode(kp.public_key().as_ref());
-        let body = br#"{"data":{"payload":{"to":"+14155550100"}}}"#;
-        let ts = "1700000000";
-        let mut msg = format!("{ts}|").into_bytes();
-        msg.extend_from_slice(body);
-        let sig = kp.sign(&msg);
-        let mut headers = HeaderMap::new();
-        headers.insert("telnyx-timestamp", ts.parse()?);
-        headers.insert(
-            "telnyx-signature-ed25519",
-            STANDARD.encode(sig.as_ref()).parse()?,
-        );
-        let cfg = ProjectCallSmsConfigRecord {
-            id: Uuid::new_v4().to_string(),
-            project_id: Uuid::new_v4().to_string(),
-            provider_type: Some("Telnyx".to_owned()),
-            twilio_account_sid: None,
-            twilio_auth_token: None,
-            twilio_primary_phone_number: None,
-            twilio_call_voice: None,
-            provider_config: None,
-            provider_secrets: Some(json!({ "telnyxPublicKey": pub_b64 }).to_string()),
-        };
-        assert_eq!(
-            verify_incoming_call_webhook(
-                Some(&cfg),
-                &[],
-                &AltProviderCallbackSecrets::default(),
-                &headers,
-                &[],
-                &BTreeMap::new(),
-                body,
-                1_700_000_010,
-            ),
-            IncomingCallAuthOutcome::Verified
-        );
-        // Tampered body must be forbidden
-        assert_eq!(
-            verify_incoming_call_webhook(
-                Some(&cfg),
-                &[],
-                &AltProviderCallbackSecrets::default(),
-                &headers,
-                &[],
-                &BTreeMap::new(),
-                b"{}",
-                1_700_000_010,
-            ),
-            IncomingCallAuthOutcome::Forbidden
-        );
-
-        // 2. Vonage HS256 Bearer JWT
-        let secret = "vonage-super-secret";
-        let hdr_b64 = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
-        let pay_b64 = URL_SAFE_NO_PAD.encode(r#"{"exp":1700003600}"#);
-        let signing_input = format!("{hdr_b64}.{pay_b64}");
-        let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-        let jwt_sig = URL_SAFE_NO_PAD.encode(hmac::sign(&key, signing_input.as_bytes()).as_ref());
-        let jwt = format!("Bearer {signing_input}.{jwt_sig}");
-        let mut v_headers = HeaderMap::new();
-        v_headers.insert("authorization", jwt.parse()?);
-        let v_cfg = ProjectCallSmsConfigRecord {
-            id: Uuid::new_v4().to_string(),
-            project_id: Uuid::new_v4().to_string(),
-            provider_type: Some("Vonage".to_owned()),
-            twilio_account_sid: None,
-            twilio_auth_token: None,
-            twilio_primary_phone_number: None,
-            twilio_call_voice: None,
-            provider_config: None,
-            provider_secrets: Some(json!({ "vonageSignatureSecret": secret }).to_string()),
-        };
-        assert_eq!(
-            verify_incoming_call_webhook(
-                Some(&v_cfg),
-                &[],
-                &AltProviderCallbackSecrets::default(),
-                &v_headers,
-                &[],
-                &BTreeMap::new(),
-                b"{}",
-                1_700_000_010,
-            ),
-            IncomingCallAuthOutcome::Verified
-        );
-        Ok(())
     }
 
     /// OneUptime's own messages are said in the language each provider speaks the policy's

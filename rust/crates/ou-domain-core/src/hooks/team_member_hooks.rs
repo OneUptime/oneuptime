@@ -7,6 +7,9 @@ use super::*;
 /// (`ProjectSCIMAccountPolicy.addUserToTeam`).
 pub const SEND_INVITATION_EMAIL_KEY: &str = "sendInvitationEmail";
 
+/// SCIM, as a license names it (Node's `EnterpriseFeature.SCIM`).
+pub(crate) const SCIM_FEATURE: &str = "scim";
+
 /// Whether the membership `create_by` makes may be mailed about.
 pub(super) fn may_send_invitation_email(create_by: &CreateBy) -> bool {
     let asked = create_by.misc_data_props.get(SEND_INVITATION_EMAIL_KEY);
@@ -25,12 +28,34 @@ pub(super) fn may_send_invitation_email(create_by: &CreateBy) -> bool {
 /// - Refreshes cached user permissions via [`PermissionRefreshRelay`] on create,
 ///   update, and delete, and seeds all 55 default `UserNotificationSetting` rows
 ///   when a membership is created already accepted or transitions to accepted (#14336).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct TeamMemberHooks {
     pub(super) billing_enabled: Option<bool>,
     pub(super) permissions: PermissionRefreshRelay,
     pub(super) mail_service: Option<Arc<MailService>>,
     pub(super) message_limits: Option<Arc<MessageLimits>>,
+    pub(super) enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+    pub(super) public_note_approver_reconciler: PublicNoteApproverReconcilerRelay,
+    pub(super) schedule_roster_refresher: ScheduleRosterRefresherRelay,
+}
+
+impl std::fmt::Debug for TeamMemberHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TeamMemberHooks")
+            .field("billing_enabled", &self.billing_enabled)
+            .field("has_mail_service", &self.mail_service.is_some())
+            .field("has_message_limits", &self.message_limits.is_some())
+            .field(
+                "has_enterprise_features",
+                &self.enterprise_features.is_some(),
+            )
+            .field(
+                "public_note_approver_reconciler",
+                &self.public_note_approver_reconciler,
+            )
+            .field("schedule_roster_refresher", &self.schedule_roster_refresher)
+            .finish()
+    }
 }
 
 impl TeamMemberHooks {
@@ -38,9 +63,7 @@ impl TeamMemberHooks {
     pub fn with_billing_enabled(billing_enabled: bool) -> Self {
         Self {
             billing_enabled: Some(billing_enabled),
-            permissions: PermissionRefreshRelay::new(),
-            mail_service: None,
-            message_limits: None,
+            ..Self::default()
         }
     }
 
@@ -63,6 +86,53 @@ impl TeamMemberHooks {
     pub fn with_message_limits(mut self, message_limits: Arc<MessageLimits>) -> Self {
         self.message_limits = Some(message_limits);
         self
+    }
+
+    /// Which Enterprise features work now: SCIM Push Groups holds a project's memberships only
+    /// while SCIM works ([`is_scim_push_groups_enabled`]).
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = Some(features);
+        self
+    }
+
+    /// What follows up the public notes waiting for approval once who belongs to a team changes.
+    pub fn with_public_note_approver_reconciler(
+        mut self,
+        reconciler: PublicNoteApproverReconcilerRelay,
+    ) -> Self {
+        self.public_note_approver_reconciler = reconciler;
+        self
+    }
+
+    /// What works out who is on call in the schedules somebody who left the project was in.
+    pub fn with_schedule_roster_refresher(
+        mut self,
+        refresher: ScheduleRosterRefresherRelay,
+    ) -> Self {
+        self.schedule_roster_refresher = refresher;
+        self
+    }
+
+    /// Builds somebody's permissions in a project again after a membership of theirs changed, so
+    /// what they may do there follows at once. When that fails, what is kept of them is dropped
+    /// instead: their next request builds it from the memberships they have.
+    async fn refresh_permissions(&self, user_id: &str, project_id: &str) {
+        let Err(err) = self
+            .permissions
+            .refresh_permissions_in_project(user_id, project_id)
+            .await
+        else {
+            return;
+        };
+        warn!(
+            project_id = %project_id,
+            user_id = %user_id,
+            error = %err,
+            "failed to refresh permissions after a team membership changed: dropping what is kept of them"
+        );
+        self.permissions
+            .forget_permissions_in_projects(&[(user_id, project_id)])
+            .await;
     }
 }
 
@@ -133,8 +203,11 @@ pub(crate) fn build_hook_mail_service(
 }
 
 pub(super) struct TeamMemberUpdateCarry {
-    pub(super) rows: Vec<(String, String, String)>, // (row_id, project_id, user_id)
+    /// `(row_id, project_id, user_id, was_accepted)`
+    pub(super) rows: Vec<(String, String, String, bool)>,
     pub(super) became_accepted: bool,
+    pub(super) became_unaccepted: bool,
+    pub(super) team_changed: bool,
 }
 
 pub(super) struct DeletedTeamMemberSnapshot {
@@ -329,7 +402,9 @@ impl ModelHooks for TeamMemberHooks {
         // manages team membership for the project.
         if !create_by.props.is_root {
             if let Some(ref project) = project_id {
-                if is_scim_push_groups_enabled(&ctx, project).await? {
+                if is_scim_push_groups_enabled(&ctx, project, self.enterprise_features.as_deref())
+                    .await?
+                {
                     return Err(DbError::BadData(
                         SCIM_PUSH_GROUPS_INVITE_MESSAGE.to_string(),
                     ));
@@ -605,18 +680,7 @@ impl ModelHooks for TeamMemberHooks {
             if is_accepted {
                 accept_pending_invitations_in_project(&ctx, project_id, user_id).await;
             }
-            if let Err(err) = self
-                .permissions
-                .refresh_permissions_in_project(user_id, project_id)
-                .await
-            {
-                warn!(
-                    project_id = %project_id,
-                    user_id = %user_id,
-                    error = %err,
-                    "failed to refresh permissions after TeamMember creation"
-                );
-            }
+            self.refresh_permissions(user_id, project_id).await;
             if is_accepted {
                 if let Err(err) =
                     seed_default_notification_settings_via_service(ctx.service, project_id, user_id)
@@ -630,6 +694,12 @@ impl ModelHooks for TeamMemberHooks {
                     );
                 }
                 open_on_call_time_logs_of_member(&ctx, project_id, user_id).await;
+                // A public note waiting for a step that names the team asks them too.
+                if let Ok(project) = Uuid::parse_str(project_id.trim()) {
+                    self.public_note_approver_reconciler
+                        .after_team_members_changed(&[project])
+                        .await;
+                }
             }
         }
 
@@ -830,25 +900,32 @@ impl ModelHooks for TeamMemberHooks {
             check_acceptance_change(ctx, &mut update_by, accepts).await?;
         }
         let became_accepted = accepts == Some(true);
-        let affects_permissions = update_by.data.contains_key("hasAcceptedInvitation")
-            || update_by.data.contains_key("teamId")
-            || update_by.data.contains_key("team");
+        let became_unaccepted = accepts == Some(false);
+        let team_changed =
+            update_by.data.contains_key("teamId") || update_by.data.contains_key("team");
+        let affects_permissions =
+            update_by.data.contains_key("hasAcceptedInvitation") || team_changed;
         if became_accepted || affects_permissions {
             let mut select = Map::new();
             select.insert("_id".to_string(), Value::Bool(true));
             select.insert("projectId".to_string(), Value::Bool(true));
             select.insert("userId".to_string(), Value::Bool(true));
+            select.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
             let matched = ctx
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
-            let rows: Vec<(String, String, String)> = matched
+            let rows: Vec<(String, String, String, bool)> = matched
                 .iter()
                 .filter_map(|row| {
                     let row_id = row.get("_id").and_then(ou_db_pg::relation_id::read)?;
                     let project_id = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
                     let user_id = row.get("userId").and_then(ou_db_pg::relation_id::read)?;
-                    Some((row_id, project_id, user_id))
+                    let was_accepted = row
+                        .get("hasAcceptedInvitation")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    Some((row_id, project_id, user_id, was_accepted))
                 })
                 .collect();
             if !rows.is_empty() {
@@ -857,6 +934,8 @@ impl ModelHooks for TeamMemberHooks {
                     CarryForward::new(TeamMemberUpdateCarry {
                         rows,
                         became_accepted,
+                        became_unaccepted,
+                        team_changed,
                     }),
                 ));
             }
@@ -881,9 +960,16 @@ impl ModelHooks for TeamMemberHooks {
             .map(|id| id.to_string().to_ascii_lowercase())
             .collect();
         let mut seen: HashSet<(String, String)> = HashSet::new();
-        for (row_id, project_id, user_id) in carry.rows {
+        let mut approver_change_projects: BTreeSet<Uuid> = BTreeSet::new();
+        for (row_id, project_id, user_id, was_accepted) in carry.rows {
             if !updated_set.contains(&row_id.to_ascii_lowercase()) {
                 continue;
+            }
+            let eligibility_changed = (carry.became_accepted && !was_accepted)
+                || (carry.became_unaccepted && was_accepted)
+                || (carry.team_changed && (was_accepted || carry.became_accepted));
+            if eligibility_changed {
+                approver_change_projects.extend(Uuid::parse_str(project_id.trim()).ok());
             }
             let key = (
                 project_id.to_ascii_lowercase(),
@@ -895,18 +981,7 @@ impl ModelHooks for TeamMemberHooks {
             if carry.became_accepted {
                 accept_pending_invitations_in_project(&ctx, &project_id, &user_id).await;
             }
-            if let Err(err) = self
-                .permissions
-                .refresh_permissions_in_project(&user_id, &project_id)
-                .await
-            {
-                warn!(
-                    project_id = %project_id,
-                    user_id = %user_id,
-                    error = %err,
-                    "failed to refresh permissions after TeamMember update"
-                );
-            }
+            self.refresh_permissions(&user_id, &project_id).await;
             if carry.became_accepted {
                 if let Err(err) = seed_default_notification_settings_via_service(
                     ctx.service,
@@ -925,6 +1000,10 @@ impl ModelHooks for TeamMemberHooks {
                 open_on_call_time_logs_of_member(&ctx, &project_id, &user_id).await;
             }
         }
+        // The notes waiting for a step that names one of these teams ask who is in it now.
+        self.public_note_approver_reconciler
+            .after_team_members_changed(&Vec::from_iter(approver_change_projects))
+            .await;
         Ok(())
     }
 
@@ -971,7 +1050,12 @@ impl ModelHooks for TeamMemberHooks {
             for snap in &snapshots {
                 let key = snap.project_id.to_ascii_lowercase();
                 if let Entry::Vacant(entry) = scim_cache.entry(key) {
-                    let enabled = is_scim_push_groups_enabled(&ctx, &snap.project_id).await?;
+                    let enabled = is_scim_push_groups_enabled(
+                        &ctx,
+                        &snap.project_id,
+                        self.enterprise_features.as_deref(),
+                    )
+                    .await?;
                     entry.insert(enabled);
                     project_ids.push(snap.project_id.clone());
                 }
@@ -1010,79 +1094,68 @@ impl ModelHooks for TeamMemberHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(TeamMemberDeleteCarry(snapshots)) =
+        let Some(TeamMemberDeleteCarry(snapshots)) =
             on_delete.carry_forward.take::<TeamMemberDeleteCarry>()
-        {
-            let deleted_id_set: HashSet<String> = deleted_ids
-                .iter()
-                .map(|id| id.to_string().to_ascii_lowercase())
-                .collect();
-            let removed: Vec<&DeletedTeamMemberSnapshot> = if deleted_id_set.is_empty() {
-                snapshots.iter().collect()
-            } else {
-                snapshots
-                    .iter()
-                    .filter(|s| deleted_id_set.contains(&s.id.to_ascii_lowercase()))
-                    .collect()
-            };
+        else {
+            return Ok(());
+        };
+        // Only the memberships this delete removed: another may have taken some before it.
+        let deleted: HashSet<String> = deleted_ids.iter().map(Uuid::to_string).collect();
+        let removed: Vec<DeletedTeamMemberSnapshot> = snapshots
+            .into_iter()
+            .filter(|member| deleted.contains(&member.id.to_ascii_lowercase()))
+            .collect();
 
-            // Track whether ANY deleted membership for a (project, user) was accepted
-            // (so revoked pending invitations do not rotate shared calendar feeds).
-            let mut accepted_keys: HashSet<(String, String)> = HashSet::new();
-            for item in &removed {
-                if item.has_accepted_invitation {
-                    accepted_keys.insert((
-                        item.project_id.to_ascii_lowercase(),
-                        item.user_id.to_ascii_lowercase(),
-                    ));
-                }
-            }
-
-            if let Some(pool) = ctx.service.primary_pool() {
-                for item in &removed {
-                    if let Some(team_id) = item.team_id.as_deref() {
-                        crate::project_defaults::end_on_call_time_logs_for_team(
-                            pool,
-                            &item.project_id,
-                            &item.user_id,
-                            team_id,
-                        )
-                        .await;
-                    }
-                }
-            }
-
-            let mut seen: HashSet<(String, String)> = HashSet::new();
-            for item in &removed {
-                let key = (
-                    item.project_id.to_ascii_lowercase(),
-                    item.user_id.to_ascii_lowercase(),
-                );
-                if !seen.insert(key.clone()) {
-                    continue;
-                }
-                if let Err(err) = self
-                    .permissions
-                    .refresh_permissions_in_project(&item.user_id, &item.project_id)
-                    .await
-                {
-                    warn!(
-                        project_id = %item.project_id,
-                        user_id = %item.user_id,
-                        error = %err,
-                        "failed to refresh permissions after TeamMember deletion"
-                    );
-                }
-                if let Some(pool) = ctx.service.primary_pool() {
-                    crate::project_defaults::leave_project(
+        if let Some(pool) = ctx.service.primary_pool() {
+            for member in &removed {
+                if let Some(team_id) = member.team_id.as_deref() {
+                    end_on_call_time_logs_for_team(
                         pool,
-                        &item.user_id,
-                        &item.project_id,
-                        accepted_keys.contains(&key),
+                        &member.project_id,
+                        &member.user_id,
+                        team_id,
                     )
                     .await;
                 }
             }
+        }
+
+        // The notes waiting for a step that names one of these teams no longer ask them.
+        let approver_projects: BTreeSet<Uuid> = removed
+            .iter()
+            .filter(|member| member.has_accepted_invitation)
+            .filter_map(|member| Uuid::parse_str(member.project_id.trim()).ok())
+            .collect();
+        self.public_note_approver_reconciler
+            .after_team_members_changed(&Vec::from_iter(approver_projects))
+            .await;
+
+        // Each person of each project once, however many of their memberships went, and whether
+        // one of those was accepted.
+        let mut leavers: BTreeMap<(String, String), bool> = BTreeMap::new();
+        for member in &removed {
+            let was_member = leavers
+                .entry((
+                    member.user_id.to_ascii_lowercase(),
+                    member.project_id.to_ascii_lowercase(),
+                ))
+                .or_default();
+            *was_member |= member.has_accepted_invitation;
+        }
+        // Everybody's permissions first: nothing in one person's cleanup below may leave another
+        // with what the membership that went let them do.
+        for (user_id, project_id) in leavers.keys() {
+            self.refresh_permissions(user_id, project_id).await;
+        }
+        for ((user_id, project_id), had_accepted_membership) in &leavers {
+            leave_project(
+                ctx.service,
+                &self.schedule_roster_refresher,
+                user_id,
+                project_id,
+                *had_accepted_membership,
+            )
+            .await;
         }
         Ok(())
     }
@@ -1354,11 +1427,20 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
     }
 }
 
-/// Returns true when `project_id` has an active `ProjectSCIM` row with `enablePushGroups = true`.
+/// Whether SCIM Push Groups manages the project's teams now: a SCIM connection of it pushes
+/// groups, and SCIM works on this server (`isSCIMPushGroupsEnabled`). On the Community Edition, or
+/// once the license no longer covers SCIM, no identity provider can change the teams any more, and
+/// they would stay as they are for good: people change them again. A license that could not be read
+/// changes nothing (`EnterpriseFeatures::is_feature_active`), and neither does a caller that was
+/// given no `enterprise_features`: the teams stay the identity provider's.
 pub(super) async fn is_scim_push_groups_enabled(
     ctx: &HookContext<'_>,
     project_id: &str,
+    enterprise_features: Option<&dyn EnterpriseFeatures>,
 ) -> Result<bool, DbError> {
+    if enterprise_features.is_some_and(|features| !features.is_feature_active(SCIM_FEATURE)) {
+        return Ok(false);
+    }
     let Some(scim_table) = find_table("ProjectSCIM") else {
         return Ok(false);
     };

@@ -141,7 +141,7 @@ async fn user_and_master_admin_routes_refuse_cluster_key_only_callers() -> TestR
         "/smtp-config/test",
         "/phone-number/search",
         "/phone-number/purchase",
-        "/phone-number/release",
+        "/phone-number/assign-existing",
         "/server-test/email",
         "/server-test/sms",
         "/server-test/call",

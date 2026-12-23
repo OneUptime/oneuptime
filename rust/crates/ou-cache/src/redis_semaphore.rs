@@ -31,6 +31,7 @@ use parking_lot::Mutex as SyncMutex;
 use rand::Rng;
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -58,6 +59,11 @@ pub const DEFAULT_RETRY_INTERVAL_MIN: Duration = Duration::from_millis(50);
 /// The longest wait between two tries, when the taker does not say
 /// (`DEFAULT_RETRY_INTERVAL_MAX_IN_MS`): each call draws one from the shortest to this.
 pub const DEFAULT_RETRY_INTERVAL_MAX: Duration = Duration::from_millis(100);
+
+/// How long Valkey may take to answer about a lock or a permit, for a client that sets no limit
+/// of its own (`VALKEY_COMMAND_TIMEOUT_MS`): as long as Node's took. Without one, what is asked
+/// while the connection is down waits for as long as Valkey is away.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 
 /// What `acquirePermit` says to a pool of no permits.
 pub const PERMIT_LIMIT_ERROR: &str = "Semaphore permit limit must be a positive integer";
@@ -337,7 +343,7 @@ impl fmt::Debug for Semaphore {
             .field(
                 "store",
                 &match self.store {
-                    Store::Valkey(_) => "valkey",
+                    Store::Valkey(..) => "valkey",
                     Store::InProcess(_) => "in-process",
                 },
             )
@@ -348,8 +354,14 @@ impl fmt::Debug for Semaphore {
 impl Semaphore {
     /// Locks and permits on the Valkey `client` is connected to.
     pub fn new(client: Client) -> Self {
+        let own_limit = client.perf_config().default_command_timeout;
+        let answers_within = if own_limit.is_zero() {
+            ANSWERS_WITHIN
+        } else {
+            own_limit
+        };
         Self {
-            store: Store::Valkey(client),
+            store: Store::Valkey(client, answers_within),
         }
     }
 
@@ -368,6 +380,15 @@ impl Semaphore {
         match valkey {
             Some(valkey) => Self::new(valkey.client().clone()),
             None => Self::in_process(),
+        }
+    }
+
+    /// Whether Valkey can be asked now: false while its connection is down, when a caller that
+    /// can do without a lock need not wait for the answer. The process's own are always there.
+    pub fn is_connected(&self) -> bool {
+        match &self.store {
+            Store::Valkey(client, _) => client.is_connected(),
+            Store::InProcess(_) => true,
         }
     }
 
@@ -827,7 +848,8 @@ fn now_in_ms() -> u64 {
 /// Where locks and permits live.
 #[derive(Clone)]
 enum Store {
-    Valkey(Client),
+    /// In Valkey, and how long it may take to answer.
+    Valkey(Client, Duration),
     InProcess(Arc<InProcessStore>),
 }
 
@@ -840,17 +862,16 @@ impl Store {
         lock_timeout: u64,
     ) -> Result<bool, SemaphoreError> {
         match self {
-            Self::Valkey(client) => {
+            Self::Valkey(client, within) => {
                 let px = i64::try_from(lock_timeout).unwrap_or(i64::MAX);
-                let stored: Option<String> = client
-                    .set(
-                        key,
-                        identifier,
-                        Some(Expiration::PX(px)),
-                        Some(SetOptions::NX),
-                        false,
-                    )
-                    .await?;
+                let setting = client.set(
+                    key,
+                    identifier,
+                    Some(Expiration::PX(px)),
+                    Some(SetOptions::NX),
+                    false,
+                );
+                let stored: Option<String> = answered_within(*within, setting).await?;
                 Ok(stored.as_deref() == Some("OK"))
             }
             Self::InProcess(store) => Ok(store.set_if_absent(key, identifier, lock_timeout)),
@@ -865,8 +886,8 @@ impl Store {
         lock_timeout: u64,
     ) -> Result<bool, SemaphoreError> {
         match self {
-            Self::Valkey(client) => Ok(run_script(
-                client,
+            Self::Valkey(client, within) => Ok(run_script(
+                (client, *within),
                 EXPIRE_IF_EQUAL_SHA1,
                 EXPIRE_IF_EQUAL_LUA,
                 key,
@@ -881,9 +902,9 @@ impl Store {
     /// A lock given back: `delIfEqualLua`.
     async fn delete_if_equal(&self, key: &str, identifier: &str) -> Result<(), SemaphoreError> {
         match self {
-            Self::Valkey(client) => {
+            Self::Valkey(client, within) => {
                 run_script(
-                    client,
+                    (client, *within),
                     DEL_IF_EQUAL_SHA1,
                     DEL_IF_EQUAL_LUA,
                     key,
@@ -906,8 +927,8 @@ impl Store {
         now: u64,
     ) -> Result<bool, SemaphoreError> {
         match self {
-            Self::Valkey(client) => Ok(run_script(
-                client,
+            Self::Valkey(client, within) => Ok(run_script(
+                (client, *within),
                 PERMIT_ACQUIRE_SHA1,
                 PERMIT_ACQUIRE_LUA,
                 key,
@@ -931,8 +952,8 @@ impl Store {
         now: u64,
     ) -> Result<bool, SemaphoreError> {
         match self {
-            Self::Valkey(client) => Ok(run_script(
-                client,
+            Self::Valkey(client, within) => Ok(run_script(
+                (client, *within),
                 PERMIT_REFRESH_SHA1,
                 PERMIT_REFRESH_LUA,
                 key,
@@ -947,13 +968,12 @@ impl Store {
     /// A permit given back: `ZREM key identifier`.
     async fn remove_holder(&self, key: &str, identifier: &str) -> Result<(), SemaphoreError> {
         match self {
-            Self::Valkey(client) => {
-                let _: i64 = client
-                    .custom(
-                        CustomCommand::new_static("ZREM", ClusterHash::FirstKey, false),
-                        vec![key, identifier],
-                    )
-                    .await?;
+            Self::Valkey(client, within) => {
+                let removing = client.custom(
+                    CustomCommand::new_static("ZREM", ClusterHash::FirstKey, false),
+                    vec![key, identifier],
+                );
+                let _: i64 = answered_within(*within, removing).await?;
             }
             Self::InProcess(store) => store.remove_holder(key, identifier),
         }
@@ -975,17 +995,34 @@ fn permit_arguments(limit: u32, identifier: &str, lock_timeout: u64, now: u64) -
 /// `createEval` does: `EVALSHA` first, and `EVAL` when Valkey has not the script yet
 /// (`NOSCRIPT`).
 async fn run_script(
-    client: &Client,
+    (client, limit): (&Client, Duration),
     sha1: &str,
     script: &str,
     key: &str,
     args: Vec<String>,
-) -> Result<i64, fred::error::Error> {
-    match client.evalsha(sha1, vec![key], args.clone()).await {
-        Err(error) if error.to_string().contains("NOSCRIPT") => {
-            client.eval(script, vec![key], args).await
+) -> Result<i64, SemaphoreError> {
+    let running = async {
+        match client.evalsha(sha1, vec![key], args.clone()).await {
+            Err(error) if error.to_string().contains("NOSCRIPT") => {
+                client.eval(script, vec![key], args).await
+            }
+            result => result,
         }
-        result => result,
+    };
+    answered_within(limit, running).await
+}
+
+/// What Valkey answers to `asked`, when it does within `limit`.
+async fn answered_within<T>(
+    limit: Duration,
+    asked: impl Future<Output = Result<T, fred::error::Error>>,
+) -> Result<T, SemaphoreError> {
+    match tokio::time::timeout(limit, asked).await {
+        Ok(answer) => Ok(answer?),
+        Err(_) => Err(SemaphoreError::Valkey(format!(
+            "Valkey did not answer within {} s",
+            limit.as_secs_f64()
+        ))),
     }
 }
 
@@ -1216,7 +1253,7 @@ mod tests {
         let key = format!("ou-cache-test:{}:noscript", Uuid::new_v4());
         // No script has this SHA1: Valkey answers NOSCRIPT, and the script goes with EVAL.
         let answer = run_script(
-            valkey.client(),
+            (valkey.client(), ANSWERS_WITHIN),
             "0000000000000000000000000000000000000000",
             "return 7",
             &key,

@@ -8,6 +8,8 @@
 //! each crate's, into the one `PgHookRegistry` it hands every `PgService`.
 
 mod delete_guards;
+mod monitor_probe_ties;
+mod notification_rule_emails;
 mod project_hooks;
 mod site_type_hierarchy;
 mod snmp_oid_validation;
@@ -16,6 +18,8 @@ mod team_member_hooks;
 mod views_timelines;
 
 pub use delete_guards::*;
+pub use monitor_probe_ties::*;
+pub use notification_rule_emails::*;
 pub use project_hooks::*;
 pub use team_and_user_hooks::*;
 pub use team_member_hooks::*;
@@ -31,6 +35,7 @@ pub(super) use crate::monitors_probes::{
     KEPT_STATUS_HISTORY_DAYS, MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE,
     MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
 };
+pub(super) use crate::project_defaults::{end_on_call_time_logs_for_team, leave_project};
 pub(super) use crate::saas_analytics::{
     register_product_analytics_hooks, AttributionRow, SaasAnalytics, SubscriptionStartedInput,
 };
@@ -50,6 +55,7 @@ pub(super) use ou_billing::{
 };
 pub(super) use ou_cache::{CacheBackend, LocalCacheBackend};
 pub(super) use ou_config::EnvSource;
+pub(super) use ou_db_pg::enterprise_features::EnterpriseFeatures;
 pub(super) use ou_db_pg::grant_ceiling::{self, PermissionHolder};
 pub(super) use ou_db_pg::metadata::find_table;
 pub(super) use ou_db_pg::relation_id;
@@ -59,6 +65,7 @@ pub(super) use ou_db_pg::{
     ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PermissionRefreshRelay, PermissionRefresher,
     PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
 };
+pub(super) use ou_model_hooks::ScheduleRosterRefresherRelay;
 pub(super) use ou_notifications::email_log::EmailAbout;
 pub(super) use ou_notifications::email_senders::{
     send_team_member_invitation, TeamInvitationEmail,
@@ -80,8 +87,8 @@ pub(super) use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::PgPool;
 pub(super) use std::collections::hash_map::Entry;
-pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
-pub(super) use std::sync::Arc;
+pub(super) use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+pub(super) use std::sync::{Arc, OnceLock};
 pub(super) use tracing::warn;
 pub(super) use uuid::Uuid;
 
@@ -268,6 +275,65 @@ pub fn register_model_hooks_with_billing(
     )
 }
 
+/// Follows up the public notes waiting for approval once who belongs to a project's teams changes
+/// (`PublicNoteApproverChanges.afterTeamMembersChanged`): a step that names a team asks its
+/// members as they are now. The notes are ou-domain-incidents' to follow up, a crate above this
+/// one, so the app hands the hooks here what does ([`PublicNoteApproverReconcilerRelay`]).
+#[async_trait]
+pub trait PublicNoteApproverReconciler: Send + Sync {
+    /// Accepted memberships of teams in `project_ids` were made, changed or removed. The follow-up
+    /// runs in the background: the write that changed them neither waits for it nor fails with it.
+    async fn after_team_members_changed(&self, project_ids: &[Uuid]);
+}
+
+/// Where the app puts its [`PublicNoteApproverReconciler`]: the hooks that use it are registered
+/// before it is built. Every clone shares the one fill, and until then nothing is followed up.
+#[derive(Clone, Default)]
+pub struct PublicNoteApproverReconcilerRelay(Arc<OnceLock<Arc<dyn PublicNoteApproverReconciler>>>);
+
+impl std::fmt::Debug for PublicNoteApproverReconcilerRelay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PublicNoteApproverReconcilerRelay")
+            .field("filled", &self.0.get().is_some())
+            .finish()
+    }
+}
+
+impl PublicNoteApproverReconcilerRelay {
+    /// Puts `reconciler` here; `false` when one was put here before, which stays.
+    pub fn fill(&self, reconciler: Arc<dyn PublicNoteApproverReconciler>) -> bool {
+        self.0.set(reconciler).is_ok()
+    }
+
+    async fn after_team_members_changed(&self, project_ids: &[Uuid]) {
+        if let (false, Some(reconciler)) = (project_ids.is_empty(), self.0.get()) {
+            reconciler.after_team_members_changed(project_ids).await;
+        }
+    }
+}
+
+/// What the hooks of this crate work with beside the service each write runs through
+/// ([`register_model_hooks_with_deps`]). A server without some part (a test's) leaves it at its
+/// default.
+#[derive(Debug, Clone, Default)]
+pub struct CoreHookDeps {
+    /// Builds people's permissions again once a team, or who belongs to it, changes.
+    pub permissions: PermissionRefreshRelay,
+    /// Tells every server of a project whose sign-in rules or block changed.
+    pub access_changes: AccessChangeRelay,
+    pub billing: ProjectBillingConfig,
+    /// How many invitations a project, and this server, may email.
+    pub message_limits: Option<Arc<MessageLimits>>,
+    /// Which Enterprise features work now: SCIM Push Groups holds the members of a project's teams
+    /// only while SCIM works. A server that does not say holds them wherever it is set up.
+    pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+    /// Works out who is on call in the schedules somebody who left a project was in, and tells
+    /// them: the one [`ou_model_hooks::ModelHookDeps`] holds.
+    pub schedule_roster_refresher: ScheduleRosterRefresherRelay,
+    /// Follows up the public notes waiting for approval once who belongs to a team changes.
+    pub public_note_approver_reconciler: PublicNoteApproverReconcilerRelay,
+}
+
 /// Same as [`register_model_hooks_with_billing`], also wiring `message_limits`
 /// so `TeamMember` creates enforce Node's per-project and global invitation
 /// rate limits (`PublicMessageRateLimit.assertTeamMaySend`).
@@ -278,17 +344,34 @@ pub fn register_model_hooks_with_billing_and_limits(
     billing: ProjectBillingConfig,
     message_limits: Option<Arc<MessageLimits>>,
 ) -> Result<(), HookRegistryError> {
-    let analytics_pool = billing.pool.clone();
-    let saas_analytics = Arc::clone(&billing.saas_analytics);
-    let operator_slack = billing.operator_slack.clone();
-    let cache = billing.cache.clone();
+    register_model_hooks_with_deps(
+        registry,
+        CoreHookDeps {
+            permissions,
+            access_changes,
+            billing,
+            message_limits,
+            ..CoreHookDeps::default()
+        },
+    )
+}
+
+/// Registers every `ou-domain-core` model hook with full [`CoreHookDeps`].
+pub fn register_model_hooks_with_deps(
+    registry: &mut PgHookRegistry,
+    deps: CoreHookDeps,
+) -> Result<(), HookRegistryError> {
+    let analytics_pool = deps.billing.pool.clone();
+    let saas_analytics = Arc::clone(&deps.billing.saas_analytics);
+    let operator_slack = deps.billing.operator_slack.clone();
+    let cache = deps.billing.cache.clone();
     registry.register("File", Arc::new(FileHooks::from_process_env()))?;
     registry.register(
         "Project",
         Arc::new(
-            ProjectHooks::with_billing_config(billing)
-                .with_permissions(permissions.clone())
-                .with_access_changes(access_changes),
+            ProjectHooks::with_billing_config(deps.billing)
+                .with_permissions(deps.permissions.clone())
+                .with_access_changes(deps.access_changes),
         ),
     )?;
     registry.register("TableView", Arc::new(TableViewHooks))?;
@@ -301,14 +384,26 @@ pub fn register_model_hooks_with_billing_and_limits(
         "User",
         Arc::new(AccountEmailHooks::default().with_operator_slack(operator_slack)),
     )?;
-    let mut team_member_hooks = TeamMemberHooks::default().with_permissions(permissions.clone());
-    if let Some(limits) = message_limits {
+    registry.register_additional(
+        "UserNotificationRule",
+        Arc::new(UserNotificationRuleAdminEmailHooks::default()),
+    )?;
+    registry.register_additional("MonitorProbe", Arc::new(MonitorProbeTieFollowUpHooks))?;
+    registry.register_additional("Monitor", Arc::new(NewMonitorTieHooks))?;
+    let mut team_member_hooks = TeamMemberHooks::default()
+        .with_permissions(deps.permissions.clone())
+        .with_schedule_roster_refresher(deps.schedule_roster_refresher)
+        .with_public_note_approver_reconciler(deps.public_note_approver_reconciler);
+    if let Some(limits) = deps.message_limits {
         team_member_hooks = team_member_hooks.with_message_limits(limits);
+    }
+    if let Some(features) = deps.enterprise_features {
+        team_member_hooks = team_member_hooks.with_enterprise_features(features);
     }
     registry.register("TeamMember", Arc::new(team_member_hooks))?;
     registry.register(
         "TeamPermission",
-        Arc::new(TeamPermissionHooks::new(permissions)),
+        Arc::new(TeamPermissionHooks::new(deps.permissions)),
     )?;
     // A cloud budget checked and tidied as it is written, and checked again right after.
     registry.register_additional(

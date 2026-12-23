@@ -379,21 +379,26 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         "Profile not found"
     );
 
-    // 8. RUM Session Replay (9 routes)
+    // 8. RUM Session Replay (8 routes answered without PostgreSQL)
+    let replay_window = json!({
+        "rumApplicationId": "00000000-0000-0000-0000-000000000099",
+        "startTime": "2026-05-01T10:00:00Z",
+        "endTime": "2026-05-01T11:00:00Z",
+    });
     for (path, payload) in [
-        ("/telemetry/rum/session-replay/list", window.clone()),
+        ("/telemetry/rum/session-replay/list", replay_window.clone()),
         (
             "/telemetry/rum/session-replay/summaries",
-            json!({"sessionIds": ["sess-1"]}),
+            json!({"rumApplicationId": "00000000-0000-0000-0000-000000000099", "sessionIds": ["sess-1"]}),
         ),
         (
             "/telemetry/rum/session-replay/resolve",
             json!({"sessionId": "sess-1"}),
         ),
-        ("/telemetry/rum/session-replay/users", window.clone()),
+        ("/telemetry/rum/session-replay/users", replay_window.clone()),
         (
             "/telemetry/rum/session-replay/user-flow",
-            json!({"userId": "user-1", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            replay_window.clone(),
         ),
         (
             "/telemetry/rum/session-replay/manifest",
@@ -404,12 +409,8 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
             json!({"sessionId": "sess-1", "tabId": "t1", "chunkIndexes": [0]}),
         ),
         (
-            "/telemetry/rum/session-replay/heartbeat",
-            json!({"viewId": "00000000-0000-0000-0000-000000000001", "secondsWatched": 37}),
-        ),
-        (
             "/telemetry/rum/session-replay/ingest-status",
-            window.clone(),
+            replay_window.clone(),
         ),
     ] {
         let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
@@ -819,7 +820,17 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         (
             "/telemetry/rum/session-replay/resolve",
             json!({}),
-            "sessionId is required",
+            "sessionIds must be a non-empty array",
+        ),
+        (
+            "/telemetry/rum/session-replay/summaries",
+            json!({"sessionIds": ["sess-1"]}),
+            "rumApplicationId is required",
+        ),
+        (
+            "/telemetry/rum/session-replay/summaries",
+            json!({"rumApplicationId": pa_app_id, "sessionIds": []}),
+            "sessionIds must be a non-empty array",
         ),
         (
             "/telemetry/rum/product-analytics/person",
@@ -850,15 +861,6 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         )
         .await?,
         (StatusCode::OK, json!({"sampleCount": 0, "traceIds": []}))
-    );
-    assert_eq!(
-        read(
-            &router,
-            "/telemetry/rum/session-replay/summaries",
-            json!({})
-        )
-        .await?,
-        (StatusCode::OK, json!({"summaries": []}))
     );
     assert_eq!(
         read(
@@ -1395,9 +1397,6 @@ async fn session_replay_full_endpoints_parity_for_issue_14441(
                 })]),
             );
         }
-        if req.contains("SELECT rumApplicationId FROM") {
-            return (200, ndjson(&[json!({"rumApplicationId": app_id})]));
-        }
         if req.contains("AS totalSessions") {
             return (200, ndjson(&[json!({"totalSessions": 1})]));
         }
@@ -1454,7 +1453,7 @@ async fn session_replay_full_endpoints_parity_for_issue_14441(
         let mut hdr_row = serde_json::Map::new();
         for (k, v) in [
             ("sessionId", json!("sess-1")),
-            ("rumApplicationId", json!(app_id)),
+            ("sessionApp", json!(app_id)),
             ("sRumApplicationId", json!(app_id)),
             ("sStartTime", json!("2026-05-01 10:00:00")),
             ("sEndTime", json!("2026-05-01 10:00:15")),
@@ -1514,6 +1513,7 @@ async fn session_replay_full_endpoints_parity_for_issue_14441(
         "/telemetry/rum/session-replay/list",
         &hdrs,
         Some(json!({
+            "rumApplicationId": app_id,
             "startTime": "2026-05-01T09:00:00Z",
             "endTime": "2026-05-01T11:00:00Z",
             "filters": {"hasError": true, "urlPrefix": "/checkout"},
@@ -1606,7 +1606,7 @@ async fn session_replay_full_endpoints_parity_for_issue_14441(
     assert_eq!(decoded[1].0, 1);
     assert_eq!(decoded[1].1, payload_chunk_1);
 
-    // 4. /heartbeat floors `secondsWatched` to 15-second cadence
+    // 4. /heartbeat writes to a view of the caller's own, which only PostgreSQL holds
     let (st_hb, body_hb) = send_json(
         &router,
         Method::POST,
@@ -1618,10 +1618,12 @@ async fn session_replay_full_endpoints_parity_for_issue_14441(
         })),
     )
     .await?;
-    assert_eq!(st_hb, StatusCode::OK, "heartbeat failed: {body_hb}");
     assert_eq!(
-        serde_json::from_str::<Value>(&body_hb)?["secondsWatched"],
-        30
+        (st_hb, serde_json::from_str::<Value>(&body_hb)?),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"message": "You do not have access to this session replay view."})
+        )
     );
 
     // 5. /user-flow produces cross-tab consecutive-deduped UserFlowJourneysResponseDto
@@ -1692,6 +1694,7 @@ async fn session_replay_full_endpoints_parity_for_issue_14441(
         "/telemetry/rum/session-replay/users",
         &hdrs,
         Some(json!({
+            "rumApplicationId": app_id,
             "startTime": "2026-05-01T09:00:00Z",
             "endTime": "2026-05-01T11:00:00Z"
         })),
@@ -2604,24 +2607,26 @@ async fn a_recording_is_played_only_by_those_who_may_view_recordings(
             ("x-ou-permissions", permissions),
         ]
     };
+    let words = "You do not have the required permission to perform this action.";
     let reads = [
         (
             "/telemetry/rum/session-replay/manifest",
             json!({"sessionId": "sess-1"}),
-            "You do not have permission to view session replay recordings.",
         ),
         (
             "/telemetry/rum/session-replay/chunks",
             json!({"sessionId": "sess-1", "tabId": "t1", "chunkIndexes": [0]}),
-            "You do not have permission to view session replay recordings.",
+        ),
+        (
+            "/telemetry/rum/session-replay/views",
+            json!({"sessionId": "sess-1"}),
         ),
         (
             "/telemetry/rum/session-replay/heartbeat",
             json!({"viewId": "00000000-0000-0000-0000-000000000001", "secondsWatched": 37}),
-            "You do not have permission to update session replay playback audit logs.",
         ),
     ];
-    for (path, body, words) in &reads {
+    for (path, body) in &reads {
         let (status, answer) = send_json(
             &router,
             Method::POST,
@@ -2644,7 +2649,7 @@ async fn a_recording_is_played_only_by_those_who_may_view_recordings(
         0,
         "nothing is read for a refused caller"
     );
-    for (path, body, words) in &reads {
+    for (path, body) in &reads {
         let (status, answer) = send_json(
             &router,
             Method::POST,
@@ -2653,10 +2658,7 @@ async fn a_recording_is_played_only_by_those_who_may_view_recordings(
             Some(body.clone()),
         )
         .await?;
-        assert!(
-            status != StatusCode::UNPROCESSABLE_ENTITY && !answer.contains(words),
-            "{path}: {status} {answer}"
-        );
+        assert!(!answer.contains(words), "{path}: {status} {answer}");
     }
     Ok(())
 }
@@ -2961,7 +2963,7 @@ async fn logs_traces_metrics_profiles_replay_and_product_analytics_cover_all_bra
         "countryCodes": ["US"],
         "identifiedUserRef": "alice@example.com",
         "identifiedUserKey": "uk-1",
-        "visitorId": "vis-1",
+        "visitorId": "0123456789abcdef0123456789abcdef",
         "route": "/checkout",
         "customSignalName": "slow_api",
         "minDurationMs": 1000,
@@ -3038,9 +3040,9 @@ async fn logs_traces_metrics_profiles_replay_and_product_analytics_cover_all_bra
 
     // User flow across Session, Visitor, User scopes
     for scope_body in [
-        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "sessionId": "sess-1" }),
-        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "visitorId": "vis-1" }),
-        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "identifiedUserKey": "uk-1" }),
+        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "filters": { "sessionId": "sess-1" } }),
+        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "filters": { "visitorId": "0123456789abcdef0123456789abcdef" } }),
+        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "filters": { "identifiedUserKey": "ab".repeat(32) } }),
     ] {
         let (st, body) = send_json(
             &router,
@@ -3177,7 +3179,7 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
     let huge_clone = huge_chunk.clone();
     mock.set_responder(move |req| {
         if req.contains("FROM") && req.contains("RumSessionV1") {
-            (200, ndjson(&[json!({ "rumApplicationId": app_id })]))
+            (200, ndjson(&[json!({ "sessionApp": app_id })]))
         } else {
             (
                 200,
@@ -3208,8 +3210,8 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         (
             200,
             ndjson(&[
-                json!({ "rumApplicationId": "22222222-2222-2222-2222-222222222222" }),
-                json!({ "rumApplicationId": "33333333-3333-3333-3333-333333333333" }),
+                json!({ "sessionApp": "22222222-2222-2222-2222-222222222222" }),
+                json!({ "sessionApp": "33333333-3333-3333-3333-333333333333" }),
             ]),
         )
     });
@@ -3531,14 +3533,13 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
             ]),
         )
     });
-    let app_id_2 = "33333333-3333-3333-3333-333333333333";
     let (st_u_ok, b_u_ok) = send_json(
         &router,
         Method::POST,
         "/telemetry/rum/session-replay/users",
         &hdrs,
         Some(json!({
-            "rumApplicationIds": [app_id, app_id_2],
+            "rumApplicationId": app_id,
             "startTime": start,
             "endTime": end,
             "limit": 1,
@@ -3548,10 +3549,12 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
     .await?;
     assert_eq!(st_u_ok, StatusCode::OK, "replay users: {b_u_ok}");
     for bad_users in [
-        json!({ "startTime": end, "endTime": start }),
-        json!({ "startTime": start, "endTime": end, "cursor": "bad" }),
-        json!({ "startTime": start, "endTime": end, "cursor": { "groupKey": "x" } }),
-        json!({ "startTime": start, "endTime": end, "cursor": { "lastSeenUnixMs": 100 } }),
+        json!({ "startTime": start, "endTime": end }),
+        json!({ "rumApplicationIds": [app_id], "startTime": start, "endTime": end }),
+        json!({ "rumApplicationId": app_id, "startTime": end, "endTime": start }),
+        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "cursor": "bad" }),
+        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "cursor": { "groupKey": "x" } }),
+        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "cursor": { "lastSeenUnixMs": 100 } }),
     ] {
         let (st, _) = send_json(
             &router,
@@ -3564,51 +3567,28 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         assert_eq!(st, StatusCode::BAD_REQUEST);
     }
 
-    // Session replay summaries & resolve (empty, valid, >200 batch 400, too-long id 400)
+    // Session replay summaries & resolve: from 1 to 200 ids, each of at most 128 characters
     let too_many_sids: Vec<String> = (0..205).map(|i| format!("s-{i}")).collect();
-    for (path, too_long_status) in [
-        (
-            "/telemetry/rum/session-replay/summaries",
-            StatusCode::BAD_REQUEST,
-        ),
-        ("/telemetry/rum/session-replay/resolve", StatusCode::OK),
+    for path in [
+        "/telemetry/rum/session-replay/summaries",
+        "/telemetry/rum/session-replay/resolve",
     ] {
-        let (st_e, _) = send_json(
-            &router,
-            Method::POST,
-            path,
-            &hdrs,
-            Some(json!({ "sessionIds": [] })),
-        )
-        .await?;
-        assert_eq!(st_e, StatusCode::OK);
-        let (st_v, _) = send_json(
-            &router,
-            Method::POST,
-            path,
-            &hdrs,
-            Some(json!({ "rumApplicationIds": [app_id, app_id_2], "sessionIds": ["s1", "s2"] })),
-        )
-        .await?;
-        assert_eq!(st_v, StatusCode::OK);
-        let (st_tm, _) = send_json(
-            &router,
-            Method::POST,
-            path,
-            &hdrs,
-            Some(json!({ "sessionIds": too_many_sids })),
-        )
-        .await?;
-        assert_eq!(st_tm, StatusCode::BAD_REQUEST);
-        let (st_tl, _) = send_json(
-            &router,
-            Method::POST,
-            path,
-            &hdrs,
-            Some(json!({ "sessionIds": ["x".repeat(150)] })),
-        )
-        .await?;
-        assert_eq!(st_tl, too_long_status);
+        for (session_ids, expected) in [
+            (json!([]), StatusCode::BAD_REQUEST),
+            (json!(["s1", "s2"]), StatusCode::OK),
+            (json!(too_many_sids), StatusCode::BAD_REQUEST),
+            (json!(["x".repeat(150)]), StatusCode::BAD_REQUEST),
+        ] {
+            let (st, body) = send_json(
+                &router,
+                Method::POST,
+                path,
+                &hdrs,
+                Some(json!({ "rumApplicationId": app_id, "sessionIds": session_ids })),
+            )
+            .await?;
+            assert_eq!(st, expected, "{path}: {body}");
+        }
     }
 
     // 7. LLM metric-usage & usage (with dimension + populated rows)
@@ -3768,7 +3748,7 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         ),
         (
             "/telemetry/rum/session-replay/user-flow",
-            json!({ "rumApplicationIds": [app_id, app_id_2], "startTime": end, "endTime": start }),
+            json!({ "rumApplicationId": app_id, "startTime": end, "endTime": start }),
             StatusCode::BAD_REQUEST,
         ),
         (
@@ -3831,7 +3811,7 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         assert_eq!(st, expected, "{path}: {body}");
     }
 
-    // Multi-app user-flow + ingest-status with recorderCapabilities
+    // User flow + ingest-status with recorderCapabilities
     mock.set_responder(|_| {
         (
             200,
@@ -3849,9 +3829,7 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         Method::POST,
         "/telemetry/rum/session-replay/user-flow",
         &hdrs,
-        Some(
-            json!({ "rumApplicationIds": [app_id, app_id_2], "startTime": start, "endTime": end }),
-        ),
+        Some(json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end })),
     )
     .await?;
     assert_eq!(st_ufm, StatusCode::OK);
@@ -5321,10 +5299,10 @@ async fn r3_t6_08_lowercase_log_error_patterns_same_bucket_correlation_and_parti
                 504,
                 "Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_EXCEEDED)".to_string(),
             )
-        } else if req.contains("GROUP BY time") {
+        } else if req.contains("GROUP BY bucket") {
             (
                 200,
-                ndjson(&[json!({ "time": "2026-05-01 10:15:00", "count": 2 })]),
+                ndjson(&[json!({ "bucket": "2026-05-01 10:15:00", "count": 2 })]),
             )
         } else {
             (200, String::new())

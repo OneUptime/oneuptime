@@ -37,5 +37,6 @@ rustls = { workspace = true, features = ["ring"] }
 # The Lua scripts' SHA1s are checked against their text.
 sha1.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 webpki-roots.workspace = true

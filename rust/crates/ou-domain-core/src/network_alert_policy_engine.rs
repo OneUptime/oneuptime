@@ -44,6 +44,8 @@ pub const MAX_POLICIES_PER_RUN: i64 = 500;
 
 /// Failures a run keeps (`MAX_RECORDED_FAILURES_PER_RUN`).
 const MAX_RECORDED_FAILURES_PER_RUN: usize = 20;
+/// How many of a deleted policy's monitors are deleted at a time (`POLICY_SYNC_PAGE_SIZE`).
+const POLICY_MONITOR_DELETE_PAGE_SIZE: u32 = 500;
 
 /// What a project whose subscription is unpaid is told (`stopIfPlanRefusesAnotherMonitor`).
 pub const UNPAID_SUBSCRIPTION_MESSAGE: &str = "This project's subscription is unpaid, so no monitors can be provisioned. Update the payment method and settle the outstanding invoices, and the next sync will provision them.";
@@ -1059,29 +1061,69 @@ impl<'a> PolicyEngine<'a> {
         ctx
     }
 
-    /// Deletes every monitor `policy_id` owns, through the monitors' own pipeline
-    /// (`deleteMonitorsOwnedByPolicy`): the policy itself was deleted.
-    pub async fn delete_monitors_of_policy(&self, policy_id: Uuid) -> u64 {
-        let monitors: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            r#"SELECT "_id", "projectId" FROM "Monitor"
-               WHERE "networkAlertPolicyId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(policy_id)
-        .fetch_all(self.pool)
-        .await
-        .unwrap_or_default();
-        let mut deleted = 0;
-        for (monitor_id, project_id) in monitors {
-            let mut ctx = PolicyRunContext::with_budget(project_id, usize::MAX);
-            if matches!(
-                self.delete_monitor(&mut ctx, monitor_id, policy_id, "its policy was deleted")
-                    .await,
-                Ok(true)
-            ) {
-                deleted += 1;
+    /// Deletes every monitor `policy_id` owns in `project_id`, a page at a time and through the
+    /// monitors' own delete (`deleteMonitorsOwnedByPolicy`), and answers how many went.
+    ///
+    /// Asked before the policy's own row is deleted. Deleting the row clears the reference each
+    /// monitor holds to it, and from then on nothing says whose the monitors were: they would go
+    /// on running, and being billed, with no policy to explain them. So a monitor that cannot be
+    /// deleted is the caller's failure too, and the policy stays with the monitors it has left.
+    ///
+    /// As OneUptime itself: nobody chose these monitors one by one, so nobody needs permission on
+    /// each of them to delete the policy that made them.
+    pub async fn delete_monitors_of_policy(
+        &self,
+        project_id: Uuid,
+        policy_id: Uuid,
+    ) -> Result<u64, DbError> {
+        let table =
+            find_table("Monitor").ok_or_else(|| DbError::NotFound("Monitor".to_string()))?;
+        let mut deleted: u64 = 0;
+        let mut previous_first: Option<Uuid> = None;
+        loop {
+            // Always the first page of what is left: each delete is to shrink the set.
+            let ids: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id" FROM "Monitor"
+                   WHERE "projectId" = $1 AND "networkAlertPolicyId" = $2
+                     AND "deletedAt" IS NULL
+                   ORDER BY "_id" ASC LIMIT $3"#,
+            )
+            .bind(project_id)
+            .bind(policy_id)
+            .bind(i64::from(POLICY_MONITOR_DELETE_PAGE_SIZE))
+            .fetch_all(self.pool)
+            .await
+            .map_err(db)?;
+            let Some(first) = ids.first().copied() else {
+                return Ok(deleted);
+            };
+            if previous_first == Some(first) {
+                tracing::error!(
+                    "NetworkAlertPolicy engine: could not delete the monitors of policy {policy_id}; the set stopped shrinking at {} row(s).",
+                    ids.len()
+                );
+                return Ok(deleted);
             }
+            previous_first = Some(first);
+            // By their ids and still by their policy: a monitor that changed hands since the read
+            // is left to whoever owns it now.
+            let mut query = Map::new();
+            query.insert(
+                "_id".to_string(),
+                json!({
+                    "_type": "Includes",
+                    "value": ids.iter().map(Uuid::to_string).collect::<Vec<String>>(),
+                }),
+            );
+            query.insert("projectId".to_string(), json!(project_id.to_string()));
+            query.insert(
+                "networkAlertPolicyId".to_string(),
+                json!(policy_id.to_string()),
+            );
+            let mut delete = DeleteBy::new(query, InteractionProps::root());
+            delete.limit = POLICY_MONITOR_DELETE_PAGE_SIZE;
+            deleted = deleted.saturating_add(self.service.delete_by(table, delete).await?);
         }
-        deleted
     }
 }
 
@@ -1416,7 +1458,7 @@ mod coverage_push_tests {
         // sync_devices & delete_monitors_of_policy & policies_to_sync (now synced -> stalest branch)
         let _ = engine.sync_devices(pid, &[d_adopt]).await;
         assert!(!policies_to_sync(&pool).await?.is_empty());
-        assert!(engine.delete_monitors_of_policy(pol_id).await >= 2);
+        assert!(engine.delete_monitors_of_policy(pid, pol_id).await? >= 2);
 
         // Invalid planId & missing planId errors
         sqlx::query(r#"UPDATE "Project" SET "paymentProviderPlanId" = 'bogus' WHERE "_id" = $1"#)

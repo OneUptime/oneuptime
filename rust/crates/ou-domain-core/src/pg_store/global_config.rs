@@ -674,6 +674,7 @@ impl GlobalConfigStore for PgCoreStore {
                "serverSendingHealth", "serverSetupChoices",
                "serverAlertDestinations", "serverProducts",
                "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId", "telegramBotToken",
+               "telegramBotUsername",
                "slackAppHealth", "microsoftTeamsAppHealth", "backupScriptLastRun"
                FROM "GlobalConfig" WHERE "_id" = $1"#,
         )
@@ -779,6 +780,7 @@ impl GlobalConfigStore for PgCoreStore {
             config.whatsapp_set_up =
                 has_text("metaWhatsAppAccessToken")? && has_text("metaWhatsAppPhoneNumberId")?;
             config.telegram_set_up = has_text("telegramBotToken")?;
+            config.telegram_bot_username = row.try_get("telegramBotUsername")?;
 
             let setup_choices_raw: Option<Value> = row.try_get("serverSetupChoices")?;
             let (choices_map, hidden) = parse_setup_choices_json(setup_choices_raw.as_ref());

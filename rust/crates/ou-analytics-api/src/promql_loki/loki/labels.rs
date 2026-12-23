@@ -35,29 +35,24 @@ pub fn label_name_of_attribute(key: &str) -> String {
     to_logql_label_name(stripped)
 }
 
-/// Detects Loki 3's normalized `detected_level` from OTel `severityNumber` (1..=24)
-/// and/or `severityText` (`LogQLLabels.detectLogQLLevel`).
+/// A log's level as Loki 3 detects it (`LogQLLabels.detectLogQLLevel`): from OpenTelemetry's
+/// severity number (1 to 24), else from the word its severity is written in. A log whose severity
+/// says neither, or that has none, is `unknown`.
 pub fn detect_logql_level(
     severity_number: Option<i64>,
     severity_text: Option<&str>,
-) -> Option<&'static str> {
-    if let Some(num) = severity_number {
-        match num {
-            1..=4 => return Some("trace"),
-            5..=8 => return Some("debug"),
-            9..=12 => return Some("info"),
-            13..=16 => return Some("warn"),
-            17..=20 => return Some("error"),
-            21..=24 => return Some("fatal"),
-            _ => {}
-        }
+) -> &'static str {
+    match severity_number {
+        Some(1..=4) => return "trace",
+        Some(5..=8) => return "debug",
+        Some(9..=12) => return "info",
+        Some(13..=16) => return "warn",
+        Some(17..=20) => return "error",
+        Some(21..=24) => return "fatal",
+        _ => {}
     }
-    let trimmed = severity_text.map(str::trim).unwrap_or("");
-    if trimmed.is_empty() {
-        return None;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let level = match lower.as_str() {
+    let word = severity_text.unwrap_or("").trim().to_ascii_lowercase();
+    match word.as_str() {
         "trace" => "trace",
         "debug" | "dbg" => "debug",
         "info" | "information" | "informational" | "notice" => "info",
@@ -66,15 +61,14 @@ pub fn detect_logql_level(
         "fatal" | "panic" => "fatal",
         "critical" | "crit" | "alert" | "emergency" | "emerg" => "critical",
         _ => "unknown",
-    };
-    Some(level)
+    }
 }
 
 /// Builds sanitized Loki 3 stream labels from ClickHouse `attributes`, `severityNumber`,
 /// and `severityText` (`LogQLLabels.logQLLabelsOf`):
 /// - `resource.*` attributes are applied first (with `resource.` stripped and sanitized);
 /// - log-own attributes are applied second so they take precedence over resource attributes;
-/// - `detected_level` is populated from `attributes['detected_level']` or normalized severity.
+/// - `detected_level` is the log's level, unless it was sent with a label of that name.
 pub(in crate::promql_loki) fn logql_labels_of(
     attrs: Option<&Map<String, Value>>,
     severity_number: Option<i64>,
@@ -101,11 +95,9 @@ pub(in crate::promql_loki) fn logql_labels_of(
             }
         }
     }
-    if !labels.contains_key(LOGQL_DETECTED_LEVEL_LABEL) {
-        if let Some(level) = detect_logql_level(severity_number, severity_text) {
-            labels.insert(LOGQL_DETECTED_LEVEL_LABEL.to_string(), level.to_string());
-        }
-    }
+    labels
+        .entry(LOGQL_DETECTED_LEVEL_LABEL.to_string())
+        .or_insert_with(|| detect_logql_level(severity_number, severity_text).to_string());
     labels
 }
 
@@ -127,8 +119,8 @@ pub(in crate::promql_loki) fn label_of_key_sql(key_expr: &str) -> String {
     format!("if(match({sanitized}, '^[0-9]'), concat('_', {sanitized}), {sanitized})")
 }
 
-/// ClickHouse SQL expression computing Loki 3's `detected_level` from `attributes['detected_level']`,
-/// `severityNumber` (1..=24), and `severityText` (`LogQLClickhouseSource.DETECTED_LEVEL_SQL`).
+/// A log's `detected_level` in SQL, as [`logql_labels_of`] works it out
+/// (`LogQLClickhouseSource.DETECTED_LEVEL_SQL`).
 pub(in crate::promql_loki) const DETECTED_LEVEL_SQL: &str = "\
 if(mapContains(attributes, 'detected_level'), attributes['detected_level'], multiIf(\
 coalesce(severityNumber, 0) BETWEEN 1 AND 4, 'trace', \
@@ -144,7 +136,7 @@ trimBoth(lowerUTF8(coalesce(severityText, ''))) IN ('warn', 'warning'), 'warn', 
 trimBoth(lowerUTF8(coalesce(severityText, ''))) IN ('error', 'err'), 'error', \
 trimBoth(lowerUTF8(coalesce(severityText, ''))) IN ('fatal', 'panic'), 'fatal', \
 trimBoth(lowerUTF8(coalesce(severityText, ''))) IN ('critical', 'crit', 'alert', 'emergency', 'emerg'), 'critical', \
-if(trimBoth(coalesce(severityText, '')) != '', 'unknown', '')))";
+'unknown'))";
 
 /// ClickHouse SQL expression yielding a label's effective value (log-own attribute first,
 /// then `resource.*` attribute fallback; or `DETECTED_LEVEL_SQL` for `detected_level`).
@@ -164,39 +156,16 @@ pub(in crate::promql_loki) fn label_value_sql(label: &str) -> String {
     format!("if({own} != '', {own}, {res})")
 }
 
-/// Checks whether a label map satisfies a single `LabelMatcher` (using sanitized label names
-/// and supporting legacy `level`/`severity` aliases when `detected_level` is present).
+/// Whether a log's labels satisfy one matcher. A value is compared as it is written, a level too:
+/// `detected_level="audit"` finds the logs of that level and no log of an `unknown` one. Only
+/// `detected_level` is the log's severity: `level` and `severity` are the attributes of that name,
+/// as in Loki.
 pub(in crate::promql_loki) fn matches_single_label(
     labels: &LabelMap,
     matcher: &LabelMatcher,
 ) -> bool {
     let norm_name = to_logql_label_name(&matcher.name);
-    let is_level_alias = matches!(norm_name.as_str(), "detected_level" | "level" | "severity");
-    let actual = labels
-        .get(&norm_name)
-        .or_else(|| {
-            if is_level_alias {
-                labels.get(LOGQL_DETECTED_LEVEL_LABEL)
-            } else {
-                None
-            }
-        })
-        .map(String::as_str)
-        .unwrap_or("");
-
-    if is_level_alias && matches!(matcher.op, MatchOp::Eq | MatchOp::Neq) {
-        let wanted_norm = detect_logql_level(None, Some(&matcher.value))
-            .unwrap_or(&matcher.value)
-            .to_ascii_lowercase();
-        let actual_lower = actual.to_ascii_lowercase();
-        let eq = actual_lower == wanted_norm || actual_lower == matcher.value.to_ascii_lowercase();
-        return match matcher.op {
-            MatchOp::Eq => eq,
-            MatchOp::Neq => !eq,
-            _ => false,
-        };
-    }
-
+    let actual = labels.get(&norm_name).map(String::as_str).unwrap_or("");
     match matcher.op {
         MatchOp::Eq => actual == matcher.value,
         MatchOp::Neq => actual != matcher.value,
@@ -213,56 +182,16 @@ pub(in crate::promql_loki) fn matches_all_labels(
     matchers.iter().all(|m| matches_single_label(labels, m))
 }
 
-/// Appends one LogQL stream label matcher onto a parameterized ClickHouse `Statement`,
-/// matching OTel dotted/`resource.*` attributes via `labelOfKeySql` and normalized levels
-/// via `DETECTED_LEVEL_SQL`.
+/// Adds what [`matches_single_label`] checks of one matcher to a statement's `WHERE`: the log's
+/// level for `detected_level`, its attributes for every other label.
 pub(in crate::promql_loki) fn append_logql_matcher_sql(
     stmt: &mut Statement,
     matcher: &LabelMatcher,
 ) {
     let norm_name = to_logql_label_name(&matcher.name);
-    let is_level = matches!(norm_name.as_str(), "detected_level" | "level" | "severity");
-    if is_level {
-        let level_expr = if norm_name == LOGQL_DETECTED_LEVEL_LABEL {
-            DETECTED_LEVEL_SQL.to_string()
-        } else {
-            let own_expr = label_value_sql(&norm_name);
-            format!("if({own_expr} != '', lowerUTF8({own_expr}), {DETECTED_LEVEL_SQL})")
-        };
-        match matcher.op {
-            MatchOp::Eq => {
-                let wanted = detect_logql_level(None, Some(&matcher.value))
-                    .unwrap_or(&matcher.value)
-                    .to_ascii_lowercase();
-                stmt.push_sql(" AND ");
-                stmt.push_sql(&level_expr);
-                stmt.push_sql(" = ");
-                stmt.push_text_param(&wanted, ParamOptions::plain());
-            }
-            MatchOp::Neq => {
-                let wanted = detect_logql_level(None, Some(&matcher.value))
-                    .unwrap_or(&matcher.value)
-                    .to_ascii_lowercase();
-                stmt.push_sql(" AND ");
-                stmt.push_sql(&level_expr);
-                stmt.push_sql(" != ");
-                stmt.push_text_param(&wanted, ParamOptions::plain());
-            }
-            MatchOp::RegexEq => {
-                stmt.push_sql(" AND match(");
-                stmt.push_sql(&level_expr);
-                stmt.push_sql(", ");
-                stmt.push_text_param(&anchor_promql_regex(&matcher.value), ParamOptions::plain());
-                stmt.push_sql(")");
-            }
-            MatchOp::RegexNeq => {
-                stmt.push_sql(" AND NOT match(");
-                stmt.push_sql(&level_expr);
-                stmt.push_sql(", ");
-                stmt.push_text_param(&anchor_promql_regex(&matcher.value), ParamOptions::plain());
-                stmt.push_sql(")");
-            }
-        }
+    if norm_name == LOGQL_DETECTED_LEVEL_LABEL {
+        stmt.push_sql(" AND ");
+        append_label_op_sql(stmt, DETECTED_LEVEL_SQL, matcher.op, &matcher.value);
         return;
     }
 

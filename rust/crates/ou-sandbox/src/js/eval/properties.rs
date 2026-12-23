@@ -8,19 +8,12 @@ impl Evaluator {
         cell: &SharedCell<JsObjectData>,
         prop: &str,
     ) -> Option<Arc<JsFunction>> {
-        let guard = cell.lock();
-        if let Some(g) = guard.own_getter(prop) {
-            return Some(g);
-        }
-        match &guard.proto {
-            ObjectProto::Class(class) => class.find_getter(prop),
-            ObjectProto::Custom(proto_cell) => {
-                let proto = proto_cell.clone();
-                drop(guard);
-                self.find_getter_for_object(&proto, prop)
-            }
-            _ => None,
-        }
+        cell.find_in_chain(|object| {
+            object.own_getter(prop).or_else(|| match &object.proto {
+                ObjectProto::Class(class) => class.find_getter(prop),
+                _ => None,
+            })
+        })
     }
 
     pub(super) fn find_setter_for_object(
@@ -28,19 +21,12 @@ impl Evaluator {
         cell: &SharedCell<JsObjectData>,
         prop: &str,
     ) -> Option<Arc<JsFunction>> {
-        let guard = cell.lock();
-        if let Some(s) = guard.own_setter(prop) {
-            return Some(s);
-        }
-        match &guard.proto {
-            ObjectProto::Class(class) => class.find_setter(prop),
-            ObjectProto::Custom(proto_cell) => {
-                let proto = proto_cell.clone();
-                drop(guard);
-                self.find_setter_for_object(&proto, prop)
-            }
-            _ => None,
-        }
+        cell.find_in_chain(|object| {
+            object.own_setter(prop).or_else(|| match &object.proto {
+                ObjectProto::Class(class) => class.find_setter(prop),
+                _ => None,
+            })
+        })
     }
 
     pub(super) fn get_property_async<'a>(
@@ -50,9 +36,8 @@ impl Evaluator {
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
-            if depth > MAX_RECURSION_DEPTH {
-                return Err(stack_exceeded());
-            }
+            self.check_depth(depth)?;
+            let prop = method_of_symbol(obj, prop).unwrap_or(prop);
             match obj {
                 JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(format!(
                     "TypeError: Cannot read properties of {} (reading '{prop}')",
@@ -594,68 +579,44 @@ pub(super) fn hoist_pattern_names(
 }
 
 pub(super) fn read_object_property_sync(cell: &SharedCell<JsObjectData>, prop: &str) -> JsValue {
-    let guard = cell.lock();
-    if let Some(val) = guard.get(prop) {
-        return val.clone();
-    }
-    match &guard.proto {
-        ObjectProto::Object => {
-            if prop == "constructor" {
-                JsValue::Native(NativeHandle::ObjectNs)
-            } else {
-                JsValue::Undefined
-            }
+    cell.find_in_chain(|object| {
+        if let Some(value) = object.get(prop) {
+            return Some(value.clone());
         }
-        ObjectProto::Null => JsValue::Undefined,
-        ObjectProto::Error(err_name) => {
-            if prop == "name" {
-                JsValue::string(*err_name)
-            } else if prop == "constructor" {
-                JsValue::Native(NativeHandle::BuiltinFn(Builtin::Error(err_name)))
-            } else {
-                JsValue::Undefined
+        match (&object.proto, prop) {
+            (ObjectProto::Object, "constructor") => Some(JsValue::Native(NativeHandle::ObjectNs)),
+            (ObjectProto::Error(error), "name") => Some(JsValue::string(*error)),
+            (ObjectProto::Error(error), "constructor") => Some(JsValue::Native(
+                NativeHandle::BuiltinFn(Builtin::Error(error)),
+            )),
+            (ObjectProto::Class(class), "constructor") => Some(JsValue::Class(Arc::clone(class))),
+            (ObjectProto::Class(class), _) => {
+                let method = class.find_method(prop).map(JsValue::Function);
+                method.or_else(|| match prop {
+                    "name" => class.inherited_error_name().map(JsValue::string),
+                    _ => None,
+                })
             }
+            _ => None,
         }
-        ObjectProto::Class(class) => {
-            if prop == "constructor" {
-                return JsValue::Class(Arc::clone(class));
-            }
-            if let Some(m) = class.find_method(prop) {
-                return JsValue::Function(m);
-            }
-            if prop == "name" {
-                if let Some(err_name) = class.inherited_error_name() {
-                    return JsValue::string(err_name);
-                }
-            }
-            JsValue::Undefined
-        }
-        ObjectProto::Custom(proto_cell) => {
-            let next = proto_cell.clone();
-            drop(guard);
-            read_object_property_sync(&next, prop)
-        }
-    }
+    })
+    .unwrap_or(JsValue::Undefined)
 }
 
 pub(super) fn has_property_in_chain(cell: &SharedCell<JsObjectData>, key: &str) -> bool {
-    let guard = cell.lock();
-    if guard.contains_key(key) {
-        return true;
-    }
-    match &guard.proto {
-        ObjectProto::Class(class) => {
-            class.find_method(key).is_some()
-                || class.find_getter(key).is_some()
-                || class.find_setter(key).is_some()
-        }
-        ObjectProto::Custom(proto_cell) => {
-            let next = proto_cell.clone();
-            drop(guard);
-            has_property_in_chain(&next, key)
-        }
-        _ => false,
-    }
+    let found = cell.find_in_chain(|object| {
+        let is_here = object.contains_key(key)
+            || match &object.proto {
+                ObjectProto::Class(class) => {
+                    class.find_method(key).is_some()
+                        || class.find_getter(key).is_some()
+                        || class.find_setter(key).is_some()
+                }
+                _ => false,
+            };
+        is_here.then_some(())
+    });
+    found.is_some()
 }
 
 pub(super) fn delete_property(obj: &JsValue, prop: &str) -> bool {
@@ -757,22 +718,7 @@ pub(super) fn eval_instanceof(left: &JsValue, right: &JsValue) -> Result<bool, S
             _ => false,
         },
         JsValue::Function(ctor) => match (left, &ctor.prototype_obj) {
-            (JsValue::Object(cell), Some(ctor_proto)) => {
-                let mut cursor = cell.clone();
-                for _ in 0..64 {
-                    let next = match &cursor.lock().proto {
-                        ObjectProto::Custom(p) => {
-                            if SharedCell::ptr_eq(p, ctor_proto) {
-                                return Ok(true);
-                            }
-                            p.clone()
-                        }
-                        _ => return Ok(false),
-                    };
-                    cursor = next;
-                }
-                false
-            }
+            (JsValue::Object(cell), Some(ctor_proto)) => cell.inherits_from(ctor_proto),
             _ => false,
         },
         _ => false,
@@ -845,8 +791,12 @@ pub(super) fn has_builtin_method(target: &JsValue, method: &str) -> bool {
                 | "substring"
                 | "substr"
                 | "concat"
+                | "[Symbol.iterator]"
         ),
-        JsValue::Bytes(_) => matches!(method, "toString" | "slice" | "subarray" | "toJSON"),
+        JsValue::Bytes(_) => matches!(
+            method,
+            "toString" | "slice" | "subarray" | "toJSON" | "keys" | "values" | "entries"
+        ),
         JsValue::Array(_) => matches!(
             method,
             "push"
@@ -940,14 +890,20 @@ pub(super) fn cut_to_utf16_units(text: String, limit: usize) -> String {
     text
 }
 
+/// What a run fails with that a script ends by throwing `value`.
 pub(super) fn thrown_message(value: &JsValue) -> String {
-    match value {
-        JsValue::String(text) => text.to_string(),
-        JsValue::Object(cell) => match cell.get("message") {
-            Some(JsValue::String(message)) => message.to_string(),
-            _ => String::new(),
-        },
-        _ => String::new(),
+    /// `isolated-vm`'s words, in which scripts ran before.
+    const NOT_AN_ERROR: &str = "An object was thrown from supplied code within isolated-vm, but that object was not an instance of `Error`.";
+    let message = match value {
+        JsValue::String(text) => return text.to_string(),
+        JsValue::Object(cell) => cell.get("message"),
+        JsValue::Symbol(_) => None,
+        value if value.is_object() => None,
+        _ => return String::new(),
+    };
+    match message {
+        None | Some(JsValue::Undefined) => NOT_AN_ERROR.to_string(),
+        Some(message) => message.to_js_string(),
     }
 }
 
@@ -977,6 +933,11 @@ pub(super) fn is_catchable(error: &SandboxError) -> bool {
         error,
         SandboxError::RuntimeError(_) | SandboxError::HttpError(_)
     )
+}
+
+/// Whether not even a `finally` block runs any more.
+pub(super) fn ends_the_run(error: &SandboxError) -> bool {
+    !is_catchable(error) && *error != SandboxError::GeneratorReturned
 }
 
 pub(super) fn not_destructurable(value: &JsValue, source: Option<&Expr>) -> SandboxError {
@@ -1021,13 +982,19 @@ pub(super) fn typed_text(value: &JsValue) -> String {
     }
 }
 
-pub(super) fn not_iterable(expr: &Expr) -> SandboxError {
+/// The error for a loop over `expr`, or, with `is_async`, a `for await`.
+pub(super) fn not_iterable(expr: &Expr, is_async: bool) -> SandboxError {
+    let iterable = if is_async {
+        "async iterable"
+    } else {
+        "iterable"
+    };
     let message = match expr {
         Expr::Call { callee, .. } => format!(
-            "{} is not a function or its return value is not iterable",
+            "{} is not a function or its return value is not {iterable}",
             source_text(callee)
         ),
-        _ => format!("{} is not iterable", source_text(expr)),
+        _ => format!("{} is not {iterable}", source_text(expr)),
     };
     SandboxError::RuntimeError(format!("TypeError: {message}"))
 }

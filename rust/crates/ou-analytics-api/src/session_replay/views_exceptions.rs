@@ -1,5 +1,10 @@
 //! Session replay views, exception links, targeting, and hashed-address search.
 
+use super::access::{
+    ReplayReader, SESSION_REPLAY_LIST_PERMISSIONS, SESSION_REPLAY_PAYLOAD_PERMISSIONS,
+    SESSION_REPLAY_TARGET_PERMISSIONS,
+};
+use super::body::{read_object_id, read_optional_object_id, read_session_id};
 use super::*;
 
 // ============================================================================
@@ -7,84 +12,35 @@ use super::*;
 // ============================================================================
 
 /// `POST /telemetry/rum/session-replay/views`: lists who watched a session's replay
-/// (`RumSessionReplayViewService.getViewsForSession`), after verifying payload read
-/// access and resolving the session header within the caller's read scope.
+/// (`RumSessionReplayViewService.getViewsForSession`), to a reader who may watch the recordings of
+/// the application that captured it.
 pub(crate) async fn rum_replay_views(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let (caller, project_id, read_scope) = authorize_guarded_caller(
+    let reader = ReplayReader::admit(
+        &state,
         &headers,
-        Some(&raw_body),
-        "RumSessionV1",
-        "Invalid Project ID",
+        &raw_body,
+        SESSION_REPLAY_PAYLOAD_PERMISSIONS,
     )
     .await?;
-
-    if !caller_holds_any_unblocked(&caller, SESSION_REPLAY_PAYLOAD_PERMISSIONS) {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to view session replay playback audit logs.".into(),
-        ));
-    }
-
-    let safe = copy_safe_json_value(&raw_body);
-    let body = safe.as_object().cloned().unwrap_or_default();
-
-    let session_id = body
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("sessionId is required".into()))?
-        .to_string();
-
-    let requested_app_id = read_optional_uuid(&body, "rumApplicationId")?;
+    let body = body_of(&raw_body);
+    let session_id = read_session_id(&body)?;
+    let requested = read_optional_object_id(&body, "rumApplicationId")?;
+    let application = reader
+        .session_application(&state, &session_id, requested.as_deref())
+        .await?;
     let limit = body
         .get("limit")
         .and_then(Value::as_i64)
         .unwrap_or(MAX_VIEWS_LIMIT)
         .clamp(1, MAX_VIEWS_LIMIT);
 
-    // Resolve authorized session header from RumSessionV1 within caller's scope.
-    let requested_ids = requested_app_id.as_ref().map(|id| vec![id.clone()]);
-    let filter = read_scope.to_service_filter(requested_ids.as_deref(), None);
-
-    let mut hdr_stmt = Statement::from_sql("SELECT rumApplicationId, sessionId FROM ");
-    hdr_stmt.push_identifier(state.client.database());
-    hdr_stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    hdr_stmt.push_param(ChParamType::String, project_id.clone());
-    hdr_stmt.push_sql(" AND sessionId = ");
-    hdr_stmt.push_param(ChParamType::String, session_id.clone());
-    hdr_stmt.push_sql(" AND retentionDate >= now()");
-    filter.append_to_statement(&mut hdr_stmt, "primaryEntityId");
-    if let Some(ref app_id) = requested_app_id {
-        hdr_stmt.push_sql(" AND rumApplicationId = ");
-        hdr_stmt.push_param(ChParamType::String, app_id.clone());
-    }
-    hdr_stmt.push_sql(" ORDER BY startTime DESC LIMIT 1");
-
-    let hdr_rows = state
-        .client
-        .query_statement_json_values(&hdr_stmt, &QuerySettings::interactive())
-        .await?;
-    let Some(hdr_row) = hdr_rows.into_iter().next() else {
-        return Err(AnalyticsApiError::NotFound(
-            "Session replay not found.".into(),
-        ));
-    };
-    let resolved_app_id = hdr_row
-        .get("rumApplicationId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(requested_app_id.as_deref())
-        .ok_or_else(|| AnalyticsApiError::NotFound("Session replay not found.".into()))?
-        .to_string();
-
-    let project_uuid = Uuid::parse_str(&project_id)
+    let project_uuid = Uuid::parse_str(reader.project_id())
         .map_err(|_| AnalyticsApiError::BadData("Invalid Project ID".into()))?;
-    let app_uuid = Uuid::parse_str(&resolved_app_id)
+    let app_uuid = Uuid::parse_str(&application.id)
         .map_err(|_| AnalyticsApiError::NotFound("Session replay not found.".into()))?;
 
     let pool = pg_pool_required(&state)?;
@@ -260,68 +216,6 @@ pub(super) async fn resolve_exception_group_fingerprints(
     out
 }
 
-/// Resolves which `RumApplication` IDs the caller can access for session replay listing:
-/// `None` means unrestricted (whole project), `Some(vec![])` means caller reaches none.
-pub(super) async fn resolve_accessible_rum_app_ids(
-    caller: &CallerContext,
-    pg_pool: Option<&PgPool>,
-    project_id: &str,
-) -> (Option<Vec<String>>, Vec<String>) {
-    if caller.is_root || caller.is_master_admin {
-        return (None, Vec::new());
-    }
-    // `caller.readable_resource_ids` is already resolved from `ReadScopes` for `RumSessionV1`
-    // (which is `@OwnedThrough("primaryEntityId", RumApplication)`). Filter to actual
-    // RumApplication rows when a PostgreSQL pool is available and caller is narrowed, or
-    // intersect with caller's `RumSessionV1` scope directly.
-    let blocked: Vec<String> = caller.blocked_resource_ids.clone();
-    let Some(ref readable) = caller.readable_resource_ids else {
-        return (None, blocked);
-    };
-    if readable.is_empty() {
-        return (Some(Vec::new()), blocked);
-    }
-    let Some(pool) = pg_pool else {
-        return (Some(readable.clone()), blocked);
-    };
-    let Ok(project_uuid) = Uuid::parse_str(project_id) else {
-        return (Some(readable.clone()), blocked);
-    };
-    let readable_uuids: Vec<Uuid> = readable
-        .iter()
-        .filter_map(|id| Uuid::parse_str(id).ok())
-        .collect();
-    if readable_uuids.is_empty() {
-        return (Some(Vec::new()), blocked);
-    }
-    match sqlx::query(
-        r#"SELECT _id FROM "RumApplication"
-           WHERE "projectId" = $1
-             AND "deletedAt" IS NULL
-             AND _id = ANY($2)"#,
-    )
-    .bind(project_uuid)
-    .bind(&readable_uuids)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => {
-            let ids: Vec<String> = rows
-                .into_iter()
-                .filter_map(|r| r.try_get::<Uuid, _>("_id").ok().map(|u| u.to_string()))
-                .collect();
-            (Some(ids), blocked)
-        }
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                "RumApplication scope filter failed; falling back to caller readable_resource_ids"
-            );
-            (Some(readable.clone()), blocked)
-        }
-    }
-}
-
 /// `POST /telemetry/rum/session-replay/for-exception`: finds replay sessions linked to
 /// an exception's fingerprint within the RUM applications the caller's labels reach,
 /// deriving the time window from `errorTimeUnixMs` when explicit dates are omitted.
@@ -330,16 +224,10 @@ pub(crate) async fn rum_replay_for_exception(
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let (caller, project_id, _read_scope) = authorize_guarded_caller(
-        &headers,
-        Some(&raw_body),
-        "RumSessionV1",
-        "Invalid Project ID",
-    )
-    .await?;
-
-    let safe = copy_safe_json_value(&raw_body);
-    let body = safe.as_object().cloned().unwrap_or_default();
+    let reader =
+        ReplayReader::admit(&state, &headers, &raw_body, SESSION_REPLAY_LIST_PERMISSIONS).await?;
+    let project_id = reader.project_id();
+    let body = body_of(&raw_body);
 
     let fingerprint = body
         .get("fingerprint")
@@ -348,7 +236,7 @@ pub(crate) async fn rum_replay_for_exception(
         .ok_or_else(|| AnalyticsApiError::BadData("fingerprint is required".into()))?
         .to_string();
 
-    let primary_entity_id = read_optional_uuid(&body, "primaryEntityId")?;
+    let primary_entity_id = read_optional_object_id(&body, "primaryEntityId")?;
     let primary_entity_type = match body.get("primaryEntityType") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.is_empty() => None,
@@ -416,15 +304,18 @@ pub(crate) async fn rum_replay_for_exception(
         .unwrap_or(5)
         .clamp(1, MAX_FOR_EXCEPTION_LIMIT);
 
-    let (accessible_apps, excluded_apps) =
-        resolve_accessible_rum_app_ids(&caller, state.pg_pool(), &project_id).await;
-    if accessible_apps.as_ref().is_some_and(Vec::is_empty) {
-        return Ok((StatusCode::OK, Json(json!({ "sessions": [] }))).into_response());
-    }
+    let no_sessions = || {
+        let answer = json!({ "sessions": [], "isApplicationScopeTruncated": false });
+        Ok((StatusCode::OK, Json(answer)).into_response())
+    };
+    // An exception names no application, so the sessions are held to those the reader may list.
+    let Some(listable) = reader.listable_applications(&state).await? else {
+        return no_sessions();
+    };
 
     let fingerprints = resolve_exception_group_fingerprints(
         state.pg_pool(),
-        &project_id,
+        project_id,
         &fingerprint,
         primary_entity_id.as_deref(),
     )
@@ -434,7 +325,7 @@ pub(crate) async fn rum_replay_for_exception(
     let mut inst_stmt = Statement::from_sql("SELECT DISTINCT sessionId FROM ");
     inst_stmt.push_identifier(state.client.database());
     inst_stmt.push_sql(".ExceptionItemV3 WHERE projectId = ");
-    inst_stmt.push_param(ChParamType::String, project_id.clone());
+    inst_stmt.push_param(ChParamType::String, project_id.to_string());
     inst_stmt.push_sql(" AND fingerprint IN ");
     inst_stmt.push_param(ChParamType::ArrayString, to_array_text(&fingerprints));
     inst_stmt.push_sql(" AND sessionId != '' AND time >= ");
@@ -470,19 +361,15 @@ pub(crate) async fn rum_replay_for_exception(
     let is_scoped_non_rum = primary_entity_id.is_some() && !is_scoped_rum;
 
     if is_scoped_non_rum && instance_session_ids.is_empty() {
-        return Ok((StatusCode::OK, Json(json!({ "sessions": [] }))).into_response());
+        return no_sessions();
     }
 
-    let read_scope = TelemetryReadScope {
-        readable_ids: accessible_apps,
-        blocked_ids: excluded_apps,
-    };
     let requested_rum_app = if is_scoped_rum {
         primary_entity_id.as_ref().map(|id| vec![id.clone()])
     } else {
         None
     };
-    let app_filter = read_scope.to_service_filter(requested_rum_app.as_deref(), None);
+    let app_filter = listable.to_service_filter(requested_rum_app.as_deref(), None);
 
     let mut stmt = Statement::from_sql(
         "SELECT sessionId, rumApplicationId, \
@@ -506,7 +393,7 @@ pub(crate) async fn rum_replay_for_exception(
     );
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id.clone());
+    stmt.push_param(ChParamType::String, project_id.to_string());
     stmt.push_sql(" AND startTime >= ");
     stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
     stmt.push_sql(" AND startTime <= ");
@@ -609,125 +496,23 @@ pub(crate) async fn rum_replay_for_exception(
 // 3. POST /telemetry/rum/session-replay/target
 // ============================================================================
 
-/// Verifies the caller may edit `rum_application_id` in `project_id` (enforcing
-/// `SESSION_REPLAY_TARGET_PERMISSIONS` plus label/owned/block scope on `RumApplication`).
-pub(super) async fn assert_rum_application_edit_access(
-    caller: &CallerContext,
-    pool: &PgPool,
-    project_id: &str,
-    rum_application_id: &str,
-) -> Result<(), AnalyticsApiError> {
-    if caller.is_root || caller.is_master_admin {
-        return Ok(());
-    }
-    if !caller_holds_any_unblocked(caller, SESSION_REPLAY_TARGET_PERMISSIONS) {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to target session replays for this RUM application.".into(),
-        ));
-    }
-    let Some(rum_table) = find_pg_table("RumApplication") else {
-        return Ok(());
-    };
-    let props = interaction_props_for_caller(caller);
-    // Check that caller's edit permissions reach this specific RumApplication row in Postgres
-    // (covers label restrictions, owned-record scopes, and team block lists).
-    let rbac = RbacEngine::new();
-    let mut query = Map::new();
-    query.insert(
-        "_id".to_string(),
-        Value::String(rum_application_id.to_string()),
-    );
-    query.insert(
-        "projectId".to_string(),
-        Value::String(project_id.to_string()),
-    );
-    let can_update = rbac
-        .check_query_permissions(
-            rum_table,
-            &query,
-            None,
-            None,
-            &props,
-            DatabaseRequestType::Update,
-            None,
-        )
-        .is_ok();
-    if !can_update {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to target session replays for this RUM application.".into(),
-        ));
-    }
-
-    let svc = PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    );
-    let mut sel = Map::new();
-    sel.insert("_id".to_string(), Value::Bool(true));
-    let found = svc
-        .find_by(rum_table, query, Some(&sel), None, 0, 1, &props, false)
-        .await
-        .map_err(|e| AnalyticsApiError::NotAuthorized(e.to_string()))?;
-
-    // Distinguish "application does not exist at all" (400 RUM application not found) from
-    // "application exists, caller cannot reach it" (422 NotAuthorized).
-    if found.rows.is_empty() {
-        let project_uuid = Uuid::parse_str(project_id)
-            .map_err(|_| AnalyticsApiError::BadData("Invalid Project ID".into()))?;
-        let app_uuid = Uuid::parse_str(rum_application_id).map_err(|_| {
-            AnalyticsApiError::BadData("rumApplicationId must be a valid UUID".into())
-        })?;
-        let exists = sqlx::query(
-            r#"SELECT 1 FROM "RumApplication" WHERE _id = $1 AND "projectId" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
-        )
-        .bind(app_uuid)
-        .bind(project_uuid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(format!("RumApplication lookup failed: {e}")))?
-        .is_some();
-        if exists {
-            return Err(AnalyticsApiError::NotAuthorized(
-                "You do not have permission to target session replays for this RUM application."
-                    .into(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// `POST /telemetry/rum/session-replay/target`: sets, clears, or reports a `userRef`'s
-/// targeted session-replay capture key in Valkey (`SessionReplayTargeting`).
+/// targeted session-replay capture key in Valkey (`SessionReplayTargeting`), for someone who may
+/// edit the application: having a named person recorded is a change to what it captures.
 pub(crate) async fn rum_replay_target(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let table = schema_table("RumSessionV1")?;
-    let caller = headers
-        .caller_for(Some(&raw_body), table, OperationKind::Read)
-        .await?;
-    if caller.is_anonymous() {
-        return Err(AnalyticsApiError::NotAuthenticated(
-            "Authentication required. Please sign in to access this resource.".into(),
-        ));
-    }
-    if caller.tenant_id.is_none() && !(caller.is_root || caller.is_master_admin) {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "Project ID is required to access this resource.".into(),
-        ));
-    }
-    if !caller_holds_any_unblocked(&caller, SESSION_REPLAY_TARGET_PERMISSIONS) {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to target session replays for this RUM application.".into(),
-        ));
-    }
-    let project_id = require_tenant_id(&caller, "Invalid Project ID")?;
-
-    let safe = copy_safe_json_value(&raw_body);
-    let body = safe.as_object().cloned().unwrap_or_default();
-
-    let rum_application_id = read_required_uuid(&body, "rumApplicationId")?;
+    let reader = ReplayReader::admit(
+        &state,
+        &headers,
+        &raw_body,
+        SESSION_REPLAY_TARGET_PERMISSIONS,
+    )
+    .await?;
+    let body = body_of(&raw_body);
+    let rum_application_id = read_object_id(&body, "rumApplicationId")?;
 
     let action = body.get("action").and_then(Value::as_str).unwrap_or("");
     if !matches!(action, "set" | "clear" | "status") {
@@ -747,13 +532,19 @@ pub(crate) async fn rum_replay_target(
         })?
         .to_string();
 
-    let pool = pg_pool_required(&state)?;
-    assert_rum_application_edit_access(&caller, pool, &project_id, &rum_application_id).await?;
+    let application = reader
+        .application(
+            &state,
+            &rum_application_id,
+            SESSION_REPLAY_TARGET_PERMISSIONS,
+        )
+        .await?;
 
-    let project_uuid = Uuid::parse_str(&project_id)
+    let pool = pg_pool_required(&state)?;
+    let project_uuid = Uuid::parse_str(reader.project_id())
         .map_err(|_| AnalyticsApiError::BadData("Invalid Project ID".into()))?;
-    let app_uuid = Uuid::parse_str(&rum_application_id)
-        .map_err(|_| AnalyticsApiError::BadData("rumApplicationId must be a valid UUID".into()))?;
+    let app_uuid = Uuid::parse_str(&application.id)
+        .map_err(|_| AnalyticsApiError::BadData("RUM application not found.".into()))?;
 
     let app_row = sqlx::query(
         r#"SELECT "appIdentifier" FROM "RumApplication"
@@ -777,7 +568,7 @@ pub(crate) async fn rum_replay_target(
         .ok_or_else(|| AnalyticsApiError::BadData("RUM application not found.".into()))?;
 
     let secret = state.encryption_secret();
-    let key = build_replay_target_key(&secret, &project_id, &app_identifier, &user_ref);
+    let key = build_replay_target_key(&secret, reader.project_id(), &app_identifier, &user_ref);
     let backend = state.cache.backend();
 
     let is_pending = match action {

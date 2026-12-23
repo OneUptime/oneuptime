@@ -7,6 +7,7 @@ use crate::js::json;
 use crate::js::value::{is_symbol_property_key, number_to_js_string, IntlFormatter, JsValue};
 use chrono::{DateTime, Datelike, FixedOffset, Timelike, Utc};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use serde::de::IgnoredAny;
 use std::collections::BTreeMap;
 
 /// Characters left unescaped by `encodeURI` (ECMA-262 §19.2.6.4).
@@ -843,8 +844,8 @@ pub fn format_intl_number(formatter: &IntlFormatter, n: f64) -> String {
 /// Encodes an Axios request body directly from the `JsValue` (preserving JS
 /// property insertion order, URL-encoding plain objects when `Content-Type` is
 /// `application/x-www-form-urlencoded`, building multipart payloads for
-/// `multipart/form-data`, and JSON-encoding strings/numbers/booleans when
-/// explicit `application/json` is set).
+/// `multipart/form-data`, and JSON-encoding numbers, booleans and strings that
+/// are not JSON yet when explicit `application/json` is set).
 pub fn encode_axios_body(
     raw_body: Option<&JsValue>,
     headers: &mut BTreeMap<String, String>,
@@ -855,20 +856,14 @@ pub fn encode_axios_body(
         .keys()
         .find(|k| k.eq_ignore_ascii_case("content-type"))
         .cloned();
-    let content_type_val = content_type_key
-        .as_deref()
-        .and_then(|k| headers.get(k))
-        .map(|v| v.to_ascii_lowercase());
-    let is_explicit_json = content_type_val.as_deref().is_some_and(|ct| {
-        let mime = ct.split(';').next().unwrap_or("").trim();
-        mime == "application/json" || mime.ends_with("+json")
-    });
-    let is_explicit_form = content_type_val.as_deref().is_some_and(|ct| {
-        ct.split(';').next().unwrap_or("").trim() == "application/x-www-form-urlencoded"
-    });
-    let is_explicit_multipart = content_type_val
-        .as_deref()
-        .is_some_and(|ct| ct.split(';').next().unwrap_or("").trim() == "multipart/form-data");
+    // axios looks for these names just so (`transformRequest` in its defaults).
+    let names_type = |name: &str| {
+        let content_type = content_type_key.as_deref().and_then(|key| headers.get(key));
+        content_type.is_some_and(|content_type| content_type.contains(name))
+    };
+    let is_explicit_json = names_type("application/json");
+    let is_explicit_form = names_type("application/x-www-form-urlencoded");
+    let is_explicit_multipart = names_type("multipart/form-data");
 
     let body_bytes: Option<Vec<u8>> = match raw_body {
         None | Some(JsValue::Undefined) => None,
@@ -882,9 +877,14 @@ pub fn encode_axios_body(
         Some(JsValue::Bytes(bytes)) => Some(bytes.to_vec()),
         Some(JsValue::String(s)) => {
             if is_explicit_json {
-                let mut out = String::new();
-                stringify_body_js(&mut out, &JsValue::String(s.clone()), memory)?;
-                Some(out.into_bytes())
+                // A text that is JSON already goes out as it is.
+                if serde_json::from_str::<IgnoredAny>(s).is_ok() {
+                    Some(s.trim().as_bytes().to_vec())
+                } else {
+                    let mut out = String::new();
+                    stringify_body_js(&mut out, &JsValue::String(s.clone()), memory)?;
+                    Some(out.into_bytes())
+                }
             } else if s.is_empty() {
                 None
             } else {

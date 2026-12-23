@@ -12,6 +12,9 @@ async fn run(code: &str) -> SandboxResult {
         .await
 }
 
+/// What VMRunner, on `isolated-vm`, said of an object without a message.
+const NOT_AN_ERROR: &str = "An object was thrown from supplied code within isolated-vm, but that object was not an instance of `Error`.";
+
 #[tokio::test]
 async fn a_scripts_error_is_reported_by_its_message() {
     for (code, message) in [
@@ -63,13 +66,12 @@ async fn a_scripts_error_is_reported_by_its_message() {
         ),
         ("return Promise.reject(new Error('rejected'));", "rejected"),
         ("await Promise.reject('why');", "why"),
+        ("const f = () => { throw {message: 5}; }; f();", "5"),
         // Nothing VMRunner can report a message by.
+        ("throw {code: 1};", NOT_AN_ERROR),
+        ("throw Symbol('x');", NOT_AN_ERROR),
+        ("throw [1, 2];", NOT_AN_ERROR),
         ("throw 42;", "Sandbox script failed"),
-        ("throw {code: 1};", "Sandbox script failed"),
-        (
-            "const f = () => { throw {message: 5}; }; f();",
-            "Sandbox script failed",
-        ),
         ("await Promise.reject();", "Sandbox script failed"),
         ("throw '';", "Sandbox script failed"),
         ("throw new Error('');", "Sandbox script failed"),

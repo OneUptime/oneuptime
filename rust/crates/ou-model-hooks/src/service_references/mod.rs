@@ -716,7 +716,7 @@ async fn is_in_project(
 
 /// The rows an update writes, with their project, `columns` and the ids of each of `lists`;
 /// the update is held to them (`findRowsAndHoldUpdateToThem`).
-async fn rows_of_update(
+pub(crate) async fn rows_of_update(
     ctx: HookContext<'_>,
     update_by: &mut UpdateBy,
     columns: &[&str],
@@ -746,13 +746,13 @@ fn distinct_projects(rows: &[PgRow]) -> Vec<String> {
 
 /// Node's `getProjectsToCheckRowsIn`: the request's project for a teammate, each row's
 /// otherwise.
-fn projects_of(rows: &[PgRow], props: &InteractionProps) -> Vec<String> {
+pub(crate) fn projects_of(rows: &[PgRow], props: &InteractionProps) -> Vec<String> {
     project_write_is_held_to(props).map_or_else(|| distinct_projects(rows), |project| vec![project])
 }
 
 /// Node's `findProjectsToCheckUpdateIn`: the request's project for a teammate, the project of
 /// each row the update writes for OneUptime and a master admin, the update held to those rows.
-async fn projects_to_check_update_in(
+pub(crate) async fn projects_to_check_update_in(
     ctx: HookContext<'_>,
     update_by: &mut UpdateBy,
 ) -> Result<Vec<String>, DbError> {

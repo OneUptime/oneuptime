@@ -13,24 +13,25 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use ou_db_pg::enterprise_features::{
     help_and_support_is_active, CommunityEditionFeatures, EnterpriseFeatures,
 };
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{parse_inline_image_data_uri, InlineImageMimeType, MAX_CARRIED_LOGO_BYTES};
 use serde_json::{Map, Value};
+use url::Url;
 use uuid::Uuid;
 
 use crate::email_log::{js_slice, EmailLogRow, MAX_EMAIL_STATUS_MESSAGE_LENGTH};
 use crate::email_settings::ServerEmailSettings;
 use crate::email_templates::EmailBranding;
+use crate::handlebars::is_js_space;
 use crate::notification_records::NotificationRecords;
 use crate::sending_health::{
     record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
     ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel, ServerSendingOutcome,
 };
+use crate::white_label_gate::is_white_label_allowed;
 use chrono::Utc;
 
 /// The row the server's settings are saved in (`ObjectID.getZeroObjectID()`).
@@ -96,6 +97,13 @@ pub trait EmailStore: NotificationRecords {
         false
     }
 
+    /// Whether the installation may show its own name and logo right now
+    /// ([`crate::set_white_label_gate`]): asked for every email, so that one never shows what
+    /// was read before the license lapsed, nor OneUptime's name after it was renewed.
+    fn is_white_label_active(&self) -> bool {
+        false
+    }
+
     /// Reads a status page's logo bytes (`StatusPage.logoFileId` -> `File.file`) when the
     /// status page is not archived and the file belongs to the same project
     /// (`StatusPageEmailLogo.isLogoServed` + `StatusPageCarriedLogo`, `A4-T3-11`).
@@ -103,12 +111,6 @@ pub trait EmailStore: NotificationRecords {
         &self,
         _status_page_id: &str,
     ) -> Result<Option<Vec<u8>>, DbError> {
-        Ok(None)
-    }
-
-    /// Reads the installation's uploaded product branding logo bytes (`GlobalConfig.brandingLogo`,
-    /// `EmailBranding.getCarriedProductLogo`, `A4-T3-11`).
-    async fn product_logo_bytes(&self) -> Result<Option<Vec<u8>>, DbError> {
         Ok(None)
     }
 }
@@ -219,6 +221,71 @@ pub fn parse_own_support_email(help_and_support: &Value) -> Option<String> {
         return None;
     }
     Some(address.to_lowercase())
+}
+
+/// The longest product name (`PRODUCT_NAME_MAX_LENGTH`), in UTF-16 code units.
+const MAX_PRODUCT_NAME_LENGTH: usize = 50;
+
+/// The longest website address (`WEBSITE_URL_MAX_LENGTH`), in UTF-16 code units.
+const MAX_WEBSITE_URL_LENGTH: usize = 500;
+
+/// How the installation names and shows itself in an email, of the `GlobalConfig` row's
+/// branding columns (`readWhiteLabelSettings`, `toProductBranding`): a value that could not be
+/// saved today is left out rather than shown.
+///
+/// The logo is the image itself, which goes inside the email, and only one every mail client
+/// draws: a PNG, JPEG or GIF by its own bytes (`isLogoEmailSafe`). For a WebP or an SVG the
+/// email shows the product's name.
+fn read_saved_branding(row: &PgRow) -> EmailBranding {
+    let saved = |column: &str| {
+        row.get(column)
+            .and_then(Value::as_str)
+            .map(|value| value.trim_matches(is_js_space))
+            .filter(|value| !value.is_empty())
+    };
+    EmailBranding {
+        product_name: saved("brandingProductName")
+            .filter(|name| is_usable_product_name(name))
+            .map(str::to_owned),
+        website_url: saved("brandingWebsiteUrl")
+            .filter(|address| is_usable_website_url(address))
+            .map(str::to_owned),
+        email_logo_url: saved("brandingLogo")
+            .and_then(parse_inline_image_data_uri)
+            .filter(|logo| {
+                matches!(
+                    logo.mime_type,
+                    InlineImageMimeType::Png | InlineImageMimeType::Jpeg | InlineImageMimeType::Gif
+                ) && logo.byte_length <= MAX_CARRIED_LOGO_BYTES
+            })
+            .map(|logo| logo.data_uri),
+    }
+}
+
+/// Whether a product may go by `name` (`ProductBrandingUtil.getProductNameProblem`): it sits
+/// in subjects and titles, so no line breaks, and nothing that could be read as markup.
+fn is_usable_product_name(name: &str) -> bool {
+    name.encode_utf16().count() <= MAX_PRODUCT_NAME_LENGTH
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '<' | '>' | '{' | '}'))
+}
+
+/// Whether "Powered by" may link to `address` (`getWebsiteUrlProblem`): a web address that
+/// names a host, with no spaces, and no user name or password in it.
+fn is_usable_website_url(address: &str) -> bool {
+    let names_a_host = ["http://", "https://"].iter().any(|scheme| {
+        address
+            .split_at_checked(scheme.len())
+            .is_some_and(|(start, rest)| {
+                start.eq_ignore_ascii_case(scheme) && !rest.starts_with(['/', '?', '#'])
+            })
+    });
+    names_a_host
+        && address.encode_utf16().count() <= MAX_WEBSITE_URL_LENGTH
+        && !address.chars().any(is_js_space)
+        && Url::parse(address)
+            .is_ok_and(|url| url.username().is_empty() && url.password().is_none())
 }
 
 #[derive(Debug, Clone)]
@@ -395,6 +462,12 @@ impl EmailStore for PgEmailStore {
     async fn saved_email_branding(
         &self,
     ) -> Result<Option<(EmailBranding, Option<String>)>, DbError> {
+        // The license decides before anything is read: what is saved is kept, and not shown.
+        let may_show_own_branding = self.is_white_label_active();
+        let may_show_own_support = self.is_help_and_support_active();
+        if !may_show_own_branding && !may_show_own_support {
+            return Ok(None);
+        }
         let mut query = Map::new();
         query.insert(
             "_id".to_string(),
@@ -422,46 +495,28 @@ impl EmailStore for PgEmailStore {
         let Some(row) = found.rows.first() else {
             return Ok(None);
         };
-        let str_col = |name: &str| {
-            row.get(name)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
+        let branding = if may_show_own_branding {
+            read_saved_branding(row)
+        } else {
+            EmailBranding::default()
         };
-        let product_name = str_col("brandingProductName");
-        let website_url = str_col("brandingWebsiteUrl");
-        let logo_url = str_col("brandingLogo").filter(|u| {
-            u.starts_with("https://")
-                || u.starts_with("http://")
-                || u.starts_with("data:image/png;base64,")
-                || u.starts_with("data:image/jpeg;base64,")
-                || u.starts_with("data:image/gif;base64,")
-        });
-        let support_email = if help_and_support_is_active(self.enterprise_features.as_ref()) {
+        let support_email = if may_show_own_support {
             row.get("helpAndSupport").and_then(parse_own_support_email)
         } else {
             None
         };
-        if product_name.is_none()
-            && website_url.is_none()
-            && logo_url.is_none()
-            && support_email.is_none()
-        {
+        if branding == EmailBranding::default() && support_email.is_none() {
             return Ok(None);
         }
-        Ok(Some((
-            EmailBranding {
-                product_name,
-                website_url,
-                email_logo_url: logo_url,
-            },
-            support_email,
-        )))
+        Ok(Some((branding, support_email)))
     }
 
     fn is_help_and_support_active(&self) -> bool {
         help_and_support_is_active(self.enterprise_features.as_ref())
+    }
+
+    fn is_white_label_active(&self) -> bool {
+        is_white_label_allowed()
     }
 
     async fn status_page_logo_bytes(
@@ -493,43 +548,6 @@ impl EmailStore for PgEmailStore {
         .await
         .map_err(|err| DbError::Database(err.to_string()))?;
         Ok(bytes.filter(|b| !b.is_empty() && b.len() <= MAX_CARRIED_LOGO_BYTES))
-    }
-
-    async fn product_logo_bytes(&self) -> Result<Option<Vec<u8>>, DbError> {
-        let Some(pool) = self.service.primary_pool() else {
-            return Ok(None);
-        };
-        let raw: Option<String> = sqlx::query_scalar(
-            r#"
-            SELECT "brandingLogo"
-            FROM "GlobalConfig"
-            WHERE "_id" = $1
-              AND "deletedAt" IS NULL
-            LIMIT 1
-            "#,
-        )
-        .bind(Uuid::nil())
-        .fetch_optional(pool)
-        .await
-        .map_err(|err| DbError::Database(err.to_string()))?
-        .flatten();
-        let Some(logo) = raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(None);
-        };
-        let Some(parsed) = parse_inline_image_data_uri(logo) else {
-            return Ok(None);
-        };
-        if !matches!(
-            parsed.mime_type,
-            InlineImageMimeType::Png | InlineImageMimeType::Jpeg | InlineImageMimeType::Gif
-        ) || parsed.byte_length > MAX_CARRIED_LOGO_BYTES
-        {
-            return Ok(None);
-        }
-        let Some((_, b64)) = parsed.data_uri.split_once(";base64,") else {
-            return Ok(None);
-        };
-        Ok(STANDARD.decode(b64).ok())
     }
 }
 

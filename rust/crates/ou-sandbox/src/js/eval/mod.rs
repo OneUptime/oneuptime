@@ -4,10 +4,14 @@
 mod array_methods;
 mod calls;
 mod collections;
+mod event_loop;
 mod expressions;
+mod iteration;
+mod iterator_methods;
 mod member_and_web;
 mod native_methods;
 mod native_runtime;
+mod promises;
 mod properties;
 mod statements;
 mod string_methods;
@@ -15,6 +19,9 @@ mod string_methods;
 pub(crate) use properties::{invalid_assignment_target, is_valid_assignment_target, parse_int};
 
 use array_methods::JsonPrepareOptions;
+use event_loop::{Microtask, PendingRequest, ScheduledTimer};
+use iteration::GeneratorBody;
+use iterator_methods::{is_iterator_method, method_of_symbol};
 use member_and_web::*;
 use properties::*;
 
@@ -26,32 +33,33 @@ use crate::error::SandboxError;
 use crate::host::{HostRuntime, MemoryTracker, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::http_bridge::{
     json_is_truthy, resolve_request_target, validate_and_strip_config, HttpBridgeRequest,
-    HttpBridgeResponse, HttpCallSize,
+    HttpBridgeResponse, HttpCallSize, SanitizedAxiosConfig,
 };
 use crate::js::ast::{
     ArrayItem, ArrayPatternItem, AssignOp, BinOp, BindingPattern, ClassDef, Expr, FnDef,
-    MemberKind, ObjEntry, ObjectPatternItem, Param, Stmt, TemplatePart, UnaryOp, VarKind,
+    MemberKind, ObjEntry, ObjectPatternItem, PropertyKey, Stmt, TemplatePart, UnaryOp, VarKind,
 };
 use crate::js::axios;
 use crate::js::builtins;
 use crate::js::date;
 use crate::js::heap::{
-    self, bump_nesting_epoch, ArrayBufferCell, JsArrayData, JsObjectData, MapCell, ObjectProto,
-    SetCell, Shared, SharedCell, Tracked, WeakMapCell, WeakSetCell, OBJECT_ENTRY_BYTES,
+    self, bump_nesting_epoch, ArrayBufferCell, Charged, Footprint, JsArrayData, JsObjectData,
+    MapCell, ObjectProto, SetCell, Shared, SharedCell, Tracked, OBJECT_ENTRY_BYTES,
 };
 use crate::js::json;
-use crate::js::parser::{parse_param_list_str, parse_program};
+use crate::js::parser::{parse_body, parse_generator_body, parse_param_list_str};
 use crate::js::regexp::{expand_replacement_into, JsRegExp, RegExpMatch};
 use crate::js::utf16::{
     char_string_at, code_point_at, code_unit_at, utf16_ends_with, utf16_index_of,
     utf16_last_index_of, utf16_len, utf16_slice, utf16_starts_with, utf16_units_as_strings,
 };
 use crate::js::value::{
-    check_nesting_at, is_symbol_property_key, push_within, string_to_number, Builtin, BuiltinProto,
-    DataViewData, DeferredPromiseOp, EnvFrame, GeneratorData, HashData, HashInput, HashState,
-    IntlFormatter, JsClass, JsFunction, JsSymbol, JsValue, NativeHandle, PendingHttpOp,
-    PromiseReaction, PromiseState, ProxyData, SuperClass, TypedArrayData, TypedArrayKind,
-    MAX_VALUE_DEPTH,
+    check_nesting_at, is_symbol_property_key, push_within, string_to_number, AsyncGenerator,
+    AsyncGeneratorState, Builtin, BuiltinProto, Code, Combined, CombinedKind, Coroutine, Cursor,
+    DataViewData, EntryTable, EnvFrame, Exchange, Generator, GeneratorState, HashData, HashInput,
+    HashState, IntlFormatter, JsClass, JsFunction, JsPromise, JsSymbol, JsValue, ListIterator,
+    NativeHandle, Part, PromiseReaction, ProxyData, ReactionKind, Rejection, Request, Resolver,
+    Sent, Settled, SuperClass, TypedArrayData, TypedArrayKind, Waiter, MAX_VALUE_DEPTH,
 };
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -64,7 +72,10 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::mem::size_of;
 use std::pin::Pin;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize};
 use std::sync::{Arc, OnceLock, Weak};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 /// What `oneuptime.getTotpCode` fails with in a run given no TOTP provider
@@ -98,70 +109,72 @@ enum ControlFlow {
     Throw(JsValue),
 }
 
-#[derive(Debug)]
-struct ScheduledTimer {
-    id: u64,
-    fire_at: Instant,
-    callback: JsValue,
-    args: Vec<JsValue>,
-}
-
-#[derive(Debug)]
-struct Microtask {
-    reaction: PromiseReaction,
-    is_fulfilled: bool,
-    value: JsValue,
-    host_error: Option<SandboxError>,
-}
-
 /// Async bounded JavaScript evaluator instance for one sandbox execution.
 #[derive(Debug)]
 pub struct Evaluator {
+    /// Itself, for the code it keeps to run on later.
+    this: Weak<Self>,
     host: Arc<HostRuntime>,
-    pending_timers: Mutex<Vec<ScheduledTimer>>,
-    microtasks: Mutex<VecDeque<Microtask>>,
-    closure_scopes: Mutex<Vec<Weak<Mutex<EnvFrame>>>>,
     root_env: Mutex<Option<Weak<Mutex<EnvFrame>>>>,
+    closure_scopes: Mutex<Vec<Weak<Mutex<EnvFrame>>>>,
+    /// The value thrown last, with its text, which is what a
+    /// [`SandboxError`] carries of it.
     thrown: Mutex<Option<(String, JsValue)>>,
-    http_notify: Arc<tokio::sync::Notify>,
-    bg_http_aborts: Mutex<Vec<tokio::task::AbortHandle>>,
-    yield_stack: Mutex<Vec<Vec<JsValue>>>,
-}
-
-impl Drop for Evaluator {
-    fn drop(&mut self) {
-        for abort in self.bg_http_aborts.get_mut().drain(..) {
-            abort.abort();
-        }
-        self.microtasks.get_mut().clear();
-        self.pending_timers.get_mut().clear();
-        self.yield_stack.get_mut().clear();
-        for scope in self.closure_scopes.get_mut().drain(..) {
-            if let Some(scope) = scope.upgrade() {
-                let bindings = std::mem::take(&mut scope.lock().vars);
-                drop(bindings);
-            }
-        }
-    }
+    microtasks: Mutex<VecDeque<Microtask>>,
+    timers: Mutex<Vec<ScheduledTimer>>,
+    requests: Mutex<Vec<PendingRequest>>,
+    /// Told of each answer to a request.
+    answered: Arc<tokio::sync::Notify>,
+    /// Coroutines that wait at an `await`.
+    coroutines: Mutex<HashMap<u64, Coroutine>>,
+    next_coroutine: AtomicU64,
+    /// The coroutine that runs.
+    running: AtomicU64,
+    /// See [`event_loop::Position`].
+    lift: AtomicIsize,
+    /// How deep the code was that waits since last.
+    waits_at: AtomicUsize,
+    /// The generators whose bodies run, the innermost last.
+    generators: Mutex<Vec<GeneratorBody>>,
+    /// Whether the script has not waited for the host yet.
+    is_first_turn: AtomicBool,
+    /// Promises rejected in the first turn while nothing waited for them.
+    rejected: Mutex<Vec<Arc<JsPromise>>>,
 }
 
 type ChainFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(JsValue, bool), SandboxError>> + Send + 'a>>;
 
 impl Evaluator {
-    /// Creates a new evaluator bound to `host`.
-    pub fn new(host: Arc<HostRuntime>) -> Self {
-        Self {
+    /// Creates a new evaluator bound to `host`. It is to be told of the
+    /// [`end`](Self::end) of the run.
+    pub fn new(host: Arc<HostRuntime>) -> Arc<Self> {
+        Arc::new_cyclic(|this| Self {
+            this: Weak::clone(this),
             host,
-            pending_timers: Mutex::new(Vec::new()),
-            microtasks: Mutex::new(VecDeque::new()),
-            closure_scopes: Mutex::new(Vec::new()),
             root_env: Mutex::new(None),
+            closure_scopes: Mutex::new(Vec::new()),
             thrown: Mutex::new(None),
-            http_notify: Arc::new(tokio::sync::Notify::new()),
-            bg_http_aborts: Mutex::new(Vec::new()),
-            yield_stack: Mutex::new(Vec::new()),
-        }
+            microtasks: Mutex::new(VecDeque::new()),
+            timers: Mutex::new(Vec::new()),
+            requests: Mutex::new(Vec::new()),
+            answered: Arc::new(tokio::sync::Notify::new()),
+            coroutines: Mutex::new(HashMap::new()),
+            next_coroutine: AtomicU64::new(1),
+            running: AtomicU64::new(0),
+            lift: AtomicIsize::new(0),
+            waits_at: AtomicUsize::new(0),
+            generators: Mutex::new(Vec::new()),
+            is_first_turn: AtomicBool::new(true),
+            rejected: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Itself, for code that runs on later.
+    fn shared(&self) -> Result<Arc<Self>, SandboxError> {
+        self.this
+            .upgrade()
+            .ok_or_else(|| SandboxError::RuntimeError("The script has ended".to_string()))
     }
 
     fn throw_value(&self, value: JsValue) -> SandboxError {
@@ -233,6 +246,7 @@ impl Evaluator {
             super_class,
             prototype_obj,
             props: Arc::new(OnceLock::new()),
+            charged: JsFunction::charge(def.name.as_ref().map_or(0, String::len)),
         })
     }
 
@@ -409,9 +423,9 @@ impl Evaluator {
         stmts: &[Stmt],
         env: Arc<Mutex<EnvFrame>>,
     ) -> Result<JsValue, SandboxError> {
-        self.run_statements(stmts, env)
-            .await
-            .map_err(|error| self.reported(error))
+        let returned = self.run_to_the_end(stmts, env).await;
+        self.cancel_all_timers();
+        returned
     }
 
     async fn run_statements(
@@ -420,32 +434,21 @@ impl Evaluator {
         env: Arc<Mutex<EnvFrame>>,
     ) -> Result<JsValue, SandboxError> {
         self.hoist_scope_declarations(stmts, &env)?;
-
-        let mut last_value = JsValue::Undefined;
         for stmt in stmts {
             match self.exec_stmt(stmt, Arc::clone(&env), 0).await? {
                 ControlFlow::None | ControlFlow::Break(_) | ControlFlow::Continue(_) => {}
-                ControlFlow::Return(val) => {
-                    last_value = val;
-                    break;
+                ControlFlow::Return(value) if value.is_object() => {
+                    // The script is an async function: what it returns is
+                    // awaited, if that is a promise.
+                    let promise = JsPromise::pending();
+                    self.resolve(&promise, value, 0).await?;
+                    return self.await_value(JsValue::Promise(promise), 0).await;
                 }
-                ControlFlow::Throw(err) => {
-                    self.cancel_all_timers();
-                    return Err(self.throw_value(err));
-                }
+                ControlFlow::Return(value) => return Ok(value),
+                ControlFlow::Throw(err) => return Err(self.throw_value(err)),
             }
         }
-        self.drain_microtasks(0).await?;
-        if matches!(last_value, JsValue::Promise(_)) {
-            last_value = self.await_value(last_value, 0).await?;
-        }
-        Ok(last_value)
-    }
-
-    /// Cancels all pending timers immediately.
-    pub fn cancel_all_timers(&self) {
-        self.pending_timers.lock().clear();
-        self.host.timers.cancel_all();
+        Ok(JsValue::Undefined)
     }
 
     /// Hoists top-level/function-scope `function` declarations and `var`
@@ -555,165 +558,6 @@ impl Evaluator {
         Duration::from_millis((ms as u64).min(self.host.timeout_ms))
     }
 
-    async fn fire_due_timers(&self, depth: usize) -> Result<(), SandboxError> {
-        loop {
-            let due = {
-                let now = Instant::now();
-                let mut list = self.pending_timers.lock();
-                list.retain(|t| self.host.timers.is_active(t.id));
-                list.iter()
-                    .position(|t| t.fire_at <= now)
-                    .map(|idx| list.remove(idx))
-            };
-            let Some(timer) = due else {
-                self.drain_microtasks(depth + 1).await?;
-                return Ok(());
-            };
-            self.host.check_budget(1)?;
-            self.host.timers.finish(timer.id);
-            let _ = self
-                .call_value(
-                    &timer.callback,
-                    JsValue::Undefined,
-                    timer.args,
-                    depth + 1,
-                    Callee::Callback(&timer.callback),
-                )
-                .await?;
-            self.drain_microtasks(depth + 1).await?;
-        }
-    }
-
-    fn next_timer_instant(&self) -> Option<Instant> {
-        let mut list = self.pending_timers.lock();
-        list.retain(|t| self.host.timers.is_active(t.id));
-        list.iter().map(|t| t.fire_at).min()
-    }
-
-    fn settle_promise_fulfilled(&self, promise: &Arc<Mutex<PromiseState>>, value: JsValue) {
-        let reactions = {
-            let mut state = promise.lock();
-            match &mut *state {
-                PromiseState::Pending { reactions } | PromiseState::Deferred { reactions, .. } => {
-                    let taken = std::mem::take(reactions);
-                    *state = PromiseState::Fulfilled(value.clone());
-                    taken
-                }
-                PromiseState::Fulfilled(_) | PromiseState::Rejected { .. } => return,
-            }
-        };
-        let mut queue = self.microtasks.lock();
-        for reaction in reactions {
-            queue.push_back(Microtask {
-                reaction,
-                is_fulfilled: true,
-                value: value.clone(),
-                host_error: None,
-            });
-        }
-    }
-
-    fn settle_promise_rejected(
-        &self,
-        promise: &Arc<Mutex<PromiseState>>,
-        value: JsValue,
-        host_error: Option<SandboxError>,
-    ) {
-        let reactions = {
-            let mut state = promise.lock();
-            match &mut *state {
-                PromiseState::Pending { reactions } | PromiseState::Deferred { reactions, .. } => {
-                    let taken = std::mem::take(reactions);
-                    *state = PromiseState::Rejected {
-                        value: value.clone(),
-                        host_error: host_error.clone(),
-                    };
-                    taken
-                }
-                PromiseState::Fulfilled(_) | PromiseState::Rejected { .. } => return,
-            }
-        };
-        let mut queue = self.microtasks.lock();
-        for reaction in reactions {
-            queue.push_back(Microtask {
-                reaction,
-                is_fulfilled: false,
-                value: value.clone(),
-                host_error: host_error.clone(),
-            });
-        }
-    }
-
-    fn drain_microtasks<'a>(
-        &'a self,
-        depth: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<(), SandboxError>> + Send + 'a>> {
-        Box::pin(async move {
-            if depth > MAX_RECURSION_DEPTH {
-                return Err(stack_exceeded());
-            }
-            loop {
-                let next = self.microtasks.lock().pop_front();
-                let Some(task) = next else {
-                    return Ok(());
-                };
-                self.host.check_budget(1)?;
-                let handler = if task.is_fulfilled {
-                    task.reaction.on_fulfilled
-                } else {
-                    task.reaction.on_rejected
-                };
-                match handler {
-                    Some(cb) if cb.is_function() => {
-                        match self
-                            .call_value(
-                                &cb,
-                                JsValue::Undefined,
-                                vec![task.value],
-                                depth + 1,
-                                Callee::Callback(&cb),
-                            )
-                            .await
-                        {
-                            Ok(JsValue::Promise(inner)) => match self
-                                .await_value(JsValue::Promise(inner), depth + 1)
-                                .await
-                            {
-                                Ok(v) => self.settle_promise_fulfilled(&task.reaction.target, v),
-                                Err(err) if is_catchable(&err) => {
-                                    let val = self.caught_from_error(&err);
-                                    self.settle_promise_rejected(
-                                        &task.reaction.target,
-                                        val,
-                                        Some(err),
-                                    );
-                                }
-                                Err(fatal) => return Err(fatal),
-                            },
-                            Ok(val) => self.settle_promise_fulfilled(&task.reaction.target, val),
-                            Err(err) if is_catchable(&err) => {
-                                let val = self.caught_from_error(&err);
-                                self.settle_promise_rejected(&task.reaction.target, val, Some(err));
-                            }
-                            Err(fatal) => return Err(fatal),
-                        }
-                    }
-                    _ => {
-                        if task.is_fulfilled {
-                            self.settle_promise_fulfilled(&task.reaction.target, task.value);
-                        } else {
-                            self.settle_promise_rejected(
-                                &task.reaction.target,
-                                task.value,
-                                task.host_error,
-                            );
-                        }
-                    }
-                }
-            }
-        })
-    }
-
     fn caught_from_error(&self, err: &SandboxError) -> JsValue {
         match err {
             SandboxError::RuntimeError(msg) | SandboxError::HttpError(msg) => {
@@ -723,139 +567,16 @@ impl Evaluator {
         }
     }
 
-    fn await_value<'a>(
-        &'a self,
-        val: JsValue,
-        depth: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
-        Box::pin(async move {
-            if depth > MAX_RECURSION_DEPTH {
-                return Err(stack_exceeded());
-            }
-            self.drain_microtasks(depth + 1).await?;
-            let JsValue::Promise(mut promise) = val else {
-                return Ok(val);
-            };
-            loop {
-                self.host.check_budget(1)?;
-                let deferred_op = {
-                    let mut state = promise.lock();
-                    match &mut *state {
-                        PromiseState::Deferred { op, .. } => op.take(),
-                        _ => None,
-                    }
-                };
-                match deferred_op {
-                    Some(DeferredPromiseOp::Sleep { timer_id, fire_at }) => {
-                        self.host.begin_wait();
-                        let remaining = fire_at.saturating_duration_since(Instant::now());
-                        if remaining > self.host.remaining_duration() {
-                            self.cancel_all_timers();
-                            return Err(self.host.overall_timeout());
-                        }
-                        if !remaining.is_zero() {
-                            tokio::time::sleep(remaining).await;
-                        }
-                        self.host.timers.finish(timer_id);
-                        self.host.check_budget(1)?;
-                        self.fire_due_timers(depth + 1).await?;
-                        self.settle_promise_fulfilled(&promise, JsValue::Undefined);
-                    }
-                    Some(DeferredPromiseOp::Http(http_op)) => {
-                        self.host.begin_wait();
-                        let bridge_res = loop {
-                            let notified = http_op.notify.notified();
-                            if let Some(res) = http_op.result.lock().take() {
-                                break res;
-                            }
-                            let rem = self.host.remaining_duration();
-                            if rem.is_zero() {
-                                http_op.abort.abort();
-                                self.cancel_all_timers();
-                                return Err(self.host.overall_timeout());
-                            }
-                            if tokio::time::timeout(rem, notified).await.is_err() {
-                                http_op.abort.abort();
-                                self.cancel_all_timers();
-                                return Err(self.host.overall_timeout());
-                            }
-                        };
-                        match self.finalize_http_response(
-                            bridge_res,
-                            &http_op.sanitized,
-                            http_op.response_config,
-                        ) {
-                            Ok(resp) => self.settle_promise_fulfilled(&promise, resp),
-                            Err(err) if is_catchable(&err) => {
-                                let val = self.caught_from_error(&err);
-                                self.settle_promise_rejected(&promise, val, Some(err));
-                            }
-                            Err(fatal) => return Err(fatal),
-                        }
-                    }
-                    None => {}
-                }
-
-                self.drain_microtasks(depth + 1).await?;
-
-                let snapshot = {
-                    let state = promise.lock();
-                    match &*state {
-                        PromiseState::Fulfilled(v) => Some(Ok(v.clone())),
-                        PromiseState::Rejected { value, host_error } => {
-                            Some(Err((value.clone(), host_error.clone())))
-                        }
-                        PromiseState::Pending { .. } | PromiseState::Deferred { .. } => None,
-                    }
-                };
-
-                match snapshot {
-                    Some(Ok(JsValue::Promise(chained))) => {
-                        promise = chained;
-                        continue;
-                    }
-                    Some(Ok(v)) => return Ok(v),
-                    Some(Err((value, host_error))) => {
-                        return match host_error {
-                            Some(SandboxError::HttpError(msg)) => Err(SandboxError::HttpError(msg)),
-                            Some(err) if !is_catchable(&err) => Err(err),
-                            _ => Err(self.throw_value(value)),
-                        };
-                    }
-                    None => {
-                        self.fire_due_timers(depth + 1).await?;
-                        // Re-check whether firing due timers settled the promise.
-                        let still_pending = matches!(
-                            &*promise.lock(),
-                            PromiseState::Pending { .. } | PromiseState::Deferred { .. }
-                        );
-                        if !still_pending {
-                            continue;
-                        }
-                        if let Some(next_at) = self.next_timer_instant() {
-                            self.host.begin_wait();
-                            let wait = next_at.saturating_duration_since(Instant::now());
-                            if wait > self.host.remaining_duration() {
-                                self.cancel_all_timers();
-                                return Err(self.host.overall_timeout());
-                            }
-                            if !wait.is_zero() {
-                                tokio::time::sleep(wait).await;
-                            }
-                            continue;
-                        }
-                        // Unresolved promise with no active timers: wait for deadline.
-                        self.host.begin_wait();
-                        let rem = self.host.remaining_duration();
-                        if !rem.is_zero() {
-                            tokio::time::sleep(rem).await;
-                        }
-                        self.cancel_all_timers();
-                        return Err(self.host.overall_timeout());
-                    }
-                }
-            }
-        })
+    /// What a function gives whose body ended so.
+    fn call_result(
+        &self,
+        ended: Result<ControlFlow, SandboxError>,
+    ) -> Result<JsValue, SandboxError> {
+        match ended? {
+            ControlFlow::Return(value) => Ok(value),
+            ControlFlow::Throw(value) => Err(self.throw_value(value)),
+            _ => Ok(JsValue::Undefined),
+        }
     }
 }
 
@@ -865,7 +586,7 @@ mod tests {
     use crate::js::parser::parse_program;
     use ou_http_kit::SsrfPolicy;
 
-    fn evaluator() -> Evaluator {
+    fn evaluator() -> Arc<Evaluator> {
         Evaluator::new(Arc::new(HostRuntime::new(
             1_000,
             100_000,
@@ -895,7 +616,7 @@ mod tests {
             watched.upgrade().is_some(),
             "the functions keep the scope while the run lasts"
         );
-        drop(evaluator);
+        evaluator.end();
         assert!(watched.upgrade().is_none(), "the run's scopes outlived it");
         Ok(())
     }

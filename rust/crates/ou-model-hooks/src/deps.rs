@@ -4,15 +4,18 @@
 //! parts they use.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use ou_cache::{CacheBackend, DistributedLock, PubSubBackend};
 use ou_config::{EnvSource, FreePlanLimits, SourceMapLimits};
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{AccessChangeRelay, DbError, PermissionRefreshRelay};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::js;
 use crate::subscriber_messages::StatusPageSubscriberMessagesRelay;
@@ -32,6 +35,88 @@ pub trait UserSeatLimitChecker: Send + Sync + fmt::Debug {
     /// Refuses creating another user with `DbError::BadData` when the installation's
     /// Enterprise license has no seat left. No-op on Community Edition and Cloud.
     async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError>;
+}
+
+/// Canonical on-call schedule roster refresher invoked by schedule layer & layer-user hooks
+/// (`A5-T2-06`) and `leave_project` (`A5-T2-07`), delegating to `ScheduleChangeTeller::tell`
+/// in `ou-domain-incidents` so hand-off notifications, time logs, holiday calendars, and
+/// policy-scoped overrides all run through the single canonical path.
+#[async_trait]
+pub trait ScheduleRosterRefresher: Send + Sync + fmt::Debug {
+    /// Re-resolves `schedule_id`'s roster in `project_id`, sends hand-off notifications,
+    /// bumps `shiftConfigVersion`, and propagates shift reminders for `extra_user_ids`.
+    async fn refresh_schedule(&self, project_id: Uuid, schedule_id: Uuid, extra_user_ids: &[Uuid]);
+}
+
+/// Late-bound relay to [`ScheduleRosterRefresher`], filled by `ou-app` once
+/// `ScheduleChangeTeller` is constructed.
+#[derive(Clone, Default)]
+pub struct ScheduleRosterRefresherRelay(Arc<OnceLock<Arc<dyn ScheduleRosterRefresher>>>);
+
+impl fmt::Debug for ScheduleRosterRefresherRelay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScheduleRosterRefresherRelay")
+            .field("filled", &self.0.get().is_some())
+            .finish()
+    }
+}
+
+impl ScheduleRosterRefresherRelay {
+    /// Creates an empty relay.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fills the relay; returns `false` if it was already filled.
+    pub fn fill(&self, refresher: Arc<dyn ScheduleRosterRefresher>) -> bool {
+        self.0.set(refresher).is_ok()
+    }
+
+    /// Returns the filled refresher, if any.
+    pub fn get(&self) -> Option<&Arc<dyn ScheduleRosterRefresher>> {
+        self.0.get()
+    }
+}
+
+/// Callback invoked when an `AlertOnCallRule` or `IncidentOnCallRule` stops holding pages for
+/// OneUptime AI (disabled, `whenToPage` changed away from `After OneUptime AI`, or deleted)
+/// (`AiFirstResponderRules.handOffForRules`, `A5-T2-05`).
+#[async_trait]
+pub trait AiFirstResponderHandoff: Send + Sync + fmt::Debug {
+    /// Hands off all active AI first-responder holds (`status = 'Waiting' AND aiHoldOutcome = 'Holding'`)
+    /// for `policy_ids` in `project_id` with `reason`.
+    async fn hand_off_for_policies(&self, project_id: Uuid, policy_ids: &[Uuid], reason: &str);
+}
+
+/// Late-bound relay to [`AiFirstResponderHandoff`], filled by `ou-app` if live immediate
+/// escalation execution is wired; when unfilled, `OnCallRuleHooks` transitions held
+/// `OnCallDutyPolicyExecutionLog` rows directly in PostgreSQL.
+#[derive(Clone, Default)]
+pub struct AiFirstResponderHandoffRelay(Arc<OnceLock<Arc<dyn AiFirstResponderHandoff>>>);
+
+impl fmt::Debug for AiFirstResponderHandoffRelay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AiFirstResponderHandoffRelay")
+            .field("filled", &self.0.get().is_some())
+            .finish()
+    }
+}
+
+impl AiFirstResponderHandoffRelay {
+    /// Creates an empty relay.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fills the relay; returns `false` if it was already filled.
+    pub fn fill(&self, handoff: Arc<dyn AiFirstResponderHandoff>) -> bool {
+        self.0.set(handoff).is_ok()
+    }
+
+    /// Returns the filled handoff handler, if any.
+    pub fn get(&self) -> Option<&Arc<dyn AiFirstResponderHandoff>> {
+        self.0.get()
+    }
 }
 
 /// What the hooks need beside the service each write runs through. A server without some
@@ -79,6 +164,16 @@ pub struct ModelHookDeps {
     /// Enterprise license seat-limit check invoked before creating any new `User` row
     /// (`AccountWriteHooks::on_before_create`, `#16133`). `None` on Community Edition and Cloud.
     pub seat_limit_checker: Option<Arc<dyn UserSeatLimitChecker>>,
+    /// Which Enterprise features work now (`EnterpriseEdition.isFeatureActive`): a project's
+    /// SCIM Push Groups locks its teams only while SCIM does ([`crate::scim_team_locks`]).
+    pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+    /// Late-bound relay to the canonical on-call schedule roster refresher (`A5-T2-06`).
+    pub schedule_roster_refresher: ScheduleRosterRefresherRelay,
+    /// Late-bound relay to hand off AI first-responder holds when an on-call rule stops
+    /// holding pages (`A5-T2-05`).
+    pub ai_first_responder_handoff: AiFirstResponderHandoffRelay,
+    /// Late-bound relay announcing on-call run feed transitions (`StartedFromWaiting`).
+    pub on_call_run_feed: OnCallRunFeedRelay,
 }
 
 impl fmt::Debug for ModelHookDeps {
@@ -191,6 +286,37 @@ impl ModelHookDeps {
     /// The same, enforcing Enterprise license seat limits through `checker` before creating users.
     pub fn with_seat_limit_checker(mut self, checker: Arc<dyn UserSeatLimitChecker>) -> Self {
         self.seat_limit_checker = Some(checker);
+        self
+    }
+
+    /// The same, with `features` saying which Enterprise features work now.
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = Some(features);
+        self
+    }
+
+    /// The same, delegating on-call schedule layer roster refreshes to `refresher` (`A5-T2-06`).
+    pub fn with_schedule_roster_refresher(
+        mut self,
+        refresher: ScheduleRosterRefresherRelay,
+    ) -> Self {
+        self.schedule_roster_refresher = refresher;
+        self
+    }
+
+    /// The same, handing off AI first-responder holds through `handoff` when on-call rules stop
+    /// holding pages (`A5-T2-05`).
+    pub fn with_ai_first_responder_handoff(
+        mut self,
+        handoff: AiFirstResponderHandoffRelay,
+    ) -> Self {
+        self.ai_first_responder_handoff = handoff;
+        self
+    }
+
+    /// The same, announcing released on-call execution logs on record feeds through `relay`.
+    pub fn with_on_call_run_feed(mut self, relay: OnCallRunFeedRelay) -> Self {
+        self.on_call_run_feed = relay;
         self
     }
 }

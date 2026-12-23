@@ -171,7 +171,7 @@ async fn next_text(ws: &mut Ws) -> Result<Option<String>, Box<dyn std::error::Er
 }
 
 /// Opens a long-polling session at `base`, returning its id.
-async fn open_polling(
+pub(crate) async fn open_polling(
     http: &reqwest::Client,
     base: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
@@ -202,7 +202,7 @@ async fn poll(
     Ok((answer.status(), answer.text().await?))
 }
 
-async fn post(
+pub(crate) async fn post(
     http: &reqwest::Client,
     base: &str,
     sid: &str,
