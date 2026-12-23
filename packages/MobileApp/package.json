@@ -79,6 +79,7 @@
     "@istanbuljs/load-nyc-config": {
       "js-yaml": "^4.3.2"
     },
+    "domutils": "^4.1.2",
     "glob": "^14.0.9",
     "test-exclude": {
       ".": "^7.0.2",
