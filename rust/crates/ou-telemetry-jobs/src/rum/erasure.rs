@@ -33,14 +33,15 @@ use crate::rum::product_analytics_erasure::{
     USER_TABLE,
 };
 use crate::rum::tombstone::{
-    forget_erasure_user_keys, read_erased_session_ids, read_erasure_user_keys,
-    remember_erasure_user_keys, write_erasure_tombstones,
+    forget_erasure_user_keys_with_cache, read_erased_session_ids_with_cache,
+    read_erasure_user_keys_with_cache, remember_erasure_user_keys_with_cache,
+    write_erasure_tombstones_with_cache,
 };
 use crate::rum::user_keys::build_user_keys;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_blob::BlobStore;
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::{
     format_clickhouse_datetime64, to_array_text, ChParamType, ClickHouseClient, QuerySettings,
@@ -324,13 +325,14 @@ pub(crate) fn build_erasure_clickhouse_clients(
 }
 
 /// The erasure's stores.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct ErasureStore<'a> {
     pool: &'a PgPool,
     clickhouse: &'a ClickHouseClient,
     ddl_clickhouse: &'a ClickHouseClient,
     ddl_task_timeout_secs: Option<u64>,
     valkey: Option<&'a ValkeyCacheBackend>,
+    cache: &'a dyn CacheBackend,
     blob_store: Option<&'a BlobStore>,
     env: &'a EnvSource,
     cluster: &'a str,
@@ -429,7 +431,13 @@ impl ErasureStore<'_> {
             }
         };
         if let Some(request_id) = request_id {
-            for key in read_erasure_user_keys(self.valkey, &request_id.to_string()).await? {
+            for key in read_erasure_user_keys_with_cache(
+                self.valkey,
+                Some(self.cache),
+                &request_id.to_string(),
+            )
+            .await?
+            {
                 add(&mut keys, key);
             }
         }
@@ -467,7 +475,13 @@ impl ErasureStore<'_> {
         }
 
         if let Some(request_id) = request_id.filter(|_| keys.len() > 1) {
-            remember_erasure_user_keys(self.valkey, &request_id.to_string(), &keys).await?;
+            remember_erasure_user_keys_with_cache(
+                self.valkey,
+                Some(self.cache),
+                &request_id.to_string(),
+                &keys,
+            )
+            .await?;
         }
         Ok(keys)
     }
@@ -482,7 +496,12 @@ impl ErasureStore<'_> {
         let erased: HashSet<String> = if is_retry {
             HashSet::new()
         } else {
-            read_erased_session_ids(self.valkey, &request.project_id.to_string()).await?
+            read_erased_session_ids_with_cache(
+                self.valkey,
+                Some(self.cache),
+                &request.project_id.to_string(),
+            )
+            .await?
         };
 
         let kind = request.kind();
@@ -712,7 +731,13 @@ impl ErasureStore<'_> {
         session_ids: &[String],
         request: &ErasureRequest,
     ) -> Result<(u64, u64), String> {
-        write_erasure_tombstones(self.valkey, &project_id.to_string(), session_ids).await?;
+        write_erasure_tombstones_with_cache(
+            self.valkey,
+            Some(self.cache),
+            &project_id.to_string(),
+            session_ids,
+        )
+        .await?;
 
         let mut count = self.select_from("SELECT count() AS chunkCount", "RumSessionChunkV1");
         count.push_sql(" WHERE projectId = ");
@@ -858,7 +883,12 @@ impl ErasureStore<'_> {
             let already: HashSet<String> = if request.attempts > 0 {
                 erased_this_run.iter().cloned().collect()
             } else {
-                read_erased_session_ids(self.valkey, &request.project_id.to_string()).await?
+                read_erased_session_ids_with_cache(
+                    self.valkey,
+                    Some(self.cache),
+                    &request.project_id.to_string(),
+                )
+                .await?
             };
             let uncounted: Vec<String> = sessions
                 .iter()
@@ -879,8 +909,13 @@ impl ErasureStore<'_> {
                     .cloned(),
             );
             // Tombstoned before anything is deleted, as a batch's sessions are.
-            write_erasure_tombstones(self.valkey, &request.project_id.to_string(), sessions)
-                .await?;
+            write_erasure_tombstones_with_cache(
+                self.valkey,
+                Some(self.cache),
+                &request.project_id.to_string(),
+                sessions,
+            )
+            .await?;
         }
 
         let rows = self
@@ -942,7 +977,12 @@ impl ErasureStore<'_> {
                 .execute(self.pool)
                 .await?;
                 if request.kind() == Some(ErasureRequestType::ByIdentifiedUserKey) {
-                    forget_erasure_user_keys(self.valkey, &request.id.to_string()).await;
+                    forget_erasure_user_keys_with_cache(
+                        self.valkey,
+                        Some(self.cache),
+                        &request.id.to_string(),
+                    )
+                    .await;
                 }
                 tracing::info!(
                     "{PROCESS_SESSION_ERASURE_REQUESTS}: erased {sessions} session(s), {chunks} chunk row(s) and {analytics} product analytics row(s) for request {}",
@@ -977,7 +1017,12 @@ impl ErasureStore<'_> {
                 .execute(self.pool)
                 .await?;
                 if request.kind() == Some(ErasureRequestType::ByIdentifiedUserKey) {
-                    forget_erasure_user_keys(self.valkey, &request.id.to_string()).await;
+                    forget_erasure_user_keys_with_cache(
+                        self.valkey,
+                        Some(self.cache),
+                        &request.id.to_string(),
+                    )
+                    .await;
                 }
                 // A right-to-erasure request that cannot be done is a legal
                 // problem: it must reach a person. Best effort.
@@ -1131,6 +1176,7 @@ pub async fn process_pending_erasure_requests(
         ddl_clickhouse: &ddl_clickhouse,
         ddl_task_timeout_secs,
         valkey: deps.valkey.as_deref(),
+        cache: deps.cache.as_ref(),
         blob_store: blob_store.as_ref(),
         env: &deps.env,
         cluster: &cluster,
@@ -1626,8 +1672,9 @@ mod tests {
 
         // Pre-tombstone one session so `targets.already_erased > 0` logs cleanly.
         let tomb_key = crate::rum::tombstone::erased_sessions_key(&project_id.to_string());
-        write_erasure_tombstones(
+        write_erasure_tombstones_with_cache(
             Some(&valkey),
+            None,
             &project_id.to_string(),
             &["already-gone".to_string()],
         )
@@ -1718,6 +1765,7 @@ mod tests {
             ddl_clickhouse: &ok_ch,
             ddl_task_timeout_secs: Some(180),
             valkey: Some(&valkey),
+            cache: ok_deps.cache.as_ref(),
             blob_store: None,
             env: &ok_deps.env,
             cluster: DEFAULT_CLICKHOUSE_CLUSTER_NAME,

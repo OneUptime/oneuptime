@@ -412,7 +412,7 @@ pub(super) fn ch_metric_agg_expr(agg_type: &str) -> &'static str {
 pub(super) fn ch_trace_agg_expr(agg_type: &str) -> (&'static str, bool) {
     match agg_type {
         "Count" => ("toFloat64(count())", false),
-        "ErrorCount" => ("toFloat64(count())", true),
+        "ErrorCount" => ("toFloat64(countIf(statusCode = 2))", false),
         "AvgDurationSeconds" => ("toFloat64(avg(toFloat64(durationUnixNano) / 1e9))", false),
         "MinDurationSeconds" => ("toFloat64(min(toFloat64(durationUnixNano) / 1e9))", false),
         "MaxDurationSeconds" => ("toFloat64(max(toFloat64(durationUnixNano) / 1e9))", false),
@@ -664,7 +664,15 @@ pub(super) async fn evaluate_log_recording_rule(
                 part.push_sql(&format!("){after}"));
                 part
             };
-            conditions.push(number("isNotNull(", ")"));
+            // Match Node's `LogNumericAttributeSql.appendIsNumberFilter`: ride the
+            // `attributeKeys` bloom index first and reject non-finite floats (`nan`, `inf`).
+            let mut finite_cond =
+                Statement::from_sql("(empty(attributeKeys) OR hasAny(attributeKeys, ");
+            finite_cond.push_text_array_param(&[attribute.to_string()], ParamOptions::plain());
+            finite_cond.push_sql(")) AND isFinite(toFloat64OrNull(");
+            finite_cond.append(&attribute_of(attribute));
+            finite_cond.push_sql("))");
+            conditions.push(finite_cond);
             match agg_type {
                 "Sum" => number("toFloat64(sum(", "))"),
                 "Avg" => number("toFloat64(avg(", "))"),
@@ -680,6 +688,12 @@ pub(super) async fn evaluate_log_recording_rule(
         }
         _ => Statement::from_sql("toFloat64(count())"),
     };
+
+    let max_series = RECORDING_RULE_MAX_SERIES_PER_MINUTE.max(1);
+    let window_minutes = usize::try_from((window_end - window_start).num_minutes().max(1))
+        .unwrap_or(1)
+        .max(1);
+    let max_total_rows = max_series.saturating_mul(window_minutes);
 
     let mut statement = Statement::from_sql(
         "SELECT toInt64(toUnixTimestamp(toStartOfMinute(time))) AS bucket_epoch, ",
@@ -698,7 +712,7 @@ pub(super) async fn evaluate_log_recording_rule(
     statement.push_sql(".LogItemV3 WHERE ");
     statement.append(&chained(&conditions, " AND "));
     statement.push_sql(&format!(
-        " GROUP BY {} ORDER BY bucket_epoch ASC, series_cnt DESC",
+        " GROUP BY {} ORDER BY bucket_epoch ASC, series_cnt DESC LIMIT {max_series} BY bucket_epoch LIMIT {max_total_rows}",
         group_cols.join(", ")
     ));
 
